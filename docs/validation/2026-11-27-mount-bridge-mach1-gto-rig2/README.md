@@ -34,7 +34,7 @@ cannot be deselected (see
 | Mount software | APCC Pro 1.9.8.21 (Astro-Physics Command Center), connected to the mount over TCP, with its REST API on port 60001. The Astro-Physics V2 ASCOM driver 5.60.17 (`AstroPhysicsV2.Telescope`, a 32-bit COM local server), set to reach the mount through APCC's REST API |
 | Bridge | ASCOM Remote Server 7.0.1.36689, the 32-bit build the Platform installs (`C:\Program Files\ASCOM\RemoteServer\32bit\RemoteServer.exe`) |
 | `rp` | The nightly suite MSI `0.1.0+nightly.202611071139.g21bfe94`, installed on 2026-11-07, as in the [guide camera's record](../2026-11-17-qhy-camera-qhy5iii678m-windows/README.md) |
-| Time | 2026-11-28 03:40 to 04:45 UTC (21:40 to 22:45 at the rig, 2026-11-27), the roof open; and 13:29 to 16:21 UTC on 2026-11-28 for § The morning after, the roof closed |
+| Time | 2026-11-28 03:40 to 04:45 UTC (21:40 to 22:45 at the rig, 2026-11-27), the roof open; and 13:29 to 23:57 UTC on 2026-11-28 for § The morning after and the log cleanup |
 
 ## How the rig is set up
 
@@ -83,6 +83,21 @@ step to `mount-bridge-start.log` in Remote Server's log folder.
 Remote Server is started as its 32-bit build: the 64-bit build reads
 its `RunAs64Bit` setting, `false`, and starts the 32-bit build in its
 place.
+
+**A daily log cleanup**, "Mount bridge log cleanup (started for
+rusty-photon)", runs at 13:13 under the owner's account by S4U, so it
+runs whether or not the owner is signed in. It runs
+[clean-mount-bridge-logs.ps1](clean-mount-bridge-logs.ps1), kept beside
+the start script, which deletes the bridge's logs once they are 14 days
+old: Remote Server's trace and access logs in both of the folders it
+writes to (its configured folder and the account's `Documents\ASCOM`),
+APCC's logs and the AP driver's. It touches only files written since
+2026-11-27, so logs from before the bridge, the AP driver's 2025 nights
+among them, stay as they were, and it leaves every program's logging on.
+Each run writes one line to `log-cleanup.log` in Remote Server's log
+folder. Its dry run (`-Days 0 -DryRun`), from the owner's ssh session
+and from an S4U task alike, named the same 30 files of the bridge, and
+nothing older.
 
 **`rp`'s mount entry**, added to `rp.json`'s `equipment` block:
 
@@ -194,7 +209,8 @@ that marks its folder as automatic before setting the configured
 folder, and the mark wins; its current source passes the folder to the
 constructor. By 10:16 the two files held 1.8 MB, about 4 MB a day with
 `rp` polling the mount, and 7.0.1 bounds neither their size nor their
-number.
+number. The daily cleanup in § How the rig is set up, added that day,
+deletes them, APCC's and the driver's after 14 days.
 
 ## What this leaves
 
@@ -224,13 +240,13 @@ number.
   Remote Server is stopped and the task is run again (the script starts
   no second copy). The owner chose on 2026-11-27 to leave it so: the
   Mach 1 has stayed powered since 2026-11-22.
-- **Remote Server's logs grow in the synced Documents folder**, a file of
-  each kind a day at about 4 MB a day, from each start's first midnight
-  on, and nothing removes them. A Remote Server built from its current
-  source, which has the retention settings and the rollover fix, would
-  bound them; the newest tag of its repository is 7.0.1. Turning its
-  trace and access log off stops them, at the cost of the record they
-  keep.
+- **The bridge's logs are kept 14 days**, by the daily cleanup. At the
+  rates of 2026-11-28 that is about 50 MB of Remote Server's logs in the
+  synced Documents folder, and about 8 GB of APCC's, which writes some
+  600 MB a day at its logging level now that it runs around the clock.
+  The guider's polling at G7 adds to Remote Server's rate. Deleting
+  Remote Server's files from the synced folder deletes them from every
+  machine that syncs it; they are this rig's.
 - **APCC in the session means APCC by hand stays as it was**: its
   window is the owner's to use, and a second copy must not be opened.
 - **While the owner's session is signed in, rig2's mount is `rp`'s to
