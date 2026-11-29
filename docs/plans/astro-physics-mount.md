@@ -588,12 +588,17 @@ that cannot know where its axes are is that it "must never guess with
 the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/star-adventurer-gti.md#the-anchored-frame-rule)).
 
 - **An uninitialized controller is detected at every connect and every
-  poll**, from right ascension and declination reading exactly
-  00:00:00.00 and +90°00′00″ on two reads a few seconds apart (§ What
-  the controller does on its own): an initialized mount that does not
-  track reads its right ascension moving with sidereal time, and the
-  driver parks Park 3 at +89°59′59″ (§ 5) and sends any slew or sync
-  to exactly +90°00′00″ as +89°59′59″, so neither matches. Until a
+  poll**, and the test fails closed: either sign counts, a declination
+  reading exactly +90°00′00″, or a right ascension reading exactly
+  00:00:00.00 on two reads a few seconds apart (§ What the controller
+  does on its own). The driver never puts the mount at exactly +90°: it
+  parks Park 3 at +89°59′59″ (§ 5) and sends any slew or sync to
+  +90°00′00″ as +89°59′59″, and an initialized mount that does not
+  track reads its right ascension moving with sidereal time. A mount a
+  program other than the driver put at exactly +90° reads as
+  uninitialized, which refuses motion and is the safe error; the
+  initialization then asks the operator to confirm that the controller
+  was power-cycled before it writes anything. Until a
   connect's or a reconnect's second read has settled it, the
   controller's state is unknown, and motion is refused as for an
   uninitialized one. A0, A7 and Astro-Physics' answer may add a better
@@ -774,8 +779,12 @@ logged at `warn!` as a park that did not happen.
   is watched, not crossed:** while tracking is on, every poll stops it
   (`:RT9#`, stop-class) whenever the mechanical hour angle is past the
   limit — from the first sample after a start, and again after any
-  client turns tracking back on — and a `Tracking = true` write past
-  the limit is refused, naming the limit; the way out is a slew. **The
+  client turns tracking back on. A `Tracking = true` past the limit is
+  accepted, since an equatorial slew needs tracking on and a flip or a
+  re-target turns it on first, but it holds only for a short grace: the
+  guard stops tracking again, with a `warn!` naming the limit, unless a
+  slew has begun by then, and that slew's own checks apply to its
+  target. **The
   floor acts on a crossing:** the poll stops tracking when the altitude
   falls through the floor while the mount tracks, not when the mount
   sits below it already: a park pose at altitude 0 (§ 5), or an
@@ -831,6 +840,10 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   driver can neither read nor set, and enabling the feed in the
   configuration is the operator's assertion, made on the setup page
   with the action named, that the controller's action is "In Place".
+  An assertion must not outlive the setting it asserts: a stage that
+  sets APCC's action back from "In Place" first disables the feed in
+  the configuration it moves aside, and the feed is enabled again only
+  in the step that sets the action to "In Place" (A5, A6, A11).
   On rig2 the owner sets it in APCC for A5's day-time run and back as
   found when APCC and the bridge restart for the nights after it, so
   bridge nights keep the action APCC had, and sets it to "In Place"
@@ -874,7 +887,10 @@ other; a reset the firmware rejects, if A0 shows it can, is logged at
   until stage A0 or A6 shows the GTOCP4 taking more, as INDIGO assumes.
   A longer pulse is sent as consecutive pulses of at most that bound,
   each sent as the one before it ends, with `IsPulseGuiding` true until
-  the last ends: ConformU's standard test pulses for 2 s, and rig2's
+  the last ends. Each piece passes the pulse's own checks again before
+  it goes, and a `Park`, an `AbortSlew`, a guard stop or a park reached
+  some other way ends the chain, its remaining pieces never sent, since
+  a pulse ends a park: ConformU's standard test pulses for 2 s, and rig2's
   PHD2 profile capped pulses at 2,500 ms
   ([native-guider.md § Where the rigs stand](native-guider.md#where-the-rigs-stand)).
   A6 measures how closely a chained pulse delivers its length.
@@ -979,8 +995,11 @@ does not pass them through: it **translates the plugin's park into the
 driver's own `Park`**. A stop is the driver's `AbortSlew`, answered as
 done on a parked mount, where `:Q#` would end the park, and sent
 otherwise; `:RT9` is `Tracking = false`; the target is held by the
-driver, not written to the controller, until `:MS` asks for the slew,
-which the driver then makes to that pose, under its own target lock,
+driver, not written to the controller, and must be one of Park 1 to 5
+as § 5 computes them, within a tolerance, the only targets the plugin's
+park sends; any other target is refused, so the park's exemption from
+the guard covers park poses alone. When `:MS` asks for the slew, the
+driver makes it to that pose, under its own target lock,
 watched as its own `Park` is, refused on an uninitialized controller;
 `:KA` is the park's last step, sent once that slew has ended; a zero
 meridian delay or declination rate, the values the driver assumes, is
@@ -1066,13 +1085,13 @@ the bridge, in the owner's signed-in session.
 | **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `ap-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
 | **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the custom Actions (PEM state, the initialization, the watchdog's disabling) and the guarded `CommandString` that N.I.N.A.'s Astro-Physics park needs (decision 18); the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
-| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the service's configuration is moved aside, so that it stays stopped through reboots and upgrades: `ap-mount`'s configuration names the controller and has no default, so it is a config-gated service, which stops cleanly under the service manager while its configuration is absent ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)); APCC's Safety Park action is set back as found; and APCC and the bridge start again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the service stays stopped across a restart of rig2; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
-| **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit"), stops APCC and the bridge, puts the service's configuration back and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service. Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; then ConformU's full run against the mount. Afterwards, pass or fail, the owner puts `rp`, the guider and APCC back on the bridge, APCC's Safety Park action as found, and moves the service's configuration aside again | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
+| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the feed is disabled in the service's configuration and the configuration moved aside, so that it stays stopped through reboots and upgrades: `ap-mount`'s configuration names the controller and has no default, so it is a config-gated service, which stops cleanly under the service manager while its configuration is absent ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)); APCC's Safety Park action is set back as found; and APCC and the bridge start again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the service stays stopped across a restart of rig2; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
+| **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit"), stops APCC and the bridge, puts the service's configuration back with the feed enabled and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service. Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; then ConformU's full run against the mount. Afterwards, pass or fail, the owner stops the service, disables the feed in its configuration and moves the configuration aside, then puts `rp`, the guider and APCC back on the bridge with APCC's Safety Park action as found | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
 | **A7** | **The AP1100**, once its rig exists: A0's probe on its controller, its `:V#` naming the box (decision 3) and its first power-up capturing an uninitialized controller's replies and its guide rate after power-up; then A5 and A6 there. With no APCC history on that rig, the gates of decisions 14 and 15 apply to it as they apply to rig2 | As A0, A5 and A6, on the AP1100 | Not started |
 | **A8** | **The limits** (decision 14): a horizon profile, altitude against azimuth, and a declination-dependent meridian limit table, enforced by the driver whatever client runs, as APCC enforces its own: tracking stopped (stop-class) at either, slews to targets beyond them refused, the park's slew excepted. rig2's profile and table are taken from APCC's, which A0 records. Design, scenarios, simulator and code, as A1 to A3 | BDD green; on rig2, a check like A6's with the limits loaded from APCC's | Not started |
 | **A9** | **Custom tracking rates:** `RightAscensionRate` and `DeclinationRate` over `:RR` and `:RD`, after the firmware upgrade that fixed their read-back (P02-18); what the pointing-model provider (A10) and N.I.N.A.'s Orbitals need | BDD green; ConformU's rate tests clean on the simulator and on rig2 | Not started |
 | **A10** | **A pointing-model provider** (decision 15): a tool provider, as `focus-model` is, that builds a pointing and tracking model from plate solves through `rp` and applies it through the driver's custom rates (A9). Its own plan; this plan only waits for it | The provider's plan says so, and rig2's model is rebuilt with it | Not started |
-| **A11** | **APCC retires on rig2; nobody logged on.** After A8 and A10: APCC's Safety Park action set to "In Place" and its meridian delay cleared, APCC stopped and taken out of the sign-in start (decision 7), the service's configuration back, `rp` and the guider on the service for good. Then rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) runs on this driver | Not started |
+| **A11** | **APCC retires on rig2; nobody logged on.** After A8 and A10: APCC's Safety Park action set to "In Place" and its meridian delay cleared, APCC stopped and taken out of the sign-in start (decision 7), the service's configuration back with the feed enabled, `rp` and the guider on the service for good. Then rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) runs on this driver | Not started |
 | **A12** | **The bridge retired**, at the owner's word: G7a's scheduled task, its URL reservations and Remote Server's configuration, the log cleanup task; [native-guider.md](native-guider.md#staging)'s G7a and G7 rows brought up to date | Nothing of the bridge runs or starts on rig2 | Not started |
 | **A13** | **The PE curve read and written by the driver** (decision 17), once Astro-Physics' answer or A0b has given the commands and the layout: saved to a file and restored, never on a connect, the curve aligned to the worm's position as AP's own tool aligns it | BDD green on a simulator seeded from the captured layout; on rig2, a curve read, saved and written back unchanged, with the owner there | Not started |
 
