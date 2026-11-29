@@ -1,0 +1,45 @@
+filemonitor's fix on rig2: what rp read of the roof monitor after the nightly
+carrying it was installed, against what Windows' SMB client did with the
+share the roof status file is on. Read 2026-11-29 20:53 UTC. rp's lines are
+cut at 300 characters, and its failed-read lines at 150.
+
+== The installs on 2026-11-29 (UTC): installer, msiexec's exit, the version
+==    it left
+04:31  rusty-photon-0.1.0+nightly.202611290322.g44a3aad-x64.msi  exit 0  main at 44a3aad0, without the fix
+06:51  rusty-photon-0.1.0+nightly.202611290605.g534d682-x64.msi  exit 0  main at 534d682d, with the fix
+
+now (UTC): 2026-11-29T20:53:31Z
+filemonitor service started (UTC): 2026-11-29T06:50:57Z
+== rp lines from 06:51 UTC naming the roof monitor or a safety transition
+2026-11-29T06:51:07.747099Z  INFO rp::equipment::binding: bound the roster entry to the device its Alpaca server lists at that number kind="safety monitor" id="roof" alpaca_url="https://127.0.0.1:11111" device_number=0 device_name=File Safety Monitor unique_id=filemonitor-001 pinned=false
+2026-11-29T06:51:08.000734Z  INFO rp: safety gate: built-in tool classes gated=["center_on_target", "dither", "open_cover", "resume_guiding", "set_tracking", "slew", "start_guiding", "unpark"]
+2026-11-29T06:51:08.013634Z  WARN rp::safety: conditions unsafe; cancelling in-flight work that needs the sky
+2026-11-29T06:51:08.093934Z  INFO rp::safety: mount park commanded on unsafe transition
+2026-11-29T06:51:08.094036Z  INFO rp::safety: safety monitoring started monitors=1 interval=10s
+2026-11-29T10:24:12.765344Z  INFO rp::safety: conditions safe again; gated tools answer again
+2026-11-29T13:30:15.553494Z  WARN rp::safety: conditions unsafe; cancelling in-flight work that needs the sky
+2026-11-29T13:30:15.576790Z  INFO rp::safety: mount park commanded on unsafe transition
+== count of 'safety monitor read failed' per rp log file
+  rp.2026-11-27.log: 1
+  rp.2026-11-28.log: 0
+  rp.2026-11-29.log: 2
+
+2026-11-29T03:13:32.116962Z  WARN rp::safety: safety monitor read failed; treating as unsafe monitor="roof" error=ASCOM error UNSPECIFIED: error sendi
+2026-11-29T06:50:46.202166Z  WARN rp::safety: safety monitor read failed; treating as unsafe monitor="roof" error=ASCOM error UNSPECIFIED: error sendi
+== SMB 'Failed to establish a network connection' (30803) from the fix's install (00:51 local) to now
+  2026-11-29 01:34:18 local, 07:34:18 UTC
+  2026-11-29 01:34:28 local, 07:34:28 UTC
+  2026-11-29 01:34:39 local, 07:34:39 UTC
+  2026-11-29 01:34:49 local, 07:34:49 UTC
+  2026-11-29 01:49:18 local, 07:49:18 UTC
+  2026-11-29 01:49:28 local, 07:49:28 UTC
+  2026-11-29 01:49:39 local, 07:49:39 UTC
+  2026-11-29 01:49:49 local, 07:49:49 UTC
+  2026-11-29 03:44:18 local, 09:44:18 UTC
+  2026-11-29 03:44:28 local, 09:44:28 UTC
+  2026-11-29 03:44:40 local, 09:44:40 UTC
+  2026-11-29 03:44:49 local, 09:44:49 UTC
+  2026-11-29 03:45:01 local, 09:45:01 UTC
+  2026-11-29 03:45:11 local, 09:45:11 UTC
+  2026-11-29 03:59:18 local, 09:59:18 UTC
+  2026-11-29 03:59:28 local, 09:59:28 UTC

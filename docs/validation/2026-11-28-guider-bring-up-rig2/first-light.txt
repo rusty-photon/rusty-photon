@@ -1,0 +1,237 @@
+The G7 first-light attempt on rig2, 2026-11-28 at the rig (2026-11-29 UTC):
+the scripts' and APIs' output as captured, in the order it happened.
+Times at the rig are CST (UTC-6). Lines a command cut when it printed them
+are marked so; nothing else is edited. The mount's network address does
+not appear: the APCC lines below hold none, and the SMB events' addresses
+read <addr>.
+
+== 1. The mount, read over the bridge (mount-state.ps1), as the owner
+==    unparked it in APCC and slewed it to RA 00h30m Dec +10 (J2000).
+==    sideofpier 1 is West, 0 is East. Lines cut at 220 characters.
+21:01:19 atpark=True tracking=False slewing=False ispulseguiding=False sideofpier=1 rightascension=6.9299388888888895 declination=89.99969444444444 altitude=31.547500000000003 azimuth=0.00036111111111111115 guideraterightascension=0.004178075 guideratedeclination=0.004178075
+21:05:23 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=1 rightascension=6.996152777777778 declination=89.99969444444444 altitude=31.547500000000003 azimuth=0.00036111111111111115 guideraterightascension=0.004178075 guideratedeclination=0.004178075
+21:06:56 atpark=False tracking=True slewing=True ispulseguiding=False sideofpier=1 rightascension=23.48214722222222 declination=21.489972222222224 altitude=68.12275 azimuth=243.19405555555556 guideraterightascension=0.004178075 gu
+21:07:07 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=0 rightascension=0.5235500000000001 declination=10.151444444444445 altitude=67.48313888888889 azimuth=199.78972222222222 guideraterightascension=0.0
+21:07:19 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=0 rightascension=0.5235472222222223 declination=10.151444444444445 altitude=67.46988888888889 azimuth=199.91269444444444 guideraterightascension=0.0
+
+== 2. The guider's loop, started (POST /api/v1/loop), and its first frames
+{"state":"looping","star_count":0}
+HTTP 200 in 2.677614s
+{"state":"looping","guiding":false,"epoch":"df141edd-7c01-405b-b5e3-710632558bd2","frames":[{"frame":1,"hfd":null,"snr":null,"star_mass":null,"star_count":0,"star_lost":true},{"frame":2,"hfd":null,"snr":null,"star_mass":null,"star_count":0,"star_lost":true},{"frame":3,"hfd":null,"snr":null,"star_mass":null,"star_count":0,"star_lost":true}]}
+
+== 3. Why the frames were dark: the flat panel's cover was closed and its
+==    output on the UPBv2 off. The panel's driver could not open COM4.
+-- the flat panel's roster entry, and its driver's port answering nothing
+{"id":"flat-panel","alpaca_url":"https://127.0.0.1:11119","device_number":0,"auth":true}
+curl: (7) Failed to connect to 127.0.0.1:11119 after 0 ms: Could not connect to server
+-- rusty-photon-dsd-fp2 (Get-Service), and its newest log's last start
+rusty-photon-dsd-fp2        Stopped Automatic
+2026-11-29T03:08:35.077598Z  INFO dsd_fp2: Starting Deep Sky Dad FP2 driver
+2026-11-29T03:08:35.079665Z  INFO dsd_fp2: validating hardware via eager startup handshake
+2026-11-29T03:08:35.500426Z  WARN rusty_photon_shared_transport::shared: start did not complete; withdrawing the transport it was publishing
+2026-11-29T03:08:35.500494Z ERROR rusty_photon_service_lifecycle::runner::scm: dsd-fp2: service run failed: transport open failed: The system cannot find the file specified.
+-- the Service Control Manager's latest event for it (System log)
+11/28/2026 21:08:35 The rusty-photon-dsd-fp2 service terminated unexpectedly.  It has done this 15453 time(s).  The following corrective action will be taken in 5000 milliseconds: Restart the service.
+-- the host's serial ports, and the port dsd-fp2.json names
+USB Serial Port (COM5) [OK]
+configured port: COM4
+-- the UPBv2's switches (upbv2-list.ps1: connect, read, disconnect): ids 0-3
+-- and 8-13 of its 39, the outputs and USB ports
+  id  0  QHY600                       value 0.0  canwrite True
+  id  1  Flat Panel                   value 0.0  canwrite True
+  id  2  12V Output 3                 value 1.0  canwrite True
+  id  3  Focuser                      value 0.0  canwrite True
+  id  8  USB Port 1                   value 1.0  canwrite True
+  id  9  USB Port 2                   value 1.0  canwrite True
+  id 10  QHY5III678M                  value 1.0  canwrite True
+  id 11  ASI662 Piercam               value 0.0  canwrite True
+  id 12  COM3 Focuser                 value 0.0  canwrite True
+  id 13  USB Port 6                   value 1.0  canwrite True
+
+== 4. At the owner's word: the panel's output on (upbv2-panel-on.ps1), then
+==    the cover read and opened through rp's MCP tools.
+connect: error 0
+id 1: name 'Flat Panel', state False
+setswitch: error 0
+id 1 now: True, current 0.022916666666666665 A
+disconnect: error 0
+serial ports: USB Serial Device (COM4); USB Serial Port (COM5)
+dsd-fp2: Running
+-- get_cover_state {"calibrator_id":"flat-panel"}
+{"calibrator_id":"flat-panel","cover_state":"Closed","trains":["guide","main"]}
+-- open_cover {"calibrator_id":"flat-panel"} (HTTP 200 in 6.160633s), then get_cover_state
+{"calibrator_id":"flat-panel","status":"open","trains":["guide","main"]}
+{"calibrator_id":"flat-panel","cover_state":"Open","trains":["guide","main"]}
+
+== 5. The loop's frames with the cover open: the selection the loop held,
+==    made while the cover opened, then a loop started afresh
+==    (POST /api/v1/guiding/stop, POST /api/v1/loop). GET /api/v1/guiding/metrics.
+{'frame': 80, 'hfd': 0.779956876863482, 'snr': 19.1632219057802, 'star_mass': 6368.75167785236, 'star_count': 1, 'star_lost': False}
+{'frame': 81, 'hfd': 0.9046447529860404, 'snr': 18.333792005852807, 'star_mass': 6060.456375838934, 'star_count': 1, 'star_lost': False}
+{'frame': 82, 'hfd': 0.9973675018267291, 'snr': 23.577181466501155, 'star_mass': 7873.85665529011, 'star_count': 1, 'star_lost': False}
+{'frame': 83, 'hfd': 0.752534986595982, 'snr': 19.498234113483225, 'star_mass': 6485.760000000002, 'star_count': 1, 'star_lost': False}
+{'frame': 84, 'hfd': 0.7391740285982366, 'snr': 18.24570453596688, 'star_mass': 6032.0, 'star_count': 1, 'star_lost': False}
+{'frame': 85, 'hfd': 0.9868928470783815, 'snr': 22.272261095994228, 'star_mass': 7393.621621621611, 'star_count': 1, 'star_lost': False}
+{"state":"idle"}
+HTTP 200 in 0.015842s
+{"state":"looping","star_count":8}
+HTTP 200 in 2.757507s
+{'frame': 101, 'hfd': 5.190522967701035, 'snr': 172.03004058317416, 'star_mass': 155120.32526495546, 'star_count': 8, 'star_lost': False}
+{'frame': 102, 'hfd': 5.336977226848167, 'snr': 164.299931120147, 'star_mass': 151292.24280619802, 'star_count': 8, 'star_lost': False}
+{'frame': 103, 'hfd': 5.508422400289974, 'snr': 163.43263631636557, 'star_mass': 153323.8100703694, 'star_count': 8, 'star_lost': False}
+{'frame': 104, 'hfd': 5.596611458970003, 'snr': 161.4208780994403, 'star_mass': 157396.96337058552, 'star_count': 8, 'star_lost': False}
+
+== 6. rp's start_guiding (MCP tools/call, sent 03:12:25 UTC), and the mount
+==    (cut at 220 characters) and the guider after its answer
+{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"cancelled: safety"}],"isError":true}}
+HTTP 200 in 65.021491s
+21:15:23 atpark=True tracking=False slewing=False ispulseguiding=False sideofpier=1 rightascension=7.1661527777777785 declination=89.99972222222222 altitude=31.547500000000003 azimuth=0.0003333333333333333 guiderateright
+-- the roof monitor's IsSafe (roof.ps1) at the same minute
+{"ClientTransactionID":1,"ServerTransactionID":6574,"ErrorNumber":0,"ErrorMessage":"","Value":true}
+-- GET /api/v1/guiding/stats, cut at 600 characters
+{"state":"idle","guiding":false,"settling":false,"pixel_scale_arcsec":1.5567169811320754,"rms_ra_px":null,"rms_dec_px":null,"total_rms_px":null,"rms_ra_arcsec":null,"rms_dec_arcsec":null,"total_rms_arcsec":null,"snr":164.32906257884537,"star_mass":156390.86080939445,"star_count":8,"sample_count":0,"last_stop":{"reason":"requested","at":"2026-11-29T03:13:32Z","message":"a client asked the guider to stop"},"totals":{"epoch":"df141edd-7c01-405b-b5e3-710632558bd2","guide_steps":0,"ra_samples":0,"ra_sum_sq_px2":0.0,"dec_samples":0,"dec_sum_sq_px2":0.0,"star_lost":0,"interruptions":1}}
+
+== 7. The guider's guide log for the night, whole
+
+file: PHD2_GuideLog_2026-11-28_211230.txt
+PHD2 version rusty-photon guider 0.1.0 [Windows], Log version 2.5. Log enabled at 2026-11-28 21:12:30
+
+Calibration Begins at 2026-11-28 21:12:30
+Equipment Profile = rusty-photon guider
+Pixel scale = 1.56 arc-sec/px, Binning = 2, Focal length = 530 mm
+Search region = 15 px, Star mass tolerance = 50.0%, Multi-star mode, list size = 8
+ Camera = Alpaca Camera 1, full size = 3856 x 2180, no dark, no defect map, pixel size = 2.0 um
+Exposure = 2000 ms
+Mount = Alpaca Telescope 0, Calibration Step = 219 ms, Calibration Distance = 25 px, Assume orthogonal axes = no
+RA Guide Speed = 15.0 a-s/s, Dec Guide Speed = 15.0 a-s/s
+RA = 0.52 hr, Dec = 10.2 deg, Hour angle = 0.59 hr, Pier side = East, Rotator pos = N/A, Alt = 67.1 deg, Az = 203.0 deg
+Lock position = 1829.823, 1014.261, Star position = 1829.823, 1014.261, HFD = 5.23 px
+Direction,Step,dx,dy,x,y,Dist
+West,0,0.000,0.000,1829.823,1014.261,0.000
+West,1,2.304,0.277,1827.519,1013.984,2.320
+West,2,4.900,0.193,1824.922,1014.069,4.904
+West,3,7.357,0.884,1822.465,1013.377,7.410
+West,4,9.317,0.842,1820.506,1013.420,9.355
+West,5,10.785,1.483,1819.038,1012.778,10.886
+West,6,13.381,1.649,1816.442,1012.613,13.482
+West,7,15.836,1.709,1813.986,1012.552,15.928
+West,8,17.932,2.153,1811.891,1012.108,18.061
+West,9,20.103,2.187,1809.720,1012.075,20.221
+West,10,22.622,2.614,1807.200,1011.648,22.773
+West,11,25.035,2.611,1804.788,1011.650,25.170
+West calibration complete. Angle = 6.0 deg, Rate = 10.446 px/sec, Parity = N/A
+East,11,25.035,2.611,1804.788,1011.650,25.170
+East,10,23.404,2.332,1806.419,1011.930,23.519
+East,9,21.057,1.810,1808.766,1012.451,21.134
+East,8,18.589,2.084,1811.234,1012.177,18.705
+East,7,17.720,1.948,1812.102,1012.314,17.827
+East,6,15.330,1.521,1814.493,1012.741,15.405
+East,5,13.377,1.416,1816.446,1012.845,13.452
+East,4,11.298,1.048,1818.524,1013.213,11.347
+East,3,9.509,1.574,1820.313,1012.687,9.639
+East,2,7.934,0.972,1821.889,1013.290,7.993
+INFO: Server received guiding/stop
+
+Log Summary: calcnt:0 gcnt:0 gdur:0 gacnt:0
+Log closed at 2026-11-28 22:31:26
+
+== 8. rp's and the guider's logs around the run (INFO and above; rp's MCP
+==    transport lines left out)
+
+== rp.2026-11-29.log, 03:12:20 to 03:13:45 UTC, and 05:48 UTC
+2026-11-29T03:13:32.116962Z  WARN rp::safety: safety monitor read failed; treating as unsafe monitor="roof" error=ASCOM error UNSPECIFIED: error sending request for url (https://127.0.0.1:11111/api/v1/safetymonitor/0/issafe?ClientTransactionID=559&ClientID=3664775221): operation timed out
+2026-11-29T03:13:32.117136Z  WARN rp::safety: conditions unsafe; cancelling in-flight work that needs the sky
+2026-11-29T03:13:32.117186Z  WARN rp::mcp::inflight: cancelling in-flight tool call on unsafe transition request_id=1 tool=start_guiding
+2026-11-29T03:13:32.123602Z  INFO rp::safety: in-flight tool calls cancelled on unsafe transition cancelled=1
+2026-11-29T03:13:42.247018Z  INFO rp::safety: conditions safe again; gated tools answer again
+2026-11-29T05:48:49.814823Z  WARN rp::safety: conditions unsafe; cancelling in-flight work that needs the sky
+2026-11-29T05:48:49.825639Z  INFO rp::safety: mount park commanded on unsafe transition
+== guider logs: guider.2026-11-29.log
+2026-11-29T03:07:30.896625Z  INFO guider::camera_loop: the camera loop started exposure=2s bin=2
+2026-11-29T03:11:48.291654Z  INFO guider::camera_loop: the camera loop stopped reason="requested" a client asked the guider to stop
+2026-11-29T03:11:49.675034Z  INFO guider::camera_loop: the camera loop started exposure=2s bin=2
+2026-11-29T03:12:28.273517Z  INFO guider::camera_loop: calibration started pier_side=East declination_deg=10.151444444444445
+2026-11-29T03:13:32.123129Z  INFO guider::camera_loop: the camera loop stopped reason="requested" a client asked the guider to stop
+
+== 9. APCC's log: the guide pulses the driver passed on during the
+==    calibration, and the park it passed on at the unsafe transition
+
+== APCC log APCC-2026-11-28-182302.txt: the driver's pulse commands (:Mx###) from 21:12:20 to 21:13:32, counted by direction
+  10 x e 219 ms
+  11 x w 219 ms
+first and last pulse lines:
+0550975 2026-11-28 21:12:31.067:       Info, ProcessVPortCommand, RX from VPort 0: :Mw219#
+0555023 2026-11-28 21:13:31.194:       Info, ProcessVPortCommand, RX from VPort 0: :Me219#
+== APCC log: the park, 21:13:32 to 21:14:02
+0555075 2026-11-28 21:13:32.051:       Info, ProcessVPortCommand, RX from VPort 0: :APCC,488815,*PARK#
+0555076 2026-11-28 21:13:32.051:       Info, ProcessVPortCommand, APCC Seq=  488815, CMD=*PARK#
+0555077 2026-11-28 21:13:32.098:       Info,        REST API, (RX: *PARK#), TX: 1#
+0555091 2026-11-28 21:13:32.165:      Debug, ParkStateMachine, New State=StartEastUnwind
+0555102 2026-11-28 21:13:32.274:      Debug, ParkStateMachine, New State=StartSlew
+0555134 2026-11-28 21:13:32.386:      Debug, ParkStateMachine, New State=WaitSlew
+0556594 2026-11-28 21:13:56.087:      Debug, ParkStateMachine, New State=PrepareParkSettle
+0556601 2026-11-28 21:13:56.091:       Info, ParkStateMachine, Settling for 5000 MSecs ('5000')
+0556605 2026-11-28 21:13:56.196:      Debug, ParkStateMachine, New State=WaitSettle
+0556982 2026-11-28 21:14:01.255:      Debug, ParkStateMachine, New State=InitCheckParkStatus
+0556983 2026-11-28 21:14:01.257:       Info, SendParkWithRetries, Max Retries = 2  ('2')
+0556984 2026-11-28 21:14:01.258:       Info, SendParkWithRetries, Delay before next command after sending KA = 1000 mSecs ('1000')
+0556985 2026-11-28 21:14:01.259:       Info, SendParkWithRetries, GOS Timeout waiting for Park = 2000 mSecs ('2000')
+0556989 2026-11-28 21:14:01.369:      Debug, ParkStateMachine, New State=CheckParkStatus
+0556990 2026-11-28 21:14:01.480:      Debug, ParkStateMachine, New State=ParkComplete
+
+== 10. Windows' SMB client, for the share the roof status file is on
+
+== SMB client events, 21:12:30 to 21:14:30 local (addresses masked)
+21:12:40.668 Microsoft-Windows-SMBClient/Connectivity id 30830: The SMB redirector selected the connection initiated with the following parameters:
+21:12:40.693 Microsoft-Windows-SMBClient/Connectivity id 30833: The initial connection to the share was established.
+21:13:18.846 Microsoft-Windows-SMBClient/Connectivity id 30827: Could not find a certificate mapping that matches the server name.
+21:13:28.862 Microsoft-Windows-SMBClient/Connectivity id 30803: Failed to establish a network connection.
+21:13:32.759 Microsoft-Windows-SMBClient/Connectivity id 30830: The SMB redirector selected the connection initiated with the following parameters:
+21:13:32.786 Microsoft-Windows-SMBClient/Connectivity id 30833: The initial connection to the share was established.
+21:14:17.733 Microsoft-Windows-SMBClient/Connectivity id 30830: The SMB redirector selected the connection initiated with the following parameters:
+21:14:17.756 Microsoft-Windows-SMBClient/Connectivity id 30833: The initial connection to the share was established.
+21:14:17.763 Microsoft-Windows-SMBClient/Connectivity id 30833: The initial connection to the share was established.
+21:13:28.862 Microsoft-Windows-SMBClient/Operational id 30952: The SMB redirector did not select the connection initiated with the following parameters:
+== SMB 'Failed to establish a network connection' (30803), 2026-11-26 to 2026-11-29 07:00
+  2026-11-27 03:29:38
+  2026-11-27 03:29:47
+  2026-11-28 17:38:28
+  2026-11-28 20:58:28
+  2026-11-28 21:13:28
+  2026-11-29 01:34:18
+  2026-11-29 01:34:28
+  2026-11-29 01:34:39
+  2026-11-29 01:34:49
+  2026-11-29 01:49:18
+  2026-11-29 01:49:28
+  2026-11-29 01:49:39
+  2026-11-29 01:49:49
+  2026-11-29 03:44:18
+  2026-11-29 03:44:28
+  2026-11-29 03:44:40
+  2026-11-29 03:44:49
+  2026-11-29 03:45:01
+  2026-11-29 03:45:11
+  2026-11-29 03:59:18
+  2026-11-29 03:59:28
+
+== 11. After the stop, at the owner's word: the focuser's 12 V output and its
+==     USB port on (upbv2-set.ps1, each checked by name), the cover closed
+==     through rp while the scope is not used, and the focuser read where
+==     rp's roster addresses it (http://127.0.0.1:4247, Focuser 0)
+21:31:04 atpark=True tracking=False slewing=False ispulseguiding=False sideofpier=1 rightascension=7.428344444444445 declination=89.99972222222222 altitude=31.547500000000003 azimuth=0.0003333333333333333 guideraterightascension=0
+connect: error 0
+id 3 'Focuser': setswitch error 0
+id 3 'Focuser': False -> True
+id 12 'COM3 Focuser': setswitch error 0
+id 12 'COM3 Focuser': False -> True
+disconnect: error 0
+serial ports: USB Serial Device (COM4); USB Serial Port (COM3); USB Serial Port (COM5)
+focuser current: 0.15833333333333333 A
+-- close_cover {"calibrator_id":"flat-panel"} (HTTP 200 in 6.094325s), then get_cover_state
+{"calibrator_id":"flat-panel","status":"closed","trains":["guide","main"]}
+{"calibrator_id":"flat-panel","cover_state":"Closed","trains":["guide","main"]}
+connected {"Value":true,"ClientTransactionID":1,"ServerTransactionID":10143,"ErrorNumber":0,"ErrorMessage":"","DriverException":null}
+position {"Value":29440,"ClientTransactionID":1,"ServerTransactionID":10144,"ErrorNumber":0,"ErrorMessage":"","DriverException":null}
+ismoving {"Value":false,"ClientTransactionID":1,"ServerTransactionID":10145,"ErrorNumber":0,"ErrorMessage":"","DriverException":null}
+temperature {"Value":13.2,"ClientTransactionID":1,"ServerTransactionID":10146,"ErrorNumber":0,"ErrorMessage":"","DriverException":null}
