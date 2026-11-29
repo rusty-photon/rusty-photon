@@ -510,6 +510,11 @@ credential — and that `tools/list` answers with no `rp` running.
 - Tools: the result shapes and the error text for the argument-level
   refusals.
 
+Only the store's tests open a redb file. Every other unit test holds
+its store in memory (`FlatStore::in_memory`): each redb commit flushes its
+file, so a test on a file pays a flush per write and runs as slowly as
+the disk answers.
+
 ## Future Considerations
 
 - **Rotator-aware and per-filter-brightness flats**: taking

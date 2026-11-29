@@ -51,16 +51,13 @@ mod tests {
     use super::*;
     use crate::store::FocusStore;
 
-    async fn serve() -> (SocketAddr, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
+    async fn serve() -> SocketAddr {
         let config = crate::config::parse_config(
             r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#,
             "test",
         )
         .unwrap();
-        let store = FocusStore::open(dir.path().join("focus.redb"))
-            .await
-            .unwrap();
+        let store = FocusStore::in_memory();
         let handler = FocusHandler::new(Arc::new(config), Arc::new(store));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -69,12 +66,12 @@ mod tests {
                 .await
                 .unwrap();
         });
-        (addr, dir)
+        addr
     }
 
     #[tokio::test]
     async fn health_answers_without_rp() {
-        let (addr, _dir) = serve().await;
+        let addr = serve().await;
         let body = reqwest::get(format!("http://{addr}/health"))
             .await
             .unwrap()
@@ -88,7 +85,7 @@ mod tests {
     /// it at startup and there is no cycle.
     #[tokio::test]
     async fn tools_list_answers_without_rp() {
-        let (addr, _dir) = serve().await;
+        let addr = serve().await;
         let client = rp_mcp_client::RpMcpClient::connect(&format!("http://{addr}/mcp"), None, None)
             .await
             .unwrap();
@@ -120,7 +117,7 @@ mod tests {
     /// JSON-RPC error from rmcp.
     #[tokio::test]
     async fn a_tool_call_without_rp_is_a_tool_error_naming_the_url() {
-        let (addr, _dir) = serve().await;
+        let addr = serve().await;
         let client = rp_mcp_client::RpMcpClient::connect(&format!("http://{addr}/mcp"), None, None)
             .await
             .unwrap();

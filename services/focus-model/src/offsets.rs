@@ -1153,14 +1153,6 @@ mod tests {
         crate::config::parse_config(CONFIGURED, "test").unwrap()
     }
 
-    async fn temp_store() -> (FocusStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FocusStore::open(dir.path().join("focus.redb"))
-            .await
-            .unwrap();
-        (store, dir)
-    }
-
     fn filters() -> Vec<String> {
         ["Luminance", "Ha", "OIII"]
             .iter()
@@ -1630,7 +1622,7 @@ mod tests {
     /// is measured between two reference sweeps.
     #[tokio::test]
     async fn every_filter_is_measured_against_the_reference_each_round() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1682,7 +1674,7 @@ mod tests {
     /// a sweep found, not one the offsets computed.
     #[tokio::test]
     async fn the_rig_goes_back_to_the_filter_the_call_found() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1704,7 +1696,7 @@ mod tests {
     /// a position with a path that was never restored.
     #[tokio::test]
     async fn a_wheel_that_named_no_filter_is_not_reported_as_restored() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1743,7 +1735,7 @@ mod tests {
     /// named with why; the filters that did confirm are still written.
     #[tokio::test]
     async fn a_filter_that_never_confirms_is_named_rather_than_guessed() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
 
         let view = run(&bench, &store, &params(1)).await.unwrap();
@@ -1774,7 +1766,7 @@ mod tests {
     /// write rather than inventing an offset.
     #[tokio::test]
     async fn a_reference_that_never_confirms_leaves_nothing_to_write() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Ha", 25_030), ("OIII", 24_980)]);
 
         let err = run(&bench, &store, &params(1)).await.unwrap_err();
@@ -1792,7 +1784,7 @@ mod tests {
     /// way, so the procedure stops there — and still puts the rig back.
     #[tokio::test]
     async fn a_failed_device_ends_the_procedure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         // Enough moves for the first sweep and its confirmation, then
         // the focuser stops answering part way through the second.
@@ -1817,7 +1809,7 @@ mod tests {
     /// them.
     #[tokio::test]
     async fn a_subset_call_keeps_the_offsets_it_did_not_measure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         let subset = OffsetsParams {
@@ -1844,7 +1836,7 @@ mod tests {
     /// that this call measured nothing for that filter.
     #[tokio::test]
     async fn a_filter_this_call_could_not_place_keeps_what_the_record_held() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         // OIII has no vertex, so its frames carry no stars.
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
@@ -1866,7 +1858,7 @@ mod tests {
     /// filter they were never measured against — and they are named.
     #[tokio::test]
     async fn changing_the_reference_drops_the_offsets_it_invalidates() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_030, &[("Luminance", 25_000), ("Ha", 25_030)]);
         let rebased = OffsetsParams {
@@ -1890,7 +1882,7 @@ mod tests {
     /// reading it in the log.
     #[tokio::test]
     async fn a_put_back_that_did_not_land_ends_the_procedure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[]);
         let active = bench.rig();
         let mut cleanup = MockFocusRig::new();
@@ -1948,7 +1940,7 @@ mod tests {
     /// cancellation cannot reach.
     #[tokio::test]
     async fn a_cancelled_sweep_stops_the_rounds_and_still_puts_the_rig_back() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1976,7 +1968,7 @@ mod tests {
     /// hide the reset this very call caused.
     #[tokio::test]
     async fn the_result_reports_the_reset_the_procedure_caused() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let record = crate::store::FocusRecord::new(
             "main",
             Some("main-focuser"),
@@ -1999,7 +1991,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_onto_a_matching_record_reports_it_fresh() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let record = crate::store::FocusRecord::new(
             "main",
             Some("main-focuser"),
@@ -2170,7 +2162,7 @@ mod tests {
     /// difference was corrected.
     #[tokio::test(start_paused = true)]
     async fn focus_that_drifts_while_the_wheel_turns_does_not_reach_the_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2273,7 +2265,7 @@ mod tests {
             }
         }
 
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2331,7 +2323,7 @@ mod tests {
     /// out, on the client a cancellation cannot reach.
     #[tokio::test]
     async fn a_procedure_that_died_holding_a_pause_resumes_on_its_way_out() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.couples_guiding_and_loses_the_first_resume();
 
@@ -2354,7 +2346,7 @@ mod tests {
     /// out, as it does for the sweep that focused first.
     #[tokio::test]
     async fn a_sweep_whose_put_back_could_not_resume_is_finished_on_the_way_out() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.couples_guiding_and_loses_the_first_resume();
         bench.fails_moving_after(6);
@@ -2378,7 +2370,7 @@ mod tests {
     /// pause — and none is undone.
     #[tokio::test]
     async fn a_failure_that_only_sounds_like_a_pause_pulses_no_guider() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.fails_saying("move_focuser: guiding could not be resumed");
         bench.fails_moving_after(6);
@@ -2402,7 +2394,7 @@ mod tests {
     /// rather than write offsets that mix two rigs.
     #[tokio::test]
     async fn a_train_that_changed_under_the_procedure_writes_nothing() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         // The focuser starts away from the vertex, so a restore to
         // the sweep's measured focus would read differently from a
@@ -2446,7 +2438,7 @@ mod tests {
     /// would leave, and the sweeps are in the history either way.
     #[tokio::test]
     async fn a_cancellation_after_the_last_sweep_writes_no_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         // One read resolves the train and two follow each sweep, so
@@ -2472,7 +2464,7 @@ mod tests {
     /// this very procedure dropped twice over.
     #[tokio::test]
     async fn a_wheel_relisted_under_the_procedure_ends_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.relists_filters_after(2);
@@ -2489,7 +2481,7 @@ mod tests {
     /// alike, so a reordered list costs the procedure nothing.
     #[tokio::test]
     async fn a_wheel_read_back_in_another_order_is_the_same_wheel() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.reorders_filters_after(1);
 
@@ -2505,7 +2497,7 @@ mod tests {
     /// position, and a later call would move a focuser to it.
     #[tokio::test]
     async fn a_difference_too_wide_for_a_focuser_position_is_not_clamped() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         // Each filter is predicted to its own last good focus, so
         // each sweep walks a small grid around a reachable vertex.
         let far_out = i32::MAX.saturating_sub(100_000);
@@ -2555,7 +2547,7 @@ mod tests {
     /// the failure named beside them.
     #[tokio::test]
     async fn a_rig_that_will_not_go_back_still_answers_with_the_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2618,7 +2610,7 @@ mod tests {
     /// outside the range.
     #[tokio::test]
     async fn rounds_default_to_two_and_zero_is_refused() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2651,7 +2643,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_train_without_a_wheel_has_no_difference_to_measure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut rig = MockFocusRig::new();
         rig.expect_get_train_info()
             .returning(|_| Box::pin(async { Ok(train_info(false)) }));
@@ -2671,7 +2663,7 @@ mod tests {
     /// filter rather than meeting it once per filter.
     #[tokio::test]
     async fn a_grid_wider_than_the_cap_is_refused_up_front() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         let rig = bench.rig();
         let wide = crate::config::parse_config(
@@ -2702,7 +2694,7 @@ mod tests {
     /// rather than ending on a count of sweeps that did not confirm.
     #[tokio::test]
     async fn a_focuser_outside_its_travel_is_refused_before_the_rounds() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         // The reads `resolve` and `started_state` make, and nothing
         // else: a refusal this early touches no device.
         let mut rig = MockFocusRig::new();
@@ -2738,7 +2730,7 @@ mod tests {
     /// measured nothing; it is named once, before the first move.
     #[tokio::test]
     async fn optics_the_sweep_cannot_be_sized_from_are_refused_up_front() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         let rig = bench.rig();
         let bare = crate::config::parse_config(
@@ -2755,7 +2747,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_arguments_are_refused_before_anything_moves() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         let rig = bench.rig();
 
@@ -2814,7 +2806,7 @@ mod tests {
     /// as the first night's.
     #[tokio::test]
     async fn the_reference_defaults_to_the_one_the_record_holds() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut record = crate::store::FocusRecord::new("main", None, None, Some(filters()));
         record.set_offsets(Some("Ha"), BTreeMap::new());
         record.set_last_good(LastGood {
@@ -2845,7 +2837,7 @@ mod tests {
     /// put-back, after the last of them, runs under none.
     #[tokio::test]
     async fn every_sweep_on_the_guiding_train_has_its_own_lease() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.guides(&[]);
         let params = OffsetsParams {
@@ -2900,7 +2892,7 @@ mod tests {
     /// the procedure refuses on them before its first sweep.
     #[tokio::test]
     async fn the_guiding_train_is_refused_up_front_on_a_shared_focuser_or_an_oversize_lease() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         bench.guides(&["main-imaging"]);
         let rig = bench.rig();
