@@ -539,6 +539,17 @@ offending namespace root within the expression.
   system that moves telescopes is worse than a loud 2 a.m. error.
 - Division or remainder by zero raises. There is no implicit type
   coercion.
+- **A threshold on a difference or product of decimals compares
+  rounded values.** Arithmetic on f64 decimals carries binary residue:
+  `1.3 - 2.3` has a magnitude of `0.9999999999999998`, and
+  `5000 * 1.13` computes as `5649.999999999999`. A bare
+  `abs(a - b) >= delta` therefore misses a difference of exactly
+  `delta`, and a value exactly on a computed bound falls on either side
+  of it. A document that holds such a quantity against a threshold
+  scales both sides to a whole unit far below the quantity's
+  resolution and rounds them, e.g.
+  `round(abs(a - b) * 1000) >= round(delta * 1000)`. The shipped
+  documents do this for temperatures (millidegrees) and ADU (milli-ADU).
 
 **Grammar pins:**
 
@@ -1705,6 +1716,12 @@ catch-log:
   the temperature recorded at the last focus
   (`session.last_focus_temperature`) by at least the delta: re-run
   `focus_train` on the imaging train and record the new temperature.
+  The difference and the delta are compared in millidegrees, both
+  rounded (§ Expressions, *Semantics*), so a drift of exactly the delta
+  refocuses: 2.3 °C to 1.3 °C reaches a 1.0 °C delta although its bare
+  difference computes as `0.9999999999999998`, as rp compares the
+  drift that raises the event
+  ([Focuser Temperature Watch](rp.md#focuser-temperature-watch)).
   **Every** focus in the document — the acquisition sweep and the
   three reactive refocus rules — records `session.last_focus_temperature`
   from its result's `temperature_c`, so the baseline is always the
@@ -1845,7 +1862,16 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   lands within `tolerance` of `target_adu` increments the filter's
   count (`session.flat_count`) and the report total; an out-of-band
   frame is logged and discarded (the file stays on disk — the stacking
-  software selects by the report, not the engine). Either way the next
+  software selects by the report, not the engine). The band's edges,
+  `target_adu × (1 ± tolerance)`, are computed once per run in
+  milli-ADU and rounded (`session.band_low_milli_adu`,
+  `session.band_high_milli_adu`), and each frame's median is rounded
+  the same way (`session.median_milli_adu`). The band check and the two
+  window checks below compare against the same edges, so a median
+  exactly on an edge is in the band and never also too bright or too
+  dark: with `max_adu` 50000, `target_adu_fraction` 0.1 and `tolerance`
+  0.13, a median of 5650 is kept, where the bare product
+  `5000 × 1.13` computes as `5649.999999999999`. Either way the next
   duration is `clamp(duration × target/median, exp_min, exp_max)` —
   with a `median == 0 ? duration × 2` guard, since a zero median
   cannot be scaled from.

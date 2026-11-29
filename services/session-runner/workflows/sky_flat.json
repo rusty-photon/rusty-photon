@@ -39,7 +39,9 @@
       },
       {
         "set": {
-          "session.duration": "clamp(has(session.duration) ? session.duration : seconds(params.initial_duration), session.exp_min, session.exp_max)"
+          "session.duration": "clamp(has(session.duration) ? session.duration : seconds(params.initial_duration), session.exp_min, session.exp_max)",
+          "session.band_low_milli_adu": "round(session.target_adu * (1 - params.tolerance) * 1000)",
+          "session.band_high_milli_adu": "round(session.target_adu * (1 + params.tolerance) * 1000)"
         }
       },
       {
@@ -116,9 +118,9 @@
                     "tool": "compute_image_stats",
                     "args": { "document_id": { "$expr": "result.document_id" } }
                   },
-                  { "set": { "session.median_adu": "result.median_adu" } },
+                  { "set": { "session.median_adu": "result.median_adu", "session.median_milli_adu": "round(result.median_adu * 1000)" } },
                   {
-                    "if": "abs(session.median_adu - session.target_adu) / session.target_adu <= params.tolerance",
+                    "if": "session.median_milli_adu >= session.band_low_milli_adu && session.median_milli_adu <= session.band_high_milli_adu",
                     "then": [
                       {
                         "set": {
@@ -142,7 +144,7 @@
                   },
                   {
                     "id": "sky-too-bright",
-                    "if": "session.median_adu > session.target_adu * (1 + params.tolerance) && session.duration <= session.exp_min",
+                    "if": "session.median_milli_adu > session.band_high_milli_adu && session.duration <= session.exp_min",
                     "then": [
                       {
                         "if": "params.dawn == true",
@@ -164,7 +166,7 @@
                   },
                   {
                     "id": "sky-too-dark",
-                    "if": "session.median_adu < session.target_adu * (1 - params.tolerance) && session.duration >= session.exp_max",
+                    "if": "session.median_milli_adu < session.band_low_milli_adu && session.duration >= session.exp_max",
                     "then": [
                       {
                         "if": "params.dawn == true",

@@ -1951,11 +1951,16 @@ async fn test_integral_expression_tool_arguments_are_sent_as_json_integers() {
 /// per-frame medians, an LST reading, and status objects for the mount
 /// and wheel tools.
 fn sky_flat_tools(medians: Vec<u32>) -> MockTools {
+    sky_flat_tools_with_max_adu(65535, medians)
+}
+
+/// [`sky_flat_tools`] for a camera whose `max_adu` is `max_adu`.
+fn sky_flat_tools_with_max_adu(max_adu: u32, medians: Vec<u32>) -> MockTools {
     let medians = Mutex::new(VecDeque::from(medians));
     MockTools::new(move |_, tool, _| match tool {
         "get_camera_info" => Ok(json!({
             "camera_id": "cam",
-            "max_adu": 65535,
+            "max_adu": max_adu,
             "exposure_min": "1ms",
             "exposure_max": "60s"
         })),
@@ -2176,6 +2181,67 @@ async fn test_golden_sky_flat_dawn_ends_the_run_when_a_floor_frame_is_still_brig
     assert_eq!(capture_durations(&tools).len(), 1);
     assert_eq!(session["report"]["total_frames"], json!(0.0));
     assert_eq!(session["report"]["window_over"], json!(true));
+}
+
+/// A median exactly on the band's edge is in the band. With `max_adu`
+/// 65535, fraction 0.48 and tolerance 0.25 the edge is 39321 ADU; the
+/// bare ratio |39321 − 31456.8| / 31456.8 computes just over 0.25.
+#[tokio::test]
+async fn test_golden_sky_flat_keeps_a_frame_exactly_on_the_band_edge() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(
+        &doc,
+        json!({
+            "filters": [{ "name": "L", "count": 1 }],
+            "target_adu_fraction": 0.48,
+            "tolerance": 0.25
+        }),
+    );
+    let tools = sky_flat_tools(vec![39321]);
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &clock).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        capture_durations(&tools).len(),
+        1,
+        "the edge frame must not be recaptured"
+    );
+    assert_eq!(session["report"]["total_frames"], json!(1.0));
+}
+
+/// A frame on the band's bright edge at the exposure floor is kept, and
+/// is not also judged too bright: dawn's window stays open. With `max_adu`
+/// 50000, fraction 0.1 and tolerance 0.13 the edge is 5650 ADU; the bare
+/// product 5000 × 1.13 computes as 5649.999999999999.
+#[tokio::test]
+async fn test_golden_sky_flat_dawn_keeps_a_floor_frame_on_the_bright_edge_without_closing_the_window(
+) {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(
+        &doc,
+        json!({
+            "filters": [{ "name": "L", "count": 1 }],
+            "dawn": true,
+            "target_adu_fraction": 0.1,
+            "tolerance": 0.13,
+            "min_exposure_duration": "500ms",
+            "initial_duration": "500ms"
+        }),
+    );
+    let tools = sky_flat_tools_with_max_adu(50000, vec![5650]);
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &clock).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(session["report"]["total_frames"], json!(1.0));
+    assert_eq!(
+        session["report"]["window_over"],
+        json!(false),
+        "a frame in the band must not also end the twilight window as too bright"
+    );
 }
 
 #[tokio::test]
@@ -3717,6 +3783,55 @@ async fn test_golden_deep_sky_refocuses_when_the_imaging_focuser_drifts_past_the
     );
     assert_eq!(session["focuser_id"], json!("main-focuser"));
     assert_eq!(session["last_focus_temperature"], json!(11.3));
+}
+
+/// A drift of exactly the delta refocuses: 2.3 °C to 1.3 °C is 1.0 °C,
+/// though the bare difference computes as 0.9999999999999998.
+#[tokio::test]
+async fn test_golden_deep_sky_refocuses_on_a_drift_of_exactly_the_delta() {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = temperature_params(&doc, json!({}));
+    let (tools, events) = temperature_tools(TemperatureScript {
+        train_info: Ok(main_train_info()),
+        focus_results: vec![focus_result(json!(2.3)), focus_result(json!(1.3))],
+        event_on_capture: Some((
+            "temperature_changed",
+            json!({ "sensor": "main-focuser", "value": 1.3 }),
+        )),
+    });
+    let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_to(&tools, "focus_train").len(),
+        2,
+        "a drift of exactly the 1.0 delta must refocus"
+    );
+    assert_eq!(session["last_focus_temperature"], json!(1.3));
+}
+
+/// The same at a configured delta: 15.9 °C to 16.4 °C is 0.5 °C, though
+/// the bare difference computes as 0.4999999999999982.
+#[tokio::test]
+async fn test_golden_deep_sky_refocuses_on_a_drift_of_exactly_a_configured_delta() {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = temperature_params(&doc, json!({ "refocus_temperature_delta": 0.5 }));
+    let (tools, events) = temperature_tools(TemperatureScript {
+        train_info: Ok(main_train_info()),
+        focus_results: vec![focus_result(json!(15.9)), focus_result(json!(16.4))],
+        event_on_capture: Some((
+            "temperature_changed",
+            json!({ "sensor": "main-focuser", "value": 16.4 }),
+        )),
+    });
+    let (outcome, _) = run_params_with_events(&doc, &params, &tools, events).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_to(&tools, "focus_train").len(),
+        2,
+        "a drift of exactly the 0.5 delta must refocus"
+    );
 }
 
 #[tokio::test]
