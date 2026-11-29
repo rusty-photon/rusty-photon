@@ -4,18 +4,23 @@
 **Parent design docs:** [`docs/workspace.md`](../workspace.md#project-tenets) (project tenets), [`docs/services/star-adventurer-gti.md`](../services/star-adventurer-gti.md), [`docs/services/rp.md`](../services/rp.md), [`docs/services/guider.md`](../services/guider.md#the-mount-checks-and-pulses), [`docs/plans/native-guider.md`](native-guider.md#staging) (stage G7a, decision 13), [`docs/plans/daily-power-cycle.md`](daily-power-cycle.md#decisions) (decisions 16 and 17), [`docs/crates/rusty-photon-shared-transport.md`](../crates/rusty-photon-shared-transport.md), [ADR-006](../decisions/006-typed-physical-quantities-for-mount-pointing.md), [ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)
 
 > **Status:** proposed on 2026-11-28. No stage has started. The owner
-> settled every decision (§ Decisions for the owner) on 2026-11-28 and
-> 2026-11-29: the driver speaks to the GTO controller directly, because
-> APCC runs on Windows alone; rig2's mount stays powered; the driver
-> serves the GTOCP4/5/6 line, the AP1100's box to be read on its new
-> rig; rig2's controller is upgraded to current firmware before the
-> probe; TCP and serial are the transports; Astro-Physics' published
-> command language is the reference; APCC never runs beside the
-> service; the first version feeds the servo's watchdog as APCC does;
-> Park 3 is the default park; the native guider's G7 goes ahead on the
-> bridge; the driver is a clean implementation; it is `ap-mount` on
-> port 11133; and ADR-028 records the direct path at stage A1.
-> § Not verified lists what this plan could not
+> settled decisions 1 to 19 (§ Decisions for the owner) on 2026-11-28
+> and 2026-11-29, the last six in a review of every decision and of the
+> scope (§ Scope): the driver speaks to the GTO controller directly,
+> because APCC runs on Windows alone; rig2's mount stays powered; the
+> driver serves the GTOCP4/5/6 line; rig2's controller is upgraded to
+> current firmware before the probe; TCP and serial are the transports;
+> the owner asks Astro-Physics for the current command reference; APCC
+> never runs beside the service; the driver feeds the servo's watchdog
+> as APCC does; Park 3 is the default park; the native guider's G7 goes
+> ahead on the bridge; the driver is a clean implementation, `ap-mount`
+> on port 11133, with ADR-028; horizon and meridian limits come to the
+> driver at stage A8 and a pointing-model provider at A10, and **APCC
+> retires on rig2 only after both**, so rig2's unattended nights stay on
+> the bridge until stage A11; counterweight-up imaging is out of scope;
+> the PE curve's commands are found out four ways, A0b among them; and
+> the driver serves N.I.N.A.'s core and its Astro-Physics park.
+> Decision 20, PEM playback, is open. § Not verified lists what this plan could not
 > establish from the repository, rig2's records and the published
 > sources; stage A0 closes the items the design rests on.
 
@@ -43,6 +48,8 @@ is done:
    rig is. `rp` parks it on an unsafe reading with no desktop session,
    which the bridge cannot do: with the session gone, "nothing of the
    workspace parks it before the roof closes" (the record's last line).
+   This comes at stage A11, once the driver and a pointing-model
+   provider stand in for what rig2 uses APCC for (decisions 14 and 15).
 2. **No path from the service's start, a client's connect, a reconnect
    or a reload sends the mount anything that moves it or changes where
    it thinks it points** ([tenet 3](../workspace.md#project-tenets)), whatever
@@ -72,8 +79,11 @@ is done:
    and needs no SDK and no vendor program, so it builds and tests on
    Linux, macOS and Windows alike.
 
-When stage A7 passes, the bridge is retired (stage A8), and the native
-guider's guiding on rig2 runs on this driver.
+rig2's nights move to this driver, and APCC and the bridge retire there
+(stages A11 and A12), once the driver's limits (A8) and a pointing-model
+provider (A10) stand in for what rig2 uses APCC for (decisions 14, 15
+and 20 in § Decisions for the owner); the native guider's guiding on
+rig2 moves with them.
 
 ## Background
 
@@ -134,13 +144,14 @@ From the G7a record, and from the AP driver's log of its connect there:
 The owner's AP1100 has no absolute encoders and will be connected to a
 new rig, which does not exist yet (owner, 2026-11-28). Like the Mach 1,
 its controller knows where it points only from a park it resumes from
-or a position it is given. The owner reports it on a GTOCP5.
+or a position it is given. The owner reported it on a GTOCP5.
 Astro-Physics documents the GTOCP5 as "Mach2GTO only", answering "Can I
 use the GTOCP5 control box with my other Astro-Physics mounts? No"
-([CP5M]), and the 1100GTO as shipping with a GTOCP4 ("1100GTO-AEL uses
-the same GTOCP4 Control Box as the 1600GTO", astro-physics.com/1100gto-ae).
-Which controller the AP1100 has is therefore read from its `:V#` reply
-when its rig is up (stage A9). The plan holds either way: the GTOCP4,
+([CP5M]); its control page gives the GTOCP4 as "for all GTO mounts
+except the Mach2GTO" ([CTRL]); and its 1100GTO manual of 2024 is
+titled for "mounts with GTOCP4 servo motor drive" ([1100M]). So the
+AP1100 very likely runs on a GTOCP4, and its `:V#` reply settles it
+when its rig is up (stage A7). The plan holds either way: the GTOCP4,
 GTOCP5 and GTOCP6 run one firmware line and one command language ([FW];
 INDI's driver treats the GTOCP6 as having "same command set as the
 GTOCP5").
@@ -190,6 +201,10 @@ properties; ConformU tests every member the driver says it has.
 | [PARK] | "Park Positions Defined": <https://astro-physics.info/tech_support/mounts/park-positions-defined.pdf> |
 | [PIER] | Astro-Physics on pier sides: <https://astro-physics.info/tech_support/mounts/servo/pier-sides.pdf> |
 | [CP3REV] | "Revisions to ROM Chip of GTOCP3", updated 2017-07-13: <https://www.astro-physics.info/tech_support/mounts/servo/cp3-rev-servo.pdf> |
+| [CTRL], [1100M] | Astro-Physics' control options page and its 1100GTO manual (2024-09-15): <https://astro-physics.info/tech_support/mounts/control/control.htm>, <https://astro-physics.info/tech_support/mounts/1100gto/1100GTO_Manual_with_Cover_2024-0915-web.pdf> |
+| [PEC] | "Making a PE curve": <https://astro-physics.info/tech_support/mounts/making-pe-curve.pdf> |
+| [GTOU] | AP GTO Utilities, Astro-Physics' Java tool for Windows, macOS and Linux, and its manual (VAP-06, winter 2026): <https://apastrosoftware.com/misc/AP_GTO_Utilities.jar>, <https://apastrosoftware.com/misc/ap-gto-utilities-user_manual.pdf>; and its network finder, <https://astro-physics.info/tech_support/software/FindMounts.zip> |
+| [PEMPRO] | PEMPro's help (CCDWare / Sirius Imaging), V3: <https://www.siriusimaging.com/Help/PEMProV3/> |
 
 The command document Astro-Physics publishes was last modified in
 2019. The commands the current firmware added,
@@ -366,6 +381,82 @@ says otherwise. ∅ means the controller sends nothing back.
 | `:RT2#`, `:RT9#` | ∅ | Sidereal tracking, tracking off (`:RT0#` lunar, `:RT1#` solar, `:RT8#` King from P02-01) |
 | `:Mn…#`, `:Ms…#`, `:Me…#`, `:Mw…#` with a duration | ∅ | A timed pulse "for xxx milliseconds ... at the currently selected guide rate", during which "a quit command will not terminate" it. Three digits per [CMD]; INDIGO sends up to five on the GTOCP4 and later. Ends a park |
 | `:KA#`, `:PO#` | ∅ | Park where it stands; park off |
+| `:pP#`, `:p#` | ∅ | PEM playback on, off; `:GOS#`'s tenth character reports it (off, playback, recording, encoder) |
+
+## Scope
+
+The vendor stack does more than drive the mount, and N.I.N.A. users get
+part of it elsewhere. The owner reviewed every feature on 2026-11-29,
+on research into APCC's feature list ([APCC]), PEMPro ([PEMPRO], [PEC],
+[GTOU]) and N.I.N.A. with its plugins (§ References), and settled where
+each goes (decisions 14 to 19). rig2 relies today on APCC's meridian
+limits, its horizon limits, an APPM model or declination-arc tracking,
+and its Safety Park (owner, 2026-11-29).
+
+| Feature | Today | In N.I.N.A. | Where it goes |
+|---|---|---|---|
+| Initialization, Park 1 to 5, unpark, sync as a recalibration, tracking with the King rate, pulses | APCC and the AP V2 driver | Standard members | The driver, first version |
+| Horizon limits that stop tracking or park | APCC; rig2 uses them | Horizon files, inside a running sequence only | The driver, A8; APCC stays on rig2 until then (decision 14) |
+| Declination-dependent meridian limits | APCC; rig2 uses them | Only the Astro-Physics Tools plugin, which reads them from APCC | The driver, A8 (decision 14) |
+| Counterweight-up imaging (meridian delay, safe counterweight-up slews) | APCC | Only through the plugin and APCC | Out of scope: the mount always flips (decision 16) |
+| Pointing and tracking model (APPM, declination-arc tracking) | APCC Pro; rig2 uses it | The plugin drives APPM and needs APCC Pro | A pointing-model provider (A10) over the driver's custom rates (A9); APCC stays on rig2 until then (decision 15) |
+| Custom tracking rates (comets, asteroids, satellites) | APCC's Horizons tool | The Orbitals plugin, with settable RA and Dec rates | The driver, A9 |
+| Safety Park watchdog | APCC; rig2 uses it | Nothing: if N.I.N.A. stops, nothing parks the mount | The driver, first version (decision 9) |
+| PEM playback and its state | The AP V2 driver's or APCC's "Set PEM at initialization"; the keypad | Nothing | The driver reports it; playback at initialization is decision 20, open |
+| PE curve measured, built and written | PEMPro, through the AP V2 driver | Nothing writes one | Its commands found out four ways (decision 17); the driver reads and writes the curve at A13 |
+| Sharing the mount between programs | APCC's virtual ports | — | Alpaca: any number of clients |
+| Sites, time, GPS | APCC and the AP V2 driver | Location sync on connect | `rp`'s site; the initialization writes it; a time correction later |
+| Polar alignment, mount backlash | PEMPro | Three-point polar alignment and others | The `polar-align` service; the guider's calibration |
+| 3D view, emergency stop, terminal, logs | APCC | Plugins; Stop | `ui-htmx`, `rp`'s `abort_slew`, the driver's logs; no raw terminal |
+| N.I.N.A.'s Astro-Physics park | The plugin, through the AP V2 driver | Raw commands through `CommandString` | The driver, first version, guarded (decision 18, § Options 12) |
+
+### PEM and PEMPro
+
+- **The curve lives in the controller.** Astro-Physics: "Make your
+  correction just once, remains in memory permanently" (the GTOCP4
+  product page); a curve built in PEMPro is "loaded into the
+  controller's memory" ([PEC]). It holds 970 cells, indexed by the
+  worm's position, which `:Gp#` reads and the controller keeps through a
+  power cycle (INDI; PEMPro's "970 cells total").
+- **Playback is off after every power-up**: "By default, PEM is
+  disabled when the mount is powered on" ([APCC]). The AP V2 driver and
+  APCC turn it on at initialization; rig2 reads it on because the mount
+  has stayed powered since.
+- **PEMPro writes the curve through the AP V2 driver.** "PEMPro uses
+  the ASCOM interface to control the mount" ([CP4M]), and its help
+  requires the driver `AstroPhysicsV2.Telescope`, through no hub. It
+  runs on Windows alone and documents no Alpaca support, and the owner
+  found it 32-bit and unable to work with the QHY600M. A driver other
+  than Astro-Physics' loses PEMPro's direct upload.
+- **Astro-Physics' own tool reads and writes the curve as memory.** AP
+  GTO Utilities, in Java for Windows, macOS and Linux, saves and
+  restores the controller's non-volatile memory, "When used with
+  non-encoder mounts, it will read the PE curve" ([GTOU]). Its string
+  constants, read on 2026-11-29 without running it, show reads of the
+  form `:Gm<address>,<length>#` (`:Gmw1088,8#`, `:Gmw9280,8#`, `:Gm0#`)
+  and writes `:Sm…#` and `:Smw…#`, each preceded by `:Q#:RT9#`, the
+  worm read `:Gp#`, and serial speed changes `:SB115200#` and
+  `:SB9600#`. Its PEM class holds 970 cells and rotates the curve by the
+  worm's position, and a read asks for a power cycle first "to preserve
+  the correct index of the PE Curve". Where the curve sits in memory and
+  how its values are encoded is not in the strings: A0b and
+  Astro-Physics' answer settle it (decision 17).
+
+### N.I.N.A.
+
+N.I.N.A. runs on Windows alone, under the MPL-2.0, and reaches an
+Alpaca device directly ([NINA]). Its core uses standard members only:
+`SideOfPier`, `DestinationSideOfPier` and `CanSetPierSide` for the
+meridian flip, `TrackingRates` (the King rate offered only when listed),
+`RightAscensionRate` and `DeclinationRate` (custom rates only when both
+are settable), `Park`, `Unpark`, `SetPark`, `FindHome`, `AbortSlew`,
+`MoveAxis`, `PulseGuide`, `UTCDate` and the site. The Astro-Physics
+Tools plugin's meridian-limit flip, its early flip, its APPM and
+declination-arc models and its start of APCC all need APCC's REST API
+and the AP V2 driver's name; only its park works without APCC, sending
+raw GTO commands (`:Q#`, `:RT9#`, `:MS#`, `:KA#` and others) through
+`CommandString` to a driver whose name contains "AstroPhysics"
+([APT]).
 
 ## Options
 
@@ -376,9 +467,8 @@ Windows alone, and the driver runs on three platforms. Astro-Physics
 also warns against the other route a driver could take to the
 controller through APCC: "You should not attempt to use proprietary or
 direct connections using APCC's REST API" ([CP4M] p. 47). What APCC
-gives that the direct path loses — its pointing model, its meridian and
-horizon limits, its park computations and its safety-park settings —
-is either the driver's to provide (§ 4 to § 7) or not provided.
+gives that the direct path loses is § Scope's: the driver's to provide,
+a provider's, or not provided.
 
 ### 2. The transport
 
@@ -493,9 +583,12 @@ that cannot know where its axes are is that it "must never guess with
 the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/star-adventurer-gti.md#the-anchored-frame-rule)).
 
 - **An uninitialized controller is detected at every connect and every
-  poll**, from right ascension 0 and declination 90 (§ What the
-  controller does on its own) and whatever A0 and the newer command
-  document add. The driver then refuses `SlewToCoordinatesAsync`,
+  poll**, from right ascension and declination reading exactly
+  00:00:00.00 and +90°00′00″ on two reads a few seconds apart (§ What
+  the controller does on its own): an initialized mount that does not
+  track reads its right ascension moving with sidereal time, and the
+  driver parks Park 3 at +89°59′59″ (§ 5), so neither matches. A0, A7
+  and Astro-Physics' answer may add a better sign. The driver then refuses `SlewToCoordinatesAsync`,
   `SyncToCoordinates`, `PulseGuide`, `Unpark` and `Park` — a parked
   one included, since it cannot tell whether the mount sits at its park
   pose — and says why. `AtPark` reports what `:GOS#` says. Once seen,
@@ -503,7 +596,7 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   from each poll: a controller whose tracking the driver has just
   stopped may no longer read right ascension 0, since a mount that does
   not track reads its right ascension moving with sidereal time. A
-  restart of the service re-reads the signature, which A9 and the
+  restart of the service re-reads the signature, which A7 and the
   controller's documents must show holds while the controller is
   uninitialized (§ Not verified).
 - **An uninitialized controller that tracks is stopped**, whenever the
@@ -590,7 +683,7 @@ logged at `warn!` as a park that did not happen.
   |---|---|---|
   | 1 | Level on the west side, facing the northern horizon, the counterweight shaft level and pointing east. Obsolete | 90° − latitude |
   | 2 | Level on top of the mount, facing the eastern horizon, the counterweight shaft down | 0° |
-  | 3 | Pointing at the pole, the counterweight shaft down | 90° |
+  | 3 | Pointing at the pole, the counterweight shaft down | +89°59′59″, as N.I.N.A.'s routine slews it, so the parked mount never reads the uninitialized +90° |
   | 4 | Level on the east side, facing the southern horizon, the counterweight shaft pointing west. The recommended reference pose | latitude − 90° |
   | 5 | Level on the east side, facing the northern horizon | 90° − latitude |
 
@@ -650,7 +743,10 @@ logged at `warn!` as a park that did not happen.
 - **Pier side:** from `:pS#`, mapped onto ASCOM's pointing state from
   [PIER] and checked at a known pose in stage A0. The guider compares
   pier sides only with each other, so a consistent mapping is what it
-  needs; `rp`'s meridian tools need the right one.
+  needs; `rp`'s meridian tools need the right one. `DestinationSideOfPier`
+  answers which side a slew to a target lands on, from the target's
+  hour angle with the meridian delay at 0; N.I.N.A.'s meridian flip
+  reads it, and `CanSetPierSide` is false.
 - **The tracking guard.** APCC's limits go with APCC, and the
   controller's fixed RA limit sits at counterweights straight up. The
   driver therefore carries a guard, as the GTi's
@@ -684,8 +780,12 @@ logged at `warn!` as a park that did not happen.
   limit table like APCC's is later. The guard runs while the service
   runs, client or none.
 - **Meridian delay** is read where A0 finds the command and never
-  written by the first version; a nonzero value left in the servo is
-  reported in the log at connect.
+  written by the driver's own members; a nonzero value left in the servo
+  is reported in the log at connect. APCC's meridian limits set the
+  delay dynamically and leave it in the servo when APCC stops unless its
+  "Clear Meridian Delay on Exit" is checked, and a powered servo keeps
+  it, so A0 reads that box and A6 and A11 clear the delay in APCC
+  before APCC stops.
 
 ### 7. The servo's watchdog
 
@@ -717,7 +817,8 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   On rig2 the owner sets it in APCC for A5's day-time run and back as
   found when APCC and the bridge restart for the nights after it, so
   bridge nights keep the action APCC had, and sets it to "In Place"
-  again at A6, before APCC stops for good.
+  again whenever APCC stops for the service: for A6's session, and for
+  good at A11.
 - **The driver feeds it while the service runs and its guard runs**,
   once the configuration enables it with an interval: the operator's
   standing decision, as `session-runner`'s schedule is. The poll sends
@@ -765,9 +866,14 @@ other; a reset the firmware rejects, if A0 shows it can, is logged at
   power up default of 0.5x will be assumed by the motor drive", and the
   APCC Help File that "the default guider rate of 1x will be used".
   rig2 reads 1.0× because the AP driver's connect sent `:RG2#`. So the
-  rate a controller reads after its power-up is A9's to record on the
+  rate a controller reads after its power-up is A7's to record on the
   AP1100, and a later stage writes it from the configuration if a
   controller's default is not the rate the guider was set up for.
+- **PEM.** The state is read from `:GOS#` and reported through a custom
+  Action and the setup page. Turning playback on is recommended as a
+  configured step of the operator's initialization, never a connect,
+  since playback is off after every power-up (decision 20, open).
+  Reading and writing the curve is A13's.
 - **`MoveAxis` is deferred.** The controller moves at a centering rate
   until a quit (`:Mn#` without a duration), which has no deadline: a
   client that vanishes leaves the mount moving. It comes in its own
@@ -841,6 +947,20 @@ decision 3). Where a routine of INDIGO's, under its BSD-style licence,
 turns out to be the answer to a stage's finding, it is ported with
 attribution and the pull request says so.
 
+### 12. N.I.N.A.'s Astro-Physics park
+
+**Settled (decision 18): the driver serves N.I.N.A.'s core and the
+Astro-Physics Tools plugin's park.** Its `Name` contains
+"AstroPhysics", and `CommandString` accepts exactly the raw commands the
+plugin's park sends, read from its source (MPL-2.0) at A1, each through
+the same guards as the driver's own members: a `:Q#` to a parked mount
+is refused, a slew on an uninitialized controller is refused, the
+target lock is held across the park's target and slew, and the park is
+watched as the driver's own `Park` is. Any other command is refused
+with `NOT_IMPLEMENTED`, so `CommandString` is no way around tenet 3.
+The meridian delay the plugin's park sets to 0 is the 0 the driver
+assumes. A6 runs the plugin's park against the service.
+
 ## Recommended shape
 
 - **`crates/ap-gto-protocol`**, named after the protocol it encodes
@@ -856,7 +976,11 @@ attribution and the pull request says so.
   handshake and the poll in its hooks; the device with its slew, park
   and pulse watchers; the guard; the watchdog's feed; the
   initialization; the setup pages (ADR-023); `doctor`; the simulator
-  behind `mock`.
+  behind `mock`. It is config-gated
+  ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)):
+  its configuration names the controller and has no default, so with
+  the file absent it stops cleanly under the service manager, which is
+  how A5 and A6 keep it stopped on rig2 beside APCC.
 - **`rusty-photon-shared-transport`** gains the reply kinds of § 2 and a
   TCP stream factory beside `open_serial_port`.
 - **`docs/references/astro-physics-gto-command-set.md`**: engineering
@@ -894,46 +1018,56 @@ A new driver service touches the same places the last ones did
 
 ## Staging
 
-The stages run in the order of the table. A0 follows the firmware
-upgrade (decision 4), so that the replies it captures are those of the
-firmware the driver will run against. A1 to A4 need no rig. A5 changes
-nothing on the mount; A6 is the first stage that moves it, with the
-owner there.
+The stages run in the order of the table, but for A7, which waits for
+the AP1100's rig. A0 follows the firmware upgrade (decision 4), so that
+the replies it captures are those of the firmware the driver will run
+against. A1 to A4 need no rig. A5 changes nothing on the mount; A6 is
+the first stage that moves it, with the owner there, and is a
+validation session: rig2's nights return to APCC and the bridge after
+it. APCC retires on rig2 at A11, once the driver's limits (A8) and a
+pointing-model provider (A10) stand in for what rig2 uses APCC for
+(decisions 14, 15 and 20). Until then rig2's unattended nights run on
+the bridge, in the owner's signed-in session.
 
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
-| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action, then sets all three back as found. From APCC's settings, read by the owner before and after: Safety Park's state, interval and action, the servo's Auto-Park, the park position. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name but one: an uninitialized controller, which rig2's, initialized after its upgrade and kept powered, never is. That state's replies are captured at the AP1100's first power-up (A9), or on rig2 if the owner power-cycles the parked mount by day; until then the simulator's uninitialized state rests on [V2M] and INDI and is marked so, and no night on rig2 depends on it; the mount's status, position and park state, and APCC's Safety Park settings, read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
+| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the network-information reads AP's own tools send (`:ITP#` and `:IUP#`, which by their field names in AP's FindMounts give the TCP and UDP command ports), the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action, then sets all three back as found. From APCC's settings, read by the owner before and after: Safety Park's state, interval and action, the servo's Auto-Park, the park position, whether its meridian and horizon limits are on and what they hold, and its "Clear Meridian Delay on Exit" box. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name but one: an uninitialized controller, which rig2's, initialized after its upgrade and kept powered, never is. That state's replies are captured at the AP1100's first power-up (A9), or on rig2 if the owner power-cycles the parked mount by day; until then the simulator's uninitialized state rests on [V2M] and INDI and is marked so, and no night on rig2 depends on it; the mount's status, position and park state, and APCC's Safety Park settings, read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
+| **A0b** | **PEMPro and the PE curve, on rig2**, with APCC running as it does today (decision 19). PEMPro connects to the AP V2 driver through the bridge and reads the PE curve from the controller, nothing written and nothing moved, while APCC's log records every command the driver passes through it; the owner saves the curve first. A write-back of the identical, saved curve, which confirms the write, is the owner's to schedule, with the mount parked. Then PEMPro is tried with the QHY600M through `qhy-camera` over Alpaca, by the ASCOM Platform's dynamic client, which 32-bit programs can use | The commands that read the curve, and its layout, are on record in the protocol reference, or the record says why not; the PEMPro camera trial's outcome is recorded | Not started |
 | **A1** | **The design.** `docs/services/ap-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and ADR-028 (decision 13) | The owner has reviewed it, and it is merged | Not started |
 | **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `ap-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
-| **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
+| **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the custom Actions (PEM state, the initialization, the watchdog's disabling) and the guarded `CommandString` that N.I.N.A.'s Astro-Physics park needs (decision 18); the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
-| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the service is stopped, APCC's Safety Park action set back as found, and APCC and the bridge started again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at, until A6 (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
-| **A6** | **rig2 on sky, the owner there.** The owner sets APCC's Safety Park action to "In Place", stops APCC and the bridge, and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service, and the guider's `mount.max_pulse` is set at or below the driver's pulse bound (§ 8). Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3; then ConformU's full run against the mount. If it passes, APCC stays stopped and out of the sign-in start from here on (decision 7); if not, the owner puts `rp`, the guider and APCC back on the bridge, with APCC's Safety Park action set back as found | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
-| **A7** | **Nobody logged on.** rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) can run on this driver | Not started |
-| **A8** | **The bridge retired**, at the owner's word: G7a's scheduled task, its URL reservations and Remote Server's configuration, the log cleanup task; [native-guider.md](native-guider.md#staging)'s G7a and G7 rows brought up to date | Nothing of the bridge runs or starts on rig2 | Not started |
-| **A9** | **The AP1100**, once its rig exists: A0's probe on its controller, its `:V#` naming the box (decision 3), then A5 to A7 there | As A0 and A5 to A7, on the AP1100 | Not started |
+| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the service's configuration is moved aside, so that it stays stopped through reboots and upgrades: `ap-mount`'s configuration names the controller and has no default, so it is a config-gated service, which stops cleanly under the service manager while its configuration is absent ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)); APCC's Safety Park action is set back as found; and APCC and the bridge start again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the service stays stopped across a restart of rig2; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
+| **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit"), stops APCC and the bridge, puts the service's configuration back and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service, and the guider's `mount.max_pulse` is set at or below the driver's pulse bound (§ 8). Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; then ConformU's full run against the mount. Afterwards, pass or fail, the owner puts `rp`, the guider and APCC back on the bridge, APCC's Safety Park action as found, and moves the service's configuration aside again | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
+| **A7** | **The AP1100**, once its rig exists: A0's probe on its controller, its `:V#` naming the box (decision 3) and its first power-up capturing an uninitialized controller's replies and its guide rate after power-up; then A5 and A6 there. With no APCC history on that rig, the gates of decisions 14 and 15 apply to it as they apply to rig2 | As A0, A5 and A6, on the AP1100 | Not started |
+| **A8** | **The limits** (decision 14): a horizon profile, altitude against azimuth, and a declination-dependent meridian limit table, enforced by the driver whatever client runs, as APCC enforces its own: tracking stopped (stop-class) at either, slews to targets beyond them refused, the park's slew excepted. rig2's profile and table are taken from APCC's, which A0 records. Design, scenarios, simulator and code, as A1 to A3 | BDD green; on rig2, a check like A6's with the limits loaded from APCC's | Not started |
+| **A9** | **Custom tracking rates:** `RightAscensionRate` and `DeclinationRate` over `:RR` and `:RD`, after the firmware upgrade that fixed their read-back (P02-18); what the pointing-model provider (A10) and N.I.N.A.'s Orbitals need | BDD green; ConformU's rate tests clean on the simulator and on rig2 | Not started |
+| **A10** | **A pointing-model provider** (decision 15): a tool provider, as `focus-model` is, that builds a pointing and tracking model from plate solves through `rp` and applies it through the driver's custom rates (A9). Its own plan; this plan only waits for it | The provider's plan says so, and rig2's model is rebuilt with it | Not started |
+| **A11** | **APCC retires on rig2; nobody logged on.** After A8 and A10: APCC's Safety Park action set to "In Place" and its meridian delay cleared, APCC stopped and taken out of the sign-in start (decision 7), the service's configuration back, `rp` and the guider on the service for good. Then rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) runs on this driver | Not started |
+| **A12** | **The bridge retired**, at the owner's word: G7a's scheduled task, its URL reservations and Remote Server's configuration, the log cleanup task; [native-guider.md](native-guider.md#staging)'s G7a and G7 rows brought up to date | Nothing of the bridge runs or starts on rig2 | Not started |
+| **A13** | **The PE curve read and written by the driver** (decision 17), once Astro-Physics' answer or A0b has given the commands and the layout: saved to a file and restored, never on a connect, the curve aligned to the worm's position as AP's own tool aligns it | BDD green on a simulator seeded from the captured layout; on rig2, a curve read, saved and written back unchanged, with the owner there | Not started |
 
 **Later, each in its own stage:** `MoveAxis` with a deadline (§ 8);
-custom tracking rates; `SetPark` and user poses; a declination-dependent
-limit table; firmware parks on the GTOCP5 and GTOCP6; encoders (Mach2,
-AE mounts); UDP if a rig needs it; PEM; a rig that cuts its mount's
-power and the `ParkMatchesPowerUpPose` Action it would need; a time
-correction for a controller that stays powered, if A0 and A6 show its
-clock drifting enough to matter.
+`SetPark` and user poses; firmware parks on the GTOCP5 and GTOCP6;
+encoders (Mach2, AE mounts); UDP if a rig needs it; a rig that cuts its
+mount's power and the `ParkMatchesPowerUpPose` Action it would need; a
+time correction for a controller that stays powered, if A0 and A6 show
+its clock drifting enough to matter.
 
 **The native guider's G7** goes ahead on G7a's bridge (decision 10):
 nothing in it waits for this driver, and A6 calibrates and guides once
 more on the driver. G7's unattended night needs the owner's session
-signed in, as G7a's record says, until A7 passes here.
+signed in, as G7a's record says, until A11 passes here.
 
 **Effort.** The GTi driver is about 30,000 lines with its in-file
 tests, most of them the pointing model, the planner and the guards a
 step-counting controller needs. A GTO controller does that work itself,
 so this driver is a translator with a park, a guard, a watchdog feed
-and an initialization; an estimate is a third to a half of the GTi's
-size, with the simulator and the tests at the house ratio. As with the
-guider, clear nights with the owner are the scarce cost: A0's night
-states, A6 and A7.
+and an initialization; an estimate for A1 to A3 is a third to a half of
+the GTi's size, with the simulator and the tests at the house ratio.
+A8, A9 and A13 add to it, and A10 is a service of its own. As with the
+guider, clear nights with the owner are the scarce cost: A0's and
+A0b's night states, A6, A8's check and A11.
 
 ## Risks
 
@@ -974,15 +1108,24 @@ states, A6 and A7.
 8. **Night time** (tenet 1). Every on-sky stage is a night with the
    owner. The simulator, the fixtures and a day-time A5 keep the nights
    for checking, not debugging.
-9. **The AP1100's controller** may not be the GTOCP5 the owner expects
-   (§ The second mount). The plan holds for any of the three; A9 reads
-   it.
+9. **The AP1100's controller** is very likely a GTOCP4, not the GTOCP5
+   the owner reported (§ The second mount). The plan holds for any of
+   the three; A7 reads it.
+10. **APCC stays on rig2 longer.** Decisions 14 and 15 keep APCC, and
+    with it the bridge, on rig2 until A8 and A10, so rig2's unattended
+    nights depend on the owner's signed-in session, and on the bridge's
+    held tenet-3 case, until A11.
+11. **A raw-command path.** The `CommandString` that N.I.N.A.'s park
+    needs is an allowlist behind the driver's guards (§ Options 12); a
+    command added to it without its guard would be a way around them.
 
 ## Decisions for the owner
 
 The owner settled decisions 1 to 3 on 2026-11-28, as the plan was
-asked for, decisions 4 to 10 the same day, on the draft, and decisions
-11 to 13 on 2026-11-29, after the pull request's reviews.
+asked for, decisions 4 to 10 the same day, on the draft, decisions 11 to
+13 on 2026-11-29, after the pull request's reviews, and decisions 14 to
+19 the same day, in a review of every decision and of the scope, which
+also revised decision 6. Decision 20 is open.
 
 1. **The path to the mount.** **Settled: directly to the GTO
    controller.** In the owner's words: "Apcc is not cross-platform so
@@ -993,10 +1136,11 @@ asked for, decisions 4 to 10 the same day, on the draft, and decisions
 3. **Which controllers.** **Settled: the GTOCP5 as well as the
    GTOCP4**, for the owner's AP1100 on a new rig, with no absolute
    encoders. Astro-Physics documents the GTOCP5 as Mach2-only and the
-   1100GTO on a GTOCP4 (§ The second mount); asked which box the AP1100
-   has, the owner was not sure and chose to check later. So the driver
+   1100GTO on a GTOCP4, its 1100GTO manual included (§ The second
+   mount); asked which box the AP1100 has, the owner was not sure and
+   chose to check later. So the driver
    accepts every `VCP4`, `VCP5` and `VCP6` controller on the P02 line,
-   the AP1100's `:V#` names its box at A9, and the GTOCP3, whose
+   the AP1100's `:V#` names its box at A7, and the GTOCP3, whose
    firmware is a letter, is out of scope.
 4. **rig2's firmware.** **Settled: the owner upgrades rig2's GTOCP4 to
    the current firmware (P02-22 at this plan's date) before A0**, with
@@ -1011,11 +1155,15 @@ asked for, decisions 4 to 10 the same day, on the draft, and decisions
    when asked whether to request the current document from
    Astro-Physics. It does not hold `:GOS#`, `:G_E#`, the watchdog or the
    meridian delay, so for those the driver rests on A0's captures and
-   on INDI's and INDIGO's sources.
+   on INDI's and INDIGO's sources. **Revised on 2026-11-29: the owner
+   asks Astro-Physics for the current command reference**, the PE
+   curve's commands with it (decision 17); [CMD] stays the reference
+   until it arrives.
 7. **APCC on rig2.** **Settled: APCC never runs beside the service**,
    its Safety Park action set to "In Place" first (§ 7): it is stopped
-   while the service runs at A5 by day, and stopped and out of the
-   sign-in start for good once A6 passes. It may be run by hand while
+   while the service runs at A5 by day and for A6's session, and
+   stopped and out of the sign-in start for good at A11, after the
+   gates of decisions 14 and 15. It may be run by hand while
    the service is stopped. APCC beside the driver would have put two
    commanders on one target (risk 4).
 8. **The default park pose.** **Settled: Park 3**, as the GTi's default
@@ -1024,7 +1172,8 @@ asked for, decisions 4 to 10 the same day, on the draft, and decisions
    stands.
 9. **The watchdog.** **Settled: the first version feeds it**, with the
    reset captured from APCC's traffic (§ 7). The recommendation had been
-   to wait for a document that names its commands.
+   to wait for a document that names its commands. Kept on 2026-11-29,
+   with the owner asking Astro-Physics for them meanwhile.
 10. **G7 and this driver.** **Settled: G7 goes ahead on the bridge**,
     and A6 guides on the driver afterwards.
 11. **Clean implementation.** **Settled: written from the documents
@@ -1037,6 +1186,37 @@ asked for, decisions 4 to 10 the same day, on the draft, and decisions
 13. **An ADR.** **Settled: ADR-028, written at A1**, recording decision
     1 against the vendor's own architecture (APCC governing
     initialization) and the connect contract of § 3.
+
+14. **Horizon and meridian limits.** rig2 relies on APCC's today.
+    **Settled: the driver enforces a horizon profile and a
+    declination-dependent meridian table at stage A8**, after the first
+    version's single west limit and altitude floor, **and APCC retires
+    on rig2 only after A8 passes.** Weighed: both in the first version;
+    in `rp` alone, which protects only while `rp` drives the night; the
+    single guard for good.
+15. **Pointing and tracking model.** rig2 relies on an APPM model or
+    declination-arc tracking today. **Settled: a pointing-model provider
+    at A10, its own plan**, a tool provider as `focus-model` is, over
+    the driver's custom rates (A9), **and APCC retires on rig2 only
+    after it exists.** The recommendation had been to drop the model,
+    plate-solve centering and the guider serving guided imaging.
+16. **Counterweight-up imaging.** **Settled: out of scope; the mount
+    always flips.** The driver never writes a meridian delay of its own.
+17. **The PE curve's commands.** **Settled: found out four ways at
+    once:** the owner asks Astro-Physics; A0b watches PEMPro read the
+    curve on rig2; AP GTO Utilities' string constants are read (done on
+    2026-11-29, § Scope); and A0b tries PEMPro with the QHY600M through
+    `qhy-camera` over Alpaca. The driver reads and writes the curve at
+    A13, once the layout is known.
+18. **N.I.N.A.** **Settled: N.I.N.A.'s core and the Astro-Physics Tools
+    plugin's park** (§ Options 12), over the recommended core alone. The
+    plugin's other features need APCC and stay out.
+19. **PEMPro on rig2 as a stage.** **Settled: A0b is a stage of this
+    plan**, recorded as A0 is.
+20. **PEM playback.** **Open. Recommendation: the driver turns playback
+    on as a configured step of the operator's initialization, never a
+    connect, and reports its state.** Asked on 2026-11-29, the owner
+    asked first how PEMPro writes the curve (decision 17).
 
 ## Not verified
 
@@ -1070,7 +1250,16 @@ asked for, decisions 4 to 10 the same day, on the draft, and decisions
 - Which controller the AP1100 has.
 - Whether an uninitialized controller keeps reading right ascension 0
   and declination 90 once its tracking stops, and what it reads at all
-  while uninitialized: no stage before A9 captures that state.
+  while uninitialized: no stage before A7 captures that state.
+- Where the PE curve sits in the controller's memory, how its values
+  are encoded, and whether PEMPro uses the same memory commands as AP
+  GTO Utilities.
+- What `:ITP#` and `:IUP#` answer, beyond the field names (`t_port`,
+  `u_port`) AP's FindMounts stores their answers in.
+- Whether PEMPro, a 32-bit program, can use an Alpaca camera through
+  the ASCOM Platform's dynamic client.
+- The exact commands N.I.N.A.'s Astro-Physics park sends, which A1
+  reads from its source.
 - Whether a park the watchdog makes in place, or one from the keypad,
   stores its position as `:KA#` does, so that the `:PO#` of a later
   `Park` or `Unpark` restores the right calibration.
@@ -1099,6 +1288,7 @@ asked for, decisions 4 to 10 the same day, on the draft, and decisions
 - N.I.N.A. Astro-Physics Tools, `ApPark/ApPark.cs` and
   `ApccApi/ApccApi.cs`, at
   <https://github.com/daleghent/nina-astro-physics-tools/tree/45e087a3128277c716929313902b2040b30bca65>.
+- N.I.N.A. [NINA]: <https://github.com/isbeorn/nina> (`NINA.Equipment/Equipment/MyTelescope/AscomTelescope.cs`, `AlpacaDirectTelescope.cs`), its documentation <https://nighttime-imaging.eu/docs/master/site/>, and the plugin manifests <https://github.com/isbeorn/nina.plugin.manifests>; the Astro-Physics Tools plugin [APT], <https://github.com/daleghent/nina-astro-physics-tools> and <https://daleghent.com/astro-physics-tools>.
 - rig2's mount bridge record:
   [2026-11-27-mount-bridge-mach1-gto-rig2](../validation/2026-11-27-mount-bridge-mach1-gto-rig2/README.md).
 - [star-adventurer-gti.md](../services/star-adventurer-gti.md), the
