@@ -594,14 +594,15 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
 
 - **An uninitialized controller is detected at every connect and every
   poll**, and the test fails closed: either sign counts, a declination
-  reading exactly +90°00′00″ (or −90°00′00″ at a southern site, which
-  A7 or a southern rig confirms), or, with tracking off, a right ascension
+  reading exactly +90°00′00″ or −90°00′00″, at any site, or, with
+  tracking off, a right ascension
   reading exactly 00:00:00.00 on two reads a few seconds apart (§ What
   the controller does on its own). An initialized mount that does not
   track reads its right ascension moving with sidereal time, and the
-  driver never puts the mount at exactly ±90°: it parks Park 3 at
-  ±89°59′59″ (§ 5) and sends any slew or sync to ±90°00′00″ as
-  ±89°59′59″. A tracking mount is judged by its declination alone,
+  driver never puts the mount within 30″ of either pole: it parks
+  Park 3 at ±89°59′30″ (§ 5) and sends any slew or sync closer to a
+  pole than that at ±89°59′30″, a margin wider than a goto's landing
+  error. A tracking mount is judged by its declination alone,
   since one tracked at the King or solar rate can hold a right
   ascension of exactly 0 for seconds. A mount a program other than the
   driver put at exactly +90° reads as
@@ -611,7 +612,7 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   nothing and clears the state on the operator's word that the
   controller is initialized, the way out for a mount another program
   left at the pole. Only long-format replies are judged: a short-format
-  declination rounds Park 3's +89°59′59″ to `+90*00`, so a connect
+  declination can round Park 3's +89°59′30″ to `+90*00`, so a connect
   sends `:U#` and reads again before it judges anything. Nor is the
   state judged while a slew is in flight, when a flip's path can pass
   the pole. One read settles the state, but for a mount that does not
@@ -673,7 +674,10 @@ logged at `warn!` as a park that did not happen.
 
 ### 5. Park and unpark
 
-- **`Park`** joins a park already in flight, answering as it does.
+- **`Park`** joins a park already in flight to the configured pose,
+  answering as it does; a park in flight to another pose, a N.I.N.A.
+  plugin's to Park 4 say, it takes over and turns to the configured
+  pose, since `rp`'s safety park must end where the roof closes.
   Otherwise it stops a slew in flight, if another client's goto is one
   (`:Q#` on an unparked mount, waiting for it to end), stops tracking,
   slews to the configured park pose, waits for the slew to end, and
@@ -720,7 +724,7 @@ logged at `warn!` as a park that did not happen.
   |---|---|---|
   | 1 | Level on the west side, facing the northern horizon, the counterweight shaft level and pointing east. Obsolete | 90° − latitude |
   | 2 | Level on top of the mount, facing the eastern horizon, the counterweight shaft down | 0° |
-  | 3 | Pointing at the pole, the counterweight shaft down | +89°59′59″, as N.I.N.A.'s routine slews it, so the parked mount never reads the uninitialized +90° |
+  | 3 | Pointing at the pole, the counterweight shaft down | +89°59′30″, 30″ short of the pole (N.I.N.A.'s routine uses +89°59′59″), so the parked mount never reads the uninitialized +90° |
   | 4 | Level on the east side, facing the southern horizon, the counterweight shaft pointing west. The recommended reference pose | latitude − 90° |
   | 5 | Level on the east side, facing the northern horizon | 90° − latitude |
 
@@ -874,35 +878,28 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   feed is off unless the configuration enables it, and it arms only on
   an initialized controller whose firmware is P02-19 or later, the
   release that fixed the timer's unexpected parks; on older firmware
-  enabling the feed is refused, naming the release. If A0 finds the
-  command that sets the action, arming sends "In Place" with the
-  countdown, so the watchdog's park can only stop the mount where it
-  stands. If A0 finds none, the action is APCC's setting, which the
-  driver can neither read nor set, and enabling the feed in the
-  configuration is the operator's assertion, made on the setup page
-  with the action named, that the controller's action is "In Place".
-  An assertion must not outlive the setting it asserts: a stage that
-  sets APCC's action back from "In Place" first disables the feed in
-  the configuration it moves aside, and the feed is enabled again only
-  in the step that sets the action to "In Place" (A5, A6, A11). A hand
-  run of APCC, which decision 7 allows while the service is stopped,
-  follows the same rule: the watchdog is disarmed from the setup page
-  and the feed disabled before the service stops for it, and the feed
-  enabled again only with the action set back to "In Place" and the
-  meridian delay cleared. A power cycle voids the
-  assertion too, since whether the servo keeps its action through one
-  is not known (§ Not verified): once the driver has seen the
-  controller uninitialized, it disables the feed in its own
-  configuration, its one write there besides the setup pages' (the GTi
-  writes its park to its own in the same way), so the feed stays off
-  through a restart and after the initialization, until the operator
-  asserts "In Place" again on the setup page, unless the driver itself
-  sets the action (above).
-  On rig2 the owner sets it in APCC for A5's day-time run and back as
-  found when APCC and the bridge restart for the nights after it, so
-  bridge nights keep the action APCC had, and sets it to "In Place"
-  again whenever APCC stops for the service: for A6's session, and for
-  good at A11.
+  enabling the feed is refused, naming the release. **Where A0 finds
+  the command that sets the action**, as APCC's log should show it,
+  since the action lives in the servo and APCC sets it, arming sends
+  "In Place" with the countdown every time, so the watchdog's park can
+  only stop the mount where it stands, whatever has changed the action
+  since. **Where A0 finds none**, the action is the servo's, which the
+  driver can neither read nor set, and the operator's word stands in
+  for it, for one run of the service only: after each start the feed
+  waits until the operator confirms on the setup page that the action
+  is "In Place", since a power cycle, an initialization or a hand run
+  of APCC that the driver did not see can have changed it, and whether
+  the servo keeps its action through a power cycle is not known
+  (§ Not verified). A stage that sets APCC's action back from "In
+  Place" (A5, A6), and a hand run of APCC, which decision 7 allows
+  while the service is stopped, disarm the watchdog from the setup page
+  and disable the feed in the configuration before the service stops,
+  and enable it again only with the action at "In Place" and the
+  meridian delay cleared. On rig2 the owner sets the action in APCC for
+  A5's day-time run and back as found when APCC and the bridge restart
+  for the nights after it, so bridge nights keep the action APCC had,
+  and sets it to "In Place" again whenever APCC stops for the service:
+  for A6's session, and for good at A11.
 - **The driver feeds it while the service runs and its guard runs**,
   once the configuration enables it with an interval: the operator's
   standing decision, as `session-runner`'s schedule is. The poll sends
@@ -1044,7 +1041,8 @@ Astro-Physics Tools plugin's park.** Its `Name` contains
 "AstroPhysics". The plugin's park arrives as separate `CommandString`
 calls, unterminated (`:Q`, `:RT9`, its target, `:MS`, `:RD0.00000`,
 `:SM0:00`, `:KA` and the like, the exact list read from its source,
-MPL-2.0, at A1), and it opens and closes with `:Q`. So `CommandString`
+MPL-2.0, at A1), and it opens with `:Q` and ends with `:RT9`, `:Q`,
+`:Q` and `:KA`. So `CommandString`
 does not pass them through: it **translates the plugin's park into the
 driver's own `Park`**. A stop is the driver's `AbortSlew`, answered as
 done on a parked mount, where `:Q#` would end the park, and sent
@@ -1057,8 +1055,15 @@ driver makes it to that pose, under its own target lock,
 watched as its own `Park` is, refused on an uninitialized controller,
 and ended as its own `Park` ends: the driver sends `:RT9#` and `:KA#`
 itself once the slew has ended, holding `Slewing` true until they have
-gone. The plugin waits on `Slewing` before its closing `:RT9`, `:Q`
-and `:KA`, which so meet a parked mount and are acknowledged as done; a zero
+gone. The plugin waits on `Slewing` before its closing `:RT9`, `:Q`,
+`:Q` and `:KA`, which so meet a parked mount and are acknowledged as
+done. Its Park0, park in place, sends no target and no `:MS`, only
+those closing commands: there `:RT9` stops tracking, a `:Q` on a mount
+not moving sends nothing, and `:KA` is the driver's park in place
+(`:RT9#`, `:KA#`), the pose the operator chose. After a park slew the
+driver refused or abandoned, the closing `:KA` is refused too, so the
+plugin reports the park as failed rather than parked where the slew
+stopped; a zero
 meridian delay or declination rate, the values the driver assumes, is
 acknowledged. No lock is held between the plugin's calls, so a plugin
 that stops between them leaves nothing blocked. Any command outside the
@@ -1148,7 +1153,7 @@ session.
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
 | **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the owner disables the watchdog from the setup page, which disarms it, stops the service, disables the feed in its configuration and moves the configuration aside, so that it stays stopped through reboots and upgrades: `ap-mount`'s configuration names the controller and has no default, so it is a config-gated service, which stops cleanly under the service manager while its configuration is absent ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)); APCC's Safety Park action is set back as found; and APCC and the bridge start again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the service stays stopped across a restart of rig2; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
 | **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit"), stops APCC and the bridge, puts the service's configuration back with the feed enabled and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service. Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; then ConformU's full run against the mount. Afterwards, pass or fail, the owner disables the watchdog from the setup page, which disarms it, stops the service, disables the feed in its configuration and moves the configuration aside, then puts `rp`, the guider and APCC back on the bridge with APCC's Safety Park action as found | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
-| **A7** | **The AP1100**, once its rig exists: A0's probe on its controller, its `:V#` naming the box (decision 3) and its first power-up capturing an uninitialized controller's replies and its guide rate after power-up; then A5 and A6 there. With no APCC history on that rig, the gates of decisions 14 and 15 apply to it as they apply to rig2 | As A0, A5 and A6, on the AP1100 | Not started |
+| **A7** | **The AP1100**, once its rig exists: its controller upgraded to the current firmware, as rig2's is (decision 4), since the connect takes only the P02 line and the feed only P02-19 or later; A0's probe on its controller, its `:V#` naming the box (decision 3) and its first power-up capturing an uninitialized controller's replies and its guide rate after power-up; then A5 and A6 there. With no APCC history on that rig, the gates of decisions 14 and 15 apply to it as they apply to rig2 | As A0, A5 and A6, on the AP1100 | Not started |
 | **A8** | **The limits** (decision 14): a horizon profile, altitude against azimuth, and a declination-dependent meridian limit table, enforced by the driver whatever client runs, as APCC enforces its own: tracking stopped (stop-class) at either, slews to targets beyond them refused, the park's slew excepted. rig2's profile and table are taken from APCC's, which A0 records. Design, scenarios, simulator and code, as A1 to A3 | BDD green; on rig2, a check like A6's with the limits loaded from APCC's | Not started |
 | **A9** | **Custom tracking rates:** `RightAscensionRate` and `DeclinationRate` over `:RR` and `:RD`, after the firmware upgrade that fixed their read-back (P02-18); what the pointing-model provider (A10) and N.I.N.A.'s Orbitals need | BDD green; ConformU's rate tests clean on the simulator and on rig2 | Not started |
 | **A10** | **A pointing-model provider** (decision 15): a tool provider, as `focus-model` is, that builds a pointing and tracking model from plate solves through `rp` and applies it through the driver's custom rates (A9). Its own plan; this plan only waits for it | The provider's plan says so, and rig2's model is rebuilt with it | Not started |
