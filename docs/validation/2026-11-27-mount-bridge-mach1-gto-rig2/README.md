@@ -132,7 +132,8 @@ It has no `guiding` block yet; stage G7 adds one.
    connected to the mount, and the first and the third set the mount's
    date and time. Its logs of all three show it polling the mount's
    status ([apcc-commands.txt](apcc-commands.txt)), setting
-   the guide rate (`:RG2#`), sending a few other short commands once as
+   the guide rate (`:RG2#`), sending a few other short commands, once or
+   twice each, as
    it connected and `:SPC` every few seconds after. Around the first
    and the third ([mount-snapshots.txt](mount-snapshots.txt)), the
    mount's Dec, pier side and status read as before, and its right
@@ -200,14 +201,14 @@ mount to park through the bridge: Remote Server's trace shows its `PUT
 started on the nightly `0.1.0+nightly.202611281404.g3e1700e` after its
 install with the roof still closed, did so again, also answered with no
 error. Both were the first parks `rp` asked of rig2's mount, of a mount
-already parked, and neither went past the driver. Its requests to APCC
-in the 30 s after each were reads, and from its connect at 22:43 to
-10:31 APCC sent the mount nothing but its polls and `:SPC`
-([apcc-commands.txt](apcc-commands.txt)). The mount read parked before
-and after ([mount-snapshots.txt](mount-snapshots.txt)): status `P`,
-`AtPark` true at 10:09:31. Its Dec read 89°59′59.0″ after both, 0.1″
-from the night's last reading; between the two readings APCC sent the
-mount only its polls and `:SPC`. `rp`'s own log shows
+already parked. The mount read parked before and after
+([mount-snapshots.txt](mount-snapshots.txt)): status `P`, `AtPark` true
+at 10:09:31, and its Dec read 89°59′59.0″ after both, 0.1″ from the
+night's last reading. Whether either park went past the driver is not
+shown. The driver's own log had paused at 22:46:55 the evening before,
+and APCC's log does not record the commands the driver passes through
+it one for one: [apcc-commands.txt](apcc-commands.txt) holds none of
+the driver's three `:RG2#` of 21:42. `rp`'s own log shows
 neither park: it logs a safety park only at debug level (issue
 [#1947](https://github.com/rusty-photon/rusty-photon/issues/1947)).
 
