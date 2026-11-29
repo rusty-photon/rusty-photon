@@ -23,9 +23,10 @@ rig until the cleanup deletes them, 14 days on, since they hold the
 mount's network address and APCC's licence exchange with the mount;
 the record keeps the counts of the commands they show
 ([apcc-commands.txt](apcc-commands.txt)). The AP driver's and Remote
-Server's full logs behind [driver-connect.txt](driver-connect.txt) and
-[remote-server-logs.txt](remote-server-logs.txt) go the same way; `rp`'s
-log is outside the cleanup.
+Server's full logs behind [driver-connect.txt](driver-connect.txt),
+[remote-server-logs.txt](remote-server-logs.txt) and
+[session-0.txt](session-0.txt) go the same way; `rp`'s log is outside
+the cleanup.
 No ConformU run was made: its Telescope tests slew the mount, and they
 cannot be deselected (see
 [hardware-validation.md](../../skills/hardware-validation.md#install-and-run)).
@@ -192,18 +193,21 @@ session needs them too.
 
 ## The morning after
 
-At 07:29:04 on 2026-11-28 the roof file read closed, and `rp` parked the
-mount through the bridge: Remote Server's trace shows its `PUT
+At 07:29:04 on 2026-11-28 the roof file read closed, and `rp` told the
+mount to park through the bridge: Remote Server's trace shows its `PUT
 /api/v1/telescope/0/park` answered with no error
 ([remote-server-logs.txt](remote-server-logs.txt)). At 10:09:17 `rp`,
 started on the nightly `0.1.0+nightly.202611281404.g3e1700e` after its
-install with the roof still closed, parked it again, also answered with
-no error. Both were the first parks `rp` made of rig2's mount, of a mount
-already parked. It read parked before and after
-([mount-snapshots.txt](mount-snapshots.txt)): status `P`, `AtPark` true
-at 10:09:31. Its Dec read 89°59′59.0″ after both, 0.1″ from the night's
-last reading, and the park at 07:29 is the only command on record
-between the two. `rp`'s own log shows
+install with the roof still closed, did so again, also answered with no
+error. Both were the first parks `rp` asked of rig2's mount, of a mount
+already parked, and neither went past the driver. Its requests to APCC
+in the 30 s after each were reads, and from its connect at 22:43 to
+10:31 APCC sent the mount nothing but its polls and `:SPC`
+([apcc-commands.txt](apcc-commands.txt)). The mount read parked before
+and after ([mount-snapshots.txt](mount-snapshots.txt)): status `P`,
+`AtPark` true at 10:09:31. Its Dec read 89°59′59.0″ after both, 0.1″
+from the night's last reading; between the two readings APCC sent the
+mount only its polls and `:SPC`. `rp`'s own log shows
 neither park: it logs a safety park only at debug level (issue
 [#1947](https://github.com/rusty-photon/rusty-photon/issues/1947)).
 
