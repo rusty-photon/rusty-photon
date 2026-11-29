@@ -2,8 +2,8 @@ The G7 first-light attempt on rig2, 2026-11-28 at the rig (2026-11-29 UTC):
 the scripts' and APIs' output as captured, in the order it happened.
 Times at the rig are CST (UTC-6). Lines a command cut when it printed them
 are marked so; nothing else is edited. The mount's network address does
-not appear: the APCC lines below hold none, and the SMB events' addresses
-read <addr>.
+not appear: the APCC lines below hold none, and the SMB events' lines are
+their messages' first lines, which end before the connection's address.
 
 == 1. The mount, read over the bridge (mount-state.ps1), as the owner
 ==    unparked it in APCC and slewed it to RA 00h30m Dec +10 (J2000).
@@ -81,7 +81,8 @@ HTTP 200 in 2.757507s
 {'frame': 103, 'hfd': 5.508422400289974, 'snr': 163.43263631636557, 'star_mass': 153323.8100703694, 'star_count': 8, 'star_lost': False}
 {'frame': 104, 'hfd': 5.596611458970003, 'snr': 161.4208780994403, 'star_mass': 157396.96337058552, 'star_count': 8, 'star_lost': False}
 
-== 6. rp's start_guiding (MCP tools/call, sent 03:12:25 UTC), and the mount
+== 6. rp's start_guiding (MCP tools/call, sent through ssh as the dev box's
+==    clock read 03:12:25 UTC), and the mount
 ==    (cut at 220 characters) and the guider after its answer
 {"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"cancelled: safety"}],"isError":true}}
 HTTP 200 in 65.021491s
