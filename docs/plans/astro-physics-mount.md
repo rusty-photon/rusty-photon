@@ -4,17 +4,18 @@
 **Parent design docs:** [`docs/workspace.md`](../workspace.md#project-tenets) (project tenets), [`docs/services/star-adventurer-gti.md`](../services/star-adventurer-gti.md), [`docs/services/rp.md`](../services/rp.md), [`docs/services/guider.md`](../services/guider.md#the-mount-checks-and-pulses), [`docs/plans/native-guider.md`](native-guider.md#staging) (stage G7a, decision 13), [`docs/plans/daily-power-cycle.md`](daily-power-cycle.md#decisions) (decisions 16 and 17), [`docs/crates/rusty-photon-shared-transport.md`](../crates/rusty-photon-shared-transport.md), [ADR-006](../decisions/006-typed-physical-quantities-for-mount-pointing.md), [ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)
 
 > **Status:** proposed on 2026-11-28. No stage has started. The owner
-> settled decisions 1 to 10 the day the plan was asked for (§ Decisions
-> for the owner): the driver speaks to the GTO controller directly,
-> because APCC runs on Windows alone; rig2's mount stays powered; the
-> driver serves the GTOCP4/5/6 line, the AP1100's box to be read on its
-> new rig; rig2's controller is upgraded to current firmware before the
+> settled every decision (§ Decisions for the owner) on 2026-11-28 and
+> 2026-11-29: the driver speaks to the GTO controller directly, because
+> APCC runs on Windows alone; rig2's mount stays powered; the driver
+> serves the GTOCP4/5/6 line, the AP1100's box to be read on its new
+> rig; rig2's controller is upgraded to current firmware before the
 > probe; TCP and serial are the transports; Astro-Physics' published
-> command language is the reference; APCC stops on rig2 once the
-> service runs; the first version feeds the servo's watchdog as APCC
-> does; Park 3 is the default park; and the native guider's G7 goes
-> ahead on the bridge. Decisions 11 to 13 are open, each with a
-> recommendation. § Not verified lists what this plan could not
+> command language is the reference; APCC never runs beside the
+> service; the first version feeds the servo's watchdog as APCC does;
+> Park 3 is the default park; the native guider's G7 goes ahead on the
+> bridge; the driver is a clean implementation; it is `ap-mount` on
+> port 11133; and ADR-028 records the direct path at stage A1.
+> § Not verified lists what this plan could not
 > establish from the repository, rig2's records and the published
 > sources; stage A0 closes the items the design rests on.
 
@@ -32,7 +33,7 @@ logged on is for a driver of this workspace
 ([native-guider.md](native-guider.md#decisions-for-the-owner),
 decision 13).
 
-This plan builds that driver: **`astro-physics-mount`**, an Alpaca
+This plan builds that driver: **`ap-mount`**, an Alpaca
 Telescope service that speaks the GTO controller's command language to
 the controller itself, with no vendor software between them. When it
 is done:
@@ -713,7 +714,10 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   driver can neither read nor set, and enabling the feed in the
   configuration is the operator's assertion, made on the setup page
   with the action named, that the controller's action is "In Place".
-  On rig2 the owner sets it in APCC in stage A5, before APCC stops.
+  On rig2 the owner sets it in APCC for A5's day-time run and back as
+  found when APCC and the bridge restart for the nights after it, so
+  bridge nights keep the action APCC had, and sets it to "In Place"
+  again at A6, before APCC stops for good.
 - **The driver feeds it while the service runs and its guard runs**,
   once the configuration enables it with an interval: the operator's
   standing decision, as `session-runner`'s schedule is. The poll sends
@@ -830,23 +834,23 @@ A sketch, for stage A1 to settle:
 ### 11. A clean implementation
 
 INDI's driver is LGPL-2.1-or-later and the AP V2 driver is closed.
-**Recommendation: write the driver from Astro-Physics' documents and
-rig2's replies, read INDI and INDIGO for their behaviour, and port no
-code**, as the native guider was written (its decision 3). Where a
-routine of INDIGO's, under its BSD-style licence, turns out to be the
-answer to a stage's finding, it is ported with attribution and the pull
-request says so. Decision 11.
+**Settled (decision 11): write the driver from Astro-Physics'
+documents and rig2's replies, read INDI and INDIGO for their
+behaviour, and port no code**, as the native guider was written (its
+decision 3). Where a routine of INDIGO's, under its BSD-style licence,
+turns out to be the answer to a stage's finding, it is ported with
+attribution and the pull request says so.
 
 ## Recommended shape
 
-- **`crates/astro-physics-gto-protocol`**, named after the protocol it
-  encodes as `skywatcher-motor-protocol` is: the commands and their
+- **`crates/ap-gto-protocol`**, named after the protocol it encodes
+  as `skywatcher-motor-protocol` is: the commands and their
   bytes, the reply parsers (the three sexagesimal precisions, `:GOS#`
   in its 13- and 14-character and longer forms, `:V#`, `:G_E#`), the
   reply kind of each command, and the wire newtypes. Pure: no I/O, no
   ASCOM types, so it is Miri-clean and property-tested, its fixtures
   A0's captures.
-- **`services/astro-physics-mount`**, port 11133 (decision 12), an
+- **`services/ap-mount`**, port 11133 (decision 12), an
   Alpaca Telescope on `ascom-alpaca`, built as the GTi's is: a manager
   over `rusty-photon-shared-transport` with the stream transport, the
   handshake and the poll in its hooks; the device with its slew, park
@@ -858,8 +862,8 @@ request says so. Decision 11.
 - **`docs/references/astro-physics-gto-command-set.md`**: engineering
   notes on the protocol as the driver uses it, with what was verified
   on each controller, in the shape of the Sky-Watcher reference.
-- **An ADR** for decision 1 and the connect contract of § 3, if the
-  owner wants one (decision 13).
+- **ADR-028** for decision 1 and the connect contract of § 3
+  (decision 13), written at stage A1.
 
 ## Workspace integration
 
@@ -899,12 +903,12 @@ owner there.
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
 | **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action, then sets all three back as found. From APCC's settings, read by the owner before and after: Safety Park's state, interval and action, the servo's Auto-Park, the park position. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name but one: an uninitialized controller, which rig2's, initialized after its upgrade and kept powered, never is. That state's replies are captured at the AP1100's first power-up (A9), or on rig2 if the owner power-cycles the parked mount by day; until then the simulator's uninitialized state rests on [V2M] and INDI and is marked so, and no night on rig2 depends on it; the mount's status, position and park state, and APCC's Safety Park settings, read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
-| **A1** | **The design.** `docs/services/astro-physics-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and the ADR if decision 13 asks for one | The owner has reviewed it, and it is merged | Not started |
-| **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `astro-physics-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
+| **A1** | **The design.** `docs/services/ap-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and ADR-028 (decision 13) | The owner has reviewed it, and it is merged | Not started |
+| **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `ap-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
 | **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
-| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the service is stopped and APCC and the bridge started again, so that rig2's nights stay on the bridge, which `rp` and the guider still point at, until A6 (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the bridge serves the mount again afterwards; a record | Not started |
-| **A6** | **rig2 on sky, the owner there.** The owner stops APCC and the bridge and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service, and the guider's `mount.max_pulse` is set at or below the driver's pulse bound (§ 8). Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3; then ConformU's full run against the mount. If it passes, APCC stays stopped and out of the sign-in start from here on (decision 7); if not, the owner puts `rp`, the guider and APCC back on the bridge | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
+| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the service is stopped, APCC's Safety Park action set back as found, and APCC and the bridge started again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at, until A6 (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
+| **A6** | **rig2 on sky, the owner there.** The owner sets APCC's Safety Park action to "In Place", stops APCC and the bridge, and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service, and the guider's `mount.max_pulse` is set at or below the driver's pulse bound (§ 8). Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3; then ConformU's full run against the mount. If it passes, APCC stays stopped and out of the sign-in start from here on (decision 7); if not, the owner puts `rp`, the guider and APCC back on the bridge, with APCC's Safety Park action set back as found | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
 | **A7** | **Nobody logged on.** rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) can run on this driver | Not started |
 | **A8** | **The bridge retired**, at the owner's word: G7a's scheduled task, its URL reservations and Remote Server's configuration, the log cleanup task; [native-guider.md](native-guider.md#staging)'s G7a and G7 rows brought up to date | Nothing of the bridge runs or starts on rig2 | Not started |
 | **A9** | **The AP1100**, once its rig exists: A0's probe on its controller, its `:V#` naming the box (decision 3), then A5 to A7 there | As A0 and A5 to A7, on the AP1100 | Not started |
@@ -977,8 +981,8 @@ states, A6 and A7.
 ## Decisions for the owner
 
 The owner settled decisions 1 to 3 on 2026-11-28, as the plan was
-asked for, and decisions 4 to 10 the same day, on the draft. Decisions
-11 to 13 are open.
+asked for, decisions 4 to 10 the same day, on the draft, and decisions
+11 to 13 on 2026-11-29, after the pull request's reviews.
 
 1. **The path to the mount.** **Settled: directly to the GTO
    controller.** In the owner's words: "Apcc is not cross-platform so
@@ -1023,16 +1027,16 @@ asked for, and decisions 4 to 10 the same day, on the draft. Decisions
    to wait for a document that names its commands.
 10. **G7 and this driver.** **Settled: G7 goes ahead on the bridge**,
     and A6 guides on the driver afterwards.
-11. **Clean implementation.** **Recommendation: written from the
-    documents and rig2's replies, INDI and INDIGO read but not ported**
-    (§ 11).
-12. **Names and port.** **Recommendation: `astro-physics-mount` on
-    11133, `astro-physics-gto-protocol` for the crate.** 11128 and 11130
-    belonged to the PHD2 pieces stage G6 removed and still appear in
-    test fixtures, so the plan does not reuse them.
-13. **An ADR.** **Recommendation: yes**, recording decision 1 against
-    the vendor's own architecture (APCC governing initialization) and
-    the connect contract of § 3.
+11. **Clean implementation.** **Settled: written from the documents
+    and rig2's replies, INDI and INDIGO read but not ported** (§ 11).
+12. **Names and port.** **Settled: `ap-mount` on 11133, `ap-gto-protocol`
+    for the crate**, the owner's choice over the recommended
+    `astro-physics-mount` and `astro-physics-gto-protocol`. 11128 and
+    11130 belonged to the PHD2 pieces stage G6 removed and still appear
+    in test fixtures, so the plan does not reuse them.
+13. **An ADR.** **Settled: ADR-028, written at A1**, recording decision
+    1 against the vendor's own architecture (APCC governing
+    initialization) and the connect contract of § 3.
 
 ## Not verified
 
