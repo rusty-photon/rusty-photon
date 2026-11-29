@@ -18,9 +18,15 @@ run and their output ([mount-snapshots.txt](mount-snapshots.txt),
 [alpaca-reads.txt](alpaca-reads.txt)), the driver's log of its connect
 ([driver-connect.txt](driver-connect.txt), the lines that send a
 command or report a state), `rp`'s log and the session-0 attempts'
-output ([session-0.txt](session-0.txt)). APCC's own log stays on the
-rig: it holds the mount's network address and APCC's licence exchange
-with the mount.
+output ([session-0.txt](session-0.txt)). APCC's own logs stay on the
+rig until the cleanup deletes them, 14 days on, since they hold the
+mount's network address and APCC's licence exchange with the mount;
+the record keeps the counts of the commands they show
+([apcc-commands.txt](apcc-commands.txt)). The AP driver's and Remote
+Server's full logs behind [driver-connect.txt](driver-connect.txt),
+[remote-server-logs.txt](remote-server-logs.txt) and
+[session-0.txt](session-0.txt) go the same way; `rp`'s log is outside
+the cleanup.
 No ConformU run was made: its Telescope tests slew the mount, and they
 cannot be deselected (see
 [hardware-validation.md](../../skills/hardware-validation.md#install-and-run)).
@@ -34,7 +40,7 @@ cannot be deselected (see
 | Mount software | APCC Pro 1.9.8.21 (Astro-Physics Command Center), connected to the mount over TCP, with its REST API on port 60001. The Astro-Physics V2 ASCOM driver 5.60.17 (`AstroPhysicsV2.Telescope`, a 32-bit COM local server), set to reach the mount through APCC's REST API |
 | Bridge | ASCOM Remote Server 7.0.1.36689, the 32-bit build the Platform installs (`C:\Program Files\ASCOM\RemoteServer\32bit\RemoteServer.exe`) |
 | `rp` | The nightly suite MSI `0.1.0+nightly.202611071139.g21bfe94`, installed on 2026-11-07, as in the [guide camera's record](../2026-11-17-qhy-camera-qhy5iii678m-windows/README.md) |
-| Time | 2026-11-28 03:40 to 04:45 UTC (21:40 to 22:45 at the rig, 2026-11-27), the roof open; and 13:29 to 16:21 UTC on 2026-11-28 for § The morning after, the roof closed |
+| Time | 2026-11-28 03:40 to 04:45 UTC (21:40 to 22:45 at the rig, 2026-11-27), the roof open; and 13:29 to 23:57 UTC on 2026-11-28 for § The morning after and the log cleanup |
 
 ## How the rig is set up
 
@@ -84,6 +90,22 @@ Remote Server is started as its 32-bit build: the 64-bit build reads
 its `RunAs64Bit` setting, `false`, and starts the 32-bit build in its
 place.
 
+**A daily log cleanup**, "Mount bridge log cleanup (started for
+rusty-photon)", runs at 13:13 under the owner's account by S4U, so it
+runs whether or not the owner is signed in. It runs
+[clean-mount-bridge-logs.ps1](clean-mount-bridge-logs.ps1), kept beside
+the start script, which deletes the bridge's logs once they are 14 days
+old: Remote Server's trace and access logs in both of the folders it
+writes to (its configured folder and the account's `Documents\ASCOM`),
+APCC's logs and the AP driver's. It touches only files written since
+2026-11-27, so logs from before the bridge, the AP driver's 2025 nights
+among them, stay as they were, and it leaves every program's logging on.
+Each run writes a line to `log-cleanup.log` in Remote Server's log
+folder, and one more for each folder it expects and does not find or
+file it cannot delete. Its dry run (`-Days 0 -DryRun`), from the owner's ssh session
+and from an S4U task alike, named the same 30 files of the bridge, and
+nothing older.
+
 **`rp`'s mount entry**, added to `rp.json`'s `equipment` block:
 
 ```json
@@ -107,9 +129,11 @@ It has no `guiding` block yet; stage G7 adds one.
 2. **APCC.** APCC started three times on the night: in session 0 at
    21:41 (§ Session 0), in the owner's session at 21:58 by hand, and
    at 22:43 by the sign-in task, from a stopped chain. Each time it
-   connected to the mount, and the first set the mount's date and time.
-   Its logs of all three show it polling the mount's status, setting
-   the guide rate (`:RG2#`), sending a few other short commands once as
+   connected to the mount, and the first and the third set the mount's
+   date and time. Its logs of all three show it polling the mount's
+   status ([apcc-commands.txt](apcc-commands.txt)), setting
+   the guide rate (`:RG2#`), sending a few other short commands, once or
+   twice each, as
    it connected and `:SPC` every few seconds after. Around the first
    and the third ([mount-snapshots.txt](mount-snapshots.txt)), the
    mount's Dec, pier side and status read as before, and its right
@@ -170,18 +194,21 @@ session needs them too.
 
 ## The morning after
 
-At 07:29:04 on 2026-11-28 the roof file read closed, and `rp` parked the
-mount through the bridge: Remote Server's trace shows its `PUT
+At 07:29:04 on 2026-11-28 the roof file read closed, and `rp` told the
+mount to park through the bridge: Remote Server's trace shows its `PUT
 /api/v1/telescope/0/park` answered with no error
 ([remote-server-logs.txt](remote-server-logs.txt)). At 10:09:17 `rp`,
 started on the nightly `0.1.0+nightly.202611281404.g3e1700e` after its
-install with the roof still closed, parked it again, also answered with
-no error. Both were the first parks `rp` made of rig2's mount, of a mount
-already parked. It read parked before and after
+install with the roof still closed, did so again, also answered with no
+error. Both were the first parks `rp` asked of rig2's mount, of a mount
+already parked. The mount read parked before and after
 ([mount-snapshots.txt](mount-snapshots.txt)): status `P`, `AtPark` true
-at 10:09:31. Its Dec read 89°59′59.0″ after both, 0.1″ from the night's
-last reading, and the park at 07:29 is the only command on record
-between the two. `rp`'s own log shows
+at 10:09:31, and its Dec read 89°59′59.0″ after both, 0.1″ from the
+night's last reading. Whether either park went past the driver is not
+shown. The driver's own log had paused at 22:46:55 the evening before,
+and APCC's log does not record the commands the driver passes through
+it one for one: [apcc-commands.txt](apcc-commands.txt) holds none of
+the driver's three `:RG2#` of 21:42. `rp`'s own log shows
 neither park: it logs a safety park only at debug level (issue
 [#1947](https://github.com/rusty-photon/rusty-photon/issues/1947)).
 
@@ -194,7 +221,8 @@ that marks its folder as automatic before setting the configured
 folder, and the mark wins; its current source passes the folder to the
 constructor. By 10:16 the two files held 1.8 MB, about 4 MB a day with
 `rp` polling the mount, and 7.0.1 bounds neither their size nor their
-number.
+number. The daily cleanup in § How the rig is set up, added that day,
+deletes them, APCC's and the driver's after 14 days.
 
 ## What this leaves
 
@@ -224,13 +252,13 @@ number.
   Remote Server is stopped and the task is run again (the script starts
   no second copy). The owner chose on 2026-11-27 to leave it so: the
   Mach 1 has stayed powered since 2026-11-22.
-- **Remote Server's logs grow in the synced Documents folder**, a file of
-  each kind a day at about 4 MB a day, from each start's first midnight
-  on, and nothing removes them. A Remote Server built from its current
-  source, which has the retention settings and the rollover fix, would
-  bound them; the newest tag of its repository is 7.0.1. Turning its
-  trace and access log off stops them, at the cost of the record they
-  keep.
+- **The bridge's logs are kept 14 days**, by the daily cleanup. At the
+  rates of 2026-11-28 that is about 50 MB of Remote Server's logs in the
+  synced Documents folder, and about 8 GB of APCC's, which writes some
+  600 MB a day at its logging level now that it runs around the clock.
+  The guider's polling at G7 adds to Remote Server's rate. Deleting
+  Remote Server's files from the synced folder deletes them from every
+  machine that syncs it; they are this rig's.
 - **APCC in the session means APCC by hand stays as it was**: its
   window is the owner's to use, and a second copy must not be opened.
 - **While the owner's session is signed in, rig2's mount is `rp`'s to
