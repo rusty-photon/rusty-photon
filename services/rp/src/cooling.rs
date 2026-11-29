@@ -146,10 +146,10 @@ struct CooldownPhase<'a> {
     /// `cooler_stabilized` payload after a snap-up. `None` when the
     /// lowest rung stabilized directly (no floor was measured).
     floor_c: Option<f64>,
-    /// When the pass started (the `max_cooldown` backstop anchor).
-    pass_start: Instant,
     /// When the current rung was commanded — samples must span the
-    /// plateau window within one rung before any verdict.
+    /// plateau window within one rung before any verdict, and the
+    /// `max_cooldown` backstop runs from it, so a rung snapped up to
+    /// gets its own backstop to settle within.
     phase_start: Instant,
     /// Samples of the current phase within the plateau window:
     /// (when, temperature, power).
@@ -162,14 +162,14 @@ impl<'a> CooldownPhase<'a> {
             config,
             target,
             floor_c: None,
-            pass_start: now,
             phase_start: now,
             samples: Vec::new(),
         }
     }
 
+    /// Whether the current rung has run out its `max_cooldown`.
     fn timed_out(&self, now: Instant) -> bool {
-        now.duration_since(self.pass_start) >= self.config.max_cooldown
+        now.duration_since(self.phase_start) >= self.config.max_cooldown
     }
 
     /// Record a poll sample and drop samples older than the plateau
@@ -595,7 +595,7 @@ impl CoolingController {
                 Ok(t) => t,
                 Err(e) => {
                     // Transient read failures skip a sample — but the
-                    // backstop must still bound the pass: a camera whose
+                    // backstop must still bound the rung: a camera whose
                     // temperature never reads can select nothing, and the
                     // cooler must not be left commanded indefinitely.
                     debug!(camera_id, error = %e, "CCDTemperature read failed; skipping this sample");
@@ -1864,6 +1864,38 @@ mod tests {
             "adoption must not command the device"
         );
         assert!(drain(&mut rx).is_empty(), "adoption emits no events");
+    }
+
+    /// The backstop runs from the rung being held, not from the start of
+    /// the pass: after it snaps up, the next poll waits for the new rung
+    /// to settle instead of taking that reading as another floor and
+    /// climbing again, and the new rung is still bounded by its own
+    /// `max_cooldown`.
+    #[test]
+    fn after_a_backstop_snap_the_new_rung_gets_its_own_backstop() {
+        let config = fast_config();
+        let ladder = [-20, -15, -10, -5];
+        let start = Instant::now();
+        let expiry = start + config.max_cooldown;
+        let mut phase = CooldownPhase::new(&config, -20, start);
+        phase.record_sample(expiry, -16.0, None);
+        assert!(phase.timed_out(expiry));
+        let floor = phase.detect_floor(expiry, -16.0, true).unwrap();
+        let next = phase.snap_target(&ladder, floor).unwrap();
+        assert_eq!(next, -10);
+        phase.advance(next, expiry);
+
+        let next_poll = expiry + config.poll_interval;
+        assert!(
+            !phase.timed_out(next_poll),
+            "the backstop carried over to the rung just snapped up to"
+        );
+        phase.record_sample(next_poll, -10.0, None);
+        assert_eq!(
+            phase.detect_floor(next_poll, -10.0, phase.timed_out(next_poll)),
+            None
+        );
+        assert!(phase.timed_out(expiry + config.max_cooldown));
     }
 
     /// A window from −7.7 to −8.2 has moved exactly the 0.5 °C plateau

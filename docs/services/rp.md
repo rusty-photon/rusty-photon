@@ -5824,8 +5824,14 @@ The task runs a **single cooldown pass**:
    temperature. Failing the tool instead is deliberately *not* the
    default — an unattended rig keeps imaging and the operator decides
    in the morning; an opt-in abort knob is a future consideration.
-5. `cooling.max_cooldown` bounds the whole pass: on expiry the current
-   temperature is treated as the floor and step 3/4 decides.
+5. `cooling.max_cooldown` bounds each rung, from when it is commanded:
+   on expiry the current temperature is treated as the floor and step
+   3/4 decides. A rung snapped up to starts its own `max_cooldown`, so
+   it has the time step 3 gives it to settle; a backstop that ran from
+   the start of the pass would treat each later poll as another floor
+   and climb the ladder every `poll_interval` until no rung was left.
+   The pass is bounded all the same, by one `max_cooldown` per rung of
+   the ladder.
 
 The chosen rung is **held until `start_warmup`** — re-selecting
 mid-night would split one night's lights across dark libraries, and
@@ -5953,7 +5959,7 @@ field has a default and the block is normally omitted:
 | `tolerance_c` | `1.0` | "At the rung" means within this of the setpoint |
 | `max_cooler_power_pct` | `90` | Stabilization requires power at or below this (regulation headroom) |
 | `regulation_margin_c` | `3.0` | Chosen rung must sit at least this far above the measured floor |
-| `max_cooldown` | `"20m"` | Hard bound on the whole selection pass |
+| `max_cooldown` | `"20m"` | Bound on each rung of the selection pass, from when the rung is commanded |
 | `warmup_step_interval` | `"2m"` | Time between +5 °C warm-up steps |
 | `warm_target_c` | `10.0` | Warm-up endpoint when `HeatSinkTemperature` is unavailable |
 
