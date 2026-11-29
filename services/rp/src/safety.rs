@@ -481,9 +481,15 @@ async fn stop_guiding(guider: Option<&Arc<dyn rp_guider::GuiderClient>>, event_b
 /// the enforcer does not block on `AtPark` (Sentinel's watchdog owns
 /// escalation if the mount never gets there).
 ///
+/// Every outcome reaches the log at the service's default level, since
+/// this log is where an operator rules out a roof closed over an
+/// unparked mount: the commanded park at `info!`, and each way the park
+/// does not reach the mount at `warn!`.
+///
 /// A mount held out through `disconnect_device` hands out no handle, so
-/// it is skipped with a warning: a workflow parks the mount before it
-/// holds it out (rp.md § Power Switching).
+/// it is skipped: a workflow parks the mount before it holds it out
+/// (rp.md § Power Switching). A mount with no device session is skipped
+/// too.
 async fn park_mount(equipment: &EquipmentRegistry) {
     let Some(mount) = &equipment.mount else {
         return;
@@ -495,13 +501,13 @@ async fn park_mount(equipment: &EquipmentRegistry) {
                  not park it"
             );
         } else {
-            debug!("mount not connected; skipping park on unsafe transition");
+            warn!("the mount is not connected, so the unsafe transition does not park it");
         }
         return;
     };
     match device.park().await {
-        Ok(()) => debug!("mount park commanded on unsafe transition"),
-        Err(e) => debug!(error = %e, "mount park failed during unsafe transition"),
+        Ok(()) => info!("mount park commanded on unsafe transition"),
+        Err(e) => warn!(error = %e, "mount park failed during unsafe transition"),
     }
 }
 

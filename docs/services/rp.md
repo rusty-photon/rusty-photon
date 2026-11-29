@@ -7786,7 +7786,14 @@ On the overall safe → unsafe transition:
    is issued and logged, but `rp` does not block on `AtPark` —
    Sentinel's watchdog owns escalation if the mount never gets
    there). A mount held out through `disconnect_device` is skipped
-   with a warning (§ [Power Switching](#power-switching)).
+   (§ [Power Switching](#power-switching)), and so is one with no
+   device session. The step's outcome is in the log at the default
+   level, because that log is where an operator rules out a roof
+   closed over an unparked mount: a commanded park logs at `info!`,
+   and a park that failed or was skipped logs at `warn!`. Steps 3 and
+   4 log their outcomes at `debug!`: an abort's usual failure is a
+   camera with no exposure to abort, and the park follows a failed
+   guiding stop regardless.
 
 The hardware steps run in that order deliberately: the mount must not
 move under a sky frame or an active guide loop, and a cancelled body's
