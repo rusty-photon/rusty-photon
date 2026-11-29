@@ -421,7 +421,13 @@ A1. The trailing line feed over TCP is skipped as noise between
 frames. On an ordered stream a late reply comes before the reply to the
 next command, so the codec discards buffered input before each command
 (`discard_before_send`), and a slew reported refused is confirmed by a
-`:GOS#` that does not read slewing.
+`:GOS#` that does not read slewing. The crate's design says "a poll
+body therefore only inquires, as every poll in the workspace does",
+since a poll's requests skip the checks a session's make; this driver's
+poll sends stops (§ 4, § 6) and the watchdog's reset (§ 7). A1 either
+records that as the crate's first such poll, with why it is safe here
+(the last disconnect owes nothing, § 3), or sends them through a
+session the manager holds.
 
 ### 3. The connect, the start and the parked mount
 
@@ -431,12 +437,14 @@ line), `:G_E#`, `:GOS#`, `:GR#`, `:GD#`, `:Gt#`, `:Gg#`, `:GG#` and
 `:pS#`, and `:U#` only when `:GR#` answers in short format: it changes
 the reply format of the driver's own port and nothing about the mount,
 and it is sent once per connection, since a new TCP connection may be
-a new port. No connect or reconnect sends anything else. A start (a
-reload included) sends three things more, each only where its rule
-below holds: the `:Q#` that stops an open-ended move on an unparked
-mount (this section), the `:RT9#` that stops a controller tracking with
-no idea where it points (§ 4), and the watchdog's reset where the
-configuration enables the feed (§ 7). Nothing on any of these paths
+a new port. No connect or reconnect sends anything else but one stop:
+the `:RT9#` that stops a controller tracking with no idea where it
+points, sent by the poll whenever it finds one (§ 4), a reconnect's
+first poll included. A start (a reload included) sends two things more,
+each only where its rule below holds: the `:Q#` that stops an
+open-ended move on an unparked mount (this section), and the
+watchdog's reset where the configuration enables the feed (§ 7).
+Nothing on any of these paths
 writes the site, the time, a tracking or guide rate, backlash, the
 meridian delay or a park-off, whatever the mount's state. INDI's
 handshake sends `:RT9#` ("Do not track until mount is unparked"), which
@@ -448,8 +456,9 @@ sync each end a park and start the mount tracking. So `AbortSlew`,
 `PulseGuide`, `SyncToCoordinates` and `MoveAxis` are refused on a
 parked mount with `INVALID_WHILE_PARKED`, and the refusal is read from
 a fresh `:GOS#`, not from the poll's last snapshot. A `Park` of a
-parked mount answers at once and sends nothing, and so does an
-`Unpark` of a mount that is not parked (§ 5).
+mount parked at its park pose answers at once and sends nothing (§ 5
+says what a park elsewhere does), and so does an `Unpark` of a mount
+that is not parked.
 
 **The start stops only motion with no end of its own.** The GTi driver
 halts its mount unconditionally at every start
@@ -485,20 +494,28 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   poll**, from right ascension 0 and declination 90 (§ What the
   controller does on its own) and whatever A0 and the newer command
   document add. The driver then refuses `SlewToCoordinatesAsync`,
-  `SyncToCoordinates`, `PulseGuide`, `Unpark` and `Park`'s slew, and
-  says why. `AtPark` reports what `:GOS#` says.
-- **An uninitialized controller that tracks is stopped.** A mount whose
-  servo is not set to wait starts tracking at power-up with no idea
-  where it points. Stopping its tracking (`:RT9#`) is stop-class, and a
-  mount tracking blind toward its pier is what tenet 3's stop exception
-  is for.
+  `SyncToCoordinates`, `PulseGuide`, `Unpark` and `Park` — a parked
+  one included, since it cannot tell whether the mount sits at its park
+  pose — and says why. `AtPark` reports what `:GOS#` says.
+- **An uninitialized controller that tracks is stopped**, whenever the
+  poll finds one: at a start, on a reconnect after the controller
+  restarted under a live client, or in the middle of a night. A mount
+  whose servo is not set to wait starts tracking at power-up with no
+  idea where it points, and [CMD] warns that "a power surge or glitch
+  may cause the mount to start tracking once again". Stopping its
+  tracking (`:RT9#`) is stop-class, and a mount tracking blind toward
+  its pier is what tenet 3's stop exception is for.
 - **Initialization is an operator's act**, never a connect's: the setup
   page's recovery, and a custom Action a workflow can call as its own
   decision. It writes the time from the host clock and the site from
   the configuration (with the sign conventions in § The command
   language), then sends `:PO#` to resume from the last park the
   controller stored, or, when the operator asserts that the mount sits
-  at a named park position, `:CM#` at that pose. Both end the servo's
+  at a named park position, `:CM#` at that pose. Resuming is offered
+  only on a controller that reads parked: one that tracked blind before
+  the driver stopped it is no longer where its stored park says, and a
+  park-off sent to it "introduces calibration error" ([CMD]), so it
+  takes the operator's word for a named pose instead. Both end the servo's
   park (a park-off and a calibrate each do), so both paths end with
   `:RT9#` and `:KA#`: the mount is parked when the initialization
   returns, and nothing tracks until a client unparks. It refuses an
@@ -531,6 +548,15 @@ logged at `warn!` as a park that did not happen.
   short of the pose, or the poll lost the controller — leaves `AtPark`
   false, `Slewing` false, tracking off, and a `warn!` naming why, so
   `rp`'s tool times out on a mount that says it is not parked.
+  **A parked mount is not always at its park pose.** The watchdog's
+  in-place park, the servo's Auto-Park at a power loss and a client's
+  park in place all leave it parked where it stood, and `rp`'s safety
+  park must still bring it to the pose the roof closes over. So a
+  `Park` of a parked mount compares where the controller says it points
+  with the park pose: within a tolerance A1 sets, it answers at once
+  and sends nothing; elsewhere, it unparks (`:PO#` on a parked mount,
+  then `:RT9#`) and parks as above. On an uninitialized controller it
+  is refused (§ 4).
   **`AbortSlew` cancels a park in flight**, as it voids the GTi's: its
   `:Q#` stops the slew and the park's last step is never sent, so the
   mount is left stopped, tracking off and not parked, never parked at
@@ -614,13 +640,23 @@ logged at `warn!` as a park that did not happen.
   controller's fixed RA limit sits at counterweights straight up. The
   driver therefore carries a guard, as the GTi's
   ([star-adventurer-gti.md § Tracking-time safety guard](../services/star-adventurer-gti.md#tracking-time-safety-guard)):
-  a west tracking limit in hours past the meridian and an altitude
-  floor, both in the configuration and validated at load. The poll
-  stops tracking (`:RT9#`, stop-class) when the mount crosses either,
-  and logs it at `warn!`; slews to targets beyond either are refused,
-  the park's slew excepted (§ 5).
-  A declination-dependent limit table like APCC's is later. The guard
-  runs while the service runs, client or none.
+  a west tracking limit and an altitude floor, both in the
+  configuration and validated at load. The west limit is in hours of
+  **mechanical** hour angle, as the GTi's guard works: how far past
+  counterweights-down the RA axis has turned, from the hour angle and
+  the pier side, so it bounds the counterweight-up excursion on either
+  pier side and says nothing about where a target is in the sky. The
+  poll stops tracking (`:RT9#`, stop-class) when the mount crosses the
+  west limit, or when its altitude falls through the floor while it
+  tracks, and logs it at `warn!`. The floor acts on the crossing, not
+  on a mount already below it: a park pose at altitude 0 (§ 5), or an
+  operator's slew, leaves the mount there, and unpark, `Tracking = true`
+  and a slew out of it work. Slews are refused only to targets below the
+  floor, the park's slew excepted (§ 5); the controller lands every goto
+  counterweights-down while the meridian delay is 0, which the driver
+  never writes, and A6 checks it on both sides. A declination-dependent
+  limit table like APCC's is later. The guard runs while the service
+  runs, client or none.
 - **Meridian delay** is read where A0 finds the command and never
   written by the first version; a nonzero value left in the servo is
   reported in the log at connect.
@@ -831,12 +867,12 @@ owner there.
 
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
-| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action. From APCC's settings, read by the owner: Safety Park's action, the servo's Auto-Park, the park position. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name; the mount's status, position and park state read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
+| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action, then sets all three back as found. From APCC's settings, read by the owner before and after: Safety Park's state, interval and action, the servo's Auto-Park, the park position. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name; the mount's status, position and park state, and APCC's Safety Park settings, read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
 | **A1** | **The design.** `docs/services/astro-physics-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and the ADR if decision 13 asks for one | The owner has reviewed it, and it is merged | Not started |
 | **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `astro-physics-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
 | **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
-| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place", then stops APCC and takes it out of the sign-in start (decision 7); the nightly with the service installed and configured, the watchdog's feed enabled; the service started; `rp`'s mount entry and the guider's mount URL moved from the bridge to the service; `doctor --fix` and `doctor` | The service serves the parked mount over HTTPS and feeds the watchdog; `rp` binds it and its site check passes; the mount's status, position and park state read the same before and after; a record | Not started |
+| **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place", then stops APCC and takes it out of the sign-in start (decision 7); the nightly with the service installed and configured, the watchdog's feed enabled; the service started; `rp`'s mount entry and the guider's mount URL moved from the bridge to the service, and the guider's `mount.max_pulse` set at or below the driver's pulse bound (§ 8); `doctor --fix` and `doctor` | The service serves the parked mount over HTTPS and feeds the watchdog; `rp` binds it and its site check passes; the mount's status, position and park state read the same before and after; a record | Not started |
 | **A6** | **rig2 on sky, the owner there.** Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3; then ConformU's full run against the mount | ConformU clean on both suites; each step behaves as the design says; a record | Not started |
 | **A7** | **Nobody logged on.** rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) can run on this driver | Not started |
 | **A8** | **The bridge retired**, at the owner's word: G7a's scheduled task, its URL reservations and Remote Server's configuration, the log cleanup task; [native-guider.md](native-guider.md#staging)'s G7a and G7 rows brought up to date | Nothing of the bridge runs or starts on rig2 | Not started |
@@ -846,7 +882,9 @@ owner there.
 custom tracking rates; `SetPark` and user poses; a declination-dependent
 limit table; firmware parks on the GTOCP5 and GTOCP6; encoders (Mach2,
 AE mounts); UDP if a rig needs it; PEM; a rig that cuts its mount's
-power and the `ParkMatchesPowerUpPose` Action it would need.
+power and the `ParkMatchesPowerUpPose` Action it would need; a time
+correction for a controller that stays powered, if A0 and A6 show its
+clock drifting enough to matter.
 
 **The native guider's G7** goes ahead on G7a's bridge (decision 10):
 nothing in it waits for this driver, and A6 calibrates and guides once
@@ -993,6 +1031,11 @@ asked for, and decisions 4 to 10 the same day, on the draft. Decisions
 - How the controller arbitrates commands arriving on several ports at
   once.
 - Which controller the AP1100 has.
+- How far the controller's clock drifts while it stays powered for
+  months, with no battery clock and APCC no longer setting it. `rp`
+  computes sidereal time from its own clock, and a plate-solve sync
+  recalibrates the pointing, so the drift moves the controller's own
+  meridian and the guard's hour angles, slowly.
 - What the AP V2 driver's `:*TIMESYNC,1#` and `:APCC#` are. APCC's
   version history lists `APCCVERSION` among the "additional commands
   for external programs" APCC itself answers; that the other two are
