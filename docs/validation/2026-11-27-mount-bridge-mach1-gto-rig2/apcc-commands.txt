@@ -3,8 +3,9 @@ three starts, the third through 10:31 on 2026-11-28 (its log rolls at
 100,000,000 bytes, so that start spans three files), and the AP driver's
 requests to APCC in the 30 s after each of rp's parks as APCC logs them.
 APCC logs the driver's queries but not every command the driver passes
-through it: the first start's single :RG# is APCC's own, and the driver's
-three :RG2# of 21:42 add nothing to it. So these counts cannot show whether
+through it: the second start's single :RG# is APCC's own, and the three
+:RG2# the driver sent at 21:59 (driver-connect.txt) add nothing to it. So
+these counts cannot show whether
 a park went past the driver. The logs stay on the
 rig until the cleanup deletes them. Each command is counted from the line APCC
 logs as it sends it (TX = '...'), not from the line that logs the mount's

@@ -93,13 +93,19 @@ place.
 **A daily log cleanup**, "Mount bridge log cleanup (started for
 rusty-photon)", runs at 13:13 under the owner's account by S4U, so it
 runs whether or not the owner is signed in. It runs
-[clean-mount-bridge-logs.ps1](clean-mount-bridge-logs.ps1), kept beside
-the start script, which deletes the bridge's logs once they are 14 days
-old: Remote Server's trace and access logs in both of the folders it
+[clean-mount-bridge-logs.ps1](clean-mount-bridge-logs.ps1), kept in
+`C:\ProgramData\rusty-photon-mount-bridge`, a folder only administrators
+and SYSTEM can write. An S4U task's token is a full administrator's
+(§ Session 0), so a script any program running as the owner could edit
+would be a standing way to run code elevated. The script deletes the
+bridge's logs once they are 14 days old: Remote Server's trace and access logs in both of the folders it
 writes to (its configured folder and the account's `Documents\ASCOM`),
 APCC's logs and the AP driver's. It touches only files written since
 2026-11-27, so logs from before the bridge, the AP driver's 2025 nights
 among them, stay as they were, and it leaves every program's logging on.
+It never deletes the AP driver's newest log, which belongs to its current
+connect and may still be held open whatever its age: the driver paused
+its logging at 22:46:55 on 2026-11-27 and has stayed connected since.
 Each run writes a line to `log-cleanup.log` in Remote Server's log
 folder, and one more for each folder it expects and does not find or
 file it cannot delete. Its dry run (`-Days 0 -DryRun`), from the owner's ssh session
@@ -207,8 +213,10 @@ at 10:09:31, and its Dec read 89°59′59.0″ after both, 0.1″ from the
 night's last reading. Whether either park went past the driver is not
 shown. The driver's own log had paused at 22:46:55 the evening before,
 and APCC's log does not record the commands the driver passes through
-it one for one: [apcc-commands.txt](apcc-commands.txt) holds none of
-the driver's three `:RG2#` of 21:42. `rp`'s own log shows
+it one for one: the driver sent `:RG2#` three times at 21:59
+([driver-connect.txt](driver-connect.txt)), and the second start's single
+`:RG#` in [apcc-commands.txt](apcc-commands.txt) is APCC's own. `rp`'s own
+log shows
 neither park: it logs a safety park only at debug level (issue
 [#1947](https://github.com/rusty-photon/rusty-photon/issues/1947)).
 

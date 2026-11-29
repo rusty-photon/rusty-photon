@@ -40,7 +40,13 @@ $candidates += Get-ChildItem $driverLogs -File -Filter 'AP_ASCOM_*.log' -ErrorAc
 $listErrors | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' } |
     ForEach-Object { Write-Log "could not list: $($_.Exception.Message)" }
 
-$old = $candidates | Where-Object { $_.LastWriteTime -ge $since -and $_.LastWriteTime -lt $cutoff }
+# The driver's newest log belongs to its current connect, which may still
+# hold it open whatever its age, so it is never deleted.
+$newestDriverLog = Get-ChildItem $driverLogs -File -Filter 'AP_ASCOM_*.log' -ErrorAction SilentlyContinue |
+    Sort-Object CreationTime -Descending | Select-Object -First 1
+$old = $candidates | Where-Object {
+    $_.LastWriteTime -ge $since -and $_.LastWriteTime -lt $cutoff -and $_.FullName -ne $newestDriverLog.FullName
+}
 $bytes = ($old | Measure-Object Length -Sum).Sum
 if ($DryRun) {
     $old | ForEach-Object { 'would delete {0} ({1:N1} MB)' -f $_.FullName, ($_.Length / 1MB) }
