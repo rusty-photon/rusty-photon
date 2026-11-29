@@ -386,7 +386,7 @@ build:ci-macos --nobuild_runfile_links
 # CPU fixed at a real 4-core budget) measured elapsed-vs-critical-path
 # overhead dropping from 52% at --jobs=4 to 15% at --jobs=50 on the same
 # 2,500-action graph. 64 leaves headroom above that without over-dispatching.
-# Linux CI's value; Windows and macOS CI set their own (below).
+# Linux CI's value. Windows CI sets the same (below), and macOS CI its own.
 build:ci-linux --jobs=64
 build:ci --experimental_ui_max_stdouterr_bytes=10485760
 test:ci --test_output=errors
@@ -457,19 +457,18 @@ test:ci --spawn_strategy=local
 # on `bazel build`.
 build:windows --spawn_strategy=local
 
-# --jobs on Windows CI: HOST_CPUS*2, where ci-linux gives Linux a flat 64. It
-# scales with the box: 8 on the 4-vCPU hosted fallback, the value tuned
-# there, and twice the cores on a pool clone, where the LAN remote cache
-# makes over-subscribing past the core count pay off (see ci-linux's
-# --jobs above).
+# --jobs on Windows CI: 64, as on Linux, for the reason ci-linux's --jobs
+# gives above. On the 4-vCPU hosted runner the nightly uses, a build that
+# recompiles a day's changes starts with about 1,700 cache checks and 1,500
+# downloads. At a cap tied to the cores (HOST_CPUS*2, 8 there) those fill
+# every slot while the cores wait, and the build takes about 50 s longer for
+# the same work (measured: two builds at each value, every one at 64 faster).
 #
-# Memory has never been measured against this ceiling. Windows processes are
-# heavier than Linux ones: one cold build peaked at about half again Linux's
-# memory. But that was at --jobs=64 on a 16-vCPU slot, larger than any the
-# pool runs, and RAM has not been the constraint at the sizes it does run.
-# Before moving the multiplier either way, measure peak committed memory and
-# wall clock on a pool clone at both values; don't tune from that peak.
-build:ci-windows --jobs=HOST_CPUS*2
+# Memory does not follow --jobs: the CPU resource pool holds local compiles to
+# the core count, and the actions --jobs adds in flight are cache transfers.
+# On that runner (16 GiB) the measured builds peak at 8.3-10.4 GiB committed
+# at either value.
+build:ci-windows --jobs=64
 
 # The `--local_test_jobs=HOST_CPUS*1.25` cores+1 overcommit above
 # is tuned against ubuntu timing data only (see that comment's "observed:
