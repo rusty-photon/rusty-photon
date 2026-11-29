@@ -492,6 +492,8 @@ mount already past a limit.
 | Slewing (a goto in flight) | reads, watchdog | nothing | reads, watchdog | reads, watchdog |
 | Moving (a move with no end of its own) | reads, `:Q#`, watchdog | nothing | reads, watchdog | reads, `:Q#`, watchdog |
 | Uninitialized and tracking | reads, `:RT9#` | nothing | reads, `:RT9#` | reads, `:RT9#` |
+| Uninitialized and still | reads | nothing | reads | reads |
+| Uninitialized and moving | reads, `:Q#`, then `:RT9#` if it tracks | nothing | reads, `:RT9#` if it tracks | reads, `:Q#`, then `:RT9#` if it tracks |
 | Uninitialized and parked | reads | nothing | reads | reads |
 
 "Nothing" means the connect itself sends nothing; the poll and the
@@ -820,8 +822,12 @@ The mount is **at** pose N when one reading shows all three:
 
 - its declination within 0.25° of the pose's;
 - its hour angle, the controller's sidereal time less its right
-  ascension, within 1 minute of time (0.25°) of the pose's, folded into
-  ±12 h;
+  ascension, within 1 minute of time (0.25°) of the pose's, the
+  difference taken around the 24 h circle (the smaller of |a − b| and
+  24 h − |a − b|), so that a reading of −11:59:59.9 is 0.3 s from
+  Park 1's +11:59:59.80, as the controller's 1 s sidereal time can put
+  a mount at Park 1 or Park 5 on either side of ±12 h; the side, below,
+  tells those two apart;
 - `:pS#` reading the side the controller takes for a target in the
   pose's half of the sky: `West` for Parks 2, 3 and 5, east of the
   meridian, and `East` for Parks 1 and 4, west of it, as rig2's Park 3
@@ -1011,9 +1017,10 @@ the driver sees such a commander only as a status change.
 ```
 SlewToCoordinatesAsync(ra, dec)        SlewToTargetAsync() uses the target
   │
-  ├─ not connected → NOT_CONNECTED; the safety work stopped → INVALID_OPERATION
+  ├─ not connected → NOT_CONNECTED
   ├─ ra outside [0, 24) h or dec outside [−90, +90]° → INVALID_VALUE
   ├─ dec inside the pole margin → INVALID_VALUE, naming the margin
+  ├─ the safety work stopped → INVALID_OPERATION
   ├─ the controller uninitialized → INVALID_OPERATION, naming the initialization
   ├─ under the motion lock, a fresh status read:
   │    parked → INVALID_WHILE_PARKED
@@ -1124,8 +1131,9 @@ it.
 ```
 SyncToCoordinates(ra, dec)             SyncToTarget() uses the target
   │
-  ├─ not connected → NOT_CONNECTED; the safety work stopped → INVALID_OPERATION
+  ├─ not connected → NOT_CONNECTED
   ├─ ra or dec out of range, or dec inside the pole margin → INVALID_VALUE
+  ├─ the safety work stopped → INVALID_OPERATION
   ├─ the controller uninitialized → INVALID_OPERATION
   ├─ under the motion lock, a fresh status read:
   │    parked → INVALID_WHILE_PARKED
@@ -2152,7 +2160,7 @@ feature description.
 
 ### The tenet-3 matrix
 
-`no_actuation.feature` is one outline over the seven states of
+`no_actuation.feature` is one outline over the nine states of
 [§ The tenet-3 contract](#the-tenet-3-contract) and its four events. For
 each, the simulator is seeded in the state, the event happens (a start,
 a client's connect, a dropped link and its reconnect, a setup-page save
