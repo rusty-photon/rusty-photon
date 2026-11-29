@@ -1,0 +1,62 @@
+What reached APCC Pro from the AP driver, and what APCC sent the mount, in the
+30 s after each of rp's parks on 2026-11-28, counted from APCC's log
+APCC-2026-11-28-063536.txt. APCC logs each request or command the driver
+passes through it as an 'RX from VPort 0' line, as it logged the driver's
+queries and its three :RG2# at 21:59 the evening before, and each command it
+sends the mount as a 'Web Send'. A sequence prefix (:APCC,n,) on the driver's
+queries is dropped. Rig local time.
+
+== 30 s from rp's park at 07:29:04
+  from the driver (RX from VPort 0):
+     27 :GA#
+     27 :GOS#
+     27 :Rc#
+     27 :GZ#
+     26 :GR#
+     25 :GD#
+      7 :pS#
+      6 :GL#
+      6 :GS#
+      6 :GM#
+      1 :GG#
+  to the mount (Web Send):
+     88 :GL#:GG#:GC#:GP#
+     88 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+     27 :Rc#
+     27 :GOS#
+      6 :GL#
+      3 :SPC00:05:00.0#
+      1 :GG#
+== 30 s from rp's park at 10:09:17
+  from the driver (RX from VPort 0):
+     28 :GZ#
+     28 :GA#
+     28 :GOS#
+     28 :Rc#
+     26 :GR#
+     25 :GD#
+      7 :pS#
+      7 :GL#
+      7 :GM#
+      6 :GS#
+      3 :Gg#
+      2 :Gt#
+  to the mount (Web Send):
+     88 :GL#:GG#:GC#:GP#
+     88 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+     28 :Rc#
+     28 :GOS#
+      7 :GL#
+      3 :SPC00:05:00.0#
+      3 :Gg#
+      2 :Gt#
+
+== the driver's three :RG2# at 21:59 the evening before, in APCC's log of its
+   second start (APCC-2026-11-27-215838.txt); the mount's address is replaced
+   by <mount>
+2026-11-27 21:59:05.256:       Info, ProcessVPortCommand, RX from VPort 0: :RG2#
+2026-11-27 21:59:05.256:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARG2%23   Timeout(msecs)= 510
+2026-11-27 21:59:05.923:       Info, ProcessVPortCommand, RX from VPort 0: :RG2#
+2026-11-27 21:59:05.923:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARG2%23   Timeout(msecs)= 510
+2026-11-27 21:59:06.003:       Info, ProcessVPortCommand, RX from VPort 0: :RG2#
+2026-11-27 21:59:06.003:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARG2%23   Timeout(msecs)= 510
