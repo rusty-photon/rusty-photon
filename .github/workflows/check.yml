@@ -305,8 +305,15 @@ jobs:
     # failing on them, and each gets its own `beta-clippy` issue. Reaching here
     # means something else broke — except via clippy-os, whose whole purpose is
     # to fail on an OS-cfg'd lint violation the ubuntu gate could not see.
+    # !cancelled() with the needed jobs' results, not failure(): a job killed
+    # by timeout-minutes concludes "cancelled", which failure() does not
+    # count, while cancelled() stays false unless the whole run is cancelled.
+    # So this files on a failed or timed-out job, and not when someone
+    # cancels the run or a newer run supersedes it.
     needs: [clippy, clippy-os, clippy-beta]
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

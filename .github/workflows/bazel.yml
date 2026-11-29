@@ -537,18 +537,14 @@ jobs:
     # name the run has no job by fails the step, so renaming the leg means
     # changing it here too. Listing the run's jobs takes `actions: read`.
     #
-    # always() with the needed jobs' results, not failure() || cancelled(): a
-    # job killed by timeout-minutes concludes "cancelled", which failure()
-    # does not count, and cancelled() is true only when the whole run was
-    # cancelled, so after a timeout both are false and this job is skipped.
-    # A result of "failure" or "cancelled" among `needs` catches both.
-    # Every "cancelled" here is a genuine timeout or a human cancelling the
-    # run, which is worth surfacing too: on the schedule github.head_ref is
-    # empty, so the concurrency group above falls back to the per-run
-    # github.run_id and no other run supersedes this one.
+    # !cancelled() with the needed jobs' results, not failure(): a job killed
+    # by timeout-minutes concludes "cancelled", which failure() does not
+    # count, while cancelled() stays false unless the whole run is cancelled.
+    # So this files on a failed or timed-out job, and not when someone
+    # cancels the run or a newer run supersedes it.
     needs: build-test
     if: >-
-      always() && github.event_name == 'schedule'
+      !cancelled() && github.event_name == 'schedule'
       && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
