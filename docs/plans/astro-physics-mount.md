@@ -531,8 +531,10 @@ session the manager holds.
 
 **The connect reads.** The handshake sends `#`, `:V#` (refusing a
 controller whose firmware is not `VCP4`, `VCP5` or `VCP6` on the P02
-line), `:G_E#`, `:GOS#`, `:GR#`, `:GD#`, `:Gt#`, `:Gg#`, `:GG#` and
-`:pS#`, and `:U#` only when `:GR#` answers in short format: it changes
+line), `:G_E#`, `:GOS#`, `:GR#`, `:GD#`, `:Gt#`, `:Gg#`, `:GG#`,
+`:pS#`, the custom rates `:Rr#` and `:Rd#`, and the meridian delay
+where A0 finds a read for it, and `:U#` only when `:GR#` answers in
+short format: it changes
 the reply format of the driver's own port and nothing about the mount,
 and it is sent once per connection, since a new TCP connection may be
 a new port. No connect or reconnect sends anything else but what the
@@ -592,13 +594,14 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
 
 - **An uninitialized controller is detected at every connect and every
   poll**, and the test fails closed: either sign counts, a declination
-  reading exactly +90°00′00″, or, with tracking off, a right ascension
+  reading exactly +90°00′00″ (or −90°00′00″ at a southern site, which
+  A7 or a southern rig confirms), or, with tracking off, a right ascension
   reading exactly 00:00:00.00 on two reads a few seconds apart (§ What
   the controller does on its own). An initialized mount that does not
   track reads its right ascension moving with sidereal time, and the
-  driver never puts the mount at exactly +90°: it parks Park 3 at
-  +89°59′59″ (§ 5) and sends any slew or sync to +90°00′00″ as
-  +89°59′59″. A tracking mount is judged by its declination alone,
+  driver never puts the mount at exactly ±90°: it parks Park 3 at
+  ±89°59′59″ (§ 5) and sends any slew or sync to ±90°00′00″ as
+  ±89°59′59″. A tracking mount is judged by its declination alone,
   since one tracked at the King or solar rate can hold a right
   ascension of exactly 0 for seconds. A mount a program other than the
   driver put at exactly +90° reads as
@@ -670,7 +673,8 @@ logged at `warn!` as a park that did not happen.
 
 ### 5. Park and unpark
 
-- **`Park`** stops a slew in flight, if another client's goto is one
+- **`Park`** joins a park already in flight, answering as it does.
+  Otherwise it stops a slew in flight, if another client's goto is one
   (`:Q#` on an unparked mount, waiting for it to end), stops tracking,
   slews to the configured park pose, waits for the slew to end, and
   sends `:RT9#` and `:KA#`. `Slewing` reads true until that last step
@@ -882,9 +886,10 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   the configuration it moves aside, and the feed is enabled again only
   in the step that sets the action to "In Place" (A5, A6, A11). A hand
   run of APCC, which decision 7 allows while the service is stopped,
-  follows the same rule: the feed is disabled before the service stops
-  for it, and enabled again only with the action set back to "In
-  Place" and the meridian delay cleared. A power cycle voids the
+  follows the same rule: the watchdog is disarmed from the setup page
+  and the feed disabled before the service stops for it, and the feed
+  enabled again only with the action set back to "In Place" and the
+  meridian delay cleared. A power cycle voids the
   assertion too, since whether the servo keeps its action through one
   is not known (§ Not verified): once the driver has seen the
   controller uninitialized, it disables the feed in its own
@@ -1049,8 +1054,11 @@ as § 5 computes them, within a tolerance, the only targets the plugin's
 park sends; any other target is refused, so the park's exemption from
 the guard covers park poses alone. When `:MS` asks for the slew, the
 driver makes it to that pose, under its own target lock,
-watched as its own `Park` is, refused on an uninitialized controller;
-`:KA` is the park's last step, sent once that slew has ended; a zero
+watched as its own `Park` is, refused on an uninitialized controller,
+and ended as its own `Park` ends: the driver sends `:RT9#` and `:KA#`
+itself once the slew has ended, holding `Slewing` true until they have
+gone. The plugin waits on `Slewing` before its closing `:RT9`, `:Q`
+and `:KA`, which so meet a parked mount and are acknowledged as done; a zero
 meridian delay or declination rate, the values the driver assumes, is
 acknowledged. No lock is held between the plugin's calls, so a plugin
 that stops between them leaves nothing blocked. Any command outside the
@@ -1266,9 +1274,10 @@ also revised decision 6. Decision 20 is open.
    while the service runs at A5 by day and for A6's session, and
    stopped and out of the sign-in start for good at A11, after the
    gates of decisions 14 and 15. It may be run by hand while
-   the service is stopped, the feed disabled first and enabled again
-   only with APCC's Safety Park action at "In Place" and its meridian
-   delay cleared (§ 6, § 7). APCC beside the driver would have put two
+   the service is stopped, the watchdog disarmed from the setup page
+   and the feed disabled first, and the feed enabled again only with
+   APCC's Safety Park action at "In Place" and its meridian delay
+   cleared (§ 6, § 7). APCC beside the driver would have put two
    commanders on one target (risk 4).
 8. **The default park pose.** **Settled: Park 3**, as the GTi's default
    (§ 5). Weighed: a required key with no default; Park 4,
