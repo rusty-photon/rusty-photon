@@ -607,9 +607,13 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   was power-cycled before it writes anything. Answered no, it writes
   nothing and clears the state on the operator's word that the
   controller is initialized, the way out for a mount another program
-  left at the pole. One read settles the state, but for a mount that
-  does not track and reads a right ascension of exactly 0: until its
-  second read, the state is unknown, and motion is refused as for an
+  left at the pole. Only long-format replies are judged: a short-format
+  declination rounds Park 3's +89°59′59″ to `+90*00`, so a connect
+  sends `:U#` and reads again before it judges anything. Nor is the
+  state judged while a slew is in flight, when a flip's path can pass
+  the pole. One read settles the state, but for a mount that does not
+  track and reads a right ascension of exactly 0: until its second
+  read, the state is unknown, and motion is refused as for an
   uninitialized one. A0, A7 and Astro-Physics' answer may add a better
   sign. The driver then refuses `SlewToCoordinatesAsync`,
   `SyncToCoordinates`, `PulseGuide`, `Unpark` and `Park` — a parked
@@ -666,9 +670,13 @@ logged at `warn!` as a park that did not happen.
 
 ### 5. Park and unpark
 
-- **`Park`** stops tracking, slews to the configured park pose, waits
-  for the slew to end, and sends `:RT9#` and `:KA#`. It returns once
-  the slew is accepted, with `Slewing` true, as the GTi's park does:
+- **`Park`** stops a slew in flight, if another client's goto is one
+  (`:Q#` on an unparked mount, waiting for it to end), stops tracking,
+  slews to the configured park pose, waits for the slew to end, and
+  sends `:RT9#` and `:KA#`. `Slewing` reads true until that last step
+  has gone, so a client that waits on `Slewing` meets a parked mount.
+  It returns once the slew is accepted, with `Slewing` true, as the
+  GTi's park does:
   `rp`'s safety park issues `Park` and does not wait, and `rp`'s `park`
   tool polls `AtPark` to a deadline. A refused slew fails the call
   itself. A park the driver abandons after returning — the slew ended
@@ -860,7 +868,9 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   place, home, or the configured park position).
 - **A start may only ever schedule a stop in place** (tenet 3). The
   feed is off unless the configuration enables it, and it arms only on
-  an initialized controller. If A0 finds the
+  an initialized controller whose firmware is P02-19 or later, the
+  release that fixed the timer's unexpected parks; on older firmware
+  enabling the feed is refused, naming the release. If A0 finds the
   command that sets the action, arming sends "In Place" with the
   countdown, so the watchdog's park can only stop the mount where it
   stands. If A0 finds none, the action is APCC's setting, which the
