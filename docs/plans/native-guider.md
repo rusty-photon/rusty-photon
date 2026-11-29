@@ -948,8 +948,8 @@ the owner has settled what each of them asked.
    bridge in front of the vendor's ASCOM driver, in the owner's desktop
    session, and gives `rp` on rig2 its mount (decision 13). A driver of
    this workspace for Astro-Physics mounts is what serves the mount
-   with nobody logged on; the owner means to build one, and no stage
-   holds it.
+   with nobody logged on; the owner means to build one, and
+   [astro-physics-mount.md](astro-physics-mount.md) plans it.
 3. **The switch at G6 takes guiding from neither rig** (decision 11).
    rig2 does not guide under `rp`, and no on-sky guiding under `rp` is
    on record for pier1. pier1's `rp` configuration points guiding at
@@ -1164,7 +1164,8 @@ on 2026-11-27, on what G7a found.
     and G7a passes when the mount answers over Alpaca with that session
     signed in and `rp` on rig2 binds it. Serving the mount with nobody
     logged on is for a driver of this workspace for Astro-Physics
-    mounts, which the owner means to build and no stage holds.
+    mounts, which the owner means to build, and which
+    [astro-physics-mount.md](astro-physics-mount.md) plans.
 14. **Who keeps `rp`'s captures through the guide camera and the
     guider's runs apart.** Both are Alpaca clients of the guide camera
     through the one driver that serves it, and the camera has one
