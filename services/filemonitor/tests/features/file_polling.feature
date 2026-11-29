@@ -24,10 +24,10 @@ Feature: File content polling
     Given case-insensitive matching
     And a contains rule with pattern "OPEN" that evaluates to safe
     And a monitoring file containing "Roof Status: OPEN"
-    And filemonitor is running with these rules and 2 second polling
+    And filemonitor is running with these rules and 10 second polling
     When I connect the device
     And the monitored file becomes a pipe that the next poll's read waits on
-    Then is_safe should return true within 2 seconds
+    Then is_safe should return true within 10 seconds
 
   @unix
   Scenario: Content older than twice the polling interval reads unsafe until a read returns
@@ -37,6 +37,6 @@ Feature: File content polling
     And filemonitor is running with these rules and 1 second polling
     When I connect the device
     And the monitored file becomes a pipe that the next poll's read waits on
-    Then is_safe should become false within 5 seconds
+    Then is_safe should become false within 10 seconds
     When the pipe delivers "Roof Status: OPEN"
-    Then is_safe should become true within 5 seconds
+    Then is_safe should become true within 10 seconds

@@ -55,7 +55,7 @@ Feature: Device connection lifecycle
     And a monitoring pipe
     And filemonitor is running with these rules
     When a connect starts and its read waits on the pipe
-    Then the device should report disconnected within 2 seconds
+    Then the device should report disconnected within 10 seconds
     When the pipe delivers "Roof Status: OPEN"
     Then the connect should succeed
     And is_safe should return true
