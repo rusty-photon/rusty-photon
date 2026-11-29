@@ -388,8 +388,14 @@ directly is published. The sources:
   Setup): "the mount returns Right Ascension =0 and Declination = 90",
   and the AP V2 driver initializes the mount only then.
 - FindMounts (VFM-04) calls a controller uninitialized when `:GR#`
-  answers exactly `00:00.0` **and** `:GD#` exactly `+90*00:00`: short
-  format, since it never sends `:U#`.
+  answers `00:00.0` **and** `:GD#` answers `+90*00:00`, each compared
+  as a string for equality, and it never sends `:U#`. By the table
+  above those are two different precisions: `00:00.0` is the short
+  right ascension, and `+90*00:00` is the long declination, where the
+  short one is `+90*00`. So either a port that has had no `:U#` answers
+  the declination with seconds, or FindMounts' declination test can
+  never match a short reply. Which precision a fresh connection answers
+  in is A0's to record.
 - INDI's `isAPInitialized` reads `:GR#` alone, in its handshake before
   it sends `:U#`, and calls the controller uninitialized when it answers
   `00:00.0` or `00:00:00.0` (the second marked in its source as "not
@@ -400,13 +406,22 @@ directly is published. The sources:
   not been initialized". The commands are not named; APCC's status
   batch reads `:GH#` and `:Gh#` (G7a).
 
-No uninitialized controller's replies are on record. In short format, a
-right ascension within six seconds of 0h reads `00:00.0` and, if the
-controller rounds as it once rounded seconds up to `60`, a declination
-within 30″ of the pole reads `+90*00`: a mount parked at Park 3, 1″ from
-the pole, can show FindMounts' signature for a few seconds each day as
-its right ascension passes 0h. In high precision the window is 10 ms of
-right ascension and 0.1″ of declination.
+No uninitialized controller's replies are on record. How near the pole
+an initialized mount reads as the signature depends on the declination's
+precision, and on whether the controller rounds, as it once rounded
+seconds up to `60`, or truncates:
+
+- **[CMD]'s short format** (`sDD*MM`): a declination within 30″ of the
+  pole reads `+90*00` if the controller rounds, so a mount parked at
+  Park 3, 1″ from the pole, reads as the declination signature, and,
+  since a right ascension within six seconds of 0h reads `00:00.0`, as
+  FindMounts' whole signature for a few seconds each day. A truncating
+  controller reads `+89*59` there.
+- **Whole arcseconds** (`sDD*MM:SS`, FindMounts' declination string):
+  within 0.5″ of the pole if it rounds, so the same mount reads
+  `+89*59:59` and never matches.
+- **High precision** (`sDD*MM:SS.S`): within 0.05″, and 10 ms of right
+  ascension.
 
 ## Implementation gotchas
 

@@ -141,11 +141,11 @@ pub enum Read     { Version, Status, Features,              // :V# :GOS# :G_E#
                     PierSide,                               // :pS#
                     CustomRaRate, CustomDecRate,            // :Rr# :Rd#
                     TcpPort, UdpPort }                      // :ITP# :IUP#   (A0's probe)
-pub enum Setting  { LocalTime(LocalTime),                   // :SLHH:MM:SS#
+pub enum Setting  { LocalTime(ClockTime),                   // :SLHH:MM:SS#
                     Date(CalendarDate),                     // :SCMM/DD/YY#
                     UtcOffset(UtcOffset),                   // :SG±HH:MM:SS#
-                    Latitude(Latitude),                     // :St±DD*MM:SS#
-                    Longitude(Longitude),                   // :SgDDD*MM:SS#
+                    Latitude(SiteLatitude),                 // :St±DD*MM:SS#
+                    Longitude(SiteLongitude),               // :SgDDD*MM:SS#
                     PemPlayback(PemPlayback) }              // :pP#  :p#
 pub enum Target   { RightAscension(RightAscension),         // :SrHH:MM:SS.SS#
                     Declination(Declination),               // :Sd±DD*MM:SS.S#
@@ -180,7 +180,10 @@ construction; `encode()` allocates. The rules, from the reference
   for a declination and an hour angle.
 - The site in whole arcseconds (`:St±DD*MM:SS#`, `:SgDDD*MM:SS#`), the
   local time in whole seconds, the UTC offset as `±HH:MM:SS`, the date
-  as zero-padded `MM/DD/YY`.
+  as zero-padded `MM/DD/YY`. Each `Setting` carries a type that holds
+  exactly what its frame writes (`SiteLatitude`, `SiteLongitude`,
+  `ClockTime`; § Wire newtypes and conversions), so a write neither
+  drops a digit nor rounds into a value the wire cannot hold.
 - A pulse as at least three digits (`:Mn005#`).
 
 `Command::mnemonic()` names the command for logs and errors (`":GOS#"`,
@@ -380,8 +383,10 @@ pub enum SyncReply { Matched, Other(String) }
   it); silence is `RefusedSilently`; any other first byte is a
   `DecodeError`, which the service treats as a goto of unknown outcome
   and confirms against a status read.
-- **`SyncReply`**: `Matched` when the frame, its runs of spaces taken as
-  one, reads `Coordinates matched.`; anything else is `Other` with the
+- **`SyncReply`**: `Matched` when the frame, its trailing spaces trimmed
+  and its remaining runs of spaces taken as one, reads
+  `Coordinates matched.`, as [CMD]'s `Coordinates     matched.        #`
+  does; anything else is `Other` with the
   text, since what the controller answers to a sync it ignores while
   slewing is not recorded. The service treats `Other` as a sync not
   confirmed.
@@ -416,8 +421,8 @@ Why integers:
 - **Round trips are exact.** Formatting a value at a precision and
   parsing it back gives the same value and the same precision, for
   every value the precision can hold: a property the tests state.
-- **Comparisons are exact.** The power-up signature is right ascension
-  0 and declination +90; a float that parsed `+90*00:00.0` might not
+- **Comparisons are exact.** The power-up signature is a declination of
+  exactly ±90°; a float that parsed `+90*00:00.0` might not
   compare equal to 90.0 after a conversion, an integer does.
 - **Rounding happens once, with its carry, at the edge.** `from_hours`,
   `from_degrees` and their kin round an `f64` to the unit and carry into
@@ -437,12 +442,15 @@ derived ([development-workflow.md § Typed physical quantities](../skills/develo
 | `RightAscension` | `HH:MM:SS.SS` | centiseconds | [0, 24 h) | `from_hours(f64)`, `hours() -> f64` |
 | `HourAngle` | `±HH:MM:SS.SS` | centiseconds | [−12 h, +12 h] | `from_hours(f64)`, `hours()` |
 | `SiderealTime` | `HH:MM:SS.SS` | centiseconds | [0, 24 h) | `hours()` |
-| `LocalTime` | reads `HH:MM:SS.SS`, writes `HH:MM:SS` | centiseconds | [0, 24 h) | `from_hms(u8, u8, u8)`, `hms()` |
+| `LocalTime` | reads `HH:MM:SS.SS` | centiseconds | [0, 24 h) | `hours()` |
+| `ClockTime` | writes `HH:MM:SS` | whole seconds | [0, 24 h) | `from_hms(u8, u8, u8)`, `hms()` |
 | `Declination` | `±DD*MM:SS.S` | deciarcseconds | [−90°, +90°] | `from_degrees(f64)`, `degrees() -> f64` |
 | `Altitude` | `±DD*MM:SS.S` | deciarcseconds | [−90°, +90°] | `degrees()` |
 | `Azimuth` | `DDD*MM:SS.S`, a sign accepted | deciarcseconds | [0°, 360°) | `degrees()` |
-| `Latitude` | reads `±DD*MM:SS.S`, writes `±DD*MM:SS` | deciarcseconds, north positive | [−90°, +90°] | `from_degrees(f64)`, `degrees()` |
-| `Longitude` | reads `DDD*MM:SS.S`, writes `DDD*MM:SS` | deciarcseconds **west** of Greenwich | [0°, 360°) | `from_east_degrees(f64)`, `east_degrees() -> f64` in (−180°, +180°] |
+| `Latitude` | reads `±DD*MM:SS.S` | deciarcseconds, north positive | [−90°, +90°] | `degrees()` |
+| `SiteLatitude` | writes `±DD*MM:SS` | whole arcseconds, north positive | [−90°, +90°] | `from_degrees(f64)`, `degrees()` |
+| `Longitude` | reads `DDD*MM:SS.S` | deciarcseconds **west** of Greenwich | [0°, 360°) | `east_degrees() -> f64` in (−180°, +180°] |
+| `SiteLongitude` | writes `DDD*MM:SS` | whole arcseconds **west** of Greenwich | [0°, 360°) | `from_east_degrees(f64)`, `east_degrees()` |
 | `UtcOffset` | writes `±HH:MM:SS`; reads signed or 24-hour | seconds **added to local time to give UTC** | [−12 h, +12 h] | `from_iso_seconds(i32)`, `iso_seconds() -> i32` |
 | `CalendarDate` | `MM/DD/YY`; reads `/` or `:`, one or two digits | year, month, day | 1997-01-01 to 2096-12-31 | `from_ymd(u16, u8, u8)`, `ymd()` |
 | `PierSide` | `East`, `West` | the side as reported | — | `pointing_state() -> PointingState`, `physical_side(counterweight_up: bool) -> PhysicalSide` |
@@ -454,9 +462,20 @@ derived ([development-workflow.md § Typed physical quantities](../skills/develo
 The conversions that carry a sign convention, which ADR-006's newtypes
 exist to keep out of the service's arithmetic:
 
-- **`Longitude`**: the wire's west-positive 0–360 against ASCOM's
-  east-positive ±180. `from_east_degrees(e)` stores (−e) mod 360;
-  `east_degrees()` folds back, so 99.38° W round-trips as −99.38.
+- **`Longitude`** and **`SiteLongitude`**: the wire's west-positive
+  0–360 against ASCOM's east-positive ±180. `SiteLongitude::from_east_degrees(e)`
+  stores (−e) mod 360, rounded to the arcsecond, a rounding to 360°
+  folding to 0°; `east_degrees()` folds back, so 99.38° W round-trips as
+  −99.38.
+- **The site and the clock are written in whole units.**
+  `SiteLatitude::from_degrees` and `SiteLongitude::from_east_degrees`
+  round once, to the arcsecond, with the carry into minutes and degrees;
+  an arcsecond is 0.0003°, far inside `rp`'s 0.01° site check.
+  `ClockTime::from_hms` takes whole seconds, and the service builds it
+  from the host clock truncated to the second, so it never rounds into
+  the day after the date written with it. A write's value is therefore
+  exactly what the frame carries, and what the controller answers when
+  read back at its finer precision compares equal.
 - **`UtcOffset`**: the wire's offset is the ISO offset negated.
   `from_iso_seconds(−6 h)` writes `:SG+06:00:00#`. A read in the 24-hour
   form folds a value above 12 h to a negative one. An ISO offset beyond
@@ -569,20 +588,26 @@ More than ten digits, or a value past `u32`, is `Malformed`.
 ## The power-up signature
 
 ```rust
-pub fn is_power_up_signature(ra: RightAscension, dec: Declination) -> bool;
+pub fn is_power_up_signature(dec: Declination) -> bool;
 ```
 
-True when the right ascension is exactly 0 and the declination exactly
-+90°, in whatever precision they were read: the value [V2M] names and
-FindMounts tests, and a superset of INDI's test (right ascension only).
-The crate states the fact and leaves its weight to the service, which
-holds the precision of each reading and decides which replies count,
-the margin near the pole, and how a match fails closed (the plan's
-question 4). Two properties of the replies it should know, both in the
-reference (§ The power-up signature): a short-format reading matches a
-mount parked 1″ from the pole whenever its right ascension is within
-six seconds of 0h, and no uninitialized controller's replies are yet on
-record.
+True when the declination is exactly +90° or −90°, in whatever
+precision it was read. [V2M] names right ascension 0 and declination 90
+as an uninitialized controller's reading, and FindMounts tests both;
+the predicate takes the declination alone because whether the right
+ascension stays 0 once an uninitialized controller's tracking stops is
+not recorded, and a test that also required it could pass an
+uninitialized controller as initialized. It takes either pole because
+no source records a southern controller's reading, and a pole the
+predicate missed would fail open. The crate states the fact and leaves
+its weight to the service, which holds the precision of each reading
+and decides which replies count, the margin near the pole, and how a
+match fails closed (the plan's question 4;
+[ap-mount.md](../services/ap-mount.md)). Two properties of the replies
+it should know, both in the reference (§ The power-up signature): in
+[CMD]'s short format a declination near the pole reads `+90*00` across
+a window of up to 30″, so a mount parked at Park 3 can match there, and
+no uninitialized controller's replies are yet on record.
 
 ## Errors
 
@@ -632,8 +657,10 @@ goto) is a reply, not an error.
     of the three precisions;
   - `from_hours`, `from_degrees` and `from_east_degrees` land within
     half a unit of their input and carry correctly at every field
-    boundary, 24 h folding to 0;
-  - `Longitude` and `UtcOffset` round-trip through ASCOM's conventions,
+    boundary, 24 h folding to 0 and 360° to 0°;
+  - `SiteLongitude` and `UtcOffset` round-trip through ASCOM's
+    conventions, `Longitude::east_degrees()` agrees with
+    `SiteLongitude`'s on every whole arcsecond,
     and their wire values are the negation the reference states;
   - every `Command` round-trips through `encode` and `from_wire`, and
     every encoded frame is printable ASCII ending in `#`;
