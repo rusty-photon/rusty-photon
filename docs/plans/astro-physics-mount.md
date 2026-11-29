@@ -380,6 +380,10 @@ says otherwise. ∅ means the controller sends nothing back.
 | `:Q#` | ∅ | "Motion in both axes is stopped, regardless of how the motion was invoked". Ends a park |
 | `:RT2#`, `:RT9#` | ∅ | Sidereal tracking, tracking off (`:RT0#` lunar, `:RT1#` solar, `:RT8#` King from P02-01) |
 | `:Mn…#`, `:Ms…#`, `:Me…#`, `:Mw…#` with a duration | ∅ | A timed pulse "for xxx milliseconds ... at the currently selected guide rate", during which "a quit command will not terminate" it. Three digits per [CMD]; INDIGO sends up to five on the GTOCP4 and later. Ends a park |
+| `:Sh…#` | Not published | The hour-angle target, "the appropriate choice for parking" ([CP3REV]); its reply is read from INDI's and N.I.N.A.'s sources at A1 and checked at A6's park |
+| `:CM#` | `Coordinates     matched.        #` | Calibrate on the target, taking the pier side from where the mount is; only the initialization from a named park sends it |
+| `:SL…#`, `:SG…#`, `:St…#`, `:Sg…#` | `1`, with no `#` | Local time, UTC offset, latitude, longitude: the initialization's writes |
+| `:SC MM/DD/YY#` | 32 spaces and `#`, twice | The date: the initialization's write ([CMD]) |
 | `:KA#`, `:PO#` | ∅ | Park where it stands; park off |
 | `:pP#`, `:p#` | ∅ | PEM playback on, off; `:GOS#`'s tenth character reports it (off, playback, recording, encoder) |
 
@@ -499,12 +503,13 @@ port.
 
 **What the shared transport gains.** Every driver on it today expects
 one `#`-terminated reply per command, and `SerialFrameTransport` reads
-up to its terminator. The GTO language has four reply shapes: a
-`#`-terminated frame (`:GR#`, `:GOS#`, `:CMR#`); a single character
-with no terminator (`1` to `:Sr` and `:Sd`); none (`:Q#`, `:RT9#`, the
-pulses, `:KA#`, `:PO#`); and `:MS#`, whose first character decides the
-rest — `0` is the whole reply, `1` is followed by a reason up to `#`,
-and a refusal is silence. The crate gains a reply kind per command for
+up to its terminator. The GTO language has five reply shapes: a
+`#`-terminated frame (`:GR#`, `:GOS#`, `:CMR#`); two such frames
+(`:SC`); a single character with no terminator (`1` to `:Sr`, `:Sd` and
+the site and time writes); none (`:Q#`, `:RT9#`, the pulses, `:KA#`,
+`:PO#`); and `:MS#`, whose first character decides the rest — `0` is
+the whole reply, `1` is followed by a reason up to `#`, and a refusal
+is silence. The crate gains a reply kind per command for
 those shapes, silence within the bound being an answer and not a wire
 failure that triggers a reconnect, designed in
 [its design doc](../crates/rusty-photon-shared-transport.md) at stage
@@ -587,8 +592,12 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   00:00:00.00 and +90°00′00″ on two reads a few seconds apart (§ What
   the controller does on its own): an initialized mount that does not
   track reads its right ascension moving with sidereal time, and the
-  driver parks Park 3 at +89°59′59″ (§ 5), so neither matches. A0, A7
-  and Astro-Physics' answer may add a better sign. The driver then refuses `SlewToCoordinatesAsync`,
+  driver parks Park 3 at +89°59′59″ (§ 5) and sends any slew or sync
+  to exactly +90°00′00″ as +89°59′59″, so neither matches. Until a
+  connect's or a reconnect's second read has settled it, the
+  controller's state is unknown, and motion is refused as for an
+  uninitialized one. A0, A7 and Astro-Physics' answer may add a better
+  sign. The driver then refuses `SlewToCoordinatesAsync`,
   `SyncToCoordinates`, `PulseGuide`, `Unpark` and `Park` — a parked
   one included, since it cannot tell whether the mount sits at its park
   pose — and says why. `AtPark` reports what `:GOS#` says. Once seen,
@@ -624,7 +633,9 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   initialized controller, since re-initializing moves the pointing.
 - **The site and the clock are never written to an initialized
   controller.** `SiteLatitude`, `SiteLongitude` and `UTCDate` read from
-  the controller, and their writes are refused while it is initialized.
+  the controller; a write out of range is refused with `INVALID_VALUE`,
+  and any other write with `NOT_IMPLEMENTED` while it is initialized,
+  the answers ConformU accepts.
   `rp`'s 0.01° site check then compares `rp`'s site with what the
   controller computes from.
 - **No `ParkMatchesPowerUpPose`.** rig2's mount stays powered
@@ -773,7 +784,13 @@ logged at `warn!` as a park that did not happen.
   `:GOS#` must read tracking off (or, after `:Q#`, the slew or move
   ended); a stop that did not take is sent again and logged at `warn!`,
   so a controller that takes the bytes and acts on nothing is seen.
-  Each guard stop is logged at `warn!`. Slews are refused only to
+  Each guard stop is logged at `warn!`. **The guard waits out a slew:**
+  while `Slewing` holds (§ 6, from the accepted `:MS#` to the slew's
+  end), it neither stops tracking nor counts a crossing, since `:GOS#`
+  reports the tracking rate during a goto, a flip's path can pass the
+  west limit or dip below the floor on its way, and reads taken across
+  a pier-side change disagree; it checks again when the slew ends.
+  Slews are refused only to
   targets below the floor, the park's slew excepted (§ 5); the controller lands every goto
   counterweights-down while the meridian delay is 0, which the driver
   never writes, and A6 checks it on both sides. A declination-dependent
@@ -853,12 +870,14 @@ other; a reset the firmware rejects, if A0 shows it can, is logged at
   ends a park). `IsPulseGuiding` is the driver's own deadline per axis,
   confirmed by `:GOS#`'s axis-moving fields if A0 shows that a pulse
   sets them. Pulses on the two axes may overlap, as ASCOM allows.
-- **Length:** three digits per [CMD], so 999 ms at most until stage A0
-  or A6 shows the GTOCP4 taking more, as INDIGO assumes; a longer
-  request is refused with `INVALID_VALUE`, and the guider's
-  `mount.max_pulse` is set at or below the bound. rig2's PHD2 profile
-  capped pulses at 2,500 ms
+- **Length:** three digits per [CMD], so 999 ms at most in one command
+  until stage A0 or A6 shows the GTOCP4 taking more, as INDIGO assumes.
+  A longer pulse is sent as consecutive pulses of at most that bound,
+  each sent as the one before it ends, with `IsPulseGuiding` true until
+  the last ends: ConformU's standard test pulses for 2 s, and rig2's
+  PHD2 profile capped pulses at 2,500 ms
   ([native-guider.md § Where the rigs stand](native-guider.md#where-the-rigs-stand)).
+  A6 measures how closely a chained pulse delivers its length.
 - **Guide rates** read from `:GOS#` (0.25×, 0.5× or 1.0× sidereal) and
   are not written in the first version: `CanSetGuideRates` is false.
   The guider never writes them, and its calibration measures the rate
@@ -888,9 +907,10 @@ the workspace's lesson about mocks applies in full: a simulator written
 from the same document as the parser confirms only the reading of the
 document. So:
 
-- **Stage A0 captures the controller's real replies** on rig2, to every
-  command the first version sends that does not move the mount, and
-  lands them as fixtures. The protocol crate's parsers are tested on
+- **Stage A0 captures the controller's real replies** on rig2, to
+  every read the first version sends, and lands them as fixtures; the
+  writes' replies come from [CMD] and the sources where they are
+  given, and from A6 and A7 on the mounts. The protocol crate's parsers are tested on
   them, and the simulator answers with them.
 - **The simulator** (the service's `mock` feature, as the GTi's
   `src/transport/mock.rs`) models what the design rests on: the park
@@ -951,15 +971,24 @@ attribution and the pull request says so.
 
 **Settled (decision 18): the driver serves N.I.N.A.'s core and the
 Astro-Physics Tools plugin's park.** Its `Name` contains
-"AstroPhysics", and `CommandString` accepts exactly the raw commands the
-plugin's park sends, read from its source (MPL-2.0) at A1, each through
-the same guards as the driver's own members: a `:Q#` to a parked mount
-is refused, a slew on an uninitialized controller is refused, the
-target lock is held across the park's target and slew, and the park is
-watched as the driver's own `Park` is. Any other command is refused
-with `NOT_IMPLEMENTED`, so `CommandString` is no way around tenet 3.
-The meridian delay the plugin's park sets to 0 is the 0 the driver
-assumes. A6 runs the plugin's park against the service.
+"AstroPhysics". The plugin's park arrives as separate `CommandString`
+calls, unterminated (`:Q`, `:RT9`, its target, `:MS`, `:RD0.00000`,
+`:SM0:00`, `:KA` and the like, the exact list read from its source,
+MPL-2.0, at A1), and it opens and closes with `:Q`. So `CommandString`
+does not pass them through: it **translates the plugin's park into the
+driver's own `Park`**. A stop is the driver's `AbortSlew`, answered as
+done on a parked mount, where `:Q#` would end the park, and sent
+otherwise; `:RT9` is `Tracking = false`; the target is held by the
+driver, not written to the controller, until `:MS` asks for the slew,
+which the driver then makes to that pose, under its own target lock,
+watched as its own `Park` is, refused on an uninitialized controller;
+`:KA` is the park's last step, sent once that slew has ended; a zero
+meridian delay or declination rate, the values the driver assumes, is
+acknowledged. No lock is held between the plugin's calls, so a plugin
+that stops between them leaves nothing blocked. Any command outside the
+list is refused with `NOT_IMPLEMENTED`, so `CommandString` is no way
+around tenet 3. A6 runs the plugin's park against the service, from a
+parked mount and from an unparked one.
 
 ## Recommended shape
 
@@ -1031,14 +1060,14 @@ the bridge, in the owner's signed-in session.
 
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
-| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the network-information reads AP's own tools send (`:ITP#` and `:IUP#`, which by their field names in AP's FindMounts give the TCP and UDP command ports), the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action, then sets all three back as found. From APCC's settings, read by the owner before and after: Safety Park's state, interval and action, the servo's Auto-Park, the park position, whether its meridian and horizon limits are on and what they hold, and its "Clear Meridian Delay on Exit" box. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name but one: an uninitialized controller, which rig2's, initialized after its upgrade and kept powered, never is. That state's replies are captured at the AP1100's first power-up (A9), or on rig2 if the owner power-cycles the parked mount by day; until then the simulator's uninitialized state rests on [V2M] and INDI and is marked so, and no night on rig2 depends on it; the mount's status, position and park state, and APCC's Safety Park settings, read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
+| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every read of § The command language (the `:G…#` reads, `:V#`, `:pS#`, `:GOS#` and `:G_E#`; never a command that sets or stops anything, since APCC runs beside the probe), over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the network-information reads AP's own tools send (`:ITP#` and `:IUP#`, which by their field names in AP's FindMounts give the TCP and UDP command ports), the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action, then sets all three back as found. From APCC's settings, read by the owner before and after: Safety Park's state, interval and action, the servo's Auto-Park, the park position, whether its meridian and horizon limits are on and what they hold, and its "Clear Meridian Delay on Exit" box; and whether the servo's horizon check (`:ho#`, which refuses a target below 0° altitude, Parks 1, 2, 4 and 5 among them) is on, from APCC or from a command that reads it. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name but one: an uninitialized controller, which rig2's, initialized after its upgrade and kept powered, never is. That state's replies are captured at the AP1100's first power-up (A7), or on rig2 if the owner power-cycles the parked mount by day; until then the simulator's uninitialized state rests on [V2M] and INDI and is marked so, and no night on rig2 depends on it; the mount's status, position and park state, and APCC's Safety Park settings, read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
 | **A0b** | **PEMPro and the PE curve, on rig2**, with APCC running as it does today (decision 19). PEMPro connects to the AP V2 driver through the bridge and reads the PE curve from the controller, nothing written and nothing moved, while APCC's log records every command the driver passes through it; the owner saves the curve first. A write-back of the identical, saved curve, which confirms the write, is the owner's to schedule, with the mount parked. Then PEMPro is tried with the QHY600M through `qhy-camera` over Alpaca, by the ASCOM Platform's dynamic client, which 32-bit programs can use | The commands that read the curve, and its layout, are on record in the protocol reference, or the record says why not; the PEMPro camera trial's outcome is recorded | Not started |
 | **A1** | **The design.** `docs/services/ap-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and ADR-028 (decision 13) | The owner has reviewed it, and it is merged | Not started |
 | **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `ap-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
 | **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the custom Actions (PEM state, the initialization, the watchdog's disabling) and the guarded `CommandString` that N.I.N.A.'s Astro-Physics park needs (decision 18); the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
 | **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the service's configuration is moved aside, so that it stays stopped through reboots and upgrades: `ap-mount`'s configuration names the controller and has no default, so it is a config-gated service, which stops cleanly under the service manager while its configuration is absent ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)); APCC's Safety Park action is set back as found; and APCC and the bridge start again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the service stays stopped across a restart of rig2; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
-| **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit"), stops APCC and the bridge, puts the service's configuration back and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service, and the guider's `mount.max_pulse` is set at or below the driver's pulse bound (§ 8). Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; then ConformU's full run against the mount. Afterwards, pass or fail, the owner puts `rp`, the guider and APCC back on the bridge, APCC's Safety Park action as found, and moves the service's configuration aside again | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
+| **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit"), stops APCC and the bridge, puts the service's configuration back and starts the service; `rp`'s mount entry and the guider's mount URL move from the bridge to the service. Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; then ConformU's full run against the mount. Afterwards, pass or fail, the owner puts `rp`, the guider and APCC back on the bridge, APCC's Safety Park action as found, and moves the service's configuration aside again | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
 | **A7** | **The AP1100**, once its rig exists: A0's probe on its controller, its `:V#` naming the box (decision 3) and its first power-up capturing an uninitialized controller's replies and its guide rate after power-up; then A5 and A6 there. With no APCC history on that rig, the gates of decisions 14 and 15 apply to it as they apply to rig2 | As A0, A5 and A6, on the AP1100 | Not started |
 | **A8** | **The limits** (decision 14): a horizon profile, altitude against azimuth, and a declination-dependent meridian limit table, enforced by the driver whatever client runs, as APCC enforces its own: tracking stopped (stop-class) at either, slews to targets beyond them refused, the park's slew excepted. rig2's profile and table are taken from APCC's, which A0 records. Design, scenarios, simulator and code, as A1 to A3 | BDD green; on rig2, a check like A6's with the limits loaded from APCC's | Not started |
 | **A9** | **Custom tracking rates:** `RightAscensionRate` and `DeclinationRate` over `:RR` and `:RD`, after the firmware upgrade that fixed their read-back (P02-18); what the pointing-model provider (A10) and N.I.N.A.'s Orbitals need | BDD green; ConformU's rate tests clean on the simulator and on rig2 | Not started |
@@ -1116,8 +1145,9 @@ A0b's night states, A6, A8's check and A11.
     nights depend on the owner's signed-in session, and on the bridge's
     held tenet-3 case, until A11.
 11. **A raw-command path.** The `CommandString` that N.I.N.A.'s park
-    needs is an allowlist behind the driver's guards (§ Options 12); a
-    command added to it without its guard would be a way around them.
+    needs translates the plugin's commands into the driver's own `Park`
+    (§ Options 12); a command added to its list as a pass-through would
+    be a way around the driver's guards.
 
 ## Decisions for the owner
 
@@ -1260,6 +1290,8 @@ also revised decision 6. Decision 20 is open.
   the ASCOM Platform's dynamic client.
 - The exact commands N.I.N.A.'s Astro-Physics park sends, which A1
   reads from its source.
+- How closely consecutive pulses deliver a pulse longer than one
+  command's bound, which A6 measures.
 - Whether a park the watchdog makes in place, or one from the keypad,
   stores its position as `:KA#` does, so that the `:PO#` of a later
   `Park` or `Unpark` restores the right calibration.
