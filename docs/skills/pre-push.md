@@ -772,7 +772,7 @@ check.yml section above). What Bazel's own build needs from you:
     cargo +<msrv> check --target aarch64-apple-darwin -p <crate> --all-targets --all-features
     cargo +<msrv> check --target aarch64-apple-darwin -p <crate> --lib --bins
     ```
-  - A point release of the pin (1.99.1) needs no MSRV bump.
+  - A point release of the pin (1.100.1) needs no MSRV bump.
 - **Bump them together in the first PR after each stable release**:
   - the pin, with its `sha256s` (`cargo ci rust-toolchain-sha256s <version>`
     prints them from the release's GPG-signed channel manifest; it runs `curl`
