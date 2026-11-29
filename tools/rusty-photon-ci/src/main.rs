@@ -144,7 +144,9 @@ enum Tool {
     /// Print the `sha256s` entries of MODULE.bazel's `rust.toolchain` for one
     /// Rust release, from its signed channel manifest (needs curl and gpg)
     RustToolchainSha256s {
-        /// The stable pin (1.99.0) or the coverage nightly (nightly/2026-08-15)
+        /// One of the two releases `rust.toolchain` pins: the stable pin, as
+        /// `<major>.<minor>.<patch>`, or the coverage nightly, as
+        /// `nightly/<YYYY-MM-DD>`
         release: Release,
     },
 }

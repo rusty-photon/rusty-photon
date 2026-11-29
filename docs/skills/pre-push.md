@@ -18,14 +18,18 @@
 | Docker | [docs.docker.com](https://docs.docker.com/get-docker/) | act-based workflow execution |
 | act | `curl -s https://raw.githubusercontent.com/nektos/act/master/install.sh \| sudo bash` | Local CI runner |
 
-**Keep stable current: the clippy gate requires clippy ≥ 1.99.** CI installs
-whatever stable is current (`dtolnay/rust-toolchain@stable`). That is
+**Keep stable current: the clippy gate runs on current stable.** Cargo
+refuses a toolchain older than the workspace MSRV (the root `Cargo.toml`'s
+`rust-version`), and CI installs whatever stable is current
+(`dtolnay/rust-toolchain@stable`). That is
 deliberate: Cargo's toolchain is not pinned, so each release's new lints
 reach the tree on the first run after it ships, without waiting on a bump.
 The workspace's lint attributes track it: an older clippy rejects the tree under
-`-D warnings` — 1.97 does not know `clippy::unused_async_trait_impl`, and 1.98
-reports the `#[expect(clippy::suboptimal_flops)]`s that only 1.99's widened
-detection fulfils as unfulfilled. Run `rustup update stable` when a new stable
+`-D warnings`, since it does not know a lint a newer one added, and reports as
+unfulfilled an `#[expect]` that only the newer one's detection fulfils: 1.97
+does not know `clippy::unused_async_trait_impl`, and 1.98 reports the
+`#[expect(clippy::suboptimal_flops)]`s that only 1.99's widened detection
+fulfils as unfulfilled. Run `rustup update stable` when a new stable
 ships, before the clippy passes below. Bazel's own Rust pin (`MODULE.bazel`)
 moves with it, so Bazel's rustc knows the lints the tree is written against
 (*Bazel's Rust pin*, below). Each stable bump can add newly-denied
