@@ -77,6 +77,46 @@ async fn is_safe_should_return(world: &mut FilemonitorWorld, expected: String) {
     );
 }
 
+#[then(expr = "is_safe should return {word} within {int} seconds")]
+async fn is_safe_should_return_within(
+    world: &mut FilemonitorWorld,
+    expected: String,
+    seconds: u64,
+) {
+    let budget = std::time::Duration::from_secs(seconds);
+    let result = tokio::time::timeout(budget, world.monitor().is_safe())
+        .await
+        .unwrap_or_else(|_| panic!("is_safe got no answer within {budget:?}"))
+        .unwrap();
+    let expected_val = expected == "true";
+    assert_eq!(
+        result, expected_val,
+        "expected is_safe={expected_val} but got {result}"
+    );
+}
+
+#[then(expr = "is_safe should become {word} within {int} seconds")]
+async fn is_safe_should_become_within(
+    world: &mut FilemonitorWorld,
+    expected: String,
+    seconds: u64,
+) {
+    let expected_val = expected == "true";
+    let budget = std::time::Duration::from_secs(seconds);
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        let result = world.monitor().is_safe().await.unwrap();
+        if result == expected_val {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "is_safe still read {result} after {budget:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[then("is_safe should fail with a not connected error")]
 async fn is_safe_should_fail_not_connected(world: &mut FilemonitorWorld) {
     let err = world
