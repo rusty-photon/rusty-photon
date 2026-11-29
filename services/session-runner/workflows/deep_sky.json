@@ -107,7 +107,7 @@
     {
       "id": "refocus-on-temperature",
       "on": { "event": "temperature_changed" },
-      "when": "params.focus == true && params.refocus_temperature_delta > 0 && has(session.focuser_id) && event.sensor == session.focuser_id && event.value != null && has(session.last_focus_temperature) && abs(event.value - session.last_focus_temperature) >= params.refocus_temperature_delta",
+      "when": "params.focus == true && params.refocus_temperature_delta > 0 && has(session.focuser_id) && event.sensor == session.focuser_id && event.value != null && has(session.last_focus_temperature) && round(abs(event.value - session.last_focus_temperature) * 1000) >= round(params.refocus_temperature_delta * 1000)",
       "while": "session.imaging == true",
       "do": [
         {
