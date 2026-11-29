@@ -43,3 +43,6 @@ filemonitor service started (UTC): 2026-11-29T06:50:57Z
   2026-11-29 03:45:11 local, 09:45:11 UTC
   2026-11-29 03:59:18 local, 09:59:18 UTC
   2026-11-29 03:59:28 local, 09:59:28 UTC
+
+== rp.2026-11-27.log's failed read, cut at 150 characters, read later on 2026-11-29
+2026-11-27T09:29:40.686571Z  WARN rp::safety: safety monitor read failed; treating as unsafe monitor="roof" error=ASCOM error UNSPECIFIED: error sendi

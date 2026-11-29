@@ -180,6 +180,22 @@ first and last pulse lines:
 0556989 2026-11-28 21:14:01.369:      Debug, ParkStateMachine, New State=CheckParkStatus
 0556990 2026-11-28 21:14:01.480:      Debug, ParkStateMachine, New State=ParkComplete
 
+== 9a. ASCOM Remote Server's log (the bridge, on the same host), from
+==     21:13:31.5 to 21:13:33: the guider's last read before the stop
+==     (ClientID 424791171) and rp's park request (ClientID 718884411) as
+==     it arrived and as the driver answered it. The read's two query-
+==     parameter lines and a blank line are left out; lines cut at 200
+==     characters.
+21:13:31.525        0      0   5221    RequestReceived        GET URL: /api/v1/telescope/0/ispulseguiding?ClientTransactionID=2110&ClientID=424791171, Protocol: HTTP/1.1, Thread: 31
+21:13:31.530   424791171   2110   5221 ispulseguiding         ProcessRequestAsync - Sending command to telescope/0 on REST thread 31
+21:13:31.531   424791171   2110   5221 ispulseguiding         OK - no exception. Thread: 60, JSON: {"Value":false,"ClientTransactionID":2110,"ServerTransactionID":5221,"ErrorNumber":0,"ErrorMessage":"
+21:13:32.125        0      0   5222    RequestReceived        PUT URL: /api/v1/telescope/0/park, Protocol: HTTP/1.1, Thread: 31
+21:13:32.126        0      0   5222    Form Parameter         ClientTransactionID = 561
+21:13:32.126        0      0   5222    Form Parameter         ClientID = 718884411
+21:13:32.128   718884411    561   5222 park                   ProcessRequestAsync - Sending command to telescope/0 on REST thread 31
+21:13:32.229   718884411    561   5222 park                   OK - no exception. Thread: 20, JSON: {"ClientTransactionID":561,"ServerTransactionID":5222,"ErrorNumber":0,"ErrorMessage":""}
+21:13:32.229   718884411    561   5222 park                   ProcessRequestAsync - Command completed for telescope/0 using WORKER thread 20 on REST thread 31
+
 == 10. Windows' SMB client, for the share the roof status file is on
 
 == SMB client events, 21:12:30 to 21:14:30 local (addresses masked)

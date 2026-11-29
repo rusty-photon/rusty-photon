@@ -73,7 +73,8 @@ fourth is § Found on the night's third item.
 
 ## First light: the attempt
 
-In order, from [first-light.txt](first-light.txt):
+In order, from [first-light.txt](first-light.txt). Times are at the rig
+(CST, UTC−6) unless marked UTC.
 
 1. **Pointing.** The owner unparked the Mach 1 in APCC at 21:05:23 and
    slewed to RA 00h30m Dec +10° (J2000), a field just west of the
@@ -110,13 +111,15 @@ In order, from [first-light.txt](first-light.txt):
 5. **The stop.** At 03:13:32.117 UTC `rp`'s read of the roof monitor
    timed out (§ 8). `rp` treated the monitor as unsafe, cancelled
    `start_guiding` (its answer: `cancelled: safety`), stopped the guider
-   at 03:13:32.123, and parked the mount: the driver passed APCC
+   at 03:13:32.123 UTC, and parked the mount: the driver passed APCC
    `*PARK#`, and the park was complete at 21:14:01 (§ 9). APCC logged
    the `*PARK#` at 21:13:32.051, before `rp`'s line for the failed read.
-   `rp` sends the park only after it has logged the read, cancelled the
-   tool call and stopped the guider (`services/rp/src/safety.rs`), so
-   APCC's log clock reads at least 0.07 s ahead of the one `rp` and the
-   guider log by. The roof monitor read safe again at 03:13:42.
+   Remote Server's log, on the same host, has `rp`'s `PUT park` arriving
+   at 21:13:32.125 and the driver's call from .128 to .229 (§ 9a), after
+   `rp` had stopped the guider, as `on_unsafe` in
+   `services/rp/src/safety.rs` orders it. So APCC's log times read 0.08
+   to 0.18 s behind the host's clock. The roof monitor read safe again at
+   03:13:42 UTC.
 6. **The cause.** Windows' SMB client began a connection to the share at
    21:13:18.8, failed it at 21:13:28.9 and had one at 21:13:32.8 (§ 10).
    `filemonitor` read the roof status file with a blocking call on its
@@ -145,16 +148,19 @@ first three spanning 31, 31 and 53 s. `rp` read the monitor every 10 s and
 logged no failed read. It logs every
 failed read, whatever the verdict (`poll_once` in
 `services/rp/src/safety.rs`). The one failed read that day after the
-night's is at 06:50:46, while the install had `filemonitor` stopped; it
-started again at 06:50:57. The roof was closed through all four bursts,
+night's is at 06:50:46 UTC, while the install had `filemonitor`
+stopped; it started again at 06:50:57 UTC. The roof was closed through all four bursts,
 so the monitor read unsafe throughout. What the record shows is that
 every read was answered.
 
 This is weaker than a reproduction. A failed connection holds up
 `filemonitor` only when one of its reads waits on it, and the record does
-not show which reads the bursts held. Before the fix, too, `rp` read
-through two of the three single failures on record on the build without
-it, at 17:38 and 20:58 on 2026-11-28 (first-light.txt § 10). The fix's
+not show which reads the bursts held. Before the fix the record holds
+four episodes of failed connections (first-light.txt § 10): a pair at
+09:29 UTC on 2026-11-27, and single failures at 23:38 UTC on 2026-11-28
+and at 02:58 and 03:13 UTC on 2026-11-29. Two of them cost `rp` a failed
+read, at 09:29:40 UTC on 2026-11-27 and the night's 03:13:32
+(fix-on-rig2.txt), and two did not. The fix's
 own scenarios, which make the watched file a named pipe, run in CI on
 Linux and macOS only; these reads are the evidence on Windows so far.
 
@@ -167,7 +173,7 @@ Linux and macOS only; these reads are the evidence on Windows so far.
   ([daily-power-cycle.md § Owed](../../plans/daily-power-cycle.md#owed)).
   First light's next attempt opens the cover through `rp` by hand.
 - **`dsd-fp2` restarts every 5 s while its panel is unpowered,** each
-  start logging its failure (15,453 starts by 21:08). This is its design
+  start logging its failure (15,453 starts by 21:08 at the rig). This is its design
   (above), and the panel is unpowered every day the rig is not used.
 - **The workspace's `doctor` misreads `session-runner`.** With the
   service stopped, `doctor` runs its binary's own `doctor`, which
@@ -185,7 +191,7 @@ Linux and macOS only; these reads are the evidence on Windows so far.
   a loop's selection: `guiding/start` selects afresh on a frame of its
   own, and the second loop's selection was the 8 stars.
 - **`rp` logs its safety park at the default level.** When the
-  observatory closed the roof at 23:48, `rp` logged `mount park
+  observatory closed the roof at 23:48 at the rig (05:48 UTC), `rp` logged `mount park
   commanded on unsafe transition` (first-light.txt § 8). That is the
   change [#1958](https://github.com/rusty-photon/rusty-photon/pull/1958)
   made, which `g44a3aad` carried. The mount was already parked.
