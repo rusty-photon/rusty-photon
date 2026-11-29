@@ -44,12 +44,6 @@ async fn connect_starts_and_waits(world: &mut FilemonitorWorld) {
     world.hold_pipe_once_read().await;
 }
 
-#[cfg(unix)]
-#[when(expr = "the pipe delivers {string}")]
-fn pipe_delivers(world: &mut FilemonitorWorld, content: String) {
-    world.deliver_to_pipe(&content);
-}
-
 #[when("I disconnect the device")]
 async fn disconnect_device(world: &mut FilemonitorWorld) {
     world.monitor().set_connected(false).await.unwrap();

@@ -66,7 +66,7 @@ The service uses a JSON configuration file with the following format:
 Configuration sections:
 
 - **device**: ASCOM device metadata (name, unique ID, description)
-- **file**: Path to monitor and polling interval (humantime string, e.g. `"60s"`)
+- **file**: Path to monitor and polling interval (humantime string, e.g. `"60s"`). Twice the interval is how long the content last read stands for the file ([Content that is out of date](#connection-management)): twice it is set longer than the file's slowest read
 - **parsing**: Multiple rule types (contains, regex) with safe/unsafe outcomes
 - **server**: ASCOM Alpaca server configuration (port, bind address, optional TLS/auth)
 - **server.auth**: Optional HTTP Basic Auth credentials (username, Argon2id password_hash).
@@ -166,7 +166,7 @@ The `set_connected()` method controls the monitoring behavior:
 
 - **When set to `true`**:
   - Immediately reloads the monitored file to get current content
-  - Initiates background polling according to the configured `polling_interval` (humantime string, e.g. `"60s"`)
+  - Initiates background polling according to the configured `polling_interval` (humantime string, e.g. `"60s"`); the first poll comes one interval after this read
   - Caches file content for use by `is_safe()` calls
   - Returns error if file cannot be read
 
@@ -191,6 +191,16 @@ read as unsafe. So while a poll's read is outstanding, `is_safe()`
 answers at once from the content last read, and every other request is
 answered as usual. A connect waits for its own read, and the device
 reads disconnected until that read has returned.
+
+**Content that is out of date.** The content last read stands for the
+file for twice `polling_interval` after the read that returned it
+returned. Older content, from a poll's read that has not returned or
+from polls whose reads fail, no longer says what the file says, and
+`is_safe()` answers `false` (unsafe) until a read returns again. A share
+that reconnects within a poll's interval leaves the monitor reading as
+the file does; a share that stays out longer, or a file that can no
+longer be read, reads unsafe, as a safety monitor nobody can read is
+unsafe to its clients.
 
 **Restart on request.** The service serves `POST /service/v1/restart`
 and `GET /service/v1/instance` beside the Alpaca API, behind the same

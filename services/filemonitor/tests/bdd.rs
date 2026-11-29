@@ -59,8 +59,8 @@ bdd_infra::bdd_main! {
                     world.stalled = None;
                     // The service's read of the monitored pipe waits for
                     // the pipe's write end to close, and holds the
-                    // service's stop until it does: close it first.
-                    world.held_pipe = None;
+                    // service's stop until it does: release it first.
+                    world.release_pipe("");
                     if let Some(fm) = world.filemonitor.as_mut() {
                         fm.stop().await;
                     }

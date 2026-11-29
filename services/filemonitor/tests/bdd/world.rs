@@ -157,8 +157,7 @@ impl FilemonitorWorld {
 
     /// Open the monitored pipe's write end, which returns once the
     /// service's read has opened the read end, and hold it open without
-    /// writing, so that read waits until [`Self::deliver_to_pipe`] or the
-    /// scenario's end closes it.
+    /// writing, so that read waits until [`Self::release_pipe`] releases it.
     #[cfg(unix)]
     pub async fn hold_pipe_once_read(&mut self) {
         let path = self.temp_file_path.clone().expect("temp file not created");
@@ -176,15 +175,20 @@ impl FilemonitorWorld {
         }
     }
 
-    /// Write `content` to the pipe the service's read waits on, and close
-    /// it, so that read returns `content`.
-    #[cfg(unix)]
-    pub fn deliver_to_pipe(&mut self, content: &str) {
+    /// Let the read waiting on the monitored pipe return `content`: put a
+    /// plain file holding `content` in the pipe's place, so no later read
+    /// waits, then write `content` to the pipe and close its write end. The
+    /// waiting read opened the pipe before the rename, and reads on from it.
+    /// Nothing is done when no write end is held.
+    pub fn release_pipe(&mut self, content: &str) {
         use std::io::Write as _;
-        let mut write_end = self
-            .held_pipe
-            .take()
-            .expect("the pipe's write end is not held");
+        let Some(mut write_end) = self.held_pipe.take() else {
+            return;
+        };
+        let path = self.temp_file_path.clone().expect("temp file not created");
+        let plain = path.with_extension("plain");
+        std::fs::write(&plain, content).expect("failed to write the plain file");
+        std::fs::rename(&plain, &path).expect("failed to put the plain file in the pipe's place");
         write_end
             .write_all(content.as_bytes())
             .expect("failed to write to the pipe");

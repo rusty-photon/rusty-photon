@@ -95,6 +95,28 @@ async fn is_safe_should_return_within(
     );
 }
 
+#[then(expr = "is_safe should become {word} within {int} seconds")]
+async fn is_safe_should_become_within(
+    world: &mut FilemonitorWorld,
+    expected: String,
+    seconds: u64,
+) {
+    let expected_val = expected == "true";
+    let budget = std::time::Duration::from_secs(seconds);
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        let result = world.monitor().is_safe().await.unwrap();
+        if result == expected_val {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "is_safe still read {result} after {budget:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[then("is_safe should fail with a not connected error")]
 async fn is_safe_should_fail_not_connected(world: &mut FilemonitorWorld) {
     let err = world
