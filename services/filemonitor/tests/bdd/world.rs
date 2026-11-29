@@ -329,9 +329,10 @@ impl FilemonitorWorld {
 }
 
 /// How long a step waits for the service to open the monitored pipe: a
-/// bound on a read that never comes, the scenarios polling every second.
+/// bound on a read that never comes. The scenarios poll every 10 s at most,
+/// and a poll may open the pipe a full interval after the step starts.
 #[cfg(unix)]
-const PIPE_BUDGET: Duration = Duration::from_secs(10);
+const PIPE_BUDGET: Duration = Duration::from_secs(30);
 
 /// Make a named pipe at `path`. A read of it waits in `open` until a writer
 /// opens the other end, and then in `read` until that writer writes and
