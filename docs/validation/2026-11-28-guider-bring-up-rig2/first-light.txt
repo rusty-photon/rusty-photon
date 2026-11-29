@@ -81,6 +81,40 @@ HTTP 200 in 2.757507s
 {'frame': 103, 'hfd': 5.508422400289974, 'snr': 163.43263631636557, 'star_mass': 153323.8100703694, 'star_count': 8, 'star_lost': False}
 {'frame': 104, 'hfd': 5.596611458970003, 'snr': 161.4208780994403, 'star_mass': 157396.96337058552, 'star_count': 8, 'star_lost': False}
 
+== 5a. The loop's detection in three frames' images: GET /api/v1/frame/latest
+==     saved as PNG (8-bit, each stretched on its own) from the dark loop
+==     (cover closed), the loop holding the detection (§ 5's frames 80 to
+==     85) and the fresh loop (frames 101 on). The detection's search
+==     circle is centred at (1247, 144) of the binned frame. For each frame:
+==     the brightest grey pixel within 12 px of that centre, the median and
+==     standard deviation of the pixels 8 to 12 px from it, and the 7 x 7
+==     grey values around the brightest pixel (x across, y down; -1 marks a
+==     pixel of the drawn circle). Computed 2026-11-29 on the dev box.
+== dark (cover closed, loop start): brightest within 12 px = 255 at (1247,144), offset (0,0); surroundings median 15.0, sd 8.6
+      3   18   15   15    1   18   34
+     18   22   27   51    1   15    3
+     15   20   18   13   13   32   22
+      1   10   88  255   15   25   25
+     15    8   54  255   22   10   27
+     22   10   15   20   25    5   13
+     10   27    5   18   10   13   18
+== loop holding the narrow detection (cover open): brightest within 12 px = 255 at (1247,144), offset (0,0); surroundings median 14.0, sd 7.1
+      8   31   12   12    5    8   10
+     18    8   12   50   18    8   27
+      5   10   12   25   12    0   16
+      1   14   41  255   14   27   10
+      5   18   46  255   22    5    8
+     22   12   16   18    3   16   12
+     22   12   25   18   14   18    5
+== fresh loop, 8 stars (cover open): brightest within 12 px = 255 at (1247,144), offset (0,0); surroundings median 14.0, sd 8.1
+     16   33   12   20    8   14   25
+      6    3    8   16   10   12   14
+     31   14   22   18    6   14   18
+      8   18   52  255   18   22   12
+     12   20   60  255   22   10   10
+     14    8    6   16   41   20   14
+      8    6   18   25   18   18   22
+
 == 6. rp's start_guiding (MCP tools/call, sent through ssh as the dev box's
 ==    clock read 03:12:25 UTC), and the mount
 ==    (cut at 220 characters) and the guider after its answer

@@ -91,10 +91,11 @@ In order, from [first-light.txt](first-light.txt). Times are at the rig
    `open_cover` opened the cover in 6.2 s (§ 4).
 3. **Stars.** The loop held one guide star, selected after the dark
    frames: a detection of 0.74 to 1.00 px HFD and signal-to-noise 18 to
-   24, far narrower than the stars around it (§ 5). The frames kept do
-   not say what it was: the metrics window held frames 1 to 3, which
-   selected nothing, and 80 on, and the loop's selection frame is between
-   them. A loop started afresh selected 8 stars at signal-to-noise 161 to 172 and 5.2 to 5.6 px HFD
+   24, far narrower than the stars around it (§ 5). It was a hot pixel
+   pair, (1247, 144) and (1247, 145) of the binned frame. Both saturate
+   the frame's image at the same sensor position in the dark loop with
+   the cover closed, in the loop holding the detection and in the fresh
+   loop (§ 5a). A loop started afresh selected 8 stars at signal-to-noise 161 to 172 and 5.2 to 5.6 px HFD
    (8.1″ to 8.7″). The focus was soft. The guide camera shares the main
    train's focus, and the focuser was unpowered.
 4. **Calibration.** `rp`'s `start_guiding`, sent at 03:12:25 UTC by
@@ -175,21 +176,30 @@ Linux and macOS only; these reads are the evidence on Windows so far.
 - **`dsd-fp2` restarts every 5 s while its panel is unpowered,** each
   start logging its failure (15,453 starts by 21:08 at the rig). This is its design
   (above), and the panel is unpowered every day the rig is not used.
-- **The workspace's `doctor` misreads `session-runner`.** With the
+- **The workspace's `doctor` misreads `session-runner`**
+  ([#1975](https://github.com/rusty-photon/rusty-photon/issues/1975)). With the
   service stopped, `doctor` runs its binary's own `doctor`, which
   `session-runner` does not have. It reports a binary "from before the
   doctor subcommand", the version skew its contract names for a failed
   probe
   ([doctor.md § Aggregation](../../services/doctor.md#aggregation--the-two-probe-paths)).
   But the binary is current.
-- **A loop kept one narrow guide star.** The loop's selection, made
-  after the dark frames, was a single detection with a half-flux radius
-  of 0.37 to 0.50 px, above the 0.25 px under which the guider passes a
-  detection over as too sharp
-  ([guider.md § Star selection and measurement](../../services/guider.md#star-selection-and-measurement)).
-  What it was is not shown (§ First light, item 3). A run is not held to
-  a loop's selection: `guiding/start` selects afresh on a frame of its
-  own, and the second loop's selection was the 8 stars.
+- **A loop kept a hot pixel pair as its only guide star**
+  ([#1974](https://github.com/rusty-photon/rusty-photon/issues/1974)). The
+  dark frames selected nothing. The hot-pixel suppression keeps a pixel
+  above the threshold when a 3 × 3 window around it has five of its nine
+  cells above the frame-wide background mean plus 2σ
+  (`crates/rp-image-analysis/src/stars.rs`). The selection frame is not
+  kept, but the only change before it was the cover opening. On a frame
+  with part of it lit and part dark, the frame's mean sits below the lit
+  sky, so the lit sky around the pair counts as a star's body and the
+  pair is kept. The half-flux floor, 0.25 px
+  ([guider.md § Star selection and measurement](../../services/guider.md#star-selection-and-measurement)),
+  passes over a single pixel, but a pair measures near 0.5 px (0.37 to
+  0.50 px here). With `stars.min` 1 the loop then selected no more, and a
+  fixed pixel passes the flux test in every frame. A run is not held to a
+  loop's selection: `guiding/start` selects afresh on a frame of its own,
+  and the second loop's selection was the 8 stars.
 - **`rp` logs its safety park at the default level.** When the
   observatory closed the roof at 23:48 at the rig (05:48 UTC), `rp` logged `mount park
   commanded on unsafe transition` (first-light.txt § 8). That is the
