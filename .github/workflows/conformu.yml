@@ -236,8 +236,9 @@ jobs:
     # by timeout-minutes concludes "cancelled", which failure() does not
     # count, while cancelled() stays false unless the whole run is cancelled.
     # So this files on a failed or timed-out job, and not when someone
-    # cancels the run or a newer run supersedes it.
-    needs: [conformu, conformu-windows]
+    # cancels the run or a newer run supersedes it. Only the listed jobs'
+    # results count, so `plan`, which both legs need, is listed too.
+    needs: [plan, conformu, conformu-windows]
     if: >-
       !cancelled() && github.event_name == 'schedule'
       && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
