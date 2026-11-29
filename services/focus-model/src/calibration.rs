@@ -487,14 +487,6 @@ mod tests {
         crate::config::parse_config(json, "test").unwrap()
     }
 
-    async fn temp_store() -> (FocusStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FocusStore::open(dir.path().join("focus.redb"))
-            .await
-            .unwrap();
-        (store, dir)
-    }
-
     fn wheel_filters() -> Vec<String> {
         ["Luminance", "Ha", "OIII"]
             .iter()
@@ -573,15 +565,15 @@ mod tests {
         ]
     }
 
-    async fn stored(runs: Vec<FocusRun>) -> (FocusStore, tempfile::TempDir) {
-        let (store, dir) = temp_store().await;
+    async fn stored(runs: Vec<FocusRun>) -> FocusStore {
+        let store = FocusStore::in_memory();
         store.put(record_of(runs, true)).await.unwrap();
-        (store, dir)
+        store
     }
 
     #[tokio::test]
     async fn a_line_through_the_recorded_runs_is_the_coefficient() {
-        let (store, _dir) = stored(a_line_of_five()).await;
+        let store = stored(a_line_of_five()).await;
 
         let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
             .await
@@ -600,7 +592,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_coefficient_reaches_the_record_with_its_run_count_and_span() {
-        let (store, _dir) = stored(a_line_of_five()).await;
+        let store = stored(a_line_of_five()).await;
 
         calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
             .await
@@ -619,7 +611,7 @@ mod tests {
     /// runs a step either side of a -10.2 line sit 0.85 steps from it.
     #[tokio::test]
     async fn the_residual_is_the_spread_about_the_fitted_line() {
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("Luminance"), 0.0, 101),
             confirmed(2, Some("Luminance"), 1.0, 89),
             confirmed(3, Some("Luminance"), 2.0, 81),
@@ -658,7 +650,7 @@ mod tests {
             true,
         );
         record.set_offsets(Some("Luminance"), [("Ha".to_owned(), 46)].into());
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
         let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
@@ -684,7 +676,7 @@ mod tests {
     /// calibrates.
     #[tokio::test]
     async fn runs_all_on_one_unmeasured_filter_need_no_offset() {
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("OIII"), 5.0, 25_150),
             confirmed(2, Some("OIII"), 11.0, 25_030),
             confirmed(3, Some("OIII"), 17.0, 24_910),
@@ -714,7 +706,7 @@ mod tests {
             true,
         );
         record.set_offsets(Some("Luminance"), BTreeMap::new());
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
         let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
@@ -749,7 +741,7 @@ mod tests {
             true,
         );
         record.set_offsets(Some("Luminance"), BTreeMap::new());
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
         let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
@@ -769,7 +761,7 @@ mod tests {
     /// to need.
     #[tokio::test]
     async fn a_train_without_a_wheel_fits_its_filterless_runs() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store
             .put(record_of(
                 vec![
@@ -804,7 +796,7 @@ mod tests {
         ];
         runs.push(fallback);
         runs.push(failed(5));
-        let (store, _dir) = stored(runs).await;
+        let store = stored(runs).await;
 
         let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
             .await
@@ -835,7 +827,7 @@ mod tests {
         ];
         runs.push(unread);
         runs.push(unplaced);
-        let (store, _dir) = stored(runs).await;
+        let store = stored(runs).await;
 
         let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
             .await
@@ -875,7 +867,7 @@ mod tests {
             unread.temperature_c = None;
             runs.push(unread);
         }
-        let (store, _dir) = stored(runs).await;
+        let store = stored(runs).await;
 
         let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
             .await
@@ -890,7 +882,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_history_that_never_left_one_temperature_names_the_span_it_needs() {
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("Luminance"), 10.0, 24_950),
             confirmed(2, Some("Luminance"), 11.0, 24_930),
             confirmed(3, Some("Luminance"), 12.0, 24_910),
@@ -915,7 +907,7 @@ mod tests {
     /// every run there is.
     #[tokio::test]
     async fn unknown_filters_on_a_wheel_are_not_one_scale() {
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, None, 5.0, 24_950),
             confirmed(2, None, 11.0, 24_830),
             confirmed(3, None, 17.0, 24_710),
@@ -938,7 +930,7 @@ mod tests {
     /// finite and describes nothing.
     #[tokio::test]
     async fn readings_that_overflow_the_sums_fit_no_line() {
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("Luminance"), -1e200, 0),
             confirmed(2, Some("Luminance"), 0.0, 1),
             confirmed(3, Some("Luminance"), 1e200, 2),
@@ -967,7 +959,7 @@ mod tests {
     async fn readings_whose_span_is_not_a_number_fit_no_line() {
         // Equal positions, so the slope through them is 0.0 — finite,
         // and past the fit's own guard.
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("Luminance"), -f64::MAX, 24_950),
             confirmed(2, Some("Luminance"), 0.0, 24_950),
             confirmed(3, Some("Luminance"), f64::MAX, 24_950),
@@ -997,7 +989,7 @@ mod tests {
             "mcp_server_url": "http://127.0.0.1:1/mcp",
             "min_calibration_runs": 3, "min_calibration_span_c": 0.0001
         }"#;
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("Luminance"), 0.0, 1000),
             confirmed(2, Some("Luminance"), 0.0002, 990),
             confirmed(3, Some("Luminance"), 0.0004, 980),
@@ -1056,7 +1048,7 @@ mod tests {
 
     #[tokio::test]
     async fn readings_in_tenths_that_span_exactly_the_threshold_fit() {
-        let (store, _dir) = stored(a_span_of_three_in_tenths()).await;
+        let store = stored(a_span_of_three_in_tenths()).await;
 
         let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
             .await
@@ -1068,7 +1060,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_span_a_record_keeps_is_the_one_the_readings_show() {
-        let (store, _dir) = stored(a_span_of_three_in_tenths()).await;
+        let store = stored(a_span_of_three_in_tenths()).await;
 
         calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
             .await
@@ -1083,7 +1075,7 @@ mod tests {
     /// millionth of a degree short of 3 apart.
     #[tokio::test]
     async fn widened_f32_readings_that_span_exactly_the_threshold_fit() {
-        let (store, _dir) = stored(vec![
+        let store = stored(vec![
             confirmed(1, Some("Luminance"), f64::from(5.03_f32), 25_000),
             confirmed(2, Some("Luminance"), f64::from(5.83_f32), 24_984),
             confirmed(3, Some("Luminance"), f64::from(6.53_f32), 24_970),
@@ -1107,7 +1099,7 @@ mod tests {
         let mut record = record_of(a_line_of_five(), true);
         record.camera_id = Some("retired-cam".to_owned());
         record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new());
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
         let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
@@ -1127,7 +1119,7 @@ mod tests {
     async fn a_refusal_leaves_the_coefficient_the_record_already_had() {
         let mut record = record_of(vec![confirmed(1, Some("Luminance"), 5.0, 24_950)], true);
         record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new());
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
         calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
@@ -1142,7 +1134,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_train_with_no_record_is_refused_naming_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
 
         let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
             .await
@@ -1153,7 +1145,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_train_the_rig_cannot_resolve_is_the_rigs_error() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut rig = MockFocusRig::new();
         rig.expect_get_train_info()
             .returning(|_| Box::pin(async { Ok(TrainInfo::default()) }));

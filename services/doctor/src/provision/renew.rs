@@ -932,6 +932,13 @@ mod tests {
 
     /// A wedged hook is stopped and named, and the hooks after it still run —
     /// one unreachable machine must not cost every other its certificate.
+    ///
+    /// Both hooks run under one deadline. The test waits it out on the
+    /// wedged hook, which outlasts any run of the test binary, so no stall
+    /// lets it finish first. For the second hook it only bounds a hang: a
+    /// fresh shell that writes one file has overrun 300 ms on a loaded
+    /// Windows runner, so the deadline is far above what the hook costs
+    /// rather than a multiple of it.
     #[test]
     fn test_run_hooks_stops_a_wedged_hook_and_runs_the_rest() {
         let _forks = crate::test_support::blocking_fork_lock();
@@ -939,17 +946,17 @@ mod tests {
         let marker = dir.path().join("marker");
         let hooks = if cfg!(windows) {
             vec![
-                "ping -n 31 127.0.0.1 >nul".to_string(),
+                "ping -n 3601 127.0.0.1 >nul".to_string(),
                 format!("echo ran > \"{}\"", marker.display()),
             ]
         } else {
             vec![
-                "sleep 30".to_string(),
+                "sleep 3600".to_string(),
                 format!("echo ran > '{}'", marker.display()),
             ]
         };
-        let err = run_hooks_within(&hooks, Duration::from_millis(300)).unwrap_err();
-        assert!(err.contains("did not finish within 300ms"), "{err}");
+        let err = run_hooks_within(&hooks, Duration::from_secs(10)).unwrap_err();
+        assert!(err.contains("did not finish within 10s"), "{err}");
         assert!(
             marker.is_file(),
             "the hook after the wedged one must still run"

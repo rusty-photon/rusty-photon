@@ -842,10 +842,29 @@ impl FocusStore {
         let db = tokio::task::spawn_blocking(move || open_and_init(&path))
             .await
             .map_err(|e| StoreError::Join(e.to_string()))??;
-        Ok(Self {
+        Ok(Self::holding(db))
+    }
+
+    /// A store held in memory, initialized as a fresh file is.
+    ///
+    /// Every redb commit flushes its file to the disk, and a test binary
+    /// that pays a flush per write runs as slowly as the disk under it
+    /// answers, which on a loaded Windows runner is slower than the
+    /// test target's deadline allows. A test whose subject is not the
+    /// file holds its store here; the store's own tests open the file.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .unwrap();
+        Self::holding(init_schema(db).unwrap())
+    }
+
+    fn holding(db: Database) -> Self {
+        Self {
             db: Arc::new(db),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
-        })
+        }
     }
 
     /// The record for `train_id`, if any.
@@ -920,7 +939,12 @@ fn open_and_init(path: &Path) -> Result<Database, StoreError> {
         redb::DatabaseError::UpgradeRequired(_) => StoreError::RedbUpgradeRequired,
         other => StoreError::Open(other),
     })?;
+    init_schema(db)
+}
 
+/// Give a fresh database its tables and `schema_version`, or check the
+/// version of one that has them.
+fn init_schema(db: Database) -> Result<Database, StoreError> {
     let write_txn = db.begin_write()?;
     {
         // Touch the records table so a fresh file always has both.

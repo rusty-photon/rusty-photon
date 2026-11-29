@@ -2368,14 +2368,6 @@ mod tests {
         vec!["Luminance".to_owned(), "Ha".to_owned()]
     }
 
-    async fn temp_store() -> (FocusStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FocusStore::open(dir.path().join("focus.redb"))
-            .await
-            .unwrap();
-        (store, dir)
-    }
-
     /// Where the mock rig's focuser is, shared by the move and measure
     /// expectations so a scripted curve can answer for the position.
     #[derive(Clone)]
@@ -2559,7 +2551,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_confirmed_sweep_is_recorded_as_the_filters_last_good_focus() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 25_010);
@@ -2606,7 +2598,7 @@ mod tests {
     /// the stars where the frame before it saw them.
     #[tokio::test]
     async fn each_frame_measures_the_list_where_the_frame_before_saw_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         let at = position.clone();
@@ -2665,7 +2657,7 @@ mod tests {
     /// count is its measuring frame's, so no point reads sparse.
     #[tokio::test]
     async fn a_clouded_frame_leaves_its_points_count_to_the_frames_that_measured() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         let at = position.clone();
@@ -2709,7 +2701,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_onto_a_matching_record_reports_it_fresh() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store
             .put(FocusRecord::new(
                 "main",
@@ -2743,7 +2735,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_remembered_focus_moves_the_focuser_before_the_sweep() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut seeded = FocusRecord::new(
             "main",
             Some("main-focuser"),
@@ -2790,7 +2782,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_sweep_puts_the_focuser_back_and_records_the_failure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_nothing(&mut active);
@@ -2831,7 +2823,7 @@ mod tests {
     /// the same log.
     #[tokio::test]
     async fn a_failed_sweep_records_why_each_attempt_failed() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_nothing(&mut active);
@@ -2881,7 +2873,7 @@ mod tests {
     /// focuser put back.
     #[tokio::test]
     async fn a_monotonic_sweep_is_recorded_as_a_monotonic_curve() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 24_000);
@@ -2935,7 +2927,7 @@ mod tests {
     /// back.
     #[tokio::test]
     async fn a_poor_fit_is_recorded_with_the_r_squared_it_was_refused_on() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_ragged_v(&mut active, &position, 25_000);
@@ -3009,7 +3001,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_sweep_that_fits_on_its_retry_reports_and_records_the_failed_attempt() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         starless_then_a_v(&mut active, &position, 25_010);
@@ -3041,7 +3033,7 @@ mod tests {
     /// failed to fit before it stays on the record.
     #[tokio::test]
     async fn a_rig_failure_on_the_retry_records_the_attempt_before_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = MockFocusRig::new();
         let captures = Arc::new(Mutex::new(0_u32));
@@ -3104,7 +3096,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_sweep_puts_the_focuser_back_and_records_the_cancellation() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = MockFocusRig::new();
         active
@@ -3153,7 +3145,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_named_filter_moves_the_wheel_and_names_the_run() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 25_010);
@@ -3185,7 +3177,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_record_predicts_nothing_and_the_run_resets_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut seeded = FocusRecord::new(
             "main",
             Some("main-focuser"),
@@ -3237,7 +3229,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_guide_coupled_sweep_pauses_and_resumes_around_the_walk() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -3281,7 +3273,7 @@ mod tests {
     #[tokio::test]
     async fn the_handshake_is_skipped_when_the_guider_is_idle_or_unreachable() {
         for (label, reachable) in [("idle", true), ("unreachable", false)] {
-            let (store, _dir) = temp_store().await;
+            let store = FocusStore::in_memory();
             let position = Position::new(25_000);
             let mut active = rig_with_plan(
                 &position,
@@ -3325,7 +3317,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_shared_walk_runs_every_capture_step_and_reports_them() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -3368,7 +3360,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_shared_walk_stops_at_the_failing_step() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -3419,7 +3411,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_model_reads_empty_then_fresh_then_stale() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
 
@@ -3458,7 +3450,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_offsets_are_validated_before_they_are_written() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
 
@@ -3499,7 +3491,7 @@ mod tests {
     /// so re-fitting it is one call.
     #[tokio::test]
     async fn hand_entered_offsets_drop_a_coefficient_fitted_on_the_old_ones() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
         let mut record = FocusRecord::new(
@@ -3539,7 +3531,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reset_needs_a_record_and_keeps_the_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
 
@@ -3578,7 +3570,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_runs_read_back_newest_first_and_a_zero_limit_is_refused() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
 
@@ -3633,7 +3625,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_sweep_plan_reports_the_configured_override_and_the_measured_slope() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
 
@@ -3666,7 +3658,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_train_without_optics_or_a_configured_sweep_names_the_missing_fact() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
         let bare = config(r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#);
@@ -3691,7 +3683,7 @@ mod tests {
     /// answer fails the call instead of sweeping uncoupled.
     #[tokio::test]
     async fn a_plan_that_cannot_be_read_fails_the_call_before_anything_moves() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_without_a_plan(&position);
         active.expect_measure_stars().times(0);
@@ -3718,7 +3710,7 @@ mod tests {
     /// any other: put back, recorded, readable the morning after.
     #[tokio::test]
     async fn a_move_that_fails_before_the_sweep_is_recorded_as_a_failed_run() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut record = FocusRecord::new(
             "main",
@@ -3778,7 +3770,7 @@ mod tests {
     /// on the client a cancellation cannot reach.
     #[tokio::test]
     async fn a_resume_that_fails_after_a_good_sweep_still_records_the_run() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -3835,7 +3827,7 @@ mod tests {
     /// released before the guide step, which needs the loop running.
     #[tokio::test]
     async fn a_shared_walk_pauses_once_and_releases_before_the_guide_step() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = MockFocusRig::new();
         // As `rp` plans it: the shared focuser runs in a train it ends.
@@ -3952,7 +3944,7 @@ mod tests {
     /// guiding or moves anything.
     #[tokio::test]
     async fn a_plan_step_a_sweep_cannot_measure_is_refused_before_anything_moves() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -4008,7 +4000,7 @@ mod tests {
     /// report a result, so it is refused before anything actuates.
     #[tokio::test]
     async fn a_guide_only_plan_is_refused_before_the_guide_step_runs() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -4052,7 +4044,7 @@ mod tests {
     /// with no filter argument it sizes for the one in the path.
     #[tokio::test]
     async fn the_sweep_plan_sizes_for_the_filter_in_the_path() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut rig = MockFocusRig::new();
         rig.expect_get_filter()
@@ -4077,7 +4069,7 @@ mod tests {
     /// without it.
     #[tokio::test]
     async fn the_sweep_plan_refuses_a_wheel_it_cannot_read() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut rig = MockFocusRig::new();
         rig.expect_get_filter().returning(|_| {
@@ -4109,7 +4101,7 @@ mod tests {
     /// cancellation, not a refusal of the wheel.
     #[tokio::test]
     async fn a_cancelled_wheel_read_stays_a_cancellation() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut rig = MockFocusRig::new();
         rig.expect_get_filter().returning(|_| {
@@ -4133,7 +4125,7 @@ mod tests {
     /// the preview answers without reading the wheel.
     #[tokio::test]
     async fn the_sweep_plan_for_a_named_filter_reads_no_wheel() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut rig = MockFocusRig::new();
         rig.expect_get_filter().never();
@@ -4152,7 +4144,7 @@ mod tests {
     /// old one.
     #[tokio::test]
     async fn a_reset_reports_the_identity_it_adopted() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
         let mut record = FocusRecord::new(
@@ -4180,7 +4172,7 @@ mod tests {
     /// where it would go stale once the new one reports its own.
     #[tokio::test]
     async fn a_reset_takes_the_trains_optics_as_they_stand() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
         let mut record = FocusRecord::new(
@@ -4226,7 +4218,7 @@ mod tests {
     /// it inside the sweep.
     #[tokio::test]
     async fn an_unwalkable_grid_is_refused_before_the_predicted_move() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut record = FocusRecord::new(
             "main",
@@ -4278,7 +4270,7 @@ mod tests {
     /// call is refused before it sweeps into range and strands it.
     #[tokio::test]
     async fn a_focuser_outside_its_travel_is_refused_before_it_moves() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(61_000);
         let mut active = MockFocusRig::new();
         let at = position.clone();
@@ -4331,7 +4323,7 @@ mod tests {
     /// handshake ends the call rather than sweeping on.
     #[tokio::test]
     async fn a_cancellation_during_the_guider_read_stops_the_call() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -4379,7 +4371,7 @@ mod tests {
     /// focused.
     #[tokio::test]
     async fn a_guider_that_will_not_pause_is_recorded_as_a_failed_run() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -4438,7 +4430,7 @@ mod tests {
     /// confirmed.
     #[tokio::test]
     async fn a_put_back_the_focuser_drifts_out_of_is_repeated() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_nothing(&mut active);
@@ -4490,7 +4482,7 @@ mod tests {
     /// a term of the prediction, not a precondition of the sweep.
     #[tokio::test]
     async fn a_temperature_read_that_fails_is_no_reading_not_a_failed_call() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = MockFocusRig::new();
         active.expect_get_focuser_temperature().returning(|_| {
@@ -4581,7 +4573,7 @@ mod tests {
     /// sensor the readings came from.
     #[tokio::test]
     async fn a_train_whose_focuser_has_no_probe_reads_the_stand_in() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let active = probed_rig(&position, || Ok(None), || Ok(Some(7.5)), 1);
 
@@ -4598,7 +4590,7 @@ mod tests {
     /// and before the sweep is planned, so nothing is recorded.
     #[tokio::test]
     async fn a_stand_in_is_refused_while_the_trains_own_focuser_reports_a_temperature() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let active = probed_rig(&position, || Ok(Some(11.5)), || Ok(Some(7.5)), 0);
 
@@ -4630,7 +4622,7 @@ mod tests {
             },
         ];
         for stand_in in answers {
-            let (store, _dir) = temp_store().await;
+            let store = FocusStore::in_memory();
             let position = Position::new(25_000);
             let active = probed_rig(&position, || Ok(None), stand_in, 1);
 
@@ -4645,7 +4637,7 @@ mod tests {
     /// every sweep.
     #[tokio::test]
     async fn a_stand_in_rp_does_not_know_is_refused() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let active = probed_rig(
             &position,
@@ -4677,7 +4669,7 @@ mod tests {
     /// so the stand-in is not read at all.
     #[tokio::test]
     async fn a_failed_read_of_the_trains_own_focuser_reads_no_stand_in() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let active = probed_rig(
             &position,
@@ -4695,7 +4687,7 @@ mod tests {
     /// offsets.
     #[tokio::test]
     async fn naming_a_stand_in_makes_the_record_stale_until_a_reset_takes_it_on() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = probed_rig(&position, || Ok(None), || Ok(Some(7.5)), 1);
         let mut record = FocusRecord::new(
@@ -4750,7 +4742,7 @@ mod tests {
             ),
         ];
         for (own, stand_in, stand_in_reads, refusal) in cases {
-            let (store, _dir) = temp_store().await;
+            let store = FocusStore::in_memory();
             let position = Position::new(25_000);
             let rig = probed_rig(&position, own, stand_in, stand_in_reads);
             let held = FocusRecord::new(
@@ -4785,7 +4777,7 @@ mod tests {
     /// knows even when the wheel no longer does.
     #[tokio::test]
     async fn the_history_answers_for_a_filter_the_wheel_has_lost() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
         let mut record = FocusRecord::new(
@@ -4825,7 +4817,7 @@ mod tests {
     /// pause held, so the way out tries once more.
     #[tokio::test]
     async fn a_failed_resume_is_retried_on_the_way_out() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let mut active = rig_with_plan(
             &position,
@@ -4900,7 +4892,7 @@ mod tests {
     /// summary, and its samples are `get_focus_runs`.
     #[tokio::test]
     async fn the_model_reports_the_last_run_without_its_samples() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let position = Position::new(25_000);
         let rig = rig(&position);
         let mut record = FocusRecord::new(
@@ -5129,7 +5121,7 @@ mod tests {
             .expect_get_train_info()
             .returning(|_| Box::pin(async { Ok(guiding_info(&["main"])) }));
         let cleanup = MockFocusRig::new();
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
             .await
@@ -5191,7 +5183,7 @@ mod tests {
         let mut active = guiding_rig(MockFocusRig::new(), &position, &log, None);
         measures_nothing(&mut active);
         let cleanup = guiding_cleanup(&position, &log, true);
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
             .await
@@ -5239,7 +5231,7 @@ mod tests {
                        'guide-cam' only while the guider is idle";
         let active = guiding_rig(MockFocusRig::new(), &position, &log, Some(refusal));
         let cleanup = guiding_cleanup(&position, &log, true);
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
             .await
@@ -5283,7 +5275,7 @@ mod tests {
         });
         let active = guiding_rig(active, &position, &log, None);
         let cleanup = guiding_cleanup(&position, &log, false);
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
             .await
@@ -5315,7 +5307,7 @@ mod tests {
         let log = Log::default();
         let active = guiding_rig(MockFocusRig::new(), &position, &log, None);
         let cleanup = MockFocusRig::new();
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let long = r#"{
             "mcp_server_url": "http://127.0.0.1:1/mcp",
             "trains": {

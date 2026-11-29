@@ -1820,3 +1820,9 @@ credential — and that `tools/list` answers with no `rp` running.
   threshold, and a refusal leaving the record untouched.
 - Tools: the result shapes and the error text for the argument-level
   refusals.
+
+Only the store's tests open a redb file. Every other test holds its
+store in memory (`FocusStore::in_memory`): each redb commit flushes its
+file, and a test binary that pays a flush per write runs as slowly as
+the disk answers, which on a loaded Windows runner is slower than the
+unit-test target's deadline allows.
