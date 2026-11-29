@@ -1,18 +1,14 @@
-The commands APCC Pro sent the mount, counted from its own logs of the night's
-three starts, the third through 10:31 on 2026-11-28 (its log rolls at
-100,000,000 bytes, so that start spans three files), and the AP driver's
-requests to APCC in the 30 s after each of rp's parks as APCC logs them.
-APCC logs the driver's queries but not every command the driver passes
-through it: the second start's single :RG# is APCC's own, and the three
-:RG2# the driver sent at 21:59 (driver-connect.txt) add nothing to it. So
-these counts cannot show whether
-a park went past the driver. The logs stay on the
-rig until the cleanup deletes them. Each command is counted from the line APCC
-logs as it sends it (TX = '...'), not from the line that logs the mount's
-reply. Digits and separators at a command's end are dropped, so :RG2# counts
-as :RG#, and a line that batches several polls counts as one. APCC's licence
-exchange with the mount and a few queries carrying control bytes are counted
-as <masked>. Rig local time.
+The commands APCC Pro sent the mount of its own, counted from its logs of the
+night's three starts, the third through 10:31 on 2026-11-28 (its log rolls at
+100,000,000 bytes, so that start spans three files). The logs stay on the rig
+until the cleanup deletes them. Each command is counted from the line APCC's
+command thread logs as it sends it (TX = '...'), not from the line that logs
+the mount's reply. Commands the AP driver passes through APCC are logged apart,
+as 'RX from VPort 0' lines, and are not in these counts; park-windows.txt
+counts them around rp's parks. Digits and separators at a command's end are
+dropped, so :RG2# counts as :RG#, and a line that batches several polls counts
+as one. APCC's licence exchange with the mount and a few queries carrying
+control bytes are counted as <masked>. Rig local time.
 
 == first start, 2026-11-27 21:41 (session 0): APCC-2026-11-27-214139.txt
    2756 :GL#:GG#:GC#:GP#
@@ -78,26 +74,3 @@ as <masked>. Rig local time.
       1 :K#
       1 :SPd#
       1 :G_N#
-== the driver's requests to APCC in the 30 s after rp's park at 07:29:04
-      6 GZ#
-      5 GOS#
-      5 Rc#
-      5 GA#
-      5 GR#
-      5 GD#
-      1 GL#
-      1 pS#
-      1 GS#
-      1 GM#
-== the driver's requests to APCC in the 30 s after rp's park at 10:09:17
-      3 GR#
-      3 GA#
-      3 GZ#
-      3 GOS#
-      3 Rc#
-      2 GD#
-      1 pS#
-      1 GL#
-      1 Gt#
-      1 Gg#
-      1 GM#
