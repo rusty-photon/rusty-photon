@@ -43,14 +43,14 @@ is done:
    which the bridge cannot do: with the session gone, "nothing of the
    workspace parks it before the roof closes" (the record's last line).
 2. **No path from the service's start, a client's connect, a reconnect
-   or a reload sends the mount anything that moves it or changes what
-   it knows** ([tenet 3](../workspace.md#project-tenets)), whatever
+   or a reload sends the mount anything that moves it or changes where
+   it thinks it points** ([tenet 3](../workspace.md#project-tenets)), whatever
    state it is in, and a BDD scenario per state says so. On a GTO
    controller even a stop can move the mount: a quit command ends a
    park, and the mount tracks again (§ What the controller does on its
-   own). So the connect reads. The start stops only a slew or a move in
-   flight on a mount that is not parked, or the tracking of a controller
-   that does not know where it points, and resets the servo's watchdog
+   own). So the connect reads. The start stops only an open-ended move
+   on a mount that is not parked, letting a goto run to its end, or the
+   tracking of a controller that does not know where it points, and resets the servo's watchdog
    where the configuration has the driver feed it (§ 3, § 4, § 7). The bridge's connect sends set
    commands and restores a tracking state, and its connect on an
    unparked mount that is not tracking has never been watched; that
@@ -162,9 +162,10 @@ The members the workspace's own clients call, from their sources
 
 `rp` assumes that `Unpark` moves nothing and leaves `Tracking` as it
 was ("`unpark` clears a flag",
-[rp.md § Mount Motion Gate](../services/rp.md#mount-motion-gate)), and
-that a park is fire-and-forget: it issues `Park` and does not wait for
-`AtPark`. The guider reads `Tracking`, `Slewing`, `AtPark` and
+[rp.md § Mount Motion Gate](../services/rp.md#mount-motion-gate)). Its
+safety park is fire-and-forget: it issues `Park` and does not wait for
+`AtPark`, and does not park again. Its `park` tool polls `AtPark` to a
+deadline sized from the mount's slew rate. The guider reads `Tracking`, `Slewing`, `AtPark` and
 `SideOfPier` before every pulse and stops on any change
 ([guider.md § The mount: checks and pulses](../services/guider.md#the-mount-checks-and-pulses)).
 `rp` records the pointing in the mount's own equatorial system and does
@@ -357,9 +358,9 @@ says otherwise. ∅ means the controller sends nothing back.
 | `:GR#`, `:GD#` | `HH:MM:SS.ss#`, `sDD*MM:SS.s#` | The precision of P02-01 and later, in long format ([FW]) |
 | `:GA#`, `:GZ#`, `:GS#`, `:GL#`, `:GC#`, `:Gt#`, `:Gg#`, `:GG#`, `:pS#` | text | Altitude, azimuth, sidereal and local time, date, latitude, longitude, UTC offset, pier side. Longitude is west-positive from 0 to 360 and the UTC offset is the ISO offset negated (INDI, INDIGO); `:pS#` names the side opposite the physical one in counterweight-up positions ([PIER]) |
 | `:U#` | ∅ | Long format for the port it arrives on, one way: "only the first occurrence of :U# acts upon the port in question". INDI sends it when `:GR#` answers in short format |
-| `:Sr…#`, `:Sd…#` | `1` | The target |
-| `:MS#` | `0`, `1<reason>#`, or ∅ | Accepted, refused with a reason ("Object is below horizon"), or refused with **no reply at all** |
-| `:CMR#` | a fixed text | Recalibrate on the target, the pier side kept |
+| `:Sr…#`, `:Sd…#` | `1`, with no `#` | The target |
+| `:MS#` | `0` with no `#`, `1Object is below horizon        #`, or ∅ | Accepted; refused because the horizon check (`:ho#`, off at power-up) is on and the target is below 0° altitude; or refused with **no reply at all** |
+| `:CMR#` | `Coordinates     matched.        #` | Recalibrate on the target, the pier side kept; "ignored if slewing is in progress" |
 | `:Q#` | ∅ | "Motion in both axes is stopped, regardless of how the motion was invoked". Ends a park |
 | `:RT2#`, `:RT9#` | ∅ | Sidereal tracking, tracking off (`:RT0#` lunar, `:RT1#` solar, `:RT8#` King from P02-01) |
 | `:Mn…#`, `:Ms…#`, `:Me…#`, `:Mw…#` with a duration | ∅ | A timed pulse "for xxx milliseconds ... at the currently selected guide rate", during which "a quit command will not terminate" it. Three digits per [CMD]; INDIGO sends up to five on the GTOCP4 and later. Ends a park |
@@ -406,15 +407,21 @@ hang fixed only after rig2's firmware. TCP and serial are the same
 port.
 
 **What the shared transport gains.** Every driver on it today expects
-one reply per command. The GTO language has commands with no reply
-(`:Q#`, `:RT9#`, the pulses, `:KA#`, `:PO#`) and one whose refusal is
-silence (`:MS#`). The crate gains a reply kind per command — a frame,
-none, or one that may not come within a bound, silence being an answer
-and not a wire failure that triggers a reconnect — designed in
+one `#`-terminated reply per command, and `SerialFrameTransport` reads
+up to its terminator. The GTO language has four reply shapes: a
+`#`-terminated frame (`:GR#`, `:GOS#`, `:CMR#`); a single character
+with no terminator (`1` to `:Sr` and `:Sd`); none (`:Q#`, `:RT9#`, the
+pulses, `:KA#`, `:PO#`); and `:MS#`, whose first character decides the
+rest — `0` is the whole reply, `1` is followed by a reason up to `#`,
+and a refusal is silence. The crate gains a reply kind per command for
+those shapes, silence within the bound being an answer and not a wire
+failure that triggers a reconnect, designed in
 [its design doc](../crates/rusty-photon-shared-transport.md) at stage
-A1. A late `0` after a refused slew is the input a codec discards
-before its next command (`discard_before_send`), and the trailing line
-feed over TCP is skipped as noise between frames.
+A1. The trailing line feed over TCP is skipped as noise between
+frames. On an ordered stream a late reply comes before the reply to the
+next command, so the codec discards buffered input before each command
+(`discard_before_send`), and a slew reported refused is confirmed by a
+`:GOS#` that does not read slewing.
 
 ### 3. The connect, the start and the parked mount
 
@@ -424,30 +431,40 @@ line), `:G_E#`, `:GOS#`, `:GR#`, `:GD#`, `:Gt#`, `:Gg#`, `:GG#` and
 `:pS#`, and `:U#` only when `:GR#` answers in short format: it changes
 the reply format of the driver's own port and nothing about the mount,
 and it is sent once per connection, since a new TCP connection may be
-a new port. Nothing else is sent on any connect, reconnect, reload or
-start: no site, time, tracking rate, guide rate, backlash, meridian
-delay or park-off, whatever the mount's state. The one exception is the
-watchdog's reset, sent from the start when the configuration enables
-the feed (§ 7): it moves nothing, and its only later effect is a stop
-in place if the feed ends. INDI's handshake sends
-`:RT9#` ("Do not track until mount is unparked"), which would stop a
-tracking mount on every restart of the service; this driver does not.
+a new port. No connect or reconnect sends anything else. A start (a
+reload included) sends three things more, each only where its rule
+below holds: the `:Q#` that stops an open-ended move on an unparked
+mount (this section), the `:RT9#` that stops a controller tracking with
+no idea where it points (§ 4), and the watchdog's reset where the
+configuration enables the feed (§ 7). Nothing on any of these paths
+writes the site, the time, a tracking or guide rate, backlash, the
+meridian delay or a park-off, whatever the mount's state. INDI's
+handshake sends `:RT9#` ("Do not track until mount is unparked"), which
+would stop a tracking mount on every restart of the service; this
+driver does not.
 
 **The parked mount is never sent a stop.** `:Q#`, a move, a pulse and a
 sync each end a park and start the mount tracking. So `AbortSlew`,
 `PulseGuide`, `SyncToCoordinates` and `MoveAxis` are refused on a
 parked mount with `INVALID_WHILE_PARKED`, and the refusal is read from
-a fresh `:GOS#`, not from the poll's last snapshot. A `Park` of a parked mount answers at once and sends
-nothing.
+a fresh `:GOS#`, not from the poll's last snapshot. A `Park` of a
+parked mount answers at once and sends nothing, and so does an
+`Unpark` of a mount that is not parked (§ 5).
 
-**The start stops only what is moving.** The GTi driver halts its mount
-unconditionally at every start
+**The start stops only motion with no end of its own.** The GTi driver
+halts its mount unconditionally at every start
 ([star-adventurer-gti.md § Safety stop at startup](../services/star-adventurer-gti.md#safety-stop-at-startup)).
-Here an unconditional `:Q#` would unpark a parked mount. The start reads
-`:GOS#`, and sends `:Q#` only when the mount is not parked and reads
-slewing or moving on either axis. A tracking mount keeps tracking: a
-restart of the service in the night does not stop the guider's mount
-under it.
+Here an unconditional `:Q#` would unpark a parked mount, and would cut
+short a goto the previous process started: a GTO goto ends by itself,
+and the one in flight may be `rp`'s safety park, which `rp` does not
+repeat. So the start reads `:GOS#` and lets a slew run to its end; one
+that was a park arrives at the park pose not tracking, though not
+parked, since the step that sends `:KA#` died with the old process. A
+timed pulse ends by itself too, and a quit does not end it. The start
+sends `:Q#` only when the mount is not parked, no slew is in progress
+and an axis is moving: a move, which runs until a quit. A tracking
+mount keeps tracking: a restart of the service in the night does not
+stop the guider's mount under it.
 
 **No client attached.** The GTi stops its mount when the last client
 disconnects. A GTO goto ends by itself and a pulse is timed by the
@@ -481,10 +498,11 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   the configuration (with the sign conventions in § The command
   language), then sends `:PO#` to resume from the last park the
   controller stored, or, when the operator asserts that the mount sits
-  at a named park position, `:CM#` at that pose. It leaves the mount
-  parked: `:KA#` follows the resume, so nothing tracks until a client
-  unparks. It refuses an initialized controller, since re-initializing
-  moves the pointing.
+  at a named park position, `:CM#` at that pose. Both end the servo's
+  park (a park-off and a calibrate each do), so both paths end with
+  `:RT9#` and `:KA#`: the mount is parked when the initialization
+  returns, and nothing tracks until a client unparks. It refuses an
+  initialized controller, since re-initializing moves the pointing.
 - **The site and the clock are never written to an initialized
   controller.** `SiteLatitude`, `SiteLongitude` and `UTCDate` read from
   the controller, and their writes are refused while it is initialized.
@@ -505,11 +523,27 @@ logged at `warn!` as a park that did not happen.
 ### 5. Park and unpark
 
 - **`Park`** stops tracking, slews to the configured park pose, waits
-  for the slew to end, and sends `:RT9#` and `:KA#`. It returns at once
-  with `Slewing` true, as the GTi's park does, since `rp` does not wait
-  for `AtPark`. The poses are Astro-Physics' Park 1 to 5 as [PARK]
-  defines them, computed from the controller's latitude and mirrored in
-  the southern hemisphere, or the current position:
+  for the slew to end, and sends `:RT9#` and `:KA#`. It returns once
+  the slew is accepted, with `Slewing` true, as the GTi's park does:
+  `rp`'s safety park issues `Park` and does not wait, and `rp`'s `park`
+  tool polls `AtPark` to a deadline. A refused slew fails the call
+  itself. A park the driver abandons after returning — the slew ended
+  short of the pose, or the poll lost the controller — leaves `AtPark`
+  false, `Slewing` false, tracking off, and a `warn!` naming why, so
+  `rp`'s tool times out on a mount that says it is not parked.
+  **`AbortSlew` cancels a park in flight**, as it voids the GTi's: its
+  `:Q#` stops the slew and the park's last step is never sent, so the
+  mount is left stopped, tracking off and not parked, never parked at
+  wherever the abort caught it. A later `Park` starts afresh.
+  **The park's slew is exempt from the guard** (§ 6), as the GTi's park
+  is exempt from its altitude floor: Parks 1, 2, 4 and 5 sit at
+  altitude 0, and a guard that refused them would refuse `rp`'s safety
+  park. The controller's own horizon check (`:ho#`) would refuse them
+  too; it is off at power-up, the driver never turns it on, and A6
+  parks with it as rig2's controller has it. The poses are
+  Astro-Physics' Park 1 to 5 as [PARK] defines them, computed from the
+  controller's latitude and mirrored in the southern hemisphere, or the
+  current position:
 
   | Park | [PARK] (northern hemisphere) | Declination |
   |---|---|---|
@@ -522,12 +556,23 @@ logged at `warn!` as a park that did not happen.
   The slew is to an hour angle and declination (`:Sh`, `:Sd`, `:MS#`),
   the target Astro-Physics names for parking, as N.I.N.A. parks; the
   altitude and azimuth INDI uses are the fallback if A6 finds `:Sh`
-  wanting. **Settled (decision 8): the ship default is Park 3**, the
-  pose rig2's roof closes over, the counterweights down and the tube at
-  the pole, as the GTi's `preferred_ap_park` defaults to `ap_park_3`.
-- **`Unpark`** sends `:PO#` and then `:RT9#`, so the mount is unparked
-  and not tracking, as `rp`'s `unpark` assumes; a client turns tracking
-  on itself. It refuses an uninitialized controller (§ 4).
+  wanting. A goto to a sky position lets the controller choose the pier
+  side, and Park 1 and 5 differ only in that, with Park 4 on the
+  meridian; so each pose's hour angle sits a fraction of a second to the
+  side of the meridian or anti-meridian that selects its pier side, as
+  N.I.N.A.'s table does (Park 1 at 11:59:59.80, Park 5 at −11:59:59.80,
+  Park 4 at +00:00:00.20), and A6 checks the pier side each park lands
+  on. **Settled (decision 8): the ship default is Park 3**, the pose
+  rig2's roof closes over, the counterweights down and the tube at the
+  pole, as the GTi's `preferred_ap_park` defaults to `ap_park_3`.
+- **`Unpark`** reads a fresh `:GOS#`. On a parked mount it sends `:PO#`
+  and then `:RT9#`, so the mount is unparked and not tracking, as
+  `rp`'s `unpark` assumes; a client turns tracking on itself. On a
+  mount that is not parked it sends nothing and succeeds: `:PO#` there
+  would introduce a calibration error ([CMD]), `:RT9#` would stop a
+  tracking mount under the guider, and `session-runner`'s `deep_sky`
+  document unparks at every start and resume. It refuses an
+  uninitialized controller (§ 4).
 - **`SetPark`** is deferred: `CanSetPark` is false in the first version.
   A user-defined pose is a configuration entry until then.
 - **Firmware parks** (`$Kn#`) on the GTOCP5 and GTOCP6 are deferred to
@@ -537,14 +582,25 @@ logged at `warn!` as a park that did not happen.
 
 - **Slews:** `:Sr`, `:Sd` and `:MS#`; a `1<reason>#` reply is an
   `INVALID_VALUE` naming the reason, and silence past the bound is a
-  refusal, confirmed by a `:GOS#` that does not read slewing. `Slewing`
-  is `:GOS#`'s slewing field. `AbortSlew` is `:Q#`, on a mount that is
-  not parked. Every slew holds a lock in the driver across its three
-  commands, since the target is shared.
+  refusal, confirmed by a `:GOS#` that does not read slewing.
+  **`Slewing` holds from the accepted `:MS#`**, not only from `:GOS#`:
+  the driver keeps a slew it has commanded in flight until `:GOS#` has
+  shown it and then shown it end, or until a settle bound passes with
+  `:GOS#` never showing it, as the GTi keeps its goto reservation. A
+  status read that lags the controller would otherwise end `rp`'s
+  `slew` at the start position, and end a park's wait before the mount
+  moves. `AbortSlew` is `:Q#`, on a mount that is not parked.
+- **One target at a time.** Every sequence that writes the controller's
+  shared target and acts on it — a slew (`:Sr`, `:Sd`, `:MS#`), a sync
+  (`:Sr`, `:Sd`, `:CMR#`), a park's slew (`:Sh`, `:Sd`, `:MS#`) and an
+  initialization from a named park (`:Sr`, `:Sd`, `:CM#`) — holds one
+  lock in the driver from its first command to its last.
 - **Sync is a recalibration.** `SyncToCoordinates` sends `:Sr`, `:Sd`
   and `:CMR#`, so a plate-solve sync from `rp`'s `center_on_target` or
   `sync_mount` corrects the pointing without changing the pier side.
-  `:CM#` is used only by an initialization from a named park position.
+  The controller ignores `:CMR#` while it slews, so a sync is refused
+  while `Slewing` reads true. `:CM#` is used only by an initialization
+  from a named park position.
 - **Tracking:** `:RT2#` and `:RT9#`, read from `:GOS#`. `TrackingRates`
   lists sidereal, lunar, solar and, from P02-01, King. Custom rates
   (`RightAscensionRate`, `DeclinationRate` over `:RR` and `:RD`) are
@@ -561,7 +617,8 @@ logged at `warn!` as a park that did not happen.
   a west tracking limit in hours past the meridian and an altitude
   floor, both in the configuration and validated at load. The poll
   stops tracking (`:RT9#`, stop-class) when the mount crosses either,
-  and logs it at `warn!`; slews to targets beyond either are refused.
+  and logs it at `warn!`; slews to targets beyond either are refused,
+  the park's slew excepted (§ 5).
   A declination-dependent limit table like APCC's is later. The guard
   runs while the service runs, client or none.
 - **Meridian delay** is read where A0 finds the command and never
@@ -582,30 +639,42 @@ does**, from what stage A0 captures of APCC's own traffic. So:
 - **A0 captures the commands, with the mount parked.** APCC's log shows
   every command it sends. With the mount parked, where an expiring
   timer "stay[s] parked and ignore[s] the timer" ([FW], P02-16), the
-  owner turns APCC's Safety Park off and on and changes its interval,
-  and the log shows what arms, feeds and disarms it; `:SPC00:05:00.0#`
-  is the five-minute reset rig2 already sends. A0 also records the
-  action APCC has set (in place, home, or the configured park position).
-- **The action is "in place" before APCC goes.** The driver has no
-  published way to read or set the action, which APCC sets. The owner
-  sets it to "In Place" in APCC in stage A5, before APCC stops, so that
-  the watchdog's park stops the mount where it stands and never slews.
-- **The driver feeds it while the service runs**, when the
-  configuration enables it with an interval: the operator's standing
-  decision, as `session-runner`'s schedule is. It sends the reset A0
-  captured at a fraction of the interval, from the service's start and
-  whether or not a client is attached. Arming moves nothing; the
-  park it may cause later is a stop in place, the stop-class response
-  to a driver that died, and a parked mount ignores it.
+  owner turns APCC's Safety Park off and on, changes its interval and
+  changes its action, and the log shows what arms, feeds and disarms
+  it, and what sets the action; `:SPC00:05:00.0#` is the five-minute
+  reset rig2 already sends. A0 also records the action APCC has set (in
+  place, home, or the configured park position).
+- **A start may only ever schedule a stop in place** (tenet 3). The
+  feed is off unless the configuration enables it. If A0 finds the
+  command that sets the action, arming sends "In Place" with the
+  countdown, so the watchdog's park can only stop the mount where it
+  stands. If A0 finds none, the action is APCC's setting, which the
+  driver can neither read nor set, and enabling the feed in the
+  configuration is the operator's assertion, made on the setup page
+  with the action named, that the controller's action is "In Place".
+  On rig2 the owner sets it in APCC in stage A5, before APCC stops.
+- **The driver feeds it while the service runs and its guard runs**,
+  once the configuration enables it with an interval: the operator's
+  standing decision, as `session-runner`'s schedule is. The poll sends
+  the reset A0 captured at a fraction of the interval, after each
+  cycle's guard check, from the service's start and whether or not a
+  client is attached. A poll or a guard that stops, wedged or dead,
+  stops the feed with it, which is the failure the watchdog is there to
+  catch. Arming moves nothing; the park it may cause later is a stop in
+  place, the stop-class response to a driver that died, and a parked
+  mount ignores it.
 - **What a pause in the feed means.** A service stopped longer than the
   interval (an upgrade, a restart that fails) parks a tracking mount
-  where it stands. That is the watchdog's purpose; the design doc says
-  so, and an operator who stops the service under a tracking mount on
-  purpose disables the watchdog first.
-- **Disabling** is the command A0 captures for it, sent by an
-  operator's action on the setup page, as the GTi's recovery is
+  where it stands. That is the watchdog's purpose, and the design doc
+  says so.
+- **Disabling** is an operator's action on the setup page, as the GTi's
+  recovery is
   ([star-adventurer-gti.md § Recovery on the mount's setup page](../services/star-adventurer-gti.md#recovery-on-the-mounts-setup-page)),
-  never by a save of the configuration and never on a connect.
+  never a save of the configuration and never a connect. It stops the
+  driver's feed and sends the disarming command A0 captured, so that an
+  operator can stop the service under a tracking mount on purpose; the
+  feed resumes at the operator's matching action or at the service's
+  next start.
 
 A feed the controller stops answering is a transport failure like any
 other; a reset the firmware rejects, if A0 shows it can, is logged at
@@ -653,10 +722,11 @@ document. So:
   connection; slews and pulses that take time; tracking and the fixed
   limits; and a command log the scenarios read.
 - **Tenet 3 is a scenario per state.** For a parked, an unparked and
-  tracking, an unparked and still, a slewing and an uninitialized
-  mount, the command log after a start, a connect, a reconnect and a
+  tracking, an unparked and still, a slewing, a moving and an
+  uninitialized mount, the command log after a start, a connect, a reconnect and a
   reload holds only the reads of § 3, `:U#` on a short-format port, the
-  start's `:Q#` on a moving unparked mount, the `:RT9#` on a tracking
+  start's `:Q#` on an unparked mount in an open-ended move, the
+  `:RT9#` on a tracking
   uninitialized one, and the watchdog's reset where the configuration
   enables it.
 - **ConformU** runs against the simulator in the nightly rotation, as
@@ -761,7 +831,7 @@ owner there.
 
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
-| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval. From APCC's settings, read by the owner: Safety Park's action, the servo's Auto-Park, the park position. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name; the mount's status, position and park state read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
+| **A0** | **The probe, reads only**, on rig2 after the firmware upgrade, with APCC running as it does today. The reply to every command of § The command language that does not move the mount, over each network path the controller answers (TCP on port 23, UDP, HTTP for comparison) and over USB if a cable is there; `:V#`, `:G_E#`, `:GOS#`, the site, the time and their sign conventions, `:pS#` at Park 3; whether a reply on a new TCP connection starts in short format; the meridian delay, if a command for it is found. The tracking, slewing and pulse states of `:GOS#` are read while the owner drives the mount from APCC on a night, the probe reading alone. **The watchdog's commands** (§ 7), from APCC's log while the owner, with the mount parked, turns Safety Park off and on and changes its interval and its action. From APCC's settings, read by the owner: Safety Park's action, the servo's Auto-Park, the park position. Outputs: the protocol reference, the fixtures, and a record under [`docs/validation/`](../validation/README.md) | Every command of the first version, the watchdog's included, has a captured reply or a captured use from rig2's controller in each state § 3 to § 8 name; the mount's status, position and park state read the same before and after each run; the TCP command port is known, or A0 says why UDP takes its place | Not started |
 | **A1** | **The design.** `docs/services/astro-physics-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and the ADR if decision 13 asks for one | The owner has reviewed it, and it is merged | Not started |
 | **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `astro-physics-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | Not started |
 | **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal and the initialization; pulses and guide rates; the guard and the watchdog's feed; the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
