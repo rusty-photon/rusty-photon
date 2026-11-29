@@ -640,7 +640,7 @@ one exception is the resume after a power cut, which an `Unpark` makes
 |---|---|---|
 | `source` | `stored_park`, or `park_1` to `park_5` | Resume from the park the controller stored at its last `:KA#`, or calibrate at a named pose |
 | `power_cycled` | `true` | The operator confirms the controller has been power-cycled since it was last initialized |
-| `at_pose` | `true`, with a named pose | The operator confirms the mount sits physically at that pose, on that pose's pier side |
+| `at_pose` | `true` | The operator confirms where the mount sits physically: at the named pose, on that pose's pier side; or, from `stored_park`, where its last `:KA#` parked it, unmoved since. A controller reads parked after a power-up with Auto-Park on wherever it stopped ([§ How a controller reports a power-up](#how-a-controller-reports-a-power-up)), so the parked reading cannot stand in for this |
 
 ### Refusals
 
@@ -656,7 +656,7 @@ with the reason, a `422` form or `409` banner from the page.
 - `source` is `stored_park` and a fresh status read does not show the
   controller parked: a park-off "received when the mount is not
   actually parked ... calibration error will be introduced" ([CMD]).
-- `source` is a named pose and `at_pose` is not `true`.
+- `at_pose` is not `true`, from either source.
 - The safety work has stopped, or the transport is not serving.
 - A slew, park or initialization of the driver's is in flight.
 
@@ -893,11 +893,14 @@ Park()
   (ITelescopeV4), and `rp`'s safety park of an already-parked mount is
   the common case.
 - **A mount parked away from the pose is re-parked at it**, whoever
-  parked it there: the watchdog's park in place, the servo's Auto-Park
-  at a power-up, a client's park to another pose. The re-park ends the
-  park with a quit, because the controller is initialized and powered
-  and already knows where it points ([§ Unpark](#unpark) says why a
-  quit and not a park-off).
+  parked it there: the watchdog's park in place, a client's park to
+  another pose. The re-park ends the park with a quit, because the
+  controller is initialized and powered and already knows where it
+  points ([§ Unpark](#unpark) says why a quit and not a park-off). A
+  park the servo's Auto-Park made at a power cut is not re-parked: the
+  power-up leaves the controller uninitialized, where `Park` is
+  answered as [§ What an uninitialized controller is sent and refused](#what-an-uninitialized-controller-is-sent-and-refused)
+  says.
 - **A park whose goto ends away from the pose fails** rather than parks
   where it stopped: `AtPark` would otherwise read true at a pose the
   roof may not close over. One cause is a meridian delay left in the
@@ -1665,7 +1668,7 @@ power.
 | After | Do |
 |---|---|
 | A cut of a mount parked at the configured pose, the key set, the record holding | Nothing: once the power is back, the next `Unpark` resumes it |
-| A cut of a mount parked at its pose, the key unset or the record void | Confirm the mount still sits at its stored park, then initialize from `stored_park` on the controller page or with `InitializeController`, the power cycle confirmed |
+| A cut of a mount parked at its pose, the key unset or the record void | Confirm the mount still sits at its stored park, then initialize from `stored_park` on the controller page or with `InitializeController`, the power cycle and the position confirmed |
 | A cut of a mount that was not parked, or parked where its stored park is not known | Put the mount at a named pose by hand, then initialize from that pose, the pose and the power cycle confirmed |
 | A controller judged uninitialized that is not, as after a hand run of APCC while the service was stopped | Declare it initialized on the controller page, once the readings show where it points |
 | An initialization or a resume that failed part-way | Read the step and the readings on the controller page; initialize again from a named pose, or declare it initialized |
@@ -1831,7 +1834,7 @@ takes its parameters, where it has any, as a JSON object.
 |---|---|---|---|
 | `ParkMatchesPowerUpPose` | none | Read-only | [§ `ParkMatchesPowerUpPose`](#parkmatchespoweruppose) |
 | `PemState` | none | Read-only | `{"pem": "playback"}`: `off`, `playback`, `recording`, `encoder` |
-| `InitializeController` | `{"source": "stored_park" or "park_1".."park_5", "power_cycled": true, "at_pose": true}` (`at_pose` with a named pose) | The initialization ([§ Initialization](#initialization)) | `{"initialized": true, "source": "…", "pem_playback": true, "parked": true}`; a refusal is `INVALID_OPERATION` with the reason, malformed parameters `INVALID_VALUE` |
+| `InitializeController` | `{"source": "stored_park" or "park_1".."park_5", "power_cycled": true, "at_pose": true}` (`at_pose` from either source) | The initialization ([§ Initialization](#initialization)) | `{"initialized": true, "source": "…", "pem_playback": true, "parked": true}`; a refusal is `INVALID_OPERATION` with the reason, malformed parameters `INVALID_VALUE` |
 | `WatchdogState` | none | Read-only | `{"enabled": true, "armed": true, "disarmed_by_operator": false, "interval": "5m", "action": "in_place_set" or "in_place_confirmed" or "unknown", "last_reset": "…", "not_armed_because": [ … ]}` |
 | `DisarmWatchdog` | none | The operator's disarm ([§ Disarm and re-arm](#disarm-and-re-arm)) | `WatchdogState`'s answer |
 | `ArmWatchdog` | `{"action_in_place": true}`, required where A0 found no command that sets the action | Clears the operator's disarm; the feed arms at the next tick where every condition holds | `WatchdogState`'s answer |
@@ -2005,7 +2008,7 @@ so a refresh never sends a command again:
 | Command | Form | Effect |
 |---|---|---|
 | `stop` | — | Halts what the driver can halt on a mount that is not parked: voids the claim of a slew or park, ends every pulse chain, `:Q#` if anything moves and `:RT9#` if it tracks, each confirmed. A parked mount is sent nothing |
-| `initialize` | The source (stored park, Park 1 to 5) and the boxes *The controller has been power-cycled since it was last initialized* and, for a pose, *The mount is physically at this pose* | [§ Initialization](#initialization) |
+| `initialize` | The source (stored park, Park 1 to 5) and the boxes *The controller has been power-cycled since it was last initialized* and *The mount is physically at this pose* (for the stored park: *where it was last parked, unmoved since*) | [§ Initialization](#initialization) |
 | `declare_initialized` | The box *The controller has been initialized and knows where it points* | [§ The operator's way out](#the-operators-way-out) |
 | `disarm_watchdog` | — | [§ Disarm and re-arm](#disarm-and-re-arm); on an unparked mount where A0 found no command that turns the countdown off, the page says first that the controller will park the mount in place one interval later |
 | `arm_watchdog` | The box *The controller's Safety Park action is In Place*, where A0 found no command that sets it | [§ Disarm and re-arm](#disarm-and-re-arm) |
