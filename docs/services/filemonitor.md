@@ -66,7 +66,7 @@ The service uses a JSON configuration file with the following format:
 Configuration sections:
 
 - **device**: ASCOM device metadata (name, unique ID, description)
-- **file**: Path to monitor and polling interval (humantime string, e.g. `"60s"`). Twice the interval is how long the content last read stands for the file ([Content that is out of date](#connection-management)): twice it is set longer than the file's slowest read
+- **file**: Path to monitor and polling interval (humantime string, e.g. `"60s"`). Twice the interval is how long the content last read stands for the file ([Content that is out of date](#connection-management)). When a read returns, the content it replaces is up to one interval plus that read's time old, so the interval is set longer than the file's slowest read
 - **parsing**: Multiple rule types (contains, regex) with safe/unsafe outcomes
 - **server**: ASCOM Alpaca server configuration (port, bind address, optional TLS/auth)
 - **server.auth**: Optional HTTP Basic Auth credentials (username, Argon2id password_hash).
@@ -227,7 +227,9 @@ graph TD;
     I[is_safe called] --> J{Connected?};
     J -->|No| K[Return NotConnected error];
     J -->|Yes| L{Cached Content?};
-    L -->|Yes| M[Evaluate Safety Rules];
+    L -->|Yes| P{Read longer ago than twice polling_interval?};
+    P -->|No| M[Evaluate Safety Rules];
+    P -->|Yes| Q[Return false unsafe];
     L -->|No| N[Return false unsafe];
     M --> O[Return Safe/Unsafe];
 ```
