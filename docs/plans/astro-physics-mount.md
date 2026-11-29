@@ -81,9 +81,10 @@ is done:
 
 rig2's nights move to this driver, and APCC and the bridge retire there
 (stages A11 and A12), once the driver's limits (A8) and a pointing-model
-provider (A10) stand in for what rig2 uses APCC for (decisions 14, 15
-and 20 in § Decisions for the owner); the native guider's guiding on
-rig2 moves with them.
+provider (A10) stand in for what rig2 uses APCC for (decisions 14 and
+15 in § Decisions for the owner) and an uninitialized controller's
+replies are on record; the native guider's guiding on rig2 moves with
+them.
 
 ## Background
 
@@ -591,11 +592,14 @@ the motors" ([star-adventurer-gti.md § The anchored-frame rule](../services/sta
   poll**, and the test fails closed: either sign counts, a declination
   reading exactly +90°00′00″, or a right ascension reading exactly
   00:00:00.00 on two reads a few seconds apart (§ What the controller
-  does on its own). The driver never puts the mount at exactly +90°: it
-  parks Park 3 at +89°59′59″ (§ 5) and sends any slew or sync to
-  +90°00′00″ as +89°59′59″, and an initialized mount that does not
-  track reads its right ascension moving with sidereal time. A mount a
-  program other than the driver put at exactly +90° reads as
+  does on its own). The driver never puts the mount at either: it parks
+  Park 3 at +89°59′59″ (§ 5), sends any slew or sync to +90°00′00″ as
+  +89°59′59″ and one to exactly 00:00:00.00 as 00:00:00.01, so a mount
+  it tracks never holds a right ascension of exactly 0; and an
+  initialized mount that does not track reads its right ascension
+  moving with sidereal time. A mount a
+  program other than the driver put at exactly +90°, or tracking at
+  exactly 0h, reads as
   uninitialized, which refuses motion and is the safe error; the
   initialization then asks the operator to confirm that the controller
   was power-cycled before it writes anything. Until a
@@ -807,7 +811,11 @@ logged at `warn!` as a park that did not happen.
   runs, client or none.
 - **Meridian delay** is read where A0 finds the command and never
   written by the driver's own members; a nonzero value left in the servo
-  is reported in the log at connect. APCC's meridian limits set the
+  is reported in the log at connect, and where it can be read, the
+  driver's pier-side reasoning (`DestinationSideOfPier`, the side a park
+  pose lands on, the guard's premise that a goto lands
+  counterweights-down) uses the value read, not 0. Where it cannot be
+  read, a hand run of APCC clears it before APCC stops (decision 7). APCC's meridian limits set the
   delay dynamically and leave it in the servo when APCC stops unless its
   "Clear Meridian Delay on Exit" is checked, and a powered servo keeps
   it, so A0 reads that box and A6 and A11 clear the delay in APCC
@@ -843,7 +851,11 @@ does**, from what stage A0 captures of APCC's own traffic. So:
   An assertion must not outlive the setting it asserts: a stage that
   sets APCC's action back from "In Place" first disables the feed in
   the configuration it moves aside, and the feed is enabled again only
-  in the step that sets the action to "In Place" (A5, A6, A11).
+  in the step that sets the action to "In Place" (A5, A6, A11). A hand
+  run of APCC, which decision 7 allows while the service is stopped,
+  follows the same rule: the feed is disabled before the service stops
+  for it, and enabled again only with the action set back to "In
+  Place" and the meridian delay cleared.
   On rig2 the owner sets it in APCC for A5's day-time run and back as
   found when APCC and the bridge restart for the nights after it, so
   bridge nights keep the action APCC had, and sets it to "In Place"
@@ -1074,8 +1086,10 @@ the first stage that moves it, with the owner there, and is a
 validation session: rig2's nights return to APCC and the bridge after
 it. APCC retires on rig2 at A11, once the driver's limits (A8) and a
 pointing-model provider (A10) stand in for what rig2 uses APCC for
-(decisions 14, 15 and 20). Until then rig2's unattended nights run on
-the bridge, in the owner's signed-in session.
+(decisions 14 and 15) and an uninitialized controller's replies are on
+record (A7, or a day-time power cycle of rig2's mount). Until then
+rig2's unattended nights run on the bridge, in the owner's signed-in
+session.
 
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
@@ -1091,7 +1105,7 @@ the bridge, in the owner's signed-in session.
 | **A8** | **The limits** (decision 14): a horizon profile, altitude against azimuth, and a declination-dependent meridian limit table, enforced by the driver whatever client runs, as APCC enforces its own: tracking stopped (stop-class) at either, slews to targets beyond them refused, the park's slew excepted. rig2's profile and table are taken from APCC's, which A0 records. Design, scenarios, simulator and code, as A1 to A3 | BDD green; on rig2, a check like A6's with the limits loaded from APCC's | Not started |
 | **A9** | **Custom tracking rates:** `RightAscensionRate` and `DeclinationRate` over `:RR` and `:RD`, after the firmware upgrade that fixed their read-back (P02-18); what the pointing-model provider (A10) and N.I.N.A.'s Orbitals need | BDD green; ConformU's rate tests clean on the simulator and on rig2 | Not started |
 | **A10** | **A pointing-model provider** (decision 15): a tool provider, as `focus-model` is, that builds a pointing and tracking model from plate solves through `rp` and applies it through the driver's custom rates (A9). Its own plan; this plan only waits for it | The provider's plan says so, and rig2's model is rebuilt with it | Not started |
-| **A11** | **APCC retires on rig2; nobody logged on.** After A8 and A10: APCC's Safety Park action set to "In Place" and its meridian delay cleared, APCC stopped and taken out of the sign-in start (decision 7), the service's configuration back with the feed enabled, `rp` and the guider on the service for good. Then rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) runs on this driver | Not started |
+| **A11** | **APCC retires on rig2; nobody logged on.** After A8, A10 and a capture of an uninitialized controller's replies, at A7 or by a day-time power cycle of rig2's parked mount with the owner there, so that the detection of § 4 rests on the controller's own replies before an unattended night depends on it: APCC's Safety Park action set to "In Place" and its meridian delay cleared, APCC stopped and taken out of the sign-in start (decision 7), the service's configuration back with the feed enabled, `rp` and the guider on the service for good. Then rig2 restarted and left with nobody signed in; the service up from boot; an unsafe reading (the roof file reading closed) with the mount unparked | `rp` parks the mount at Park 3 through the service with no desktop session; the native guider's unattended night ([native-guider.md § 9](native-guider.md#9-testing-and-validation)) runs on this driver | Not started |
 | **A12** | **The bridge retired**, at the owner's word: G7a's scheduled task, its URL reservations and Remote Server's configuration, the log cleanup task; [native-guider.md](native-guider.md#staging)'s G7a and G7 rows brought up to date | Nothing of the bridge runs or starts on rig2 | Not started |
 | **A13** | **The PE curve read and written by the driver** (decision 17), once Astro-Physics' answer or A0b has given the commands and the layout: saved to a file and restored, never on a connect, the curve aligned to the worm's position as AP's own tool aligns it | BDD green on a simulator seeded from the captured layout; on rig2, a curve read, saved and written back unchanged, with the owner there | Not started |
 
@@ -1213,7 +1227,9 @@ also revised decision 6. Decision 20 is open.
    while the service runs at A5 by day and for A6's session, and
    stopped and out of the sign-in start for good at A11, after the
    gates of decisions 14 and 15. It may be run by hand while
-   the service is stopped. APCC beside the driver would have put two
+   the service is stopped, the feed disabled first and enabled again
+   only with APCC's Safety Park action at "In Place" and its meridian
+   delay cleared (§ 6, § 7). APCC beside the driver would have put two
    commanders on one target (risk 4).
 8. **The default park pose.** **Settled: Park 3**, as the GTi's default
    (§ 5). Weighed: a required key with no default; Park 4,
