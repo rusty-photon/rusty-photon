@@ -933,7 +933,7 @@ mod tests {
     /// A wedged hook is stopped and named, and the hooks after it still run —
     /// one unreachable machine must not cost every other its certificate.
     ///
-    /// Both hooks run under one deadline. The test waits it out on the
+    /// Each hook gets the same deadline. The test waits it out on the
     /// wedged hook, which outlasts any run of the test binary, so no stall
     /// lets it finish first. For the second hook it only bounds a hang: on
     /// a loaded Windows runner a fresh shell that writes one file takes

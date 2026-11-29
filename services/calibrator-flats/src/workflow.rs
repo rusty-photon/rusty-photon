@@ -1170,14 +1170,6 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(()) }));
     }
 
-    async fn temp_store() -> (FlatStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FlatStore::open(dir.path().join("flats.redb"))
-            .await
-            .unwrap();
-        (store, dir)
-    }
-
     fn record(filter: Option<&str>) -> FlatRecord {
         FlatRecord {
             train_id: "main".into(),
@@ -1660,7 +1652,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_step_marks_the_filter_unconverged_and_the_run_goes_on() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Closed");
         active
@@ -1721,7 +1713,7 @@ mod tests {
 
     #[tokio::test]
     async fn train_flats_records_a_converged_filter_with_the_camera_facts_and_restores_the_cover() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Open");
         active
@@ -1770,7 +1762,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unconverged_filter_writes_nothing_and_keeps_an_earlier_record() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(Some("Red"))).await.unwrap();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Closed");
@@ -1818,7 +1810,7 @@ mod tests {
 
     #[tokio::test]
     async fn train_flats_cleans_up_on_a_mid_run_error_and_returns_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(false, true));
         expect_guard(&mut active, "Open");
         active
@@ -1854,7 +1846,7 @@ mod tests {
 
     #[tokio::test]
     async fn train_flats_refuses_a_train_without_a_calibrator_before_touching_anything() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let active = rig_resolving(train_info(true, false));
         let cleanup = MockFlatsRig::new();
         let err = train_flats(
@@ -1879,7 +1871,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_flats_refuses_untrained_and_stale_filters_before_actuating() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut stale = record(Some("Red"));
         stale.gain = Some(50);
         store.put(stale).await.unwrap();
@@ -1912,7 +1904,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_flats_refuses_a_zero_count() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let active = MockFlatsRig::new();
         let cleanup = MockFlatsRig::new();
         let err = take_flats(
@@ -1948,7 +1940,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_flats_captures_at_the_trained_timing_and_flags_out_of_range_frames() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(Some("Red"))).await.unwrap();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Open");
@@ -2037,7 +2029,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_take_flats_cleans_up_on_the_cleanup_rig_and_reports_the_cancellation() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(None)).await.unwrap();
         let mut active = rig_resolving(train_info(false, true));
         expect_guard(&mut active, "Open");
@@ -2083,7 +2075,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_reopen_is_a_warning_and_the_flats_still_succeed() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(None)).await.unwrap();
         let mut active = rig_resolving(train_info(false, true));
         expect_guard(&mut active, "Open");
@@ -2174,7 +2166,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_flat_training_judges_each_record_against_the_live_camera() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(Some("Luminance"))).await.unwrap();
         let mut stale = record(Some("Red"));
         stale.camera_id = "old-cam".into();

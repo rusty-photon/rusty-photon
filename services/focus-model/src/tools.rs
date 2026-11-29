@@ -581,7 +581,7 @@ mod tests {
     use super::*;
     use crate::error::FocusModelError;
 
-    async fn handler() -> FocusHandler {
+    fn handler() -> FocusHandler {
         let config = crate::config::parse_config(
             r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#,
             "test",
@@ -593,7 +593,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_catalog_is_the_eight_focus_tools() {
-        let handler = handler().await;
+        let handler = handler();
         let mut names = handler.tool_names();
         names.sort();
         assert_eq!(
@@ -619,7 +619,7 @@ mod tests {
     async fn the_instructions_name_every_tool_the_provider_serves() {
         use rmcp::handler::server::ServerHandler as _;
 
-        let handler = handler().await;
+        let handler = handler();
         let instructions = handler
             .get_info()
             .instructions
@@ -637,7 +637,7 @@ mod tests {
     /// second call is refused while the first holds the claim.
     #[tokio::test]
     async fn only_one_focus_run_is_claimed_at_a_time() {
-        let handler = handler().await;
+        let handler = handler();
         let first = handler.claim_focus().expect("the first claim");
         assert!(handler.claim_focus().is_none(), "a second run is refused");
         drop(first);
@@ -660,7 +660,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_tool_schema_requires_train_id() {
-        let handler = handler().await;
+        let handler = handler();
         for tool in handler.tool_router.list_all() {
             let required = tool.input_schema["required"]
                 .as_array()
@@ -676,7 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_focus_offsets_requires_the_reference_and_the_offsets() {
-        let handler = handler().await;
+        let handler = handler();
         let tool = handler
             .tool_router
             .list_all()
@@ -719,7 +719,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_info_advertises_tools() {
-        let handler = handler().await;
+        let handler = handler();
         let info = rmcp::handler::server::ServerHandler::get_info(&handler);
         assert!(info.capabilities.tools.is_some());
         assert_eq!(info.server_info.name, "focus-model");

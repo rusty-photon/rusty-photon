@@ -236,6 +236,22 @@ impl FlatStore {
         Ok(Self { db: Arc::new(db) })
     }
 
+    /// A store held in memory, initialized as a fresh file is.
+    ///
+    /// Every redb commit flushes its file to the disk, so a test that
+    /// opens a file pays a flush per write and runs as slowly as the
+    /// disk under it answers. A test whose subject is not the file holds
+    /// its store here; the store's own tests open the file.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .unwrap();
+        Self {
+            db: Arc::new(init_schema(db).unwrap()),
+        }
+    }
+
     /// Write `record`, overwriting any record for the same train and
     /// filter.
     ///
@@ -301,7 +317,12 @@ fn open_and_init(path: &Path) -> Result<Database, StoreError> {
         redb::DatabaseError::UpgradeRequired(_) => StoreError::RedbUpgradeRequired,
         other => StoreError::Open(other),
     })?;
+    init_schema(db)
+}
 
+/// Give a fresh database its tables and `schema_version`, or check the
+/// version of one that has them.
+fn init_schema(db: Database) -> Result<Database, StoreError> {
     let write_txn = db.begin_write()?;
     {
         // Touch the records table so a fresh file always has both tables.

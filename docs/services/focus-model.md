@@ -1821,8 +1821,7 @@ credential — and that `tools/list` answers with no `rp` running.
 - Tools: the result shapes and the error text for the argument-level
   refusals.
 
-Only the store's tests open a redb file. Every other test holds its
-store in memory (`FocusStore::in_memory`): each redb commit flushes its
+Only the store's tests open a redb file. Every other unit test holds
+its store in memory (`FocusStore::in_memory`): each redb commit flushes its
 file, so a test on a file pays a flush per write and runs as slowly as
-the disk answers. On files the unit tests flush 1326 times a run; in
-memory, the 100 flushes of the store's own tests are left.
+the disk answers.
