@@ -4,9 +4,9 @@
 //
 // The SHA-256 values are pinned against the OmniSim release assets named
 // below. They point at the patched fork ivonnyssen/ASCOM.Alpaca.Simulators
-// (REPO), tag v0.5.0-467.3 = v0.5.0-326.4 + --multi-instance +
+// (REPO), tag v0.5.0-467.4 = v0.5.0-326.4 + --multi-instance +
 // OMNISIM_SETTINGS_DIR, with --multi-instance also skipping the Windows
-// tray icon.
+// tray icon, + a lock on the camera's cooler.
 //
 // The 467.x series gives every test process a private OmniSim, which is
 // what lets the OmniSim BDD suites run in parallel and rp:bdd shard.
@@ -22,7 +22,10 @@
 // code 0xe0434352) before it serves anything. bdd-infra ALWAYS passes
 // both, so this pin is a hard floor: an older binary exits at startup
 // whenever another instance is running, silently shares the profile
-// store, or crashes on the icon.
+// store, or crashes on the icon. 467.4 holds one lock across the camera's
+// cooler-timer ticks and its cooler properties: without it a tick can
+// leave a camera whose cooler was just switched off reading CoolerPower
+// 100, and rp's cooler scenarios read it as still running.
 //
 // The carried 326.x series fixes races in TelescopeHardware's slew
 // engine; on upstream's build they hang rp's park poll and wedge
@@ -57,29 +60,29 @@ import {
 
 /** The GitHub repo, and its release, whose assets ASSETS pins. */
 export const REPO = 'ivonnyssen/ASCOM.Alpaca.Simulators';
-export const VERSION = 'v0.5.0-467.3';
+export const VERSION = 'v0.5.0-467.4';
 
 /** Each runner's release asset and its SHA-256. */
 export const ASSETS = {
   'Linux-X64': {
     name: 'ascom.alpaca.simulators.linux-x64.tar.xz',
-    sha256: '3063f9d6476b64c31a6f849d89972c5f0282ce72154338f4e1cf7c6d1f52c5a2',
+    sha256: '0a7d69f2aac6aa7ffb89b1074ff8f5e60cfeb9333ab12193d9eda2257d012f6a',
   },
   'Linux-ARM64': {
     name: 'ascom.alpaca.simulators.linux-aarch64.tar.xz',
-    sha256: '395e82e341fd625d6f69bf1c37f63a70cbab422da61a3db8f7cafa8f80c4df35',
+    sha256: '16cff62374e9bdff71d56eecd486868453b2b966b326f4247e9f78d7660a5d6e',
   },
   'macOS-ARM64': {
     name: 'ascom.alpaca.simulators.macos-arm64.zip',
-    sha256: '878e49a1727d6ae8bc38cc3a74678a5cd296dfe12ebd2f4355531fac1ff7bc9d',
+    sha256: '285c1d5efd29a7c9ec831b26801037cffdd67b63248a627ec3e691f8348f196c',
   },
   'macOS-X64': {
     name: 'ascom.alpaca.simulators.macos-x64.zip',
-    sha256: '06ebd4295090a22008e2532bd487675d94c8f406832b57068b86bb0d87d8cc0f',
+    sha256: '50b00461090b889bdf8d4e65840fdf1ef93af8dd25212bb5708ed4440f2d1546',
   },
   'Windows-X64': {
     name: 'ascom.alpaca.simulators.windows-x64.zip',
-    sha256: '6b8e5859e882f033368966877fbcbf1caae66219e24d83f1a348861cfd4686ea',
+    sha256: '0e3a6891991a8a6a444a1fdec5fd02e46250b29bce45d1f246a84786e5ddb5d1',
   },
 };
 

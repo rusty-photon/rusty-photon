@@ -258,6 +258,34 @@ engine, which on an upstream build hang rp's park poll and wedge
   so ConformU stays clean, and adds a guard against a slew that makes
   no progress.
 
+## The fork's camera cooler
+
+The camera computes `CCDTemperature` and `CoolerPower` on a
+`System.Timers.Timer` (`coolerTimer_Elapsed` in
+`Camera.Simulator/Camera.cs`) that ticks on the thread pool every
+`min(CoolerTimeToSetPoint × 5, 500)` ms, 10 ms with bdd-infra's seed
+profile. From `v0.5.0-467.4` the fork's camera holds one lock,
+`coolerLock`, across each tick, the `CoolerOn` and `SetCCDTemperature`
+setters, and the `CoolerOn`, `CoolerPower` and `CCDTemperature` getters.
+Upstream's takes none.
+
+Without it, switching the cooler off is not reliable. The setter writes
+`CoolerPower` 0 and, with the seed profile's `CoolerResetToAmbient`, an
+ambient CCD. But a tick that read `CoolerOn` as `true` before that write
+can finish after it and write its own temperature and power over the
+setter's: 100 % for the first three quarters of a pull-down's
+temperature change. The timer's cooler-off branch never writes
+`CoolerPower`, so the camera then reads `CoolerOn` false at
+`CoolerPower` 100 until the next `CoolerOn` write or restart, and rp's
+`get_camera_info` rightly reports `cooler_running` true. On/off pairs
+hammered over one keep-alive connection against the seed profile leave
+`v0.5.0-467.3` that way on 24 of 50,000 off writes, and the fork's
+locked camera on none. ConformU's camera conformance is clean on both.
+A scenario that switches the cooler off and then reads it stopped, as
+`services/rp/tests/features/camera_info.feature` does, needs the lock.
+Waiting for `CoolerPower` to reach 0 cannot replace it, because
+nothing writes the 0 again.
+
 ## Behaviors that mirror real hardware
 
 These are not bugs. They reflect how real ASCOM mounts (especially GEMs) behave, and OmniSim faithfully simulates them.
@@ -396,11 +424,12 @@ Scenarios with `@serial` (on scenario, rule, or feature level) run sequentially.
 - `.github/actions/install-omnisim/omnisim.mjs` — `REPO` and `VERSION`
   name the fork release CI installs and `bazel run
   //.github/actions:install -- omnisim` installs locally
-  (`ivonnyssen/ASCOM.Alpaca.Simulators` `v0.5.0-467.3`). Upstream
+  (`ivonnyssen/ASCOM.Alpaca.Simulators` `v0.5.0-467.4`). Upstream
   `v0.5.0` cannot stand in for it: it has neither `--multi-instance`
   nor `OMNISIM_SETTINGS_DIR`, which the harness passes on every spawn,
-  and its slew engine has the faults § "The fork's slew engine"
-  describes.
+  its slew engine has the faults § "The fork's slew engine"
+  describes, and its camera cooler has the race § "The fork's camera
+  cooler" describes.
 
 - `crates/bdd-infra/src/rp_harness/omnisim.rs` — process management.
   `OmniSimHandle::start` spawns the test process's private instance on
