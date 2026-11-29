@@ -197,16 +197,20 @@ jobs:
     # schedule: Bazel builds and tests Linux and Windows on every PR, and a
     # push-to-main failure is left to show on its commit.
     #
-    # cancelled() alongside failure(): a job killed by timeout-minutes reports
-    # conclusion "cancelled", not "failure" — failure() alone silently misses
-    # it. Safe to OR in here: this workflow only triggers on push/schedule/
-    # workflow_dispatch (github.head_ref is always empty for those), so the
-    # concurrency group above always falls back to the per-run github.run_id
-    # and can never cancel one of this workflow's own runs via supersession —
-    # every "cancelled" conclusion this can see is a genuine timeout (or a
-    # human explicitly cancelling, which is worth surfacing too).
+    # always() with the needed jobs' results, not failure() || cancelled(): a
+    # job killed by timeout-minutes concludes "cancelled", which failure()
+    # does not count, and cancelled() is true only when the whole run was
+    # cancelled, so after a timeout both are false and this job is skipped.
+    # A result of "failure" or "cancelled" among `needs` catches both.
+    # Every "cancelled" here is a genuine timeout or a human cancelling the
+    # run, which is worth surfacing too: this workflow only triggers on
+    # push/schedule/workflow_dispatch (github.head_ref is always empty for
+    # those), so the concurrency group above falls back to the per-run
+    # github.run_id and no other run supersedes this one.
     needs: macos
-    if: (failure() || cancelled()) && github.event_name == 'schedule'
+    if: >-
+      always() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
