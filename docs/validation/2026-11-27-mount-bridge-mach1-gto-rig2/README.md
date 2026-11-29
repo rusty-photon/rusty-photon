@@ -18,9 +18,12 @@ run and their output ([mount-snapshots.txt](mount-snapshots.txt),
 [alpaca-reads.txt](alpaca-reads.txt)), the driver's log of its connect
 ([driver-connect.txt](driver-connect.txt), the lines that send a
 command or report a state), `rp`'s log and the session-0 attempts'
-output ([session-0.txt](session-0.txt)). APCC's own log stays on the
-rig: it holds the mount's network address and APCC's licence exchange
-with the mount.
+output ([session-0.txt](session-0.txt)). APCC's own logs stay on the
+rig until the cleanup deletes them, 14 days on, since they hold the
+mount's network address and APCC's licence exchange with the mount;
+the record keeps the counts of the commands they show
+([apcc-commands.txt](apcc-commands.txt)). The full logs behind the
+other excerpts go the same way.
 No ConformU run was made: its Telescope tests slew the mount, and they
 cannot be deselected (see
 [hardware-validation.md](../../skills/hardware-validation.md#install-and-run)).
@@ -94,8 +97,9 @@ writes to (its configured folder and the account's `Documents\ASCOM`),
 APCC's logs and the AP driver's. It touches only files written since
 2026-11-27, so logs from before the bridge, the AP driver's 2025 nights
 among them, stay as they were, and it leaves every program's logging on.
-Each run writes one line to `log-cleanup.log` in Remote Server's log
-folder. Its dry run (`-Days 0 -DryRun`), from the owner's ssh session
+Each run writes a line to `log-cleanup.log` in Remote Server's log
+folder, and one more for each folder it expects and does not find or
+file it cannot delete. Its dry run (`-Days 0 -DryRun`), from the owner's ssh session
 and from an S4U task alike, named the same 30 files of the bridge, and
 nothing older.
 
@@ -122,8 +126,9 @@ It has no `guiding` block yet; stage G7 adds one.
 2. **APCC.** APCC started three times on the night: in session 0 at
    21:41 (§ Session 0), in the owner's session at 21:58 by hand, and
    at 22:43 by the sign-in task, from a stopped chain. Each time it
-   connected to the mount, and the first set the mount's date and time.
-   Its logs of all three show it polling the mount's status, setting
+   connected to the mount, and the first and the third set the mount's
+   date and time. Its logs of all three show it polling the mount's
+   status ([apcc-commands.txt](apcc-commands.txt)), setting
    the guide rate (`:RG2#`), sending a few other short commands once as
    it connected and `:SPC` every few seconds after. Around the first
    and the third ([mount-snapshots.txt](mount-snapshots.txt)), the

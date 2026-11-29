@@ -19,6 +19,13 @@ $remoteParents = @(
     (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ASCOM'),
     $logDir
 )
+# A folder the cleanup expects and cannot find is named in its log, so a
+# moved log folder does not pass for a quiet day.
+$apccLogs = 'C:\ProgramData\Astro-Physics\APCC\Logs'
+$driverLogs = 'C:\ProgramData\Astro-Physics\ASCOM\Logs'
+foreach ($folder in $remoteParents + $apccLogs + $driverLogs) {
+    if (-not (Test-Path -LiteralPath $folder)) { Write-Log "folder missing: $folder" }
+}
 $candidates = @()
 foreach ($parent in $remoteParents) {
     Get-ChildItem $parent -Directory -Filter 'Logs ????-??-??' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -26,8 +33,8 @@ foreach ($parent in $remoteParents) {
             Where-Object { $_.Name -like 'ASCOM.Remote*.txt' -or $_.Name -like 'ASCOM.ServerAccessLog.*.txt' }
     }
 }
-$candidates += Get-ChildItem 'C:\ProgramData\Astro-Physics\APCC\Logs' -File -Filter 'APCC-*.txt' -ErrorAction SilentlyContinue
-$candidates += Get-ChildItem 'C:\ProgramData\Astro-Physics\ASCOM\Logs' -File -Filter 'AP_ASCOM_*.log' -ErrorAction SilentlyContinue
+$candidates += Get-ChildItem $apccLogs -File -Filter 'APCC-*.txt' -ErrorAction SilentlyContinue
+$candidates += Get-ChildItem $driverLogs -File -Filter 'AP_ASCOM_*.log' -ErrorAction SilentlyContinue
 
 $old = $candidates | Where-Object { $_.LastWriteTime -ge $since -and $_.LastWriteTime -lt $cutoff }
 $bytes = ($old | Measure-Object Length -Sum).Sum
