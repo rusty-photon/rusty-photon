@@ -4,9 +4,9 @@
 **Parent design docs:** [`docs/workspace.md`](../workspace.md#project-tenets) (project tenets), [`docs/services/star-adventurer-gti.md`](../services/star-adventurer-gti.md), [`docs/services/rp.md`](../services/rp.md), [`docs/services/guider.md`](../services/guider.md#the-mount-checks-and-pulses), [`docs/plans/native-guider.md`](native-guider.md#staging) (stage G7a, decision 13), [`docs/plans/daily-power-cycle.md`](daily-power-cycle.md#decisions) (decisions 16 and 17), [`docs/crates/rusty-photon-shared-transport.md`](../crates/rusty-photon-shared-transport.md), [ADR-006](../decisions/006-typed-physical-quantities-for-mount-pointing.md), [ADR-023](../decisions/023-services-configure-themselves-on-their-own-setup-pages.md)
 
 > **Status:** proposed on 2026-11-28. No stage has started. The owner
-> settled decisions 1 to 19 (§ Decisions for the owner) on 2026-11-28
-> and 2026-11-29, the last six in a review of every decision and of the
-> scope (§ Scope): the driver speaks to the GTO controller directly,
+> settled decisions 1 to 20 (§ Decisions for the owner) on 2026-11-28
+> and 2026-11-29, the last seven in and after a review of every decision
+> and of the scope (§ Scope): the driver speaks to the GTO controller directly,
 > because APCC runs on Windows alone; rig2's mount stays powered; the
 > driver serves the GTOCP4/5/6 line; rig2's controller is upgraded to
 > current firmware before the probe; TCP and serial are the transports;
@@ -18,9 +18,9 @@
 > driver at stage A8 and a pointing-model provider at A10, and **APCC
 > retires on rig2 only after both**, so rig2's unattended nights stay on
 > the bridge until stage A11; counterweight-up imaging is out of scope;
-> the PE curve's commands are found out four ways, A0b among them; and
-> the driver serves N.I.N.A.'s core and its Astro-Physics park.
-> Decision 20, PEM playback, is open. § Not verified lists what this plan could not
+> the PE curve's commands are found out four ways, A0b among them; the
+> driver serves N.I.N.A.'s core and its Astro-Physics park; and the
+> operator's initialization turns PEM playback on. § Not verified lists what this plan could not
 > establish from the repository, rig2's records and the published
 > sources; stage A0 closes the items the design rests on.
 
@@ -408,7 +408,7 @@ and its Safety Park (owner, 2026-11-29).
 | Pointing and tracking model (APPM, declination-arc tracking) | APCC Pro; rig2 uses it | The plugin drives APPM and needs APCC Pro | A pointing-model provider (A10) over the driver's custom rates (A9); APCC stays on rig2 until then (decision 15) |
 | Custom tracking rates (comets, asteroids, satellites) | APCC's Horizons tool | The Orbitals plugin, with settable RA and Dec rates | The driver, A9 |
 | Safety Park watchdog | APCC; rig2 uses it | Nothing: if N.I.N.A. stops, nothing parks the mount | The driver, first version (decision 9) |
-| PEM playback and its state | The AP V2 driver's or APCC's "Set PEM at initialization"; the keypad | Nothing | The driver reports it; playback at initialization is decision 20, open |
+| PEM playback and its state | The AP V2 driver's or APCC's "Set PEM at initialization"; the keypad | Nothing | The driver, first version: reported, and turned on by the operator's initialization (decision 20) |
 | PE curve measured, built and written | PEMPro, through the AP V2 driver | Nothing writes one | Its commands found out four ways (decision 17); the driver reads and writes the curve at A13 |
 | Sharing the mount between programs | APCC's virtual ports | — | Alpaca: any number of clients |
 | Sites, time, GPS | APCC and the AP V2 driver | Location sync on connect | `rp`'s site; the initialization writes it; a time correction later |
@@ -426,8 +426,9 @@ and its Safety Park (owner, 2026-11-29).
   power cycle (INDI; PEMPro's "970 cells total").
 - **Playback is off after every power-up**: "By default, PEM is
   disabled when the mount is powered on" ([APCC]). The AP V2 driver and
-  APCC turn it on at initialization; rig2 reads it on because the mount
-  has stayed powered since.
+  APCC turn it on at initialization, as this driver's initialization
+  does (decision 20); rig2 reads it on because the mount has stayed
+  powered since.
 - **PEMPro writes the curve through the AP V2 driver.** "PEMPro uses
   the ASCOM interface to control the mount" ([CP4M]), and its help
   requires the driver `AstroPhysicsV2.Telescope`, through no hub. It
@@ -568,7 +569,8 @@ A sketch, for stage A1 to settle:
     "site": { "latitude_degrees": 31.5475, "longitude_degrees": -99.3819 },
     "park": { "position": "park_3" },
     "guard": { "west_limit_hours": 0.5, "min_altitude_degrees": 10.0 },
-    "watchdog": { "interval": "5m" }
+    "watchdog": { "interval": "5m" },
+    "pem": { "playback_at_initialization": true }
   },
   "server": { "port": 11133 }
 }
@@ -636,7 +638,9 @@ its axes are "must never guess with the motors"
   writes the time from the host clock and the site from the
   configuration, then resumes from the controller's stored park
   (`:PO#`) on a controller that reads parked, or calibrates at a named
-  park pose the operator asserts (`:CM#`), and leaves the mount parked.
+  park pose the operator asserts (`:CM#`), turns PEM playback on unless
+  the configuration turns that step off (C6), and leaves the mount
+  parked.
   It does not re-initialize a controller the operator has not confirmed
   was power-cycled, since re-initializing moves the pointing.
 - **The site and the clock reach an initialized controller only through
@@ -753,9 +757,11 @@ timer" ([FW], P02-16). The commitments:
   version; the guider's calibration measures the rate it gets. [CMD]
   gives 0.5× as the power-up default and the APCC Help File 1×; A7
   records it.
-- **PEM's state is reported** through a custom Action and the setup
-  page; playback at initialization is decision 20, open; the curve is
-  A13's.
+- **PEM playback is turned on by the operator's initialization**
+  (`:pP#`, C2), since the controller powers up with it off, unless the
+  configuration turns that step off for a mount with no curve
+  (decision 20); a connect never changes it. Its state is reported
+  through a custom Action and the setup page. The curve is A13's.
 - **`MoveAxis` is later**, with a deadline the driver holds, as the
   GTi's [MoveAxis plan](star-adventurer-gti-move-axis.md) holds one: a
   move runs until a quit, so a client that vanishes would leave the
@@ -991,7 +997,8 @@ The owner settled decisions 1 to 3 on 2026-11-28, as the plan was
 asked for, decisions 4 to 10 the same day, on the draft, decisions 11 to
 13 on 2026-11-29, after the pull request's reviews, and decisions 14 to
 19 the same day, in a review of every decision and of the scope, which
-also revised decision 6. Decision 20 is open.
+also revised decision 6, and decision 20 the same day, after asking how
+PEMPro writes the curve.
 
 1. **The path to the mount.** **Settled: directly to the GTO
    controller.** In the owner's words: "Apcc is not cross-platform so
@@ -1082,10 +1089,12 @@ also revised decision 6. Decision 20 is open.
     plugin's other features need APCC and stay out.
 19. **PEMPro on rig2 as a stage.** **Settled: A0b is a stage of this
     plan**, recorded as A0 is.
-20. **PEM playback.** **Open. Recommendation: the driver turns playback
-    on as a configured step of the operator's initialization, never a
-    connect, and reports its state.** Asked on 2026-11-29, the owner
-    asked first how PEMPro writes the curve (decision 17).
+20. **PEM playback.** **Settled: the driver turns playback on as a
+    configured step of the operator's initialization, never a connect,
+    and reports its state** (C2, C6), as the AP V2 driver and APCC do.
+    Weighed: leaving it to the keypad or a hand-run program, which would
+    leave the mount without its curve after every power-up until someone
+    turned it on.
 
 ## Not verified
 
