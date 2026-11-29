@@ -23,11 +23,12 @@ jobs:
     runs-on: ubuntu-latest
     # Explicit timeout — see test.yml's `required` job. The sanitizer `cargo
     # test` step runs the BDD scenarios that can hang, and without a cap a
-    # hung run holds the runner for GitHub's 360-minute default. A healthy
-    # run takes about 40 minutes (measured July 2026: address past 40, leak
-    # within a minute or two of it), so 80 leaves headroom while still
+    # hung run holds the runner for GitHub's 360-minute default. Measured in
+    # November 2026, a leak run takes 62 to 77 minutes and an address run 71
+    # to about 95 (a cold `cargo build` of 19 to 28 minutes, the rest the
+    # `cargo test` step), so 160 leaves headroom over the slowest while still
     # cutting a hang short.
-    timeout-minutes: 80
+    timeout-minutes: 160
     name: ubuntu / nightly / ${{ matrix.sanitizer }}
     strategy:
       fail-fast: false
