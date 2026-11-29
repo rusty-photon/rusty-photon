@@ -122,7 +122,10 @@ or serial, with no vendor program between them.
       running), and the tracking of a controller that does not know
       where it points. A goto in flight runs to its end, since it ends by
       itself and may be `rp`'s safety park, and a tracking mount keeps
-      tracking through a restart of the service.
+      tracking through a restart of the service. Where the driver feeds
+      the servo's watchdog, the start also arms it: the action set to a
+      park in place where the controller has a command for that, then
+      the reset.
    4. **The driver's safety work runs while the service runs**, client
       or none: the guard that stops tracking past its limits, the stop
       of an uninitialized controller's blind tracking, and the reset of

@@ -136,6 +136,11 @@ follows, and does not restate their mechanics.
   judged against the state it has just read, and the watchdog's reset,
   a keep-alive because its action is In Place
   ([§ Stops and keep-alives](../crates/rusty-photon-shared-transport.md#stops-and-keep-alives)).
+  At an arm, from the poll or `on_cold_start`, the reset follows the
+  command that sets the action to In Place where the controller has
+  one, which the protocol crate classes as a setting: the driver sends
+  it only as the first half of an arm, never alone, so the pair starts
+  a countdown that ends in a stop in place and nothing else.
   No poll runs while the link is down, so nothing is fed then.
 - **The reply shapes** ([§ Reply shapes](../crates/rusty-photon-shared-transport.md#reply-shapes),
   [§ Silence and late replies](../crates/rusty-photon-shared-transport.md#silence-and-late-replies)).
@@ -233,15 +238,21 @@ After each tick the **safety work** decides, in this order, and sends
 what it decides under the motion lock. It runs in the transport's poll,
 the one task that runs whether or not a client is attached, and sends
 only what the poll may: stops, judged against the state just read, and
-the watchdog's reset. Its one stop is `:RT9#`, never `:Q#`: a quit ends
-a park, and a status read and the stop that depends on it are two
-exchanges. Under the motion lock the safety work reads the status again
-immediately before the stop, so none of the driver's own clients can
-park the mount between the two; a commander on another port of the
-controller still can, in the one exchange between, and then `:RT9#`,
-which is not among the commands [CMD] says end a park, is what lands.
-A6 records what `:RT9#` does to a parked mount. Each stop is confirmed
-by the next tick's status read.
+the watchdog's commands. A status read and the stop that depends on it
+are two exchanges. Within the driver the motion lock closes that gap:
+the safety work reads the status again under the lock immediately before
+the stop, so none of the driver's own clients can park the mount
+between the two. Across the controller's ports nothing the driver does
+closes it: a commander on another port can park the mount in the one
+exchange between, as it can before any command of the driver's, the
+start's included ([§ Start](#start)). The plan leaves a commander that
+bypasses the driver outside it
+([plan, § Risks](../plans/astro-physics-mount.md#risks), 3 and 4), and
+APCC never runs beside the service (decision 7). The safety work's one
+stop is `:RT9#`, never `:Q#`: all it has to stop is tracking, which
+`:RT9#` stops, and `:RT9#` is not among the commands [CMD] says end a
+park, where a quit is. A6 records what `:RT9#` does to a parked mount.
+Each stop is confirmed by the next tick's status read.
 
 1. **The uninitialized watch.** A controller judged uninitialized that
    is not parked and is tracking has its tracking stopped (`:RT9#`),
@@ -251,17 +262,20 @@ by the next tick's status read.
    slewing ([§ The guard](#the-guard)).
 3. **The park record**, voided by any motion the tick shows
    ([§ The resume after a power cut](#the-resume-after-a-power-cut)).
-4. **The watchdog's reset**, where the feed is armed
+4. **The watchdog's commands**, where the feed is armed: the reset, and
+   at an arm the action set to In Place before it
    ([§ The servo's watchdog](#the-servos-watchdog)).
 
 A tick that completes stamps the safety work's heartbeat. With no
 completed tick for three polling intervals or 10 s, whichever is longer,
 while the transport is serving, the safety work counts as stopped: the
-driver refuses every command but `Park` and `AbortSlew` with
-`INVALID_OPERATION` naming that, logs it once at `warn!`, and serves
-again from the next completed tick. The watchdog's reset is part of the
-safety work, so it stops with it, and the servo's countdown catches a
-dead driver as well as a dead host.
+driver serves no motion but `Park` and `AbortSlew`, refusing every other
+command that would move the mount or end a park with
+`INVALID_OPERATION` naming that, while it still serves the stops
+(`Tracking = false`, the controller page's stop) and the reads. It logs
+this once at `warn!`, and serves again from the next completed tick.
+The watchdog's reset is part of the safety work, so it stops with it,
+and the servo's countdown catches a dead driver as well as a dead host.
 
 While the transport reconnects no poll runs, so nothing is read or
 sent; the safety work resumes with the first tick on the new conduit.
@@ -284,9 +298,12 @@ controller made in that interval is exactly what the gate is for.
 
 The lock is held for wire exchanges only, never across a motion's run.
 A slew's run, a park's run, a pulse's duration and the confirmation of a
-silent goto are watched outside it. The longest hold is a slew's target
-and goto: two short exchanges and `:MS#` with its silence bound and
-settle, 1.25 s with the defaults, under 2 s on a controller that answers
+silent goto are watched outside it. The longest holds are a park that
+first stops a goto or a move in flight, which waits under the lock for
+the axes to read still (up to 5 s), and a goto's `:MS#` with its silence
+bound and settle (1.25 s with the defaults, up to 7 s at their configured
+maxima). What keeps one request ahead of another is the order they reach
+the lock, not the length of these holds
 ([§ Request order](#request-order-and-overlapping-motion)).
 
 ## Connection Lifecycle
@@ -337,12 +354,20 @@ releases a session on it.
      until no axis moves, for up to 3 s. A goto in flight is left to run
      to its end, because it ends by itself and may be `rp`'s safety
      park, which `rp` does not repeat. A tracking mount keeps tracking.
+     No client is attached before the hook runs, so only a commander on
+     another port of the controller can come between that read and the
+     quit; one that parks the mount in that exchange has its park ended
+     by the quit. No command that stops a move is recorded to keep a
+     park, and the plan leaves such a commander outside the driver
+     ([plan, § Risks](../plans/astro-physics-mount.md#risks), 3 and 4;
+     APCC never runs beside the service, decision 7).
    - **A blind tracking is stopped.** On a controller judged
      uninitialized that is not parked and is tracking, the hook sends
      `:RT9#` and reads the status until it shows tracking stopped.
-   - **The watchdog gets its first reset**, where the feed is armed
-     ([§ The servo's watchdog](#the-servos-watchdog)).
-   - **A parked controller is sent nothing.**
+   - **The watchdog's commands**, where the feed is armed: its action
+     set to In Place where the controller has a command for that, then
+     its first reset ([§ The servo's watchdog](#the-servos-watchdog)).
+   - **A parked controller is sent nothing else.**
 
    A command of the hook that fails on the wire, or a stop the status
    does not then confirm, fails the start: `build()` errors and the
@@ -402,7 +427,7 @@ the transport's shutdown hook asserts nothing for this driver.
 |---|---|
 | A `SlewSettleTime` a client set | An operator-tuned value; it wins over `mount.settle_after_slew` until the process restarts |
 | A `TrackingRate` a client selected while tracking was off | It is applied at the next `Tracking = true`, and a reload is not a reason to forget it |
-| The operator's confirmation of the watchdog's action for this run | It is asked once per run of the service, and a reload is the same run: a hand run of APCC, which could change the action, needs the service stopped |
+| The operator's confirmation of the watchdog's action for this run | It is asked once per run of the service, and a run is a process: a reload is the same process, which has watched the controller throughout, while a hand run of APCC, which could change the action, needs the process stopped. "Every start" in [§ Pending A0: the commands](#pending-a0-the-commands) means every start of the process |
 
 Each is kept only when the reload drives the same mount: the transport
 endpoint and `mount.unique_id` unchanged. The uninitialized verdict, the
@@ -414,9 +439,9 @@ park's goto to its end by itself, and the park sent `:RT9#` before it,
 so the mount comes to rest at the pose, still. It is not parked: the
 park's last step, `:KA#` and the record, belonged to the retired driver,
 and the new one sends nothing at start that would finish it. A later
-`Park` finds the mount at the pose and parks it with no motion
-([§ Park](#park)). Carrying the park across would make a reload send a
-park, which a reload never does.
+`Park` finds the mount at the pose, and its goto there is one of no
+distance ([§ Park](#park)). Carrying the park across would make a reload
+send a park, which a reload never does.
 
 ### Shutdown and restart on request
 
@@ -442,18 +467,30 @@ decision 5).
 What the command log may hold, beyond reads, after each event and in
 each state the mount can be in when it happens. "Reads" are the
 handshake's and the poll's, `#` and, on a connection that answers short,
-one `:U#`. "Reset" is the watchdog's reset, sent only where the feed is
-armed: the configuration feeds it, the firmware is P02-19 or later, the
-controller is initialized, the action is known to be In Place and the
-operator has not disarmed it.
+one `:U#`. "Watchdog" is the watchdog's commands, sent only where the
+feed is armed (the configuration feeds it, the firmware is P02-19 or
+later, the controller is initialized, the action is known to be In
+Place and the operator has not disarmed it): at an arm, the action set
+to In Place where the controller has a command for that, and then the
+reset. On a parked mount the parked gate admits them by the park effect
+A0 records for them. The evidence so far is that APCC sends
+`:SPC00:05:00.0#` every few seconds while rig2's mount reads parked
+(`P99000261P000039#` in every snapshot of
+[the bridge's record](../validation/2026-11-27-mount-bridge-mach1-gto-rig2/README.md)),
+which A0 confirms; if A0 records otherwise, the feed does not arm on a
+parked mount. Until A0 has captured the commands, `watchdog.enabled:
+true` fails the load, so no cell holds the watchdog's commands before
+then.
+"Guard" is the guard's `:RT9#` at the poll's first tick for a tracking
+mount already past a limit.
 
 | Mount state when the event happens | Start | Connect | Reconnect | Reload |
 |---|---|---|---|---|
-| Parked | reads, reset | nothing | reads, reset | reads, reset |
-| Unparked and tracking | reads, reset | nothing | reads, reset | reads, reset |
-| Unparked and still | reads, reset | nothing | reads, reset | reads, reset |
-| Slewing (a goto in flight) | reads, reset | nothing | reads, reset | reads, reset |
-| Moving (a move with no end of its own) | reads, `:Q#`, reset | nothing | reads, reset | reads, `:Q#`, reset |
+| Parked | reads, watchdog | nothing | reads, watchdog | reads, watchdog |
+| Unparked and tracking | reads, watchdog, guard | nothing | reads, watchdog, guard | reads, watchdog, guard |
+| Unparked and still | reads, watchdog | nothing | reads, watchdog | reads, watchdog |
+| Slewing (a goto in flight) | reads, watchdog | nothing | reads, watchdog | reads, watchdog |
+| Moving (a move with no end of its own) | reads, `:Q#`, watchdog | nothing | reads, watchdog | reads, `:Q#`, watchdog |
 | Uninitialized and tracking | reads, `:RT9#` | nothing | reads, `:RT9#` | reads, `:RT9#` |
 | Uninitialized and parked | reads | nothing | reads | reads |
 
@@ -552,7 +589,8 @@ naming what the controller read and the two ways back.
 
 | Request | On an uninitialized controller |
 |---|---|
-| `SlewToCoordinatesAsync`, `SlewToTargetAsync`, `SyncToCoordinates`, `SyncToTarget`, `PulseGuide`, `Tracking = true`, N.I.N.A.'s park | `INVALID_OPERATION`, naming the initialization (the controller page, or the `InitializeController` Action); nothing sent |
+| `SlewToCoordinatesAsync`, `SlewToTargetAsync`, `SyncToCoordinates`, `SyncToTarget`, `PulseGuide`, `Tracking = true` | `INVALID_OPERATION`, naming the initialization (the controller page, or the `InitializeController` Action); nothing sent |
+| N.I.N.A.'s park | As `Park`, below: on a controller that reads parked, success with nothing sent; on one that does not, `INVALID_OPERATION` naming the initialization, nothing sent |
 | `Tracking = false` | `:RT9#` on a controller that is not parked; success with nothing sent on a parked one |
 | `AbortSlew` | `INVALID_WHILE_PARKED` on a parked controller, with nothing sent: a quit would end the park and start the blind tracking. On one that is not parked, `:Q#` if anything moves, otherwise nothing |
 | `Park` | On a parked controller, success with nothing sent, since parking a parked mount must succeed (ITelescopeV4); logged at `warn!` unless the park record places the mount at the configured pose. On one that is not parked, `INVALID_OPERATION` with nothing sent: a goto from an unknown frame guesses with the motors, and a `:KA#` would replace the park position the controller stored with a meaningless one |
@@ -881,6 +919,8 @@ Park()
 Unpark()
   │
   ├─ not connected → NOT_CONNECTED; the safety work stopped → INVALID_OPERATION
+  ├─ a park of the driver's in flight → INVALID_OPERATION ("a park is in
+  │    progress; AbortSlew first")
   ├─ under the motion lock, a fresh status read:
   │    not parked → success; nothing sent
   │    uninitialized and parked → the resume, where it may run
@@ -898,6 +938,11 @@ Unpark()
   as `rp`'s `unpark` assumes ("`unpark` clears a flag",
   [rp.md § Mount Motion Gate](rp.md#mount-motion-gate)); ITelescopeV4
   leaves tracking after an unpark to the driver.
+- **`Unpark` during a park of the driver's is refused**, never answered
+  as an unpark of a mount that does not yet read parked: the park would
+  then finish, and the client's next slew would meet a parked mount.
+  It never cancels the park either, which may be `rp`'s safety park;
+  a client that means to stop it aborts it first.
 - **`Unpark` of a mount that is not parked sends nothing**: unparking
   an unparked mount "must always be successful" (ITelescopeV4), a
   park-off there "introduces a calibration error" ([CMD]), and
@@ -928,6 +973,7 @@ under it. What each may do to the others:
 | A slew | Another slew | `INVALID_OPERATION`: abort the slew first |
 | A park to the configured pose | `Park` | Joins it: success, nothing sent |
 | A park to the configured pose | A slew, a sync, `Tracking`, `PulseGuide`, N.I.N.A.'s park | Slews, syncs, tracking writes and pulses: `INVALID_OPERATION`. N.I.N.A.'s park joins it, its own pose unserved, logged at `info!` |
+| A park of the driver's, to any pose | `Unpark` | `INVALID_OPERATION`, "a park is in progress; AbortSlew first"; the park goes on |
 | A park to another pose (N.I.N.A.'s) | `Park` | Supersedes it, as a slew: the configured pose wins |
 | A slew or a park | `AbortSlew` | Cancels it: claim voided, pulse chains ended, `:Q#`. A park so cancelled leaves the mount still and not parked |
 | Nothing (a parked mount) | `AbortSlew` | `INVALID_WHILE_PARKED`, nothing sent |
@@ -938,13 +984,16 @@ whose body sends `AbortSlew`, and waits up to 3 s for the cancelled call
 to acknowledge before it parks, "so a cancelled slew's `AbortSlew`
 cannot land on top of the park"
 ([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling), step 2).
-The driver keeps inside that window: it holds the motion lock for wire
-exchanges only, and an `AbortSlew` sends its quit in one exchange. The
-longest it can wait is behind a goto's `:MS#`, which holds the line
-through its silence bound and settle (1.25 s with the defaults) so that
-a late reply cannot answer the abort; the quit then stops whatever the
-goto started. An abort that still reaches the driver after the
-park cancels the park, because the driver cannot tell it from an
+What keeps that abort ahead of the park in the driver is the order the
+two reach the motion lock: the cancelled body sends its `AbortSlew`
+before `rp`'s wait ends and the park is sent, so the abort queues first
+and is taken first, however long the request ahead of it holds the lock
+(a goto's `:MS#` with its silence bound and settle, a park waiting for
+the axes to read still; [§ The motion lock](#the-motion-lock-and-the-fresh-read)).
+The holds bound only how long the abort waits for its answer, and its
+quit then stops whatever the request ahead of it started. An abort that
+reaches the driver after the park, because it was held up on its way
+there, cancels the park, because the driver cannot tell it from an
 operator's abort, and an operator must be able to stop a park
 ([§ Open items](#open-items) holds a way to tell them apart).
 
@@ -1298,7 +1347,13 @@ the service (an upgrade, a restart on request) for the time the service
 manager takes to start it again. A countdown shorter than those would
 park the mount in place at every one of them. Five minutes, APCC's
 interval on rig2, leaves a margin for a slow restart and still stops a
-tracking mount within minutes of a dead host.
+tracking mount within minutes of a dead host. That holds where the
+driver sets the action itself and arms again on its own after a
+restart. Where the controller has no command that sets the action, a
+restart of the process ends the operator's confirmation
+([§ Pending A0: the commands](#pending-a0-the-commands)), and the
+countdown the previous run set runs out one interval later whatever
+its length.
 
 ### Disarm and re-arm
 
@@ -1320,7 +1375,7 @@ action back as found only after the service has stopped.
 
 | State | The feed |
 |---|---|
-| Parked | Reset as at any time, as APCC does; a parked mount whose countdown runs out stays "parked and ignore[s] the timer" ([FW], P02-16) |
+| Parked | Reset as at any time, as APCC does, where A0 records that the watchdog's commands keep a park (APCC's `:SPC` goes to rig2's parked mount every few seconds and it stays parked); the parked gate admits them by that recorded effect, and if A0 records otherwise the feed does not arm on a parked mount. A parked mount whose countdown runs out stays "parked and ignore[s] the timer" ([FW], P02-16) |
 | Uninitialized | Not reset: the controller is not initialized. A countdown that survived the power cycle and runs out finds the mount parked, or tracking blindly, which its park in place stops |
 | The link down | No poll runs, so nothing is reset; past the interval the controller parks the mount in place |
 | The safety work stopped | Not reset, by construction: the reset is part of it |
@@ -1344,9 +1399,21 @@ traffic, not yet a fact. The design holds either way:
   unparked mount, and the procedures disarm with the mount parked.
 - **If A0 finds the command that sets the action**, every arm sends In
   Place first. **If it finds none**, the operator's confirmation stands
-  in, voided at every start, since a hand run of APCC needs the service
-  stopped, and at every uninitialized verdict, since a power cycle may
-  change it.
+  in, for one run of the service: voided at every start of the process,
+  since a hand run of APCC needs the process stopped, and at every
+  uninitialized verdict, since a power cycle may change the action. A
+  reload is not a start of the process and keeps it. The consequences
+  follow from that, and the driver does not disarm on its own, since
+  disarming is the operator's act and never a connect's:
+  - a restart of the process leaves running the countdown the previous
+    run set, and unless the operator confirms first, the controller
+    parks the mount in place one interval later, a stop in place;
+  - under the daily power cycle the dawn cut brings an uninitialized
+    verdict and the dusk restart a new process, so on a night nobody
+    attends the feed never arms. A host or a driver that dies on such a
+    night leaves the mount tracking toward the controller's fixed
+    limit, the exposure the plan names
+    ([plan, § Risks](../plans/astro-physics-mount.md#risks), 5).
 - **If A0 finds a command that reads the countdown's state**, the
   controller page shows it; otherwise it shows what the driver sent.
 
@@ -1630,7 +1697,7 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
 | `:RD0.00000`, `:SM0:00` | Nothing sent. Neither is in the protocol crate's command set (`Command::from_wire` answers `NotInCommandSet`), because the driver never writes a custom rate in its first version, nor a meridian delay at all; the translation recognises these two strings, exactly, as steps of the plugin's opening. What the plugin means by them, a park the meridian delay does not move and a declination axis that does not drift, the driver's park meets another way: its pose check catches a pose the delay moved, and `:RT9#` and `:KA#` stop both axes whatever rate the servo holds ("The tracking stops and the motors are de-energized", [CMD]) |
 | `:RT9` (opening) | Nothing sent; the park turns tracking off itself |
 | `:Sd…`, `:Sh…` | Parsed by `Command::from_wire`, with the `#` the plugin leaves off, and held; nothing sent |
-| `:MS` | The held hour angle is matched to a pose within 1 s of time, and the held declination to that pose's within 0.5° for the configured latitude. A match starts the driver's `Park` to that pose and answers `0`; no match answers `INVALID_VALUE`, nothing sent |
+| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within 1 s of time, so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within 0.5° for the configured latitude. A match starts the driver's `Park` to that pose and answers `0`; no match answers `INVALID_VALUE`, nothing sent |
 | The closing `:RT9`, `:Q`, `:Q` | Nothing sent: a quit to the parked mount would unpark it |
 | The closing `:KA` | Answers the translated park's outcome: success once it has parked or while it is still on its way, its error if it failed or was aborted. Nothing sent: never a park in place after a failed one |
 | `:RT9`, `:Q`, `:Q`, `:KA` with no opening before them | Park 0: at the `:KA`, the driver's park in place. A parked mount is sent nothing; a park to the configured pose in flight is joined; otherwise `:Q#` if anything moves, `:RT9#`, `:KA#`, confirmed by a status read. Refused on an uninitialized controller, where a `:KA#` would replace the stored park |
@@ -2092,7 +2159,8 @@ a client's connect, a dropped link and its reconnect, a setup-page save
 that reloads), and the scenario reads every frame the simulator received
 from the event to two polling intervals after it. The frames must be the
 cell's: reads, `#`, one `:U#` where the connection answered short, the
-watchdog's reset where it is armed, and the cell's stop. The step checks
+watchdog's commands where it is armed, the guard's stop where the mount
+is past a limit, and the cell's stop. The step checks
 each frame against `ap-gto-protocol`'s classification rather than a list
 in the step, so a command added to the driver is held to the contract
 by its class.
