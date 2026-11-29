@@ -1,85 +1,72 @@
 The commands APCC Pro sent the mount, counted from its own logs of the night's
-three starts, as kept on the rig until the cleanup deletes them. Digits and
-separators at a command's end are dropped, so :RG2# counts as :RG#. Commands
-with other than letters in them, APCC's licence exchange with the mount and a
-few queries carrying control bytes, are counted as <masked>. Rig local time.
+three starts, as kept on the rig until the cleanup deletes them. Each command
+is counted from the line APCC logs as it sends it (TX = '...'), not from the
+line that logs the mount's reply. Digits and separators at a command's end are
+dropped, so :RG2# counts as :RG#, and a line that batches several polls counts
+as one. APCC's licence exchange with the mount and a few queries carrying
+control bytes are counted as <masked>. Rig local time.
 
 == APCC-2026-11-27-214139.txt (4.7 MB; started 11/27/2026 9:41:39 PM)
-   5512 :GL#:GG#:GC#:GP#
-   5512 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
-    336 :GOS#
-    334 :Rc#
-    196 :SPC#
-     74 :GL#
-     20 :Gg#
-     10 <masked>
-      6 :Gt#
-      4 :RG#
-      4 :G_E#
-      4 :G_S#
-      3 :U#
-      2 :SL#
-      2 :B#
-      2 :SC#
-      2 :LD#
-      2 :SPd#
-      2 :V#
-      2 :SP#
-      2 :SPh#
-      2 :K#
-      2 :LR#
-      2 :G_N#
-      2 :GC#
-      1 :#:U#
+   2756 :GL#:GG#:GC#:GP#
+   2756 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+     98 :SPC#
+      5 <masked>
+      2 :U#
+      2 :G_E#
+      2 :G_S#
+      1 :LR#
+      1 :Gg#
+      1 :Gt#
+      1 :SL#
+      1 :LD#
+      1 :SC#
+      1 :SP#
+      1 :SPh#
+      1 :V#
+      1 :RG#
+      1 :GC#
+      1 :K#
+      1 :SPd#
+      1 :G_N#
 == APCC-2026-11-27-215838.txt (18.0 MB; started 11/27/2026 9:58:38 PM)
-  15272 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
-  15272 :GL#:GG#:GC#:GP#
-   4772 :GOS#
-   4770 :Rc#
-   1050 :GL#
-    538 :SPC#
-    190 :Gg#
-     12 :Gt#
-     10 <masked>
-      4 :RG#
-      4 :G_S#
-      4 :G_E#
-      3 :U#
-      2 :LD#
-      2 :B#
-      2 :LR#
-      2 :SPd#
-      2 :SPh#
-      2 :SP#
-      2 :V#
-      2 :K#
-      2 :GC#
-      2 :G_N#
-      1 :#:U#
+   7636 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+   7636 :GL#:GG#:GC#:GP#
+    269 :SPC#
+      5 <masked>
+      2 :U#
+      2 :G_E#
+      2 :G_S#
+      1 :LR#
+      1 :Gg#
+      1 :Gt#
+      1 :SP#
+      1 :V#
+      1 :LD#
+      1 :RG#
+      1 :SPd#
+      1 :SPh#
+      1 :K#
+      1 :GC#
+      1 :G_N#
 == APCC-2026-11-27-224348.txt (95.4 MB; started 11/27/2026 10:43:48 PM)
-  80422 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
-  80421 :GL#:GG#:GC#:GP#
-  25344 :GOS#
-  25342 :Rc#
-   5562 :GL#
-   2814 :SPC#
-    950 :Gg#
-     10 <masked>
-      8 :Gt#
-      4 :RG#
-      4 :G_S#
-      4 :G_E#
-      3 :U#
-      2 :SL#
-      2 :B#
-      2 :SC#
-      2 :LD#
-      2 :SPh#
-      2 :SPd#
-      2 :V#
-      2 :SP#
-      2 :G_N#
-      2 :K#
-      2 :LR#
-      2 :GC#
-      1 :#:U#
+  40211 :GL#:GG#:GC#:GP#
+  40211 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+   1407 :SPC#
+      5 <masked>
+      2 :U#
+      2 :G_E#
+      2 :G_S#
+      1 :LR#
+      1 :Gg#
+      1 :Gt#
+      1 :LD#
+      1 :SL#
+      1 :SC#
+      1 :SP#
+      1 :SPh#
+      1 :V#
+      1 :RG#
+      1 :GC#
+      1 :K#
+      1 :SPd#
+      1 :G_N#

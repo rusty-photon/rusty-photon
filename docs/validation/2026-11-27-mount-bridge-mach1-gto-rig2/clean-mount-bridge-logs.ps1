@@ -27,14 +27,18 @@ foreach ($folder in $remoteParents + $apccLogs + $driverLogs) {
     if (-not (Test-Path -LiteralPath $folder)) { Write-Log "folder missing: $folder" }
 }
 $candidates = @()
+$listErrors = [System.Collections.ArrayList]::new()
 foreach ($parent in $remoteParents) {
-    Get-ChildItem $parent -Directory -Filter 'Logs ????-??-??' -ErrorAction SilentlyContinue | ForEach-Object {
-        $candidates += Get-ChildItem $_.FullName -File -ErrorAction SilentlyContinue |
+    Get-ChildItem $parent -Directory -Filter 'Logs ????-??-??' -ErrorAction SilentlyContinue -ErrorVariable +listErrors | ForEach-Object {
+        $candidates += Get-ChildItem $_.FullName -File -ErrorAction SilentlyContinue -ErrorVariable +listErrors |
             Where-Object { $_.Name -like 'ASCOM.Remote*.txt' -or $_.Name -like 'ASCOM.ServerAccessLog.*.txt' }
     }
 }
-$candidates += Get-ChildItem $apccLogs -File -Filter 'APCC-*.txt' -ErrorAction SilentlyContinue
-$candidates += Get-ChildItem $driverLogs -File -Filter 'AP_ASCOM_*.log' -ErrorAction SilentlyContinue
+$candidates += Get-ChildItem $apccLogs -File -Filter 'APCC-*.txt' -ErrorAction SilentlyContinue -ErrorVariable +listErrors
+$candidates += Get-ChildItem $driverLogs -File -Filter 'AP_ASCOM_*.log' -ErrorAction SilentlyContinue -ErrorVariable +listErrors
+# A folder that is there but cannot be listed is named too.
+$listErrors | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' } |
+    ForEach-Object { Write-Log "could not list: $($_.Exception.Message)" }
 
 $old = $candidates | Where-Object { $_.LastWriteTime -ge $since -and $_.LastWriteTime -lt $cutoff }
 $bytes = ($old | Measure-Object Length -Sum).Sum

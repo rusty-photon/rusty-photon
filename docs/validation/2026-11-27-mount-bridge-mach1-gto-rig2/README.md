@@ -22,8 +22,10 @@ output ([session-0.txt](session-0.txt)). APCC's own logs stay on the
 rig until the cleanup deletes them, 14 days on, since they hold the
 mount's network address and APCC's licence exchange with the mount;
 the record keeps the counts of the commands they show
-([apcc-commands.txt](apcc-commands.txt)). The full logs behind the
-other excerpts go the same way.
+([apcc-commands.txt](apcc-commands.txt)). The AP driver's and Remote
+Server's full logs behind [driver-connect.txt](driver-connect.txt) and
+[remote-server-logs.txt](remote-server-logs.txt) go the same way; `rp`'s
+log is outside the cleanup.
 No ConformU run was made: its Telescope tests slew the mount, and they
 cannot be deselected (see
 [hardware-validation.md](../../skills/hardware-validation.md#install-and-run)).
