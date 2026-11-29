@@ -1823,6 +1823,6 @@ credential — and that `tools/list` answers with no `rp` running.
 
 Only the store's tests open a redb file. Every other test holds its
 store in memory (`FocusStore::in_memory`): each redb commit flushes its
-file, and a test binary that pays a flush per write runs as slowly as
-the disk answers, which on a loaded Windows runner is slower than the
-unit-test target's deadline allows.
+file, so a test on a file pays a flush per write and runs as slowly as
+the disk answers. On files the unit tests flush 1326 times a run; in
+memory, the 100 flushes of the store's own tests are left.

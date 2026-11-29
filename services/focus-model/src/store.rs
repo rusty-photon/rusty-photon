@@ -847,11 +847,10 @@ impl FocusStore {
 
     /// A store held in memory, initialized as a fresh file is.
     ///
-    /// Every redb commit flushes its file to the disk, and a test binary
-    /// that pays a flush per write runs as slowly as the disk under it
-    /// answers, which on a loaded Windows runner is slower than the
-    /// test target's deadline allows. A test whose subject is not the
-    /// file holds its store here; the store's own tests open the file.
+    /// Every redb commit flushes its file to the disk, so a test that
+    /// opens a file pays a flush per write and runs as slowly as the
+    /// disk under it answers. A test whose subject is not the file holds
+    /// its store here; the store's own tests open the file.
     #[cfg(test)]
     pub(crate) fn in_memory() -> Self {
         let db = Database::builder()

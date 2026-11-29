@@ -935,10 +935,10 @@ mod tests {
     ///
     /// Both hooks run under one deadline. The test waits it out on the
     /// wedged hook, which outlasts any run of the test binary, so no stall
-    /// lets it finish first. For the second hook it only bounds a hang: a
-    /// fresh shell that writes one file has overrun 300 ms on a loaded
-    /// Windows runner, so the deadline is far above what the hook costs
-    /// rather than a multiple of it.
+    /// lets it finish first. For the second hook it only bounds a hang: on
+    /// a loaded Windows runner a fresh shell that writes one file takes
+    /// many times what it takes on an idle one, so the deadline is far
+    /// above what the hook costs rather than a multiple of it.
     #[test]
     fn test_run_hooks_stops_a_wedged_hook_and_runs_the_rest() {
         let _forks = crate::test_support::blocking_fork_lock();
