@@ -1,4 +1,9 @@
 //! BDD test entry point for filemonitor service
+//!
+//! One tag filters scenarios out, with or without its leading `@`:
+//!
+//! - `@unix` — a scenario that makes the monitored file a named pipe, which
+//!   only Unix has.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -52,12 +57,24 @@ bdd_infra::bdd_main! {
                     // close it first, or the stop outlasts its 5 s grace
                     // and the process is killed.
                     world.stalled = None;
+                    // The service's read of the monitored pipe waits for
+                    // the pipe's write end to close, and holds the
+                    // service's stop until it does: close it first.
+                    world.held_pipe = None;
                     if let Some(fm) = world.filemonitor.as_mut() {
                         fm.stop().await;
                     }
                 }
             })
         })
-        .run_and_exit("tests/features")
+        .filter_run_and_exit("tests/features", |feat, _rule, sc| {
+            let tagged = |tag: &str| {
+                feat.tags
+                    .iter()
+                    .chain(sc.tags.iter())
+                    .any(|t| t.strip_prefix('@').unwrap_or(t) == tag)
+            };
+            !tagged("unix") || cfg!(unix)
+        })
         .await;
 }

@@ -72,6 +72,11 @@ pub struct FilemonitorWorld {
     pub stalled: Option<tokio::net::TcpStream>,
     /// One HTTP/1.1 connection a client keeps open across a reload.
     pub kept_alive: Option<crate::steps::reload_steps::KeptAlive>,
+    /// The monitored pipe's write end, held open without writing so that
+    /// the service's read of the pipe waits.
+    pub held_pipe: Option<std::fs::File>,
+    /// A client's `Connected = true` running in the background.
+    pub connecting: Option<tokio::task::JoinHandle<Result<(), String>>>,
 }
 
 impl SetupPagesWorld for FilemonitorWorld {
@@ -136,6 +141,53 @@ impl FilemonitorWorld {
         let path = dir.path().join(name);
         std::fs::write(&path, content).expect("failed to write temp file");
         path
+    }
+
+    /// Make the monitored file a named pipe ([`make_pipe`]).
+    #[cfg(unix)]
+    pub async fn create_temp_pipe(&mut self) -> PathBuf {
+        let dir = self
+            .temp_dir
+            .get_or_insert_with(|| TempDir::new().expect("failed to create temp dir"));
+        let path = dir.path().join("monitored.txt");
+        make_pipe(&path).await;
+        self.temp_file_path = Some(path.clone());
+        path
+    }
+
+    /// Open the monitored pipe's write end, which returns once the
+    /// service's read has opened the read end, and hold it open without
+    /// writing, so that read waits until [`Self::deliver_to_pipe`] or the
+    /// scenario's end closes it.
+    #[cfg(unix)]
+    pub async fn hold_pipe_once_read(&mut self) {
+        let path = self.temp_file_path.clone().expect("temp file not created");
+        let opening = bdd_infra::off_loop({
+            let path = path.clone();
+            move || std::fs::OpenOptions::new().write(true).open(path)
+        });
+        if let Ok(write_end) = tokio::time::timeout(PIPE_BUDGET, opening).await {
+            self.held_pipe = Some(write_end.expect("failed to open the pipe's write end"));
+        } else {
+            // No read opened the pipe. Opening its read end here lets the
+            // write end's open return, so no pool thread is left waiting.
+            let _ = bdd_infra::off_loop(move || std::fs::File::open(path)).await;
+            panic!("the service did not open the pipe within {PIPE_BUDGET:?}");
+        }
+    }
+
+    /// Write `content` to the pipe the service's read waits on, and close
+    /// it, so that read returns `content`.
+    #[cfg(unix)]
+    pub fn deliver_to_pipe(&mut self, content: &str) {
+        use std::io::Write as _;
+        let mut write_end = self
+            .held_pipe
+            .take()
+            .expect("the pipe's write end is not held");
+        write_end
+            .write_all(content.as_bytes())
+            .expect("failed to write to the pipe");
     }
 
     /// Convenience accessor for the typed `SafetyMonitor` device.
@@ -270,4 +322,26 @@ impl FilemonitorWorld {
         }
         panic!("filemonitor did not become healthy within 30 seconds");
     }
+}
+
+/// How long a step waits for the service to open the monitored pipe: a
+/// bound on a read that never comes, the scenarios polling every second.
+#[cfg(unix)]
+const PIPE_BUDGET: Duration = Duration::from_secs(10);
+
+/// Make a named pipe at `path`. A read of it waits in `open` until a writer
+/// opens the other end, and then in `read` until that writer writes and
+/// closes it: a read that stalls, as one of a file on a network share does
+/// while the share reconnects.
+#[cfg(unix)]
+pub async fn make_pipe(path: &std::path::Path) {
+    let path = path.to_path_buf();
+    let status = bdd_infra::off_loop(move || {
+        let mut mkfifo =
+            bdd_infra::with_spawn_lock(|| std::process::Command::new("mkfifo").arg(&path).spawn())
+                .expect("failed to run mkfifo");
+        mkfifo.wait().expect("failed to wait for mkfifo")
+    })
+    .await;
+    assert!(status.success(), "mkfifo exited with {status}");
 }

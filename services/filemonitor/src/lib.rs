@@ -277,8 +277,13 @@ impl FileMonitorDevice {
         false
     }
 
-    fn read_file(&self) -> Result<String, std::io::Error> {
-        std::fs::read_to_string(&self.config.file.path)
+    /// Read the watched file on tokio's blocking pool, never on a runtime
+    /// worker. The file can sit on a network share, whose read stalls for
+    /// seconds while the share reconnects, and a worker blocked in that read
+    /// holds up the requests the server answers meanwhile, `is_safe`
+    /// included.
+    async fn read_file(path: &Path) -> Result<String, std::io::Error> {
+        tokio::fs::read_to_string(path).await
     }
 
     async fn start_polling(&self) {
@@ -298,7 +303,7 @@ impl FileMonitorDevice {
                 }
 
                 // Read and store file content
-                if let Ok(content) = std::fs::read_to_string(&config.file.path) {
+                if let Ok(content) = Self::read_file(&config.file.path).await {
                     let mut last = last_content.lock().await;
                     *last = Some(content);
                 }
@@ -346,7 +351,7 @@ impl Device for FileMonitorDevice {
     async fn set_connected(&self, connected: bool) -> Result<(), ASCOMError> {
         if connected {
             // Reload the file
-            match self.read_file() {
+            match Self::read_file(&self.config.file.path).await {
                 Ok(content) => {
                     let mut last_content = self.last_content.lock().await;
                     *last_content = Some(content);

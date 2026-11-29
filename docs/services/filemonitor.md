@@ -179,7 +179,18 @@ connected, the rebuilt device is connected before the rebuilt server
 serves, which re-reads the file as above
 ([Setup pages](#setup-pages)).
 
-The polling runs in a background task that periodically reads the file and updates the cached content. This ensures `is_safe()` calls are fast and don't block on file I/O.
+The polling runs in a background task that periodically reads the file and updates the cached content, so `is_safe()` answers from the content last read and never waits on file I/O.
+
+**A read that stalls.** Every read of the file, the poll's and the
+connect's, runs on tokio's blocking pool, not on a runtime worker. A
+file on a network share can take seconds to read while the share
+reconnects, and a runtime worker blocked in that read would hold up the
+requests the server answers meanwhile: a client's `is_safe()` would get
+no answer, and a client such as `rp` treats a safety monitor it cannot
+read as unsafe. So while a poll's read is outstanding, `is_safe()`
+answers at once from the content last read, and every other request is
+answered as usual. A connect waits for its own read, and the device
+reads disconnected until that read has returned.
 
 **Restart on request.** The service serves `POST /service/v1/restart`
 and `GET /service/v1/instance` beside the Alpaca API, behind the same
@@ -250,7 +261,7 @@ The service uses Rust's `PathBuf` for cross-platform path handling:
 - Windows Firewall may require configuration for network access
 
 #### File Monitoring
-- Uses standard file I/O operations (`std::fs::read_to_string`)
+- Reads the file with `tokio::fs::read_to_string`, the standard read run on tokio's blocking pool ([A read that stalls](#connection-management))
 - Polling-based approach works consistently across all platforms
 - No platform-specific file watching dependencies
 
