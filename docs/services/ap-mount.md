@@ -136,11 +136,11 @@ follows, and does not restate their mechanics.
   judged against the state it has just read, and the watchdog's reset,
   a keep-alive because its action is In Place
   ([§ Stops and keep-alives](../crates/rusty-photon-shared-transport.md#stops-and-keep-alives)).
-  At an arm, from the poll or `on_cold_start`, the reset follows the
-  command that sets the action to In Place where the controller has
-  one, which the protocol crate classes as a setting: the driver sends
-  it only as the first half of an arm, never alone, so the pair starts
-  a countdown that ends in a stop in place and nothing else.
+  At an arm the reset follows the command that sets the action to In
+  Place, where the controller has one, and the two are **one
+  keep-alive**, which `on_cold_start` and the poll may send: together
+  they start a countdown that ends in a stop in place and nothing else.
+  The action's command is never sent on its own.
   No poll runs while the link is down, so nothing is fed then.
 - **The reply shapes** ([§ Reply shapes](../crates/rusty-photon-shared-transport.md#reply-shapes),
   [§ Silence and late replies](../crates/rusty-photon-shared-transport.md#silence-and-late-replies)).
@@ -229,7 +229,8 @@ While the service runs, client or none, a poll reads the controller
 every `polling_interval` (1 s by default):
 
 - every tick: `:GOS#`, `:GR#`, `:GD#`, `:GS#`, `:pS#`, `:GA#`, `:GZ#`;
-- every 30 s: `:Gt#`, `:Gg#`, `:GC#`, `:GL#`, `:GG#`; `:Rr#` and `:Rd#`
+- every `transport.slow_read_interval` (30 s by default): `:Gt#`, `:Gg#`,
+  `:GC#`, `:GL#`, `:GG#`; `:Rr#` and `:Rd#`
   once A0 records their reply format; and the meridian delay where A0
   finds the command that reads it (`:GM#`, which APCC polls, is the
   likely one).
@@ -267,8 +268,9 @@ Each stop is confirmed by the next tick's status read.
    ([§ The servo's watchdog](#the-servos-watchdog)).
 
 A tick that completes stamps the safety work's heartbeat. With no
-completed tick for three polling intervals or 10 s, whichever is longer,
-while the transport is serving, the safety work counts as stopped: the
+completed tick for `mount.safety_work_stall` (10 s by default, and never
+less than three polling intervals) while the transport is serving, the
+safety work counts as stopped: the
 driver serves no motion but `Park` and `AbortSlew`, refusing every other
 command that would move the mount or end a park with
 `INVALID_OPERATION` naming that, while it still serves the stops
@@ -300,9 +302,9 @@ The lock is held for wire exchanges only, never across a motion's run.
 A slew's run, a park's run, a pulse's duration and the confirmation of a
 silent goto are watched outside it. The longest holds are a park that
 first stops a goto or a move in flight, which waits under the lock for
-the axes to read still (up to 5 s), and a goto's `:MS#` with its silence
-bound and settle (1.25 s with the defaults, up to 7 s at their configured
-maxima). What keeps one request ahead of another is the order they reach
+the axes to read still (up to `mount.park.stop_wait`, 5 s by default),
+and a goto's `:MS#` with its silence bound and settle (1.25 s with the
+defaults). What keeps one request ahead of another is the order they reach
 the lock, not the length of these holds
 ([§ Request order](#request-order-and-overlapping-motion)).
 
@@ -351,7 +353,8 @@ releases a session on it.
      flight is a keypad button held, or another program's `:Mn#`: the
      hook reads the status once more, sends `:Q#` only if that read
      still shows the mount unparked and moving, and reads the status
-     until no axis moves, for up to 3 s. A goto in flight is left to run
+     until no axis moves, for up to `mount.start_stop_wait` (3 s by
+     default). A goto in flight is left to run
      to its end, because it ends by itself and may be `rp`'s safety
      park, which `rp` does not repeat. A tracking mount keeps tracking.
      No client is attached before the hook runs, so only a commander on
@@ -363,7 +366,8 @@ releases a session on it.
      APCC never runs beside the service, decision 7).
    - **A blind tracking is stopped.** On a controller judged
      uninitialized that is not parked and is tracking, the hook sends
-     `:RT9#` and reads the status until it shows tracking stopped.
+     `:RT9#` and reads the status until it shows tracking stopped,
+     within the same `mount.start_stop_wait`.
    - **The watchdog's commands**, where the feed is armed: its action
      set to In Place where the controller has a command for that, then
      its first reset ([§ The servo's watchdog](#the-servos-watchdog)).
@@ -552,14 +556,17 @@ and whether or not it tracks.
   makes the port answer long before it judges, and a short reply is
   never judged.
 - **Nothing the driver does reads as the signature.** Its slews and
-  syncs keep 60″ from the poles and its Park 3 sits at that margin
+  syncs keep the pole margin, 60″ by default and never under 10″, from
+  the poles and its Park 3 sits at that margin
   ([§ Park poses](#park-poses)), and the long format reads to 0.1″. A
   reading of exactly ±90° is therefore the controller's power-up value,
   or a mount another commander drove onto the pole; both are refused
   motion, the safe side.
 
 The signature is narrowed, to right ascension 0 as well, to an
-hour-angle read, or to a `:GOS#` field, only on a captured reply: A6's
+hour-angle read (APCC's status batch,
+`:GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#`, reads `:GH#` and
+`:Gh#`), or to a `:GOS#` field, only on a captured reply: A6's
 power cut, the AP1100's first power-up at A7, or a day-time power cycle
 of rig2's parked mount. Until one is on record the simulator's
 uninitialized state rests on [V2M], FindMounts and INDI and is marked
@@ -591,7 +598,7 @@ naming what the controller read and the two ways back.
 
 | Request | On an uninitialized controller |
 |---|---|
-| `SlewToCoordinatesAsync`, `SlewToTargetAsync`, `SyncToCoordinates`, `SyncToTarget`, `PulseGuide`, `Tracking = true` | `INVALID_OPERATION`, naming the initialization (the controller page, or the `InitializeController` Action); nothing sent |
+| `SlewToCoordinatesAsync`, `SlewToTargetAsync`, `SlewToCoordinates`, `SlewToTarget`, `SyncToCoordinates`, `SyncToTarget`, `PulseGuide`, `Tracking = true` | `INVALID_OPERATION`, naming the initialization (the controller page, or the `InitializeController` Action); nothing sent |
 | N.I.N.A.'s park | As `Park`, below: on a controller that reads parked, success with nothing sent; on one that does not, `INVALID_OPERATION` naming the initialization, nothing sent |
 | `Tracking = false` | `:RT9#` on a controller that is not parked; success with nothing sent on a parked one |
 | `AbortSlew` | `INVALID_WHILE_PARKED` on a parked controller, with nothing sent: a quit would end the park and start the blind tracking. On one that is not parked, `:Q#` if anything moves, otherwise nothing |
@@ -665,12 +672,22 @@ with the reason, a `422` form or `409` banner from the page.
 Under the motion lock, after a fresh status read that confirms the
 preconditions:
 
-1. **The clock**: `:SG` with offset 0, then `:SL` with the host's UTC
-   time to the second and `:SC` with its UTC date. The controller's
-   local time is UTC: an offset kept in the controller survives power
-   cycles ([CMD]) and would go stale at the next change of daylight
-   saving, and the service's host time zone is not a setting the driver
-   needs to depend on. The controller's keypad then shows UTC.
+1. **The clock**, local time with the site's offset, all of it from
+   **one** host instant, read once and rounded to the second: `:SG` with
+   the host's UTC offset at that instant (in the wire's negated form),
+   then `:SC` with its local date, then `:SL` with its local time. One
+   instant means the date, the time and the offset always belong
+   together, a midnight or a change of daylight saving between two
+   reads of the clock included. The date goes before the time: should
+   local midnight pass while the writes are on the wire, the controller
+   rolls its own date forward from a time written after the date, where
+   a date written after the time would set it back a day. The
+   controller then keeps local time and the offset it was given; at a
+   change of daylight saving its sidereal time stays right, since its
+   UTC does not change, and its keypad's local time is an hour off until
+   the next initialization. A host offset beyond what `:SG` takes (UTC+13
+   and UTC+14 lie outside its ±12 h) is written as UTC with offset 0
+   instead, which gives the controller the same UTC, logged at `info!`.
 2. **The site**: `:St` and `:Sg` from the configuration, to the
    arcsecond ([§ Site and clock](#site-and-clock)), and a read of
    `:Gt#`, `:Gg#` and `:GS#` that confirms the site within 1″ and takes
@@ -748,6 +765,12 @@ readings show the controller initialized, takes the way out.
   most 0.5″ off, so sites that agree to 0.001° in `rp` and here stay
   inside `rp`'s check after the round trip.
 - **`SiteElevation`** is the configuration's: the controller holds none.
+- **The controller keeps local time.** The initialization writes the
+  site's offset and local date and time from one host instant
+  ([§ Initialization](#initialization), step 1), as the controller's
+  keypad expects to show them. A change of daylight saving after that
+  leaves its UTC, and so its sidereal time, right, and its local time
+  an hour off until the next initialization.
 - **`UTCDate`** is the controller's clock, its local date (`:GC#`) and
   time (`:GL#`) less its offset (`:GG#`, whose sign the protocol crate
   converts), and **`SiderealTime`** is `:GS#`. Both are what the
@@ -755,8 +778,8 @@ readings show the controller initialized, takes the way out.
   while the mount stays powered for months it drifts; the drift moves
   the controller's meridian and the guard's hour angles slowly, and a
   plate-solve sync recalibrates the pointing. The controller page shows
-  the clock's offset from the host's. Correcting a drifting clock is
-  later work.
+  the clock's UTC beside the host's, and its local time and offset.
+  Correcting a drifting clock is later work.
 
 ## Park poses
 
@@ -779,7 +802,7 @@ hemisphere.
 |---|---|---|---|---|---|
 | `park_1` | +11:59:59.80 | ±(90° − \|φ\|) | west | Level on the west side, facing the northern horizon, the counterweight shaft level and pointing east | 0° |
 | `park_2` | −06:00:00.00 | 0° | east | Level on top of the mount, facing the eastern horizon, the counterweight shaft down | 0° |
-| `park_3` | −06:00:00.00 | ±89°59′00″ | east | Pointing at the pole, the counterweight shaft down | \|φ\| |
+| `park_3` | −06:00:00.00 | ±(90° − the pole margin), ±89°59′00″ by default | east | Pointing at the pole, the counterweight shaft down | \|φ\| |
 | `park_4` | +00:00:00.20 | ∓(90° − \|φ\|) | west | Level on the east side, facing the southern horizon, the counterweight shaft pointing west | 0° |
 | `park_5` | −11:59:59.80 | ±(90° − \|φ\|) | east | Level on the east side, facing the northern horizon | 0° |
 
@@ -797,9 +820,10 @@ park refused by it fails with the controller's reason
 
 ### The pole margin
 
-The driver keeps 60″ from the poles. Park 3's declination is ±89°59′00″,
-and a slew or sync to a declination closer to a pole is refused with
-`INVALID_VALUE`, naming the margin.
+The driver keeps `mount.pole_margin_arcseconds` (60″ by default) from
+the poles. Park 3's declination is the pole less the margin,
+±89°59′00″ by default, and a slew or sync to a declination closer to a
+pole is refused with `INVALID_VALUE`, naming the margin.
 
 - **Refused, not sent at the margin.** A slew sent elsewhere than asked
   would report success for a target it did not reach, and a sync at a
@@ -808,21 +832,31 @@ and a slew or sync to a declination closer to a pole is refused with
   the pole, so a recalibration there can turn the controller's right
   ascension frame by any amount, and a declination of exactly ±90° is
   the [uninitialized signature](#the-signature).
-- **Why 60″.** It is 600 times the long format's resolution of 0.1″, so
-  a mount at the margin never reads ±90°, and it keeps the mount off the
-  pole through what moves it without a goto: north pulses at the
-  fastest guide rate, 1.0× sidereal or 15″/s, need four seconds to
-  cross it. It costs nothing a client needs: Polaris itself sits more
+- **Why 60″ by default.** It is 600 times the long format's resolution
+  of 0.1″, so a mount at the margin never reads ±90°, and it keeps the
+  mount off the pole through what moves it without a goto: north pulses
+  at the fastest guide rate, 1.0× sidereal or 15″/s, need four seconds
+  to cross it. It costs nothing a client needs: Polaris itself sits more
   than half a degree from the pole. APCC's Park 3 on rig2, 1.1″ from the
   pole, and N.I.N.A.'s, 1″, read within the tolerance of the driver's.
+- **Its range is 10″ to 3600″.** The floor keeps true that nothing the
+  driver does reads as the signature: 10″ is 100 times the reading's
+  resolution, far more than a finished goto lands off its target or a
+  parked mount's reading wanders (APCC's Park 3 on rig2 reads
+  +89°59′58.9″ and +89°59′59.0″, 0.1″ apart). A margin near the floor gives up the
+  default's room for pulses: a mount pulsed onto the pole reads the
+  signature and is refused motion, the closed side. The ceiling, 1°,
+  keeps Park 3 a pose at the pole.
 
 ### At the pose
 
 The mount is **at** pose N when one reading shows all three:
 
-- its declination within 0.25° of the pose's;
+- its declination within `mount.park.pose_tolerance.declination_degrees`
+  (0.25° by default) of the pose's;
 - its hour angle, the controller's sidereal time less its right
-  ascension, within 1 minute of time (0.25°) of the pose's, the
+  ascension, within `mount.park.pose_tolerance.hour_angle_minutes`
+  (1 minute of time, 0.25°, by default) of the pose's, the
   difference taken around the 24 h circle (the smaller of |a − b| and
   24 h − |a − b|), so that a reading of −11:59:59.9 is 0.3 s from
   Park 1's +11:59:59.80, as the controller's 1 s sidereal time can put
@@ -849,7 +883,11 @@ minute of arc of each other) and the age of a reading, while staying far
 inside the distance between poses: Park 2 and Park 3 share an hour angle
 and lie 90° apart in declination, and Park 1 and Park 5 share a
 declination and lie 0.4 s of time apart in hour angle, told apart by the
-side alone.
+side alone. Their ranges, 0.01° to 2° in declination and 1 s to 10
+minutes of time in hour angle, keep both: the floor sits above where a
+finished goto lands and a still mount's reading wanders, the ceiling far inside the 90°
+that parts Park 2 from Park 3, and no tolerance can part Park 1 from
+Park 5, which the side does.
 
 ## Park
 
@@ -866,7 +904,7 @@ Park()
   │    to another pose; end every pulse chain
   ├─ parked away from the pose → :Q# (ends the park; the mount tracks)
   ├─ a goto or a move in flight → :Q#; read the status until no axis
-  │    moves (up to 5 s)
+  │    moves (up to mount.park.stop_wait, 5 s by default)
   ├─ :RT9#  (tracking off, so the goto ends with the mount still)
   ├─ :Sd <pose declination>, :Sh <pose hour angle>, :MS#
   │    accepted → return: Slewing true, AtPark false
@@ -1055,10 +1093,8 @@ SlewToCoordinatesAsync(ra, dec)        SlewToTargetAsync() uses the target
 - **A second slew while one runs is refused**, not queued and not sent
   over it: whether the controller takes a new goto in the middle of one
   is not on record, and `rp` waits for each slew to end.
-- **The synchronous members are not implemented.** ITelescopeV4: "ASCOM
-  Alpaca mounts should not implement this and should return False for
-  `CanSlew`". `SlewToCoordinates` and `SlewToTarget` answer
-  `NOT_IMPLEMENTED`; every workspace client slews asynchronously.
+- **The blocking members run this same slew and wait for its end**
+  ([§ Blocking slews](#blocking-slews)).
 
 ### A goto's reply
 
@@ -1102,16 +1138,73 @@ checked against it.
 `Slewing` reads true from a goto's acceptance until it has ended and the
 settle has passed. A status read can lag an accepted `:MS#`, so a status
 that shows no slew right after acceptance does not end it: the watch
-opens at the first status read that shows the slew, or 2 s after
-acceptance, whichever comes first, and from then the first status read
-that shows no slew and no axis moving ends the goto. Then
-`SlewSettleTime` (`mount.settle_after_slew`, or the value a client
-wrote) passes, and `Slewing` turns false.
+opens at the first status read that shows the slew, or
+`mount.slew.status_lag` (2 s by default) after acceptance, whichever
+comes first, and from then the first status read that shows no slew and
+no axis moving ends the goto. Then `SlewSettleTime`
+(`mount.settle_after_slew`, or the value a client wrote) passes, and
+`Slewing` turns false.
 
 The driver sets no deadline on a goto: the controller's own slew flag is
 the truth of whether it still moves, and a client that wants a deadline
-aborts at it, as `rp`'s `slew` does. A goto another commander started
-reads `Slewing` true while the status shows it.
+aborts at it, as `rp`'s `slew` does. The blocking slews' deadline
+bounds how long their call waits, not the goto. A goto another
+commander started reads `Slewing` true while the status shows it.
+
+### Blocking slews
+
+`CanSlew` is true, and `SlewToCoordinates` and `SlewToTarget` are
+served beside the asynchronous pair, for clients that slew
+synchronously. ITelescopeV4 deprecates them for clients and says
+Alpaca mounts "should not implement this"; the driver serves them so
+that such clients can drive the mount, and they add no slew of their
+own:
+
+```
+SlewToCoordinates(ra, dec)             SlewToTarget() uses the target
+  │
+  ├─ the asynchronous slew, its gates and refusals in their order, up to
+  │    the goto's acceptance; a refusal is answered as it is there
+  ├─ the wait, holding no lock: until the slew's claim ends
+  │    the goto has ended, the settle has passed and Slewing reads false
+  │      → return success
+  │    the deadline passes → INVALID_OPERATION ("the slew did not end
+  │      within <deadline>; it goes on, watch Slewing"); the goto, its
+  │      claim and its watch go on as an asynchronous slew's
+  │    an AbortSlew voided the claim → INVALID_OPERATION ("the slew was
+  │      aborted")
+  │    a Park superseded it → INVALID_OPERATION ("a park superseded the
+  │      slew")
+  │    the link dropped, an uninitialized verdict, or the service is
+  │      stopping → INVALID_OPERATION naming it
+```
+
+- **The deadline** is sized from the controller's slew rate as `rp`
+  sizes its park deadline: a full traverse, 180° at the slew rate the
+  status names (600×, 900× or 1200× sidereal), plus the settle, times
+  `mount.slew.blocking_deadline_factor` (2 by default), and never less
+  than `mount.slew.blocking_deadline_floor` (60 s by default). A custom
+  slew rate, or one no source names, leaves the floor alone. A deadline
+  that passes is the call's, not the goto's: the controller ends the
+  goto by itself, `Slewing` reports it, and an `AbortSlew` stops it, as
+  for any slew.
+- **The wait holds no lock.** The motion lock is released once `:MS#`'s
+  exchange ends, as for the asynchronous slew, so an `AbortSlew` or a
+  `Park` from any client is taken while the call waits, and the poll
+  goes on. The wait watches the slew's claim and its end, nothing on
+  the wire.
+- **The held request and the server.** The service bounds a held
+  request by the deadline alone, and the server is not to cut it
+  sooner; A3 checks that the pinned `ascom-alpaca` server and its TLS
+  layer hold a request that long. A
+  client whose own HTTP timeout is shorter sees that timeout while the
+  slew goes on, and a client that hangs up ends nothing: the goto runs
+  to its end, watched as an asynchronous slew. A shutdown or a reload
+  ends every wait at once, with the error above, so a held request
+  never holds the server's drain; the goto goes on on the controller.
+- **ConformU** is expected to report them clean, as it does the
+  asynchronous pair: each call returns with the mount at its target and
+  `Slewing` false, on the simulator in CI and on rig2 at A6.
 
 ### Abort
 
@@ -1235,7 +1328,13 @@ of it:
   never turned on or off.
 - **Auto-Park**, which the status shows as a `1` in its first character
   on a mount that is not parked; the command that sets it is not
-  published, and the driver reports it.
+  published, and the driver reports it. rig2's servo has it on: on
+  firmware VCP4-P02-22, after APCC's initialization unparked the mount
+  with `:PO#`, its status reads `199000271P000039#`, not parked with
+  Auto-Park on, tracking stopped, guide rate 1.0×, PEM playback, sixteen
+  characters (APCC's log). So rig2's controller reads parked after any
+  power cut, wherever the mount stopped
+  ([§ How a controller reports a power-up](#how-a-controller-reports-a-power-up)).
 
 The procedures that hand the mount from APCC to the driver clear the
 meridian delay and the custom rates in APCC before APCC stops (its
@@ -1295,8 +1394,9 @@ the operator's or the workflow's.
   sit at altitude 0) is not tracking after `Unpark`, so the guard has
   nothing to stop. A client then turns tracking on before it slews, as
   ITelescopeV4 requires. `Tracking = true` past a limit opens a
-  **grace** of 60 s for the slew that follows: the guard holds off until
-  a slew starts or the 60 s pass. A slew that starts carries the mount
+  **grace** of `guard.tracking_grace` (60 s by default) for the slew
+  that follows: the guard holds off until a slew starts or the grace
+  ends. A slew that starts carries the mount
   to a target that cleared both checks; with none, the guard stops
   tracking at the end of the grace. One grace follows each
   `Tracking = true`.
@@ -1304,8 +1404,10 @@ the operator's or the workflow's.
   cleared both checks when it was asked.
 
 **Its values.** `west_limit_hours` defaults to 0.5 h (7.5° of
-counterweight-up excursion) and `min_altitude_degrees` to 0°, the
-horizon; each rig sets its own. The guard is the floor that holds
+counterweight-up excursion), in [0, 6) h; `min_altitude_degrees` to 0°,
+the horizon, in [−90°, 90°]; `tracking_grace` to 60 s, in [5 s, 10
+min], long enough for a client's turn of tracking on and its slew. Each
+rig sets its own. The guard is the floor that holds
 whatever client runs, until stage A8 adds a horizon profile and a
 declination-dependent meridian table.
 
@@ -1346,12 +1448,17 @@ All of these hold:
 5. The operator has not disarmed it.
 6. The safety work runs.
 
-Armed, it is reset at the cold start (`on_cold_start`) and every 10 s
-by the safety work, with the countdown set to `watchdog.interval`
-(5 min by default). A condition that stops holding stops the feed; the
-controller page and `WatchdogState` say which.
+Armed, it is reset at the cold start (`on_cold_start`) and every
+`watchdog.reset_every` (10 s by default, as APCC resets it) by the
+safety work, with the countdown set to `watchdog.interval` (5 min by
+default). The reset is due at the first tick after `reset_every` has
+passed, so `reset_every` is at least the polling interval and at most a
+third of `interval`, which leaves three resets inside every countdown;
+the load and the setup page's save refuse a configuration that breaks
+either. A condition that stops holding stops the feed; the controller
+page and `WatchdogState` say which.
 
-**The interval is at least a minute** because routine events pause the
+**The interval is at least a minute**, at most an hour, because routine events pause the
 feed: a transient reconnect for the 5 s reconnect interval plus the
 open and handshake, a reload for its shutdown and start, a restart of
 the service (an upgrade, a restart on request) for the time the service
@@ -1587,7 +1694,9 @@ An `Unpark` of a controller that reads uninitialized and parked, with
 
 1. The record is voided, the void written before anything is sent.
 2. The clock and the site are written and read back, as the
-   initialization writes them ([§ Initialization](#initialization)).
+   initialization writes them ([§ Initialization](#initialization),
+   steps 1 and 2): the site's offset, the local date and the local time,
+   all from one host instant, then the site.
 3. `:PO#`, which restores the calibration from the park the controller
    stored at the driver's `:KA#`, and `:RT9#`, which stops the tracking
    the park-off starts.
@@ -1708,7 +1817,7 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
 | `:RD0.00000`, `:SM0:00` | Nothing sent. Neither is in the protocol crate's command set (`Command::from_wire` answers `NotInCommandSet`), because the driver never writes a custom rate in its first version, nor a meridian delay at all; the translation recognises these two strings, exactly, as steps of the plugin's opening. What the plugin means by them, a park the meridian delay does not move and a declination axis that does not drift, the driver's park meets another way: its pose check catches a pose the delay moved, and `:RT9#` and `:KA#` stop both axes whatever rate the servo holds ("The tracking stops and the motors are de-energized", [CMD]) |
 | `:RT9` (opening) | Nothing sent; the park turns tracking off itself |
 | `:Sd…`, `:Sh…` | Parsed by `Command::from_wire`, with the `#` the plugin leaves off, and held; nothing sent |
-| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within 1 s of time, so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within 0.5° for the configured latitude. A match starts the driver's `Park` to that pose and answers `0`; no match answers `INVALID_VALUE`, nothing sent |
+| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within `nina_park.hour_angle_window_seconds` (1 s of time by default), so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within `nina_park.declination_window_degrees` (0.5° by default) for the configured latitude. A match starts the driver's `Park` to that pose and answers `0`; no match answers `INVALID_VALUE`, nothing sent |
 | The closing `:RT9`, `:Q`, `:Q` | Nothing sent: a quit to the parked mount would unpark it |
 | The closing `:KA` | Answers the translated park's outcome: success once it has parked or while it is still on its way, its error if it failed or was aborted. Nothing sent: never a park in place after a failed one |
 | `:RT9`, `:Q`, `:Q`, `:KA` with no opening before them | Park 0: at the `:KA`, the driver's park in place. A parked mount is sent nothing; a park to the configured pose in flight is joined; otherwise `:Q#` if anything moves, `:RT9#`, `:KA#`, confirmed by a status read. Refused on an uninitialized controller, where a `:KA#` would replace the stored park |
@@ -1719,8 +1828,13 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
   `:RD`), `0` to an accepted `:MS`, and an empty string to the rest,
   `:SM0:00` among them, whose reply no source records. Each command is
   accepted with or without its `#`.
-- **A translation in progress** must see its `:MS` within 30 s of its
-  opening `:Q`; one that does not is dropped, nothing having been sent.
+- **A translation in progress** must see its `:MS` within
+  `nina_park.opening_timeout` (30 s by default) of its opening `:Q`; one
+  that does not is dropped, nothing having been sent.
+- **The match windows' ranges** keep the poses apart: the hour angle's
+  window is at most 30 minutes of time and the declination's at most 5°,
+  where the poses N.I.N.A. sends lie at least 6 h apart in hour angle
+  unfolded, or, at one hour angle, 90° apart in declination.
   After its `:MS` it waits for its closing however long the park takes,
   and a new opening drops it. A string out of the plugin's sequence
   drops the translation and answers `INVALID_VALUE`, nothing sent.
@@ -1751,7 +1865,7 @@ The device is Telescope 0, at the `InterfaceVersion` the pinned
 |---|---|---|
 | `AlignmentMode` | `GermanPolar`, or `Polar` where `:G_E#` reports a fork mount | The controller's feature mask says |
 | `EquatorialSystem` | `Topocentric` | The controller points in apparent coordinates, as the Astro-Physics V2 driver reports and `rp` expects |
-| `CanSlew` | `false` | ITelescopeV4: Alpaca mounts do not implement synchronous slews |
+| `CanSlew` | `true` | The blocking slews, for clients that slew synchronously ([§ Blocking slews](#blocking-slews)) |
 | `CanSlewAsync` | `true` | |
 | `CanSlewAltAz`, `CanSlewAltAzAsync`, `CanSyncAltAz` | `false` | Equatorial only |
 | `CanSync` | `true` | A recalibration |
@@ -1799,7 +1913,8 @@ conduit a read answers as the handshake left it.
 |---|---|
 | `Connected`, `Connect`, `Disconnect` | Acquire or release a session; nothing on the wire |
 | `SlewToCoordinatesAsync`, `SlewToTargetAsync` | [§ Slew](#slew) |
-| `SlewToCoordinates`, `SlewToTarget`, `SlewToAltAz`, `SlewToAltAzAsync`, `SyncToAltAz`, `MoveAxis`, `FindHome`, `SetPark` | `NOT_IMPLEMENTED` |
+| `SlewToCoordinates`, `SlewToTarget` | [§ Blocking slews](#blocking-slews) |
+| `SlewToAltAz`, `SlewToAltAzAsync`, `SyncToAltAz`, `MoveAxis`, `FindHome`, `SetPark` | `NOT_IMPLEMENTED` |
 | `SyncToCoordinates`, `SyncToTarget` | [§ Sync](#sync) |
 | `AbortSlew` | [§ Abort](#abort) |
 | `Park` | [§ Park](#park) |
@@ -1864,6 +1979,7 @@ never in the night.
     "port": 23,
     "command_timeout": "2s",
     "polling_interval": "1s",
+    "slow_read_interval": "30s",
     "goto_silence": "1s",
     "goto_settle": "250ms"
   },
@@ -1875,9 +1991,19 @@ never in the night.
     "enabled": true,
     "site": { "latitude_degrees": 40.0, "longitude_degrees": -105.0, "elevation_metres": 1600.0 },
     "settle_after_slew": "0s",
-    "park": { "position": "park_3", "resume_after_power_cut": false },
-    "guard": { "west_limit_hours": 0.5, "min_altitude_degrees": 0.0 },
-    "watchdog": { "enabled": false, "interval": "5m" },
+    "pole_margin_arcseconds": 60.0,
+    "start_stop_wait": "3s",
+    "safety_work_stall": "10s",
+    "slew": { "status_lag": "2s", "blocking_deadline_factor": 2.0, "blocking_deadline_floor": "60s" },
+    "park": {
+      "position": "park_3",
+      "resume_after_power_cut": false,
+      "stop_wait": "5s",
+      "pose_tolerance": { "declination_degrees": 0.25, "hour_angle_minutes": 1.0 }
+    },
+    "guard": { "west_limit_hours": 0.5, "min_altitude_degrees": 0.0, "tracking_grace": "60s" },
+    "watchdog": { "enabled": false, "interval": "5m", "reset_every": "10s" },
+    "nina_park": { "opening_timeout": "30s", "hour_angle_window_seconds": 1.0, "declination_window_degrees": 0.5 },
     "pem": { "playback_at_initialization": true }
   }
 }
@@ -1892,6 +2018,7 @@ The serial variant of `transport`:
   "baud_rate": 9600,
   "command_timeout": "2s",
   "polling_interval": "1s",
+  "slow_read_interval": "30s",
   "goto_silence": "1s",
   "goto_settle": "250ms"
 }
@@ -1905,7 +2032,8 @@ The serial variant of `transport`:
 | `transport.port` (serial) | The serial port, a stable `by-id` path on Linux | required | non-empty |
 | `transport.baud_rate` (serial) | | 9600 | [CMD]'s port settings, 8N1 with no flow control; greater than 0 |
 | `transport.command_timeout` | The read timeout of a reply that must come | `2s` | (0, 30 s] |
-| `transport.polling_interval` | The poll and the safety work's cadence | `1s` | [200 ms, 5 s]: the safety work's heartbeat and the watchdog's 10 s reset need a tick well inside them |
+| `transport.polling_interval` | The poll and the safety work's cadence | `1s` | [200 ms, 5 s]; at most a third of `mount.safety_work_stall` and no more than `mount.watchdog.reset_every` |
+| `transport.slow_read_interval` | How often the poll reads the site, the clock, the custom rates and the meridian delay | `30s` | [5 s, 10 min] |
 | `transport.goto_silence` | How long `:MS#`'s silence lasts before it is a refusal | `1s` | (0, 5 s] |
 | `transport.goto_settle` | How long the line must stay quiet after it | `250ms` | (0, 2 s] |
 | `server` | The shared `AlpacaServerConfig`: `port`, `bind_address`, optional `discovery_port`, `tls`, `auth` | port 11133 | as every driver |
@@ -1916,13 +2044,46 @@ The serial variant of `transport`:
 | `mount.site.latitude_degrees`, `.longitude_degrees` | The site the initialization writes; WGS84, north and east positive | required | finite, [−90, 90] and [−180, 180] |
 | `mount.site.elevation_metres` | `SiteElevation` | `0.0` | [−300, 10000] (ASCOM) |
 | `mount.settle_after_slew` | `SlewSettleTime` | `0s` | [0, 300 s] |
+| `mount.pole_margin_arcseconds` | How far from the poles slews and syncs keep, and Park 3 sits ([§ The pole margin](#the-pole-margin)) | `60.0` | finite, [10, 3600] |
+| `mount.start_stop_wait` | How long the start waits for its stops to show in the status ([§ Start](#start)) | `3s` | [1 s, 30 s] |
+| `mount.safety_work_stall` | How long without a completed tick before the safety work counts as stopped ([§ The poll and the safety work](#the-poll-and-the-safety-work)) | `10s` | [5 s, 2 min]; at least three polling intervals |
+| `mount.slew.status_lag` | How long after a goto's acceptance a status showing no slew may still be lagging it ([§ When a goto has ended](#when-a-goto-has-ended)) | `2s` | [500 ms, 10 s] |
+| `mount.slew.blocking_deadline_factor` | The blocking slews' deadline as a multiple of a full traverse ([§ Blocking slews](#blocking-slews)) | `2.0` | finite, [1, 10] |
+| `mount.slew.blocking_deadline_floor` | The shortest deadline a blocking slew is given | `60s` | [10 s, 30 min] |
 | `mount.park.position` | The park pose | `park_3` | `park_1` to `park_5` |
 | `mount.park.resume_after_power_cut` | The operator's standing word that the rig may cut the mount's power while it is parked, and that nothing moves it while unpowered ([§ The resume after a power cut](#the-resume-after-a-power-cut)) | `false` | |
+| `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
+| `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
 | `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops | `0.5` | finite, [0, 6) |
 | `mount.guard.min_altitude_degrees` | The altitude floor | `0.0` | finite, [−90, 90]; a negative floor is logged at `info!` at start |
+| `mount.guard.tracking_grace` | How long `Tracking = true` past a limit holds for the slew that follows ([§ The guard](#the-guard)) | `60s` | [5 s, 10 min] |
 | `mount.watchdog.enabled` | Whether the driver feeds the servo's watchdog | `false` | refused while A0 has not captured the commands ([§ The servo's watchdog](#the-servos-watchdog)) |
 | `mount.watchdog.interval` | The countdown the reset sets | `5m` | [1 min, 1 h]; A0 records the controller's own range |
+| `mount.watchdog.reset_every` | How often the safety work resets it | `10s` | [1 s, 1 min]; at least the polling interval, at most a third of `interval` |
+| `mount.nina_park.opening_timeout` | How long a translation of N.I.N.A.'s park waits for its `:MS` ([§ N.I.N.A.'s Astro-Physics park](#ninas-astro-physics-park-through-commandstring)) | `30s` | [5 s, 5 min] |
+| `mount.nina_park.hour_angle_window_seconds`, `.declination_window_degrees` | How close N.I.N.A.'s hour angle and declination must be to a pose's | `1.0`, `0.5` | finite, [0.1, 1800] and [0.01, 5] |
 | `mount.pem.playback_at_initialization` | Whether an initialization turns PEM playback on | `true` | `false` for a mount with no curve |
+
+**The rules that span fields** (`safety_work_stall` against
+`polling_interval`, `watchdog.reset_every` against `polling_interval`
+and `watchdog.interval`) are `ConfigFile::check`'s, run at load, on a
+reload, in `doctor` and by the setup page's save, which refuses a save
+that breaks one with the fields named.
+
+**Fixed, not configurable**, because each is a fact of the protocol or
+part of an argument a setting would break:
+
+- the pulse ceiling of 999 ms: [CMD]'s three digits, held by the
+  protocol crate's type;
+- the pole margin's floor of 10″, which keeps true that nothing the
+  driver does reads as the uninitialized signature;
+- the signature itself, a declination of exactly ±90°;
+- the poses' hour angles and declinations, which place each pose on the
+  side of the meridian that selects its pier side;
+- the 0.01° at which a start warns of a site that differs, which is
+  `rp`'s own fixed check, so a different value would warn of a mismatch
+  `rp` accepts or stay silent on one it refuses;
+- the 5 s reconnect interval, which is the shared transport's.
 
 **The configuration gates the service**
 ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)):
@@ -1968,8 +2129,8 @@ TLS and Basic Auth, with the origin check on every `POST`
 
 | Path | Holds |
 |---|---|
-| `/setup` | The `transport` section (the kind selector, the chosen kind's fields, the timings), the `server` section, the Security section (`server.auth`), the device list |
-| `/setup/v1/telescope/0/setup` | The `mount` section: name, description, `enabled`, the site, the settle, the park pose (a dropdown of `park_1` to `park_5`) and `resume_after_power_cut` with its meaning beside it, the guard, the watchdog's `enabled` and interval, the PEM step, and `unique_id` under a collapsed Identity disclosure; a link to the controller page |
+| `/setup` | The `transport` section (the kind selector, the chosen kind's fields, the timings: the command timeout, the polling and slow-read intervals, the goto's silence and settle), the `server` section, the Security section (`server.auth`), the device list |
+| `/setup/v1/telescope/0/setup` | The `mount` section: name, description, `enabled`, the site, the settle, the pole margin, the park pose (a dropdown of `park_1` to `park_5`) and `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard with its grace, the watchdog's `enabled`, interval and reset cadence, the PEM step; under a collapsed Timings disclosure the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, and N.I.N.A.'s park's timeout and match windows; and `unique_id` under a collapsed Identity disclosure; a link to the controller page |
 | `/setup/v1/telescope/0/setup?controller` | The controller page, below |
 
 A save edits configuration and nothing else: it sends nothing to the
@@ -1988,8 +2149,8 @@ connected.
 - the mount: parked, tracking and its rate, slewing, an axis moving,
   the pointing (right ascension, declination, hour angle, altitude,
   azimuth, `:pS#`), and any fault the status reports;
-- the controller's site and clock beside the configured site and the
-  host's clock;
+- the controller's site beside the configured site, and its clock (local
+  date and time, offset, and the UTC they give) beside the host's;
 - PEM, the guide rate, the custom rates, the meridian delay or "not
   read";
 - the park record and, where it does not hold, why;
@@ -2027,12 +2188,16 @@ a connect, a save or a supervisory transition reaches one.
 
 #### Validation rules
 
-The typed load checks every range in the table above; the page adds the
-rules the start path or the form owns: `mount.unique_id` non-empty (a
-save must not blank it, though the start mints a missing one); a
-username needs a password, submitted or stored, and the repeat must
-match. A rule on the chosen transport kind's field is shown beside it,
-named by the kind (`transport:tcp.host`).
+The typed load checks every range in the table above, and a save runs
+the same rules that span fields (`ConfigFile::check`), so a save cannot
+install what a start would refuse: `mount.safety_work_stall` at least
+three polling intervals, and `mount.watchdog.reset_every` at least the
+polling interval and at most a third of `mount.watchdog.interval`. The
+page adds the rules the start path or the form owns: `mount.unique_id`
+non-empty (a save must not blank it, though the start mints a missing
+one); a username needs a password, submitted or stored, and the repeat
+must match. A rule on the chosen transport kind's field is shown beside
+it, named by the kind (`transport:tcp.host`).
 
 ### TLS, authentication and discovery
 
@@ -2048,7 +2213,7 @@ unauthenticated HTTP. Alpaca discovery answers only when
 
 | Level | Lines |
 |---|---|
-| `info!` | The service started and serves on its port; the controller and its firmware at each start; an initialization, a resume or a declaration completed; the operator armed or disarmed the watchdog; a negative altitude floor at start; N.I.N.A.'s park joined to or superseded by a park to the configured pose |
+| `info!` | The service started and serves on its port; the controller and its firmware at each start; an initialization, a resume or a declaration completed, and one that wrote the clock as UTC because the host's offset lies beyond ±12 h; the operator armed or disarmed the watchdog; a negative altitude floor at start; N.I.N.A.'s park joined to or superseded by a park to the configured pose |
 | `warn!` | A new uninitialized verdict, with the two ways back; a guard stop; a stop not confirmed; a park refused, failed or ended away from its pose; a park of an uninitialized, parked controller that the record does not place; a resume that found the mount away from the recorded pose; the safety work stopped; the controller's site more than 0.01° from the configured one; a meridian delay or a custom rate not zero at start; a fault the status reports, when it appears; a state record write that failed; a watchdog reset that failed |
 | `debug!` | Each command sequence and its outcome, each gate's refusal, each verdict, park and slew transition, the record's writes, the N.I.N.A. translation's steps, the poll's readings when they change |
 | `trace!` | Every frame, from the transport (`RUST_LOG=rusty_photon_shared_transport=trace`) |
@@ -2148,12 +2313,13 @@ feature description.
 | Unpark | `unpark.feature` | Parked to unparked and not tracking; not parked to nothing sent; the record voided first |
 | Request order | `request_order.feature` | Each row of the table; a late abort |
 | Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the floor at the target; `Slewing` across the lag and the settle |
+| Blocking slews | `blocking_slew.feature` | Returns once the goto has ended and `Slewing` reads false; each refusal as the asynchronous slew's; the deadline's error with the goto going on; an `AbortSlew` and a superseding `Park` during the wait; a client that hangs up leaves the slew running; a shutdown ends the wait; an `AbortSlew` taken while a call waits |
 | Abort | `abort.feature` | Parked, idle, slewing, moving; `Slewing` until still |
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
 | The guard | `guard.feature` | Each limit stops tracking and is confirmed; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
-| The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every 10 s; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
+| The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration; each refusal; what ends a chain; `IsPulseGuiding` |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
 | The resume | `power_cut_resume.feature` | The record held, voided by each cause, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
@@ -2188,7 +2354,15 @@ by its class.
 - the state record: the void written before a park-ending command, the
   atomic write, a file that does not parse;
 - the confirmation of a silent goto;
-- the configuration's types;
+- the clock's writes: the offset, the local date and the local time
+  from one instant rounded to the second with its carry, the date
+  before the time, across a local midnight and a change of daylight
+  saving, and an offset beyond ±12 h written as UTC;
+- the blocking slew's deadline from each slew rate the status names,
+  and the floor for a custom one;
+- the configuration's types, and the rules that span fields (the
+  safety work's stall against the polling interval, the watchdog's
+  reset against its interval and the polling interval);
 - the poll's store against a command's, with `transport-doubles`'
   `HoldingFactory`, and the wire-failure branches with `FailingFactory`
   ([testing.md](../skills/testing.md) §§ 6.5 and 6.14).
@@ -2212,7 +2386,7 @@ at A6.
 - TCP and serial links through the shared stream transport; the
   firmware gate; the handshake and the poll as above.
 - The ASCOM members of [§ ASCOM Telescope Mapping](#ascom-telescope-mapping):
-  asynchronous slews, syncs as recalibrations, abort, tracking at
+  slews, asynchronous and blocking, syncs as recalibrations, abort, tracking at
   sidereal, lunar, solar and King, park to Park 1 to 5 and unpark,
   pulses with their chain, the guide rate read, the pier side.
 - The uninitialized judgement, its refusals and the operator's way out;
@@ -2251,7 +2425,7 @@ Facts the design states a behaviour for without having them on record:
 | The TCP command port on wired Ethernet, and whether a new TCP connection answers short | `transport.port`'s default; the handshake's `:U#` | A0 (`:ITP#`) |
 | The watchdog's commands: the reset, the arm, the disarm, the action, a read | [§ The servo's watchdog](#the-servos-watchdog) | A0, from APCC's log |
 | The reply format of `:Rr#` and `:Rd#`; the meridian delay's read (`:GM#` likely) | The rate properties, the controller page, `DestinationSideOfPier` | A0 |
-| Whether APCC leaves the horizon check on, Auto-Park set, a meridian delay or a custom rate | Parks 1, 2, 4 and 5; the procedures | A0, from APCC's settings |
+| Whether APCC leaves the horizon check on, a meridian delay or a custom rate (rig2's Auto-Park reads on, [§ What APCC leaves in the servo](#what-apcc-leaves-in-the-servo)) | Parks 1, 2, 4 and 5; the procedures | A0, from APCC's settings |
 | `:pS#` at known hour angles on both sides | `SideOfPier`, the pose check, the guard | A0 on a night, A6 |
 | The reply latency over each path | `goto_silence`, `goto_settle` | A0 |
 | An uninitialized controller's replies, and whether its right ascension holds 0 once tracking stops | The signature | A6's power cut, A7, or a day-time power cycle of rig2's mount |
