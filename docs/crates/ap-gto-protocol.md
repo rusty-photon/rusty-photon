@@ -155,7 +155,7 @@ pub enum Stop     { Quit /* :Q# */, TrackingOff /* :RT9# */ }
 pub enum Tracking { Sidereal, Lunar, Solar, King, KingOff } // :RT2# :RT0# :RT1# :RT8# :RT3#
 pub enum Motion   { Slew /* :MS# */, Pulse(Pulse) }         // :Mn|s|e|wNNN#
 pub struct Pulse  { pub direction: GuideDirection, pub duration: PulseDuration }
-pub enum KeepAlive { /* the watchdog's reset, once A0 captures it from APCC's traffic */ }
+pub enum KeepAlive { /* the watchdog's reset and its action set to In Place, once A0 captures them from APCC's traffic */ }
 ```
 
 There is no variant that carries text, so nothing outside this list can
@@ -243,9 +243,13 @@ moves nothing. Whether it is one in the transport's sense, a countdown
 whose end is a stop in place, depends on the action the servo holds,
 which this crate cannot see: the class names what the command does to
 the countdown, and the service sends it only where the plan's C5 has the
-action known to be "In Place". The class has no members until A0
-captures the reset from APCC's traffic; the watchdog's other commands
-(its interval, its action, its disarm) are `Setting`s.
+action known to be "In Place". The write that sets the action to In
+Place is a `KeepAlive` too, as the first half of an arm: the pair, that
+write and then the reset, schedules a stop in place and nothing else,
+which the transport's contract counts as one keep-alive. The class has
+no members until A0 captures the reset and the action's write from
+APCC's traffic; the watchdog's other commands (its interval, its action
+set to anything but In Place, its disarm) are `Setting`s.
 
 | Command | Class | Park effect | Stop-class on | Reply shape | Why the park effect |
 |---|---|---|---|---|---|
@@ -263,7 +267,7 @@ captures the reset from APCC's traffic; the watchdog's other commands
 | `:MnNNN#`, `:MsNNN#`, `:MeNNN#`, `:MwNNN#` | Motion | Ends | — | `Nothing` | A move |
 | `:KA#` | Park | Keeps | — | `Nothing` | It parks |
 | `:PO#` | Unpark | Ends | — | `Nothing` | Park-off |
-| The watchdog's reset (A0) | KeepAlive | — | — | — | A0 |
+| The watchdog's reset, and its action set to In Place (A0) | KeepAlive | — | — | — | A0 |
 
 **What the service builds on it.** "A connect only reads" is a gate that
 passes `Link` and `Read`, and the `Stop` commands C1 names where
