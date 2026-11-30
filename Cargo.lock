@@ -4456,7 +4456,6 @@ dependencies = [
  "rp-plate-solver",
  "rp-targets",
  "rp-vocabulary",
- "rpassword",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-rolling-stats",
@@ -4532,7 +4531,6 @@ dependencies = [
  "fitsrs",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -4637,7 +4635,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]

@@ -55,9 +55,12 @@ rusty-photon-setup = { workspace = true }
 # The header vocabulary the setup glue reads (`Content-Type`); the same
 # crate the pinned ascom-alpaca speaks.
 http = { workspace = true }
-rusty-photon-shared-transport = { workspace = true }
 
 [dev-dependencies]
+# `driver_error!` names `::rusty_photon_shared_transport` in the crate that
+# expands it, so each driver depends on it itself; only this crate's own tests,
+# which expand the macro here, need it.
+rusty-photon-shared-transport = { workspace = true }
 schemars = { workspace = true }
 tempfile = { workspace = true }
 # test-util: unlocks paused tokio time (`start_paused`), which the re-scan's

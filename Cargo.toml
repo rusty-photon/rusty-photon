@@ -75,7 +75,6 @@ authors = ["Igor von Nyssen <igor@vonnyssen.com>"]
 license = "MIT OR Apache-2.0"
 rust-version = "1.100.0"
 repository = "https://github.com/ivonnyssen/rusty_photon"
-description = "Rusty Photon - An astrophotography application"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
