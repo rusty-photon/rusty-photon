@@ -281,8 +281,8 @@ a no-op on non-Windows targets. **Every long-running service in
 ```toml
 # services/<name>/Cargo.toml
 # Enable the Windows Service Control Manager dispatch only on Windows;
-# on Unix the `scm` feature would pull in `tracing-appender` and
-# `rusty-photon-config` for no runtime benefit.
+# on Unix the `scm` feature would pull in `tracing-appender` for no
+# runtime benefit.
 [target.'cfg(windows)'.dependencies]
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 ```
