@@ -67,8 +67,8 @@ Out of scope, each the service's or another crate's:
   `f64` hours and degrees and plain integers in ASCOM's conventions, and
   the service builds ASCOM values from them.
 - **What the controller does not yet have on record**: the watchdog's
-  commands (stage A0 adds them, its reset as a
-  [keep-alive](#classification)), the custom rates' writes (A9), the PE
+  commands (stage A0 adds them, its reset and its arm as
+  [keep-alives](#classification)), the custom rates' writes (A9), the PE
   curve (A13), open-ended moves (`MoveAxis`), firmware parks, and the
   meridian delay, which the driver never writes (the plan's decision 16).
 
@@ -155,7 +155,7 @@ pub enum Stop     { Quit /* :Q# */, TrackingOff /* :RT9# */ }
 pub enum Tracking { Sidereal, Lunar, Solar, King, KingOff } // :RT2# :RT0# :RT1# :RT8# :RT3#
 pub enum Motion   { Slew /* :MS# */, Pulse(Pulse) }         // :Mn|s|e|wNNN#
 pub struct Pulse  { pub direction: GuideDirection, pub duration: PulseDuration }
-pub enum KeepAlive { /* the watchdog's reset and its action set to In Place, once A0 captures them from APCC's traffic */ }
+pub enum KeepAlive { /* Reset, and Arm (the action set to In Place, then the reset, as one value), once A0 captures them from APCC's traffic */ }
 ```
 
 There is no variant that carries text, so nothing outside this list can
@@ -244,17 +244,20 @@ whose end is a stop in place, depends on the action the servo holds,
 which this crate cannot see: the class names what the command does to
 the countdown, and the service sends it only where the plan's C5 has the
 action known to be "In Place". The write that sets the action to In
-Place is a `KeepAlive` too, as the first half of an arm: the pair, that
-write and then the reset, schedules a stop in place and nothing else,
-which the transport's contract counts as one keep-alive. The class has
-no members until A0 captures the reset and the action's write from
-APCC's traffic; the watchdog's other commands (its interval, its action
-set to anything but In Place, its disarm) are `Setting`s.
+Place belongs to the class only as the first half of an arm: the pair,
+that write and then the reset, schedules a stop in place and nothing
+else, which the transport's contract counts as one keep-alive. So the
+class holds the reset and `KeepAlive::Arm`, one value that encodes both
+frames, and no member that encodes the write alone; a write of the
+action on its own cannot be built as a `KeepAlive`. The class has no
+members until A0 captures the reset and the action's write from APCC's
+traffic; the watchdog's other commands (its interval, its action set to
+anything but In Place, its disarm) are `Setting`s.
 
 | Command | Class | Park effect | Stop-class on | Reply shape | Why the park effect |
 |---|---|---|---|---|---|
 | `#`, `:U#` | Link | Keeps | — | `Nothing` | [CMD]'s initialization sends both to a parked mount before `:PO#`; rig2's parked mount stays parked through them (G7a) |
-| `:V#`, `:GOS#`, `:G_E#`, `:GR#`, `:GD#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#`, `:GC#`, `:Gt#`, `:Gg#`, `:GG#`, `:pS#`, `:Rr#`, `:Rd#`, `:ITP#`, `:IUP#` | Read | Keeps | — | `Frames(1)` | Reads; rig2's parked mount answers them and stays parked (G7a) |
+| `:V#`, `:GOS#`, `:G_E#`, `:GR#`, `:GD#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#`, `:GC#`, `:Gt#`, `:Gg#`, `:GG#`, `:pS#`, `:Rr#`, `:Rd#`, `:ITP#`, `:IUP#` | Read | Keeps | — | `Frames(1)` | Reads; rig2's parked mount answers them and stays parked (G7a), but for `:ITP#` and `:IUP#`, which the G7a record does not hold: Astro-Physics' FindMounts sends those two to every controller on the network, parked or not, and A0 records their effect |
 | `:SL…`, `:SG…`, `:St…`, `:Sg…` | Setting | Keeps | — | `Bytes(1)` | [CMD]'s initialization sends them to a parked mount before `:PO#`; rig2's parked mount stays parked through APCC's `:SL` |
 | `:SC…` | Setting | Keeps | — | `Frames(2)` | As `:SL` |
 | `:pP#`, `:p#` | Setting | Unknown | — | `Nothing` | Not in [CMD]'s list of what ends a park, and not observed |
@@ -267,7 +270,7 @@ set to anything but In Place, its disarm) are `Setting`s.
 | `:MnNNN#`, `:MsNNN#`, `:MeNNN#`, `:MwNNN#` | Motion | Ends | — | `Nothing` | A move |
 | `:KA#` | Park | Keeps | — | `Nothing` | It parks |
 | `:PO#` | Unpark | Ends | — | `Nothing` | Park-off |
-| The watchdog's reset, and its action set to In Place (A0) | KeepAlive | — | — | — | A0 |
+| The watchdog's reset, and `Arm`: its action set to In Place, then the reset (A0) | KeepAlive | — | — | — | A0 |
 
 **What the service builds on it.** "A connect only reads" is a gate that
 passes `Link` and `Read`, and the `Stop` commands C1 names where
@@ -407,7 +410,13 @@ unit the wire carries, never as a float:
 | Kind | Unit | Short | Long | High |
 |---|---|---|---|---|
 | Hours | centiseconds of time | `HH:MM.T` (T = tenths of a minute) | `HH:MM:SS.S` | `HH:MM:SS.SS` |
-| Degrees | deciarcseconds | `sDD*MM` (two or three degree digits) | `sDD*MM:SS` | `sDD*MM:SS.S` |
+| Degrees | deciarcseconds | `sDD*MM` | `sDD*MM:SS` | `sDD*MM:SS.S` |
+
+The degree field takes two or three digits in every precision, and the
+sign is optional where the quantity cannot be negative: rig2 answers
+`:GZ#` with `+00*02:39.0#` (G7a), and INDI records `:Gg#` as
+`+77*01:42#`, so azimuth and longitude read `DD` or `DDD` degrees, a
+`+` accepted, at each precision.
 
 ```rust
 pub enum Precision { Short, Long, High }
@@ -450,10 +459,10 @@ derived ([development-workflow.md § Typed physical quantities](../skills/develo
 | `ClockTime` | writes `HH:MM:SS` | whole seconds | [0, 24 h) | `from_hms(u8, u8, u8)`, `hms()` |
 | `Declination` | `±DD*MM:SS.S` | deciarcseconds | [−90°, +90°] | `from_degrees(f64)`, `degrees() -> f64` |
 | `Altitude` | `±DD*MM:SS.S` | deciarcseconds | [−90°, +90°] | `degrees()` |
-| `Azimuth` | `DDD*MM:SS.S`, a sign accepted | deciarcseconds | [0°, 360°) | `degrees()` |
+| `Azimuth` | `DD*MM:SS.S` or `DDD*MM:SS.S`, a `+` accepted | deciarcseconds | [0°, 360°) | `degrees()` |
 | `Latitude` | reads `±DD*MM:SS.S` | deciarcseconds, north positive | [−90°, +90°] | `degrees()` |
 | `SiteLatitude` | writes `±DD*MM:SS` | whole arcseconds, north positive | [−90°, +90°] | `from_degrees(f64)`, `degrees()` |
-| `Longitude` | reads `DDD*MM:SS.S` | deciarcseconds **west** of Greenwich | [0°, 360°) | `east_degrees() -> f64` in (−180°, +180°] |
+| `Longitude` | reads `DD*MM:SS.S` or `DDD*MM:SS.S` (and the long and short forms), a `+` accepted | deciarcseconds **west** of Greenwich | [0°, 360°) | `east_degrees() -> f64` in (−180°, +180°] |
 | `SiteLongitude` | writes `DDD*MM:SS` | whole arcseconds **west** of Greenwich | [0°, 360°) | `from_east_degrees(f64)`, `east_degrees()` |
 | `UtcOffset` | writes `±HH:MM:SS`; reads signed or 24-hour | seconds **added to local time to give UTC** | [−12 h, +12 h] | `from_iso_seconds(i32)`, `iso_seconds() -> i32` |
 | `CalendarDate` | `MM/DD/YY`; reads `/` or `:`, one or two digits | year, month, day | 1997-01-01 to 2096-12-31 | `from_ymd(u16, u8, u8)`, `ymd()` |
