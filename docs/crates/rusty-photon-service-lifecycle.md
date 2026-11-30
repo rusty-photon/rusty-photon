@@ -633,8 +633,8 @@ three changes:
 ```toml
 # services/<name>/Cargo.toml
 # Enable the Windows Service Control Manager dispatch only on Windows;
-# on Unix the `scm` feature would pull in `windows-service` for no
-# runtime benefit.
+# on Unix the `scm` feature would pull in `tracing-appender` and
+# `rusty-photon-config` for no runtime benefit.
 [target.'cfg(windows)'.dependencies]
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 ```
@@ -795,7 +795,7 @@ crates/rusty-photon-service-lifecycle/src/
 | `tracing-error` | `ErrorLayer` so panic reports carry the active `SpanTrace` |
 | `tracing-appender` (opt, feature `scm`) | SCM-mode rolling log file + non-blocking writer |
 | `rusty-photon-config` (opt, feature `scm`) | the Windows `ProgramData` root the SCM-mode log directory sits under |
-| `windows-service` (opt, feature `scm`) | Windows Service Control Manager dispatch + control handler |
+| `windows-service` (opt, feature `scm`, Windows only) | Windows Service Control Manager dispatch + control handler |
 
 Workspace-pinned versions live in the workspace `Cargo.toml` — except
 `color-eyre`, `tracing-error`, and `tracing-appender`, which are
@@ -810,7 +810,6 @@ under `[target.'cfg(windows)'.dependencies]`, so Unix builds get zero
 `windows-service`/`tracing-appender` content in their dep tree.
 
 `windows-service` is `windows-service = "0.8"` — the Mullvad-
-maintained Rust wrapper around the Windows Service Control API.
-On non-Windows targets the crate's library is essentially empty, so
-even if a consumer enables `scm` and is built on Linux/macOS the
-runtime cost is zero.
+maintained Rust wrapper around the Windows Service Control API. It
+sits in this crate's `[target.'cfg(windows)'.dependencies]`, so it is
+never built on Linux/macOS, even when a consumer enables `scm` there.

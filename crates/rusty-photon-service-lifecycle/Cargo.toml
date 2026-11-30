@@ -33,8 +33,8 @@ rusty-photon-config = { workspace = true, optional = true }
 [features]
 default = []
 # Enables Windows Service Control Manager dispatch via `ServiceRunner::scm_mode(true)`
-# and the SCM-mode rolling-file logging in `init_service_tracing`. Pulls in the
-# `windows-service`, `tracing-appender` and `rusty-photon-config` crates.
+# and the SCM-mode rolling-file logging in `init_service_tracing`. Pulls in
+# `tracing-appender` and `rusty-photon-config`, and on Windows `windows-service`.
 # Adopters: every service binary,
 # via `[target.'cfg(windows)'.dependencies]` (see any service's Cargo.toml).
 scm = ["dep:windows-service", "dep:tracing-appender", "dep:rusty-photon-config"]
