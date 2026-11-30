@@ -355,14 +355,21 @@ letting it lapse is what makes the device act, by the device's own
 design; starting it schedules a stop in place and nothing else. A
 command that renews a countdown ending in anything else, a slew to a
 park position for one, is not a keep-alive, and a driver that cannot
-tell what its device's countdown ends in sends none. `on_last_disconnect`
-sends none: the no-client state is a state to assert, and renewing a
-countdown is the poll's, which runs whether or not a client is
-attached.
+tell what its device's countdown ends in sends none. A keep-alive that
+starts a countdown may open with the write that sets what the countdown
+ends in, when that write sets it to a stop in place: the pair, the
+write and then the start, schedules a stop in place and nothing else,
+so it is one keep-alive, as `ap-mount` arms the servo's watchdog with
+its action set to In Place. The same write on its own, or setting any
+other ending, is a write of the device's settings.
+`on_last_disconnect` sends none: the no-client state is a state to
+assert, and renewing a countdown is the poll's, which runs whether or
+not a client is attached.
 
 Nothing else goes out from these three: not a slew, a park, a cover or
 lamp, a power or dew toggle, a guide pulse or a write of the device's
-settings, each of which tenet 3 leaves to an operator or a workflow.
+settings but the one that opens a keep-alive, each of which tenet 3
+leaves to an operator or a workflow.
 
 ## The command lock
 
