@@ -1,0 +1,242 @@
+# rig2's GTO controller, read directly: stage A0 of the Astro-Physics mount driver
+
+> **Not yet run.** This folder holds stage A0's tools and its procedure.
+> No command in it has reached rig2's controller. A0 runs at the owner's
+> word; the folder is then renamed `<date>-ap-mount-a0-mach1-gto-rig2/`,
+> and the sections marked *not yet run* hold what it showed.
+
+Stage A0 of [the plan](../../plans/astro-physics-mount.md#staging) reads
+rig2's GTOCP4 controller directly, on the firmware the driver runs
+against, with APCC Pro running beside the probe as it runs every day. It
+captures:
+
+- the controller's reply to every read the driver's first version sends,
+  over each network path the controller answers;
+- the commands APCC uses to arm, feed and set the servo's watchdog (the
+  plan's C5), from APCC's own log;
+- the status string and the pier side through a night of tracking that
+  the owner drives from APCC.
+
+The captures become the protocol crate's fixtures
+([its design, § Fixtures](../../crates/ap-gto-protocol.md#fixtures)),
+and what they show goes into
+[the command language's notes](../../references/astro-physics-gto-command-set.md).
+Nothing in A0 sets, stops, moves, parks or syncs the mount: APCC runs
+beside the probe, and the probe sends only reads.
+
+This is the fourth kind of record [the index](../README.md) names: a
+check a plan's stage asks for on a rig. Its evidence is the scripts as
+run, each run's log naming the probe's SHA-256, and their output.
+
+## What is tested
+
+| | |
+|---|---|
+| Rig | rig2: Windows 11 Pro 25H2 x64, Windows PowerShell 5.1 |
+| Mount | Astro-Physics Mach 1 GTO, GTOCP4 controller on the observatory's Ethernet, firmware `VCP4-P02-22` as APCC's log reads it (`Mount Version received: VCP4-P02-22`); the record keeps the controller's own `:V#` reply over each path |
+| Mount software | APCC Pro 1.9.8.21, connected to the mount over HTTP, and the bridge of the [G7a record](../2026-11-27-mount-bridge-mach1-gto-rig2/README.md), which reaches the mount through APCC |
+| Tools | [ap-gto-probe.ps1](ap-gto-probe.ps1) and [apcc-log-extract.ps1](apcc-log-extract.ps1) at this record's commit |
+| Time | *Not yet run* |
+
+## What A0 checks, and where the answer is
+
+| Check | How | Output |
+|---|---|---|
+| A reply to every read of the first version: `:V#`, `:GOS#`, `:G_E#`, `:GR#`, `:GD#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#`, `:GC#`, `:Gt#`, `:Gg#`, `:GG#`, `:pS#`, `:Rr#`, `:Rd#` | The day-time snapshot over TCP (port 23), UDP and HTTP | A `.replies` file per path |
+| The TCP and UDP command ports | `:ITP#` and `:IUP#` over each path that answers | The snapshot |
+| Whether a new TCP connection answers in short format | The first `:GR#` and `:GD#` replies on the connection | The TCP `.replies` file |
+| The site, the clock and their sign conventions | `:Gt#`, `:Gg#`, `:GG#`, `:GL#` and `:GC#`, against rig2's site in APCC and the host's clock | The snapshot, beside the owner's reading of APCC |
+| The custom rates' format | `:Rr#` and `:Rd#` | The snapshot |
+| The meridian delay, if a command reads it | `:GM#`, the likely read by APCC's poll | The snapshot |
+| What APCC polls that no document names | `:GH#`, `:Gh#`, `:HRG#` and `:HDG#` | The snapshot |
+| The reply latency over each path | The time to the first byte of every reply | `exchanges.tsv` |
+| `:GOS#`'s tracking, slewing and moving states, and `:pS#` on both sides of the meridian with the hour angle known | The night's `watch`; the hour angle from `:GS#` and `:GR#`, beside `:GH#`, by its replies the likely hour-angle read | A `.replies` file per state, and `exchanges.tsv` |
+| The watchdog's commands | APCC's log while the owner, the mount parked, turns Safety Park off and on, changes its interval and its action, and sets all three back as found | `apcc-counts.txt` and `apcc-traffic.txt` for each change |
+| APCC's settings: Safety Park's state, interval and action; the servo's Auto-Park; the park position; whether the meridian and horizon limits are on, and what they hold; "Clear Meridian Delay on Exit"; whether the servo's horizon check (`:ho#`) is on | The owner reads them in APCC, before and after | § APCC's settings |
+| Nothing changes | The mount's status, position and park state (`:GOS#`, `:GR#`, `:GD#`, `:pS#`) and APCC's Safety Park settings read the same before and after each run | The snapshots, and the owner's readings |
+
+## The tools
+
+- **[ap-gto-probe.ps1](ap-gto-probe.ps1)**, the read-only probe. Its
+  header comment holds its allowlist with the evidence for each command,
+  what it never sends and why, its capture rules and its outputs. In
+  short:
+  - It sends only the 23 reads on its list: the sixteen above,
+    `:ITP#` and `:IUP#`, and the five reads APCC polls that no document
+    names. No parameter adds a command. Before any network I/O it
+    builds every command of the run and refuses, exit code 2, if one is
+    not on the list, comparing case-sensitively (`:Rd#` reads the Dec
+    rate, `:RD…#` writes it).
+  - It never sends `#` alone, which clears the controller's input
+    buffer: a new connection holds nothing of the probe's to clear, and
+    how the controller keeps the buffers of several ports, APCC's among
+    them, is not published. It sends `:U#` only with
+    `-AllowLongFormatSwitch`, in snapshot mode, once on each TCP or
+    serial connection, and then reads `:GR#` and `:GD#` again; never
+    over HTTP or UDP.
+  - It reaches the controller over TCP, UDP (never a broadcast), HTTP
+    (`GET http://<mount>/cmd.cgi?CMD=…`, as APCC does) and a serial port
+    at 9600 8N1, each named by its parameters, one connection each per
+    run, one command at a time, 250 ms apart.
+  - It assumes no framing: it keeps every byte until the line has been
+    quiet for 400 ms after the last one, capped at 3 s, records the
+    times to the first and the last byte and each read, silence as an
+    outcome of its own, and bytes that arrive later as late.
+  - `snapshot` reads everything once per path; `watch` reads `:GOS#`,
+    `:GR#`, `:GD#`, `:pS#`, `:GS#` and `:GH#` every 10 s until a stop
+    time or Ctrl-C. `-DryRun` prints what would be sent where, and
+    opens nothing.
+- **[apcc-log-extract.ps1](apcc-log-extract.ps1)** reads APCC's logs for
+  a time window and writes the command traffic, and its counts per
+  command as the G7a record's
+  [apcc-commands.txt](../2026-11-27-mount-bridge-mach1-gto-rig2/apcc-commands.txt)
+  counts them, with every command that is not a routine poll listed in
+  order with its reply. It reads files only.
+- **[test-fakes.ps1](test-fakes.ps1)** runs both against fake
+  controllers on 127.0.0.1 (TCP, UDP and HTTP) and a synthetic APCC log,
+  then reads a two-minute window of the host's real APCC log. It
+  connects to nothing but loopback. On rig2, under Windows PowerShell
+  5.1, it passed all 94 of its checks on 2026-11-29: the dry runs; six
+  refusals with nothing reaching the fakes; a reply split across reads,
+  a silent command, a late reply past the idle bound and one past the
+  total bound, a reply without `#`, short and long format around `:U#`,
+  bytes a connection sends before its first command and between two
+  captures; ports nothing listens on (TCP refused, UDP unreachable, HTTP
+  refused); a watch on one connection filing its snapshots by the state
+  `:GOS#` reads; the redaction of the host and the profile folder; and
+  the extractor's counts, masking and redaction.
+
+Both scripts redact what they write: a host given to the probe and its
+address become `<mount>`, any other private address `<private-address>`
+(the extractor writes `<address>`), and the operator's profile folder
+`%USERPROFILE%`.
+
+## Procedure
+
+The steps run in order, each at the owner's word, from a folder of the
+owner's on rig2 (`%USERPROFILE%\a0` below), the scripts copied there and
+their SHA-256 checked against this record's commit. `<mount>` stands for
+the controller's host name or address, which no file of the record holds.
+
+### 1. The day-time reads, APCC running
+
+1. The owner reads APCC's settings, for § APCC's settings.
+2. A dry run, which opens nothing:
+
+   ```
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\ap-gto-probe.ps1 -TcpHost <mount> -UdpHost <mount> -HttpHost <mount> -DryRun
+   ```
+
+3. The snapshot over the three network paths, one after another:
+
+   ```
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\ap-gto-probe.ps1 -TcpHost <mount> -UdpHost <mount> -HttpHost <mount> -ControllerNote "rig2's Mach 1 GTO" -Note "by day, APCC running" -RecordPath docs/validation/<date>-ap-mount-a0-mach1-gto-rig2 -OutDir .\a0-day
+   ```
+
+4. Where TCP port 23 refuses the connection or UDP port 23 answers
+   nothing, the `:ITP#` and `:IUP#` replies over HTTP name the ports,
+   and the snapshot runs again over that path with `-TcpPort` or
+   `-UdpPort`.
+5. `apcc-log-extract.ps1` for the minutes of the run, which shows APCC's
+   own polling beside the probe:
+
+   ```
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\apcc-log-extract.ps1 -From "<date> <start>" -To "<date> <end>" -OutDir .\a0-day-apcc
+   ```
+
+6. A snapshot over HTTP alone, and the owner's second reading of APCC's
+   settings: both read as before.
+7. Where the first TCP `:GR#` answers in short format, and the owner
+   chooses to see the switch, a snapshot over TCP alone with
+   `-AllowLongFormatSwitch`. It leaves that port in long format until
+   the controller's power is cycled.
+
+### 2. The watchdog's commands, with the owner, the mount parked
+
+1. A snapshot over HTTP: the mount reads parked.
+2. The owner, in APCC, noting the time of each change: turns Safety Park
+   off, and a minute later on; changes its interval; changes its action;
+   then sets the interval and the action back as found.
+3. `apcc-log-extract.ps1` for the window of each change, an output
+   folder each (`-OutDir .\a0-watchdog-off`, and so on).
+4. A snapshot over HTTP, and the owner's reading of Safety Park's
+   settings: the mount reads parked, and the settings read as found.
+
+### 3. The night: tracking across the meridian
+
+1. The owner drives the mount from APCC: unparks, slews to a target east
+   of the meridian an hour or so before it crosses, tracks it through
+   the flip, and parks at Park 3 at the end, noting the target and the
+   time of each slew.
+2. The probe watches over TCP, or over the path step 1 found, until a
+   stop time after the park. It runs in the owner's desktop session,
+   since a process started from an ssh session ends with the session:
+
+   ```
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\ap-gto-probe.ps1 -Mode watch -TcpHost <mount> -StopAt "<date> <time>" -ControllerNote "rig2's Mach 1 GTO" -Note "the night, APCC tracking" -RecordPath docs/validation/<date>-ap-mount-a0-mach1-gto-rig2 -OutDir .\a0-night
+   ```
+
+3. `apcc-log-extract.ps1` for a few minutes around each slew, the flip
+   and the park.
+
+### 4. Into the record
+
+The output folders are copied into this one and each file is read for
+addresses and account names before it is committed. The `.replies`
+files are copied to `crates/ap-gto-protocol/tests/fixtures/captured/vcp4-p02-22/`,
+as the crate's design names them.
+
+## Outputs
+
+| File | What it is |
+|---|---|
+| `<date>-rig2-<state>-<path>.replies` | The probe's captures in the protocol crate's fixture format: one file per state and path; a header of `controller` (the path's `:V#` reply), `path`, `state` (the snapshot's own `:GOS#` reply: parked, tracking, still, slewing or moving), `source` and `note`; and per snapshot an `@` line with its time and what preceded it, then a line per command, its bytes, a tab, and the reply's bytes as captured, `\xNN` for a byte outside printable ASCII and `\\` for a backslash, an empty field for silence |
+| `exchanges.tsv` | Every exchange: its time, path, state, snapshot and sequence, the command, the outcome (`reply` or `silence`, with `no-#`, `capped`, `late`, `closed`, `icmp-unreachable`, `http-<status>` or `empty-body` where they apply; `unasked` for the bytes a connection sent before its first command, `(connect)`, or between two captures, `(pending)`), the times to the first and the last byte, each read's time and size, the reply, the late bytes and their time, a note and the HTTP status. A backslash is `\x5c` here, as the shared transport's trace writes it |
+| `run.log` | The probe's SHA-256, the parameters, the plan, every command sent with its outcome, and a summary |
+| `apcc-traffic.txt` | APCC's traffic lines for the window, file by file |
+| `apcc-counts.txt` | Their counts per command, and every command that is not a routine poll, in order, with its reply |
+
+## What the probe does not do
+
+- **An uninitialized controller.** rig2's controller stays powered and
+  initialized. That state's replies come at A6's power cut, at the
+  AP1100's first power-up (A7), or at a day-time power cycle of rig2's
+  parked mount by the owner.
+- **The horizon check.** No command that reads `:ho#`'s state is on
+  record, so it comes from APCC's settings.
+- **`:GP#`.** APCC polls it every few seconds in its second batch
+  (`:GL#:GG#:GC#:GP#`, 120,510 times in the G7a record's third start).
+  In APCC's log of 2026-11-29 its replies count down from five minutes
+  (`00:04:58.52#`, `00:04:58.17#`, `00:04:57.81#`, `00:04:57.47#`, a
+  third of a second apart), rig2's Safety Park interval, which makes it
+  the likely read of the watchdog's countdown. It is not on the probe's
+  list; adding it is one entry in `$AllowedReads`, at the owner's word.
+- **Serial.** rig2's controller has no cable to the host, so the serial
+  path has run only in its dry run.
+- **Batches.** APCC and FindMounts send several commands in one write;
+  the probe sends one at a time, as the driver does.
+- **A late HTTP reply.** A request that times out ends its connection,
+  so over HTTP a late reply is silence; over TCP and UDP the probe keeps
+  it as late bytes.
+
+## Results
+
+### The day-time reads
+
+*Not yet run.*
+
+### The watchdog's commands
+
+*Not yet run.*
+
+### The night
+
+*Not yet run.*
+
+### APCC's settings, before and after
+
+*Not yet run.*
+
+## What this leaves
+
+*Not yet run.*
