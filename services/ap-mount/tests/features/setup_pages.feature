@@ -22,6 +22,7 @@ Feature: Setup pages
     And the command log is noted
     When I submit the setup page of device "telescope" 0 setting "mount.settle_after_slew" to "2s"
     Then the page reports the configuration was saved and the service is reloading
+    And the reload has carried its handshake
     And no frame since the note writes the site, the time, a tracking rate or a park-off
     And no frame since the note ends the park of a parked mount
 

@@ -154,6 +154,8 @@ pub struct ApMountWorld {
     pub mark: usize,
     /// Whether the seeded mount was parked when the event happened.
     pub parked_at_event: bool,
+    /// The highest connection number in the log at the note.
+    pub connection_at_note: u64,
     /// The start's failure, for a start a scenario expects to fail.
     pub start_failure: Option<String>,
     /// N.I.N.A.'s opening as sent: each command and what it answered,
@@ -480,8 +482,18 @@ impl ApMountWorld {
         self.mount = Some(mount);
     }
 
+    /// Notes the command log: its length, the last connection on it, and
+    /// whether the controller is parked, which the park check holds the
+    /// frames after the note to.
     pub async fn note(&mut self) {
-        self.mark = self.commands().await.len();
+        let log = self.commands().await;
+        self.mark = log.len();
+        self.connection_at_note = log
+            .iter()
+            .filter_map(|f| f["connection"].as_u64())
+            .max()
+            .unwrap_or(0);
+        self.parked_at_event = self.state().await["parked"] == json!(true);
     }
 
     /// The frames received since the note, as received.

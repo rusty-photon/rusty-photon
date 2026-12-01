@@ -112,6 +112,13 @@ async fn received(world: &mut ApMountWorld, item: String) {
     );
 }
 
+/// Waits, against a deadline, until `item` reaches the controller after the
+/// note.
+#[then(expr = "{string} reaches the controller after the note")]
+async fn reaches_after_note(world: &mut ApMountWorld, item: String) {
+    world.wait_for_frame_after(world.mark, &item).await;
+}
+
 #[then(expr = "the controller received {string} once since the note")]
 async fn received_once(world: &mut ApMountWorld, item: String) {
     let frames = world.frames_since_note().await;

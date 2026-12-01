@@ -192,6 +192,17 @@ pub async fn reload(world: &mut ApMountWorld) {
     world.applied_config.clone_from(&world.config);
 }
 
+/// The reload a save made since the note has opened its new connection and
+/// carried the handshake, read through the new server, whose port the
+/// client then follows.
+#[then("the reload has carried its handshake")]
+async fn reload_carried_handshake(world: &mut ApMountWorld) {
+    world
+        .wait_for_handshake_after(world.connection_at_note)
+        .await;
+    world.follow_port().await;
+}
+
 #[given("a setup-page save reloads the service")]
 #[when("a setup-page save reloads the service")]
 async fn setup_page_save_reloads(world: &mut ApMountWorld) {
@@ -226,7 +237,6 @@ async fn event_happens(world: &mut ApMountWorld, event: String) {
     world.start_service().await;
     let served = world.log_len().await;
     world.wait_for_ticks_after(served, 1).await;
-    world.parked_at_event = world.state().await["parked"] == json!(true);
     world.note().await;
     match event.as_str() {
         "connect" => {

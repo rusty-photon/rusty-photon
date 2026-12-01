@@ -18,17 +18,19 @@ Feature: The guard
       | fixed_limit_hours  | 3.0   |
     And the configuration sets "mount.guard.west_limit_hours" to "0.5"
 
-  Scenario: A tracking mount crossing the west limit has its tracking stopped and confirmed
+  Scenario: A tracking mount found past the west limit has its tracking stopped and confirmed
     Given the controller is seeded with:
       | field               | value    |
       | mount               | tracking |
-      | hour_angle_hours    | 0.499    |
+      | hour_angle_hours    | -1.0     |
       | declination_degrees | 20.0     |
       | pier_side           | west     |
     And a running ap-mount service
     And the command log is noted
-    When 20 seconds pass
-    Then the controller received ":RT9#" since the note
+    When the controller changes with:
+      | field            | value |
+      | hour_angle_hours | 0.6   |
+    Then ":RT9#" reaches the controller after the note
     And the controller is now "unparked and still"
     And the service log holds a warn line naming "west_limit_hours"
 
