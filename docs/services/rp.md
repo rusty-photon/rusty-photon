@@ -2607,9 +2607,10 @@ neighbours.
    finds hot is hot too. That sky is the median of the 80 pixels on the
    square ring 10 px from the pixel along a row or a column, those inside
    the frame; its noise is their median absolute deviation × 1.4826, and
-   at least `background_stddev`. Against it a pixel is hot when it is
-   above that sky by `threshold_sigma` × its noise and no window holds a
-   body above that sky plus 2 × its noise, capped likewise. A hot
+   at least `background_stddev`. Against it a pixel above the detection
+   threshold is hot when it is also above that sky by `threshold_sigma` ×
+   its noise and no window holds a body above that sky plus 2 × its
+   noise, capped likewise. A hot
    pixel is replaced by the median of the pixels of the grid window
    centred on it that are not hot (the lower of the two middle values
    for an even count), or by `background_mean` when all of them are.

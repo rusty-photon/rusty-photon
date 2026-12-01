@@ -328,12 +328,13 @@ fn find_hot_pixels<T: Pixel>(
             })
         })
     };
+    let mut ring = Vec::with_capacity(80);
     view.indexed_iter()
         .filter(|&(cell, raw)| {
             let raw = raw.to_f64();
             raw > threshold
                 && (!holds_body(cell, body_level)
-                    || sky_around(view, cell).is_some_and(|sky| {
+                    || sky_around(view, cell, &mut ring).is_some_and(|sky| {
                         let sky = Sky {
                             stddev: sky.stddev.max(frame.stddev),
                             ..sky
@@ -349,20 +350,28 @@ fn find_hot_pixels<T: Pixel>(
 /// The sky around `(r, c)`: the median of the pixels of `view` on the
 /// square ring [`SKY_RING_PX`] from it along a row or a column, those
 /// inside the frame, and their median absolute deviation from it as a
-/// Gaussian's standard deviation. `None` when none is inside.
-fn sky_around<T: Pixel>(view: &ArrayView2<T>, (r, c): (usize, usize)) -> Option<Sky> {
+/// Gaussian's standard deviation. `None` when none is inside. `ring` is
+/// scratch space, whatever it held before.
+fn sky_around<T: Pixel>(
+    view: &ArrayView2<T>,
+    (r, c): (usize, usize),
+    ring: &mut Vec<f64>,
+) -> Option<Sky> {
     let (near, far) = (SKY_RING_PX.saturating_neg(), SKY_RING_PX);
     let rows = (near..=far).flat_map(move |i| [(near, i), (far, i)]);
     let columns = (near.saturating_add(1)..far).flat_map(move |i| [(i, near), (i, far)]);
-    let mut values: Vec<f64> = rows
-        .chain(columns)
-        .filter_map(|(dr, dc)| Some((r.checked_add_signed(dr)?, c.checked_add_signed(dc)?)))
-        .filter_map(|cell| view.get(cell).copied())
-        .map(Pixel::to_f64)
-        .collect();
-    let level = lower_median(&mut values)?;
-    let mut deviations: Vec<f64> = values.iter().map(|v| (v - level).abs()).collect();
-    let deviation = lower_median(&mut deviations)?;
+    ring.clear();
+    ring.extend(
+        rows.chain(columns)
+            .filter_map(|(dr, dc)| Some((r.checked_add_signed(dr)?, c.checked_add_signed(dc)?)))
+            .filter_map(|cell| view.get(cell).copied())
+            .map(Pixel::to_f64),
+    );
+    let level = lower_median(ring)?;
+    for value in ring.iter_mut() {
+        *value = (*value - level).abs();
+    }
+    let deviation = lower_median(ring)?;
     Some(Sky {
         level,
         stddev: MAD_TO_STDDEV * deviation,
@@ -1163,6 +1172,21 @@ mod tests {
         assert_eq!(data[[32, 32]], 1022.0);
     }
 
+    /// A hot pair on sky noisier than the frame: 1011, 1030 and 1049 ADU
+    /// in turn along every diagonal, so every ring has a median of 1030
+    /// and a noise of 28 ADU, and every 3×3 window holds three of each.
+    /// The pair lies on a 1011 and a 1030. Above the median by the frame's
+    /// σ, a window's three 1049 cells would make a body with the pair;
+    /// above it by the ring's own noise, nothing but the pair is.
+    #[test]
+    fn suppression_judges_the_sky_around_a_pixel_by_its_own_noise() {
+        let mut arr = Array2::from_shape_fn((64, 64), |(r, c)| [1011_u16, 1030, 1049][(r + c) % 3]);
+        arr[[31, 32]] = 30_000;
+        arr[[32, 32]] = 30_000;
+        let hot = hot_pixels(&arr.view(), &flat_background(), 5.0);
+        assert_eq!(hot, [(31, 32), (32, 32)]);
+    }
+
     /// The sky around a pixel is read from the ring alone, whatever lies
     /// nearer the pixel: 27 of its pixels at 990, 27 at 1000 and 26 at
     /// 1010 have a median of 1000 and a median absolute deviation of 10.
@@ -1175,7 +1199,7 @@ mod tests {
         for (k, cell) in ring.enumerate() {
             arr[cell] = [990, 1000, 1010][k % 3];
         }
-        let sky = sky_around(&arr.view(), (32, 32)).unwrap();
+        let sky = sky_around(&arr.view(), (32, 32), &mut Vec::new()).unwrap();
         assert_eq!(sky.level, 1000.0);
         assert!((sky.stddev - 14.826).abs() < 1e-9, "stddev {}", sky.stddev);
     }
@@ -1191,14 +1215,14 @@ mod tests {
         for r in 0..10 {
             arr[[r, 10]] = 1000;
         }
-        let sky = sky_around(&arr.view(), (0, 0)).unwrap();
+        let sky = sky_around(&arr.view(), (0, 0), &mut Vec::new()).unwrap();
         assert_eq!((sky.level, sky.stddev), (1000.0, 0.0));
     }
 
     #[test]
     fn a_frame_smaller_than_the_ring_has_no_sky_around_a_pixel() {
         let arr = Array2::<u16>::from_elem((5, 5), 1000);
-        assert!(sky_around(&arr.view(), (2, 2)).is_none());
+        assert!(sky_around(&arr.view(), (2, 2), &mut Vec::new()).is_none());
     }
 
     /// `make_gaussian`'s star seen in the red pixels of an RGGB mosaic
