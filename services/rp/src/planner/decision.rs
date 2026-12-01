@@ -405,10 +405,9 @@ impl From<&rp_targets::Target> for PlannerTarget {
 /// division by 10^9 is the one rounding. A duration of 2^32 s or more,
 /// which no exposure is, falls back to `as_secs_f64`.
 fn nearest_secs(d: std::time::Duration) -> f64 {
-    u32::try_from(d.as_secs()).map_or_else(
-        |_| d.as_secs_f64(),
-        |secs| f64::from(secs).mul_add(1e9, f64::from(d.subsec_nanos())) / 1e9,
-    )
+    u32::try_from(d.as_secs()).map_or(d.as_secs_f64(), |secs| {
+        f64::from(secs).mul_add(1e9, f64::from(d.subsec_nanos())) / 1e9
+    })
 }
 
 #[cfg(test)]
