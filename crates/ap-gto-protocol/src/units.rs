@@ -14,19 +14,50 @@ use crate::sexagesimal::{
     CS_PER_HOUR, CS_PER_SECOND, DAS_PER_ARCSECOND, DAS_PER_DEGREE,
 };
 
-/// Rounds a value already checked to lie well inside `i32` to the nearest
-/// integer.
+/// Rounds `value` to the nearest integer, halves away from zero, as an
+/// `i32`; `None` for `NaN`, an infinity, or a rounded value outside `i32`.
 ///
-/// Float-to-int `as` saturates (and maps `NaN` to 0); every caller checks the
-/// range first, so it never does here. No fallible `f64` to integer
-/// conversion exists to spell this with.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "float-to-int `as` is the round this helper names; no TryFrom<f64> exists"
-)]
-const fn round_to_i32(value: f64) -> i32 {
-    value.round() as i32
+/// No `TryFrom<f64>` exists, so the integer is read from the rounded
+/// value's bits: an integral `f64` of magnitude below 2^31 is its
+/// mantissa, with the implicit leading bit, shifted right by 52 less its
+/// exponent, exactly.
+fn checked_round_to_i32(value: f64) -> Option<i32> {
+    const MANTISSA_BITS: u32 = 52;
+    const MANTISSA_MASK: u64 = (1 << MANTISSA_BITS) - 1;
+    const EXPONENT_MASK: u64 = 0x7FF;
+    const EXPONENT_BIAS: u64 = 1_023;
+    let rounded = value.round();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
+        return None;
+    }
+    let bits = rounded.to_bits();
+    let biased_exponent = bits.checked_shr(MANTISSA_BITS)? & EXPONENT_MASK;
+    // A biased exponent below the bias is a magnitude below 1, which an
+    // integral value has only as zero (or minus zero).
+    let Some(exponent) = biased_exponent.checked_sub(EXPONENT_BIAS) else {
+        return Some(0);
+    };
+    let shift = u64::from(MANTISSA_BITS).checked_sub(exponent)?;
+    let mantissa = (bits & MANTISSA_MASK) | (1 << MANTISSA_BITS);
+    let magnitude = i64::try_from(mantissa.checked_shr(u32::try_from(shift).ok()?)?).ok()?;
+    let negative = rounded.is_sign_negative();
+    i32::try_from(if negative {
+        magnitude.checked_neg()?
+    } else {
+        magnitude
+    })
+    .ok()
+}
+
+/// Rounds a constructor's scaled input to its integer unit, refusing a
+/// value no `i32` holds as `quantity` outside `range`. Every caller checks
+/// its input's range first, so for those inputs this always succeeds.
+fn round_to_i32(
+    value: f64,
+    quantity: &'static str,
+    range: &'static str,
+) -> Result<i32, RangeError> {
+    checked_round_to_i32(value).ok_or_else(|| RangeError::new(quantity, value, range))
 }
 
 /// Checks that `value` lies in `min..=max`.
@@ -104,7 +135,12 @@ impl RightAscension {
     pub fn from_hours(hours: f64) -> Result<Self, RangeError> {
         let hours = check_f64(hours, 0.0, 24.0, "right ascension", Self::RANGE)?;
         Ok(Self(
-            round_to_i32(hours * f64::from(CS_PER_HOUR)).rem_euclid(CS_PER_DAY),
+            round_to_i32(
+                hours * f64::from(CS_PER_HOUR),
+                "right ascension",
+                Self::RANGE,
+            )?
+            .rem_euclid(CS_PER_DAY),
         ))
     }
 
@@ -157,7 +193,11 @@ impl HourAngle {
     /// [`RangeError`] outside [−12, +12] h or for `NaN`.
     pub fn from_hours(hours: f64) -> Result<Self, RangeError> {
         let hours = check_f64(hours, -12.0, 12.0, "hour angle", Self::RANGE)?;
-        Ok(Self(round_to_i32(hours * f64::from(CS_PER_HOUR))))
+        Ok(Self(round_to_i32(
+            hours * f64::from(CS_PER_HOUR),
+            "hour angle",
+            Self::RANGE,
+        )?))
     }
 
     /// The value in centiseconds of time.
@@ -327,7 +367,11 @@ impl Declination {
     /// [`RangeError`] outside [−90°, +90°] or for `NaN`.
     pub fn from_degrees(degrees: f64) -> Result<Self, RangeError> {
         let degrees = check_f64(degrees, -90.0, 90.0, "declination", Self::RANGE)?;
-        Ok(Self(round_to_i32(degrees * f64::from(DAS_PER_DEGREE))))
+        Ok(Self(round_to_i32(
+            degrees * f64::from(DAS_PER_DEGREE),
+            "declination",
+            Self::RANGE,
+        )?))
     }
 
     /// The value in deciarcseconds.
@@ -502,7 +546,11 @@ impl SiteLatitude {
     /// [`RangeError`] outside [−90°, +90°] or for `NaN`.
     pub fn from_degrees(degrees: f64) -> Result<Self, RangeError> {
         let degrees = check_f64(degrees, -90.0, 90.0, "site latitude", Self::RANGE)?;
-        Ok(Self(round_to_i32(degrees * f64::from(ARCSEC_PER_DEGREE))))
+        Ok(Self(round_to_i32(
+            degrees * f64::from(ARCSEC_PER_DEGREE),
+            "site latitude",
+            Self::RANGE,
+        )?))
     }
 
     /// The value in whole arcseconds.
@@ -611,7 +659,12 @@ impl SiteLongitude {
             "-180 to +180 degrees east",
         )?;
         Ok(Self(
-            round_to_i32(-east * f64::from(ARCSEC_PER_DEGREE)).rem_euclid(ARCSEC_PER_CIRCLE),
+            round_to_i32(
+                -east * f64::from(ARCSEC_PER_DEGREE),
+                "site longitude",
+                Self::RANGE,
+            )?
+            .rem_euclid(ARCSEC_PER_CIRCLE),
         ))
     }
 
@@ -956,6 +1009,59 @@ impl NetworkPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_checked_round_to_i32_at_the_i32_edges() {
+        assert_eq!(checked_round_to_i32(f64::from(i32::MAX)), Some(i32::MAX));
+        assert_eq!(checked_round_to_i32(f64::from(i32::MIN)), Some(i32::MIN));
+        assert_eq!(checked_round_to_i32(2_147_483_646.6), Some(i32::MAX));
+        assert_eq!(checked_round_to_i32(-2_147_483_647.6), Some(i32::MIN));
+        assert_eq!(checked_round_to_i32(2_147_483_647.5), None);
+        assert_eq!(checked_round_to_i32(-2_147_483_648.5), None);
+    }
+
+    #[test]
+    fn test_checked_round_to_i32_rounds_halves_away_from_zero() {
+        assert_eq!(checked_round_to_i32(0.5), Some(1));
+        assert_eq!(checked_round_to_i32(-0.5), Some(-1));
+        assert_eq!(checked_round_to_i32(2.5), Some(3));
+        assert_eq!(checked_round_to_i32(-2.5), Some(-3));
+        assert_eq!(checked_round_to_i32(-0.4), Some(0));
+        assert_eq!(checked_round_to_i32(-0.0), Some(0));
+        assert_eq!(checked_round_to_i32(0.0), Some(0));
+        assert_eq!(checked_round_to_i32(1.0), Some(1));
+        assert_eq!(checked_round_to_i32(8_639_999.6), Some(8_640_000));
+        assert_eq!(checked_round_to_i32(-1_234_567.0), Some(-1_234_567));
+    }
+
+    #[test]
+    fn test_checked_round_to_i32_refuses_nan_and_infinities() {
+        assert_eq!(checked_round_to_i32(f64::NAN), None);
+        assert_eq!(checked_round_to_i32(f64::INFINITY), None);
+        assert_eq!(checked_round_to_i32(f64::NEG_INFINITY), None);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: if cfg!(miri) { 4 } else { 1024 },
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// The bit-level conversion agrees with a float-to-int cast wherever
+        /// the rounded value fits `i32`, and refuses it wherever it does not.
+        #[test]
+        fn test_checked_round_to_i32_agrees_with_a_cast(value in -3.0e9f64..3.0e9) {
+            let cast = value.round() as i64;
+            proptest::prop_assert_eq!(checked_round_to_i32(value), i32::try_from(cast).ok());
+        }
+    }
+
+    #[test]
+    fn test_round_to_i32_names_the_quantity() {
+        let err = round_to_i32(1e12, "declination", "-90 to +90 degrees").unwrap_err();
+        assert_eq!(err.quantity(), "declination");
+    }
 
     #[test]
     fn test_right_ascension_from_hours_folds_24h_to_zero() {
