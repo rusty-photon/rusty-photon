@@ -488,7 +488,21 @@ impl Model {
         self.parked = false;
     }
 
+    /// Parks where the mount stands, as `:KA#` does, storing the position
+    /// as the park a later `:PO#` restores.
     fn park_here(&mut self, now: Duration) {
+        self.park_in_place(now);
+        let ha = self.hour_angle(now);
+        self.stored_park = Some(Pointing {
+            hour_angle_hours: ha,
+            declination_degrees: self.declination,
+        });
+        self.stored_side = self.side;
+    }
+
+    /// Parks where the mount stands and stores nothing: Auto-Park's park,
+    /// which keeps the stored park the last `:KA#` left.
+    fn park_in_place(&mut self, now: Duration) {
         self.stop_goto(now);
         self.open_move = None;
         self.ra_pulse = None;
@@ -497,11 +511,17 @@ impl Model {
         self.parked = true;
         let ha = self.hour_angle(now);
         self.anchor = Anchor::HourAngle(ha);
-        self.stored_park = Some(Pointing {
-            hour_angle_hours: ha,
-            declination_degrees: self.declination,
-        });
-        self.stored_side = self.side;
+    }
+
+    /// Gives a controller that lost its pointing the stored park's pose, as
+    /// `:PO#` restores it.
+    const fn restore_stored_park(&mut self) {
+        if let Some(park) = self.stored_park {
+            self.declination = park.declination_degrees;
+            self.side = self.stored_side;
+            self.anchor = Anchor::HourAngle(park.hour_angle_hours);
+        }
+        self.lost = false;
     }
 
     fn lose_pointing(&mut self, now: Duration) {
@@ -648,7 +668,9 @@ impl Model {
     fn apply_pointing(&mut self, now: Duration, patch: &StatePatch) {
         if let Some(initialized) = patch.initialized {
             if initialized {
-                self.lost = false;
+                if self.lost {
+                    self.restore_stored_park();
+                }
                 if self.date.is_none() {
                     self.date = CalendarDate::from_ymd(2026, 11, 29).ok();
                 }
@@ -675,7 +697,7 @@ impl Model {
                 .declination_degrees
                 .unwrap_or_else(|| self.declination_now(now));
             self.set_pointing(now, ha, dec);
-            if self.parked {
+            if self.parked && !self.lost {
                 self.stored_park = Some(Pointing {
                     hour_angle_hours: fold12(ha),
                     declination_degrees: self.declination,
@@ -730,13 +752,10 @@ impl Model {
         self.open_move = None;
         self.limit_reached = false;
         match mount {
-            MountSeed::Parked => {
-                self.park_here(now);
-                if self.lost {
-                    // A parked uninitialized controller reads the pole and 0h.
-                    self.declination = 90.0;
-                }
-            }
+            // An uninitialized controller's park is Auto-Park's, which
+            // stores nothing: its stored park stays the last `:KA#`'s.
+            MountSeed::Parked if self.lost => self.park_in_place(now),
+            MountSeed::Parked => self.park_here(now),
             MountSeed::Still => {
                 self.parked = false;
                 self.stop_tracking(now);
@@ -994,11 +1013,8 @@ impl Model {
                 Answer::silence(nothing)
             }
             Command::Unpark => {
-                if let Some(park) = self.stored_park {
-                    self.declination = park.declination_degrees;
-                    self.side = self.stored_side;
-                    self.anchor = Anchor::HourAngle(park.hour_angle_hours);
-                    self.lost = false;
+                if self.stored_park.is_some() {
+                    self.restore_stored_park();
                 }
                 self.parked = false;
                 self.goto = None;
@@ -1014,7 +1030,11 @@ impl Model {
         match read {
             Read::Version => Answer::new(
                 Self::with_hash(self.firmware.clone()),
-                Source::Captured(replies::POWER_UP),
+                if self.firmware == replies::DEFAULT_FIRMWARE {
+                    Source::Captured(replies::POWER_UP)
+                } else {
+                    Source::Modelled("a seeded firmware, in the captured form")
+                },
             ),
             Read::Status => {
                 let mut s = self.status();
@@ -1057,10 +1077,13 @@ impl Model {
                     } else {
                         Precision::Short
                     };
-                    Answer::new(
-                        Self::degrees_reply(self.declination_now(now), precision),
-                        Source::Captured(replies::POWER_UP),
-                    )
+                    let dec = self.declination_now(now);
+                    let source = if long && (dec - 90.0).abs() < f64::EPSILON {
+                        Source::Captured(replies::POWER_UP)
+                    } else {
+                        Source::Modelled("an uninitialized reading other than the captured one")
+                    };
+                    Answer::new(Self::degrees_reply(dec, precision), source)
                 } else {
                     Answer::new(
                         Self::degrees_reply(self.declination_now(now), precision),
@@ -2018,6 +2041,101 @@ mod tests {
             },
         );
         assert!(signature_reads(&mut pole_only));
+    }
+
+    #[test]
+    fn test_seeded_uninitialized_park_keeps_the_last_ka_park() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(false),
+                mount: Some(MountSeed::Parked),
+                ..StatePatch::default()
+            },
+        );
+        assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+90*00:00#");
+        send(&mut m, T0, b":PO#", &mut long);
+        assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+89*59:58.9#");
+        assert!(m.view(T0).initialized);
+    }
+
+    #[test]
+    fn test_initialized_seed_after_uninitialized_has_a_real_pointing() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(false),
+                mount: Some(MountSeed::Parked),
+                ..StatePatch::default()
+            },
+        );
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(true),
+                ..StatePatch::default()
+            },
+        );
+        assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+89*59:58.9#");
+        assert!(!signature_reads(&mut m));
+    }
+
+    #[test]
+    fn test_seeded_pointing_of_a_lost_parked_controller_is_not_stored() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(false),
+                mount: Some(MountSeed::Parked),
+                declination_degrees: Some(-90.0),
+                ..StatePatch::default()
+            },
+        );
+        let park = m.view(T0).stored_park.unwrap();
+        assert!((park.declination_degrees - RIG2_PARK3_DECLINATION).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_sources_say_captured_only_for_the_captured_replies() {
+        let mut m = Model::default();
+        let mut long = true;
+        assert!(send(&mut m, T0, b":V#", &mut long)
+            .source
+            .to_string()
+            .starts_with("captured"));
+        m.apply(
+            T0,
+            &StatePatch {
+                firmware: Some("VCP5-P02-19".to_owned()),
+                initialized: Some(false),
+                mount: Some(MountSeed::Still),
+                ..StatePatch::default()
+            },
+        );
+        assert!(send(&mut m, T0, b":V#", &mut long)
+            .source
+            .to_string()
+            .starts_with("modelled"));
+        assert!(send(&mut m, T0, b":GD#", &mut long)
+            .source
+            .to_string()
+            .starts_with("captured"));
+        m.apply(
+            T0,
+            &StatePatch {
+                declination_degrees: Some(-90.0),
+                ..StatePatch::default()
+            },
+        );
+        assert!(send(&mut m, T0, b":GD#", &mut long)
+            .source
+            .to_string()
+            .starts_with("modelled"));
     }
 
     #[test]

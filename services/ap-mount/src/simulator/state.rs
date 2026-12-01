@@ -175,8 +175,11 @@ pub struct StatePatch {
     pub slew_degrees_per_second: Option<f64>,
     pub ra_when_uninitialized_and_still: Option<RaWhenStill>,
     /// `false` gives the controller a power-up's uninitialized state with
-    /// the power left on; `true` gives it a pointing at the seeded
-    /// position.
+    /// the power left on, its stored park kept; `true` gives an
+    /// uninitialized controller back a pointing, the stored park's pose as
+    /// `:PO#` restores it, which a position in the same patch then moves.
+    /// An uninitialized controller seeded `parked` is Auto-Park's park,
+    /// which stores nothing.
     pub initialized: Option<bool>,
     /// `false` leaves the controller's date unwritten, so `:GC#` answers
     /// `0/0/0`, as after a power-up; `true` writes one. Applied after

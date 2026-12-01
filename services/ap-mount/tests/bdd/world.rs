@@ -34,6 +34,13 @@ use tokio::time::sleep;
 /// The poll's cadence the suite configures, `transport.polling_interval`.
 pub const POLLING_INTERVAL: Duration = Duration::from_millis(500);
 
+/// How long a reconnect may take: the shared transport retries every 5 s
+/// and then runs the handshake, on a runner that may be loaded.
+const RECONNECT_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The gap between two reads of the command log while a step waits on it.
+const DEBUG_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
 /// Whole-request budget for one call to a `/debug/v1/*` route.
 const DEBUG_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -352,6 +359,42 @@ impl ApMountWorld {
             .json()
             .await
             .expect("the command log")
+    }
+
+    /// The highest connection number the simulator has logged a frame on.
+    pub async fn last_connection(&self) -> u64 {
+        self.commands()
+            .await
+            .iter()
+            .filter_map(|f| f["connection"].as_u64())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Waits until a connection opened after `before` has carried the
+    /// handshake's `:V#` and a `:GOS#` after it: the reconnect done.
+    pub async fn wait_for_handshake_after(&self, before: u64) {
+        let deadline = tokio::time::Instant::now() + RECONNECT_DEADLINE;
+        loop {
+            let log = self.commands().await;
+            let mut seen_version = false;
+            let done = log
+                .iter()
+                .filter(|f| f["connection"].as_u64().is_some_and(|c| c > before))
+                .any(|f| {
+                    let command = f["command"].as_str().unwrap_or_default();
+                    seen_version |= command == ":V#";
+                    seen_version && command == ":GOS#"
+                });
+            if done {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no new connection after connection {before} carried the handshake's :V# and :GOS# within {RECONNECT_DEADLINE:?}"
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
     }
 
     pub async fn note(&mut self) {

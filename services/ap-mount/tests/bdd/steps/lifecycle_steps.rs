@@ -11,9 +11,6 @@ use tokio::time::sleep;
 
 use crate::world::{json_value, set_path, ApMountWorld, POLLING_INTERVAL};
 
-/// The shared transport's reconnect interval, with room for the handshake.
-const RECONNECT_WAIT: Duration = Duration::from_secs(7);
-
 #[given(expr = "the configuration sets {string} to {string}")]
 #[when(expr = "the configuration sets {string} to {string}")]
 fn configuration_sets(world: &mut ApMountWorld, path: String, value: String) {
@@ -78,13 +75,15 @@ async fn link_drops(world: &mut ApMountWorld) {
 #[given("the link comes back")]
 #[when("the link comes back")]
 async fn link_comes_back(world: &mut ApMountWorld) {
+    let before = world.last_connection().await;
     world.put_state(&json!({"link": "up"})).await;
-    sleep(RECONNECT_WAIT).await;
+    world.wait_for_handshake_after(before).await;
 }
 
 #[when("the link drops and comes back")]
 async fn link_drops_and_comes_back(world: &mut ApMountWorld) {
     link_drops(world).await;
+    // An outage the driver sees: its conduit closes and a read in it fails.
     sleep(Duration::from_secs(1)).await;
     link_comes_back(world).await;
 }
@@ -98,8 +97,9 @@ async fn power_cut(world: &mut ApMountWorld) {
 #[given("the controller's power comes back")]
 #[when("the controller's power comes back")]
 async fn power_back(world: &mut ApMountWorld) {
+    let before = world.last_connection().await;
     world.put_state(&json!({"power": "on"})).await;
-    sleep(RECONNECT_WAIT).await;
+    world.wait_for_handshake_after(before).await;
 }
 
 /// A setup-page save that changes a field: the in-process reload. The
