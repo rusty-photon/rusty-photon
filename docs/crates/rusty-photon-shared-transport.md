@@ -13,15 +13,10 @@ and the mapping of errors to ASCOM are the driver's.
 This is a workspace library, not a service, and it knows nothing of
 ASCOM. Every serial and UDP Alpaca driver in the workspace is built on
 it ([Adopters](#adopters)), and `ap-mount`, a TCP and serial driver, is
-designed onto it.
-
-> **Status:** the [reply shapes](#reply-shapes),
-> [silence and late replies](#silence-and-late-replies), the
-> [cold-start hook](#hooks), the poll's
-> [stops and keep-alives](#stops-and-keep-alives) and the
-> [TCP opener](#opening-a-tcp-connection) are designed, for
-> [`ap-mount`](../services/ap-mount.md), and not yet built. Everything
-> else here describes the crate as built.
+designed onto it: the [reply shapes](#reply-shapes),
+[silence and late replies](#silence-and-late-replies), the
+[cold-start hook](#hooks) and the
+[TCP opener](#opening-a-tcp-connection) are there for it.
 
 ```text
  ServerBuilder::build ─start()─► Arc<SharedTransport<C>>
@@ -217,9 +212,12 @@ session from before it fails as closed until reacquired.
 
 ## Hooks
 
-Each hook is a boxed closure. `handshake`, `on_last_disconnect`,
-`on_cold_start` and `shutdown` take a `&Connection<C>` and share the
-command lock with every session, which is why `Connection` is public.
+Each hook is a boxed closure, fields of `Hooks`. `handshake`,
+`on_last_disconnect`, `on_cold_start` and `shutdown` take a
+`&Connection<C>` and share the command lock with every session, which
+is why `Connection` is public. `on_cold_start` and `while_open` are
+`Option`s, `None` in `Hooks::noop()`; `on_cold_start` has
+`on_last_disconnect`'s type, which `OnColdStartFn` names.
 
 **`handshake`** runs on every open, before any session can reach the
 conduit: the lazy 0→1, the cold start and every reconnect attempt, and
@@ -476,14 +474,16 @@ reads that.
   such a command landed reads the state back.
 - **`ReplySpec::Expect { shape, silence }`**: a reply of `shape`, with
   `silence` saying what no reply means. `ReplySpec::FRAME`, one frame
-  whose absence is a failure, is the default and every adopter's only
-  reply.
+  whose absence is a failure, is the default (`ReplySpec::default()`)
+  and every adopter's only reply.
 
 `ReplyShape` is one of:
 
 - **`Frames(n)`**: `n` frames in a row, read as one reply: up to the
   terminator `n` times on a stream, `n` datagrams on UDP.
 - **`Bytes(n)`**: exactly `n` bytes with no terminator.
+
+`Frames(0)` and `Bytes(0)` read nothing and are a `Read` of no bytes.
 - **`FirstDecides { alone }`**: the first byte decides the rest. A byte
   listed in `alone` is the whole reply; any other begins a frame that
   runs to the terminator.
@@ -499,12 +499,13 @@ reads that.
   ([Silence and late replies](#silence-and-late-replies)).
 
 What came back reaches `Codec::decode_reply(&cmd, reply)` as a
-`Reply`: `Read(bytes)`, `Nothing`, `Silent`, or `Late(bytes)`. Its
-default hands `decode` the bytes read, none for `Nothing` and
-`Silent`, which a codec that declares only `ReplySpec::FRAME` never
-receives. `Read` holds what the shape read, terminators included, the
-`n` frames of `Frames(n)` back to back; what each outcome means is the
-protocol's.
+`Reply<'_>`: `Read(bytes)`, `Nothing`, `Silent`, or `Late(bytes)`, the
+bytes borrowed from the exchange's buffer and `Reply::bytes()` giving
+them, none for `Nothing` and `Silent`. Its default hands `decode`
+those bytes; a codec that declares only `ReplySpec::FRAME` never
+receives `Nothing` or `Silent`. `Read` holds what the shape read,
+terminators included, the `n` frames of `Frames(n)` back to back; what
+each outcome means is the protocol's.
 
 The GTO command language
 ([the command set](../references/astro-physics-gto-command-set.md))
@@ -521,28 +522,39 @@ of each command into a `ReplySpec`.
 | Nothing | `:Q#`, `:RT9#`, the pulses, `:KA#`, `:PO#` | `Nothing` |
 | `0` alone; `1` and a reason to `#`; or nothing, a refusal | `:MS#` | `Expect { shape: FirstDecides { alone: b"0" }, silence: Answer { after, settle } }` |
 
-`FrameTransport::recv_reply(spec, buf)` reads one reply as the spec
-describes and says which of the four outcomes it was. Its default
-treats each frame `recv_frame` returns as one unit of reply: `Frames(n)`
-is `n` units, `Bytes(n)` one unit of exactly `n` bytes (another length
-is `Framing`), `FirstDecides` one unit, and under `Answer` the first
-unit is awaited for the shorter of `after` and the read timeout and the
-settle reads units. That is right for a datagram transport, so
+`FrameTransport::recv_reply(spec, buf)` reads one reply into `buf` as
+the spec describes and returns which of the four outcomes it was, as a
+`Reply` borrowing `buf`. The exchange does not call it for
+`ReplySpec::Nothing`, which ends at the write; a transport answers
+`Nothing` there without reading. Its default treats each frame
+`recv_frame` returns as one unit of reply: `Frames(n)` is `n` units,
+`Bytes(n)` one unit of exactly `n` bytes (another length is
+`Framing`), `FirstDecides` one unit, and under `Answer` the first unit
+is awaited for the shorter of `after` and the read timeout, a
+`Timeout` from `recv_frame` within that wait being the same silence,
+and the settle reads units. The default cannot see the transport's
+read timeout, so its settle's bound is `settle` plus
+`DEFAULT_IO_TIMEOUT`. That is right for a datagram transport, so
 `UdpFrameTransport` takes it as it is, and for a test double that
 scripts whole replies, so every driver's mock serves every shape
 unchanged. Under `ReplySpec::FRAME` the default is a plain
 `recv_frame`, the exchange every adopter has. A byte-stream transport
 overrides it, as `SerialFrameTransport` does: it reads the shapes byte
-by byte, the first byte awaited for `after` under `Answer` and the
-read timeout otherwise, and the rest of the reply within the read
-timeout.
+by byte, the first byte awaited for `after` under `Answer`, and each
+unit of the reply, a frame of `Frames(n)` or the whole of `Bytes(n)`
+and `FirstDecides`, within one read timeout, its first byte included
+under `Failure`. Under `ReplySpec::FRAME` with no filler that is what
+`recv_frame` reads, within the same timeout. The size guard applies to
+each frame of `Frames(n)` alone.
 
 A transport whose device's TCP server adds bytes between replies takes
 them as **reply filler**: `SerialFrameTransport::with_reply_filler`
 names bytes that never begin a reply, and the transport drops them
 where a reply's first byte is awaited, before each frame of
 `Frames(n)` included, and nowhere inside a reply. The terminator is
-never filler, so an empty frame stays a frame. The default is none,
+never filler, so an empty frame stays a frame. `recv_frame` itself
+drops none: the exchange reads only through `recv_reply`. The default
+is none,
 which leaves every adopter's read as it is. The GTOCP4 adds a line feed
 after its replies over TCP, as INDI's driver records ("When using a tcp
 connection, the GTOCP4 adds trailing LF to response",
@@ -581,7 +593,7 @@ does not release the line at its bound. It keeps the command lock and
 **settles** the line: it reads until no byte, filler included, has
 arrived for `settle`. Bytes that arrive meanwhile are a late reply, and
 the exchange answers `Late` with them, filler dropped from their start;
-none, and it answers `Silent`. Either way the line is quiet when the
+none, or filler alone, and it answers `Silent`. Either way the line is quiet when the
 lock is released, and the next exchange starts on a clean stream. This
 is [the command lock](#the-command-lock)'s rule, an exchange runs to
 its reply, for a reply that may or may not come: the exchange runs
@@ -596,7 +608,8 @@ The stream resyncs on three levels:
 
 - **The settle**, above, keeps what arrives late from reaching the next
   exchange. A line that will not go quiet within `settle` plus one read
-  timeout fails the exchange with `Framing`, a wire failure: the
+  timeout fails the exchange with `Framing`, a wire failure, and so
+  does a late reply longer than the transport's `max_frame_size`: the
   supervisor closes the conduit and opens a fresh one, whose stream is
   empty. That is the resync of last resort, the one every adopter has
   for a reply that never came.
@@ -954,7 +967,8 @@ of reply ([Reply shapes](#reply-shapes)).
 
 `open_tcp_stream(host, port, connect_timeout)` opens a connection to a
 device whose command port is a TCP byte stream, as `open_serial_port`
-opens a port, and a TCP factory wraps what it returns in
+opens a port, and a TCP factory wraps the `tokio::net::TcpStream` it
+returns in
 `SerialFrameTransport`, which is generic over any
 `AsyncRead + AsyncWrite` stream. A transport of its own for TCP would
 repeat the framing, the size guard, the discard and the reply shapes,
@@ -977,7 +991,8 @@ drops. What is TCP's lives in the opener:
   take as long. The connect yields while it waits, so a teardown's
   abort of the attempt reaches it either way. A refused connection, an
   unreachable network and a name that resolves to nothing are `Open`
-  errors at once. There is no retry ladder: the
+  errors at once, carrying the last address's error, or `NotFound` for
+  no address at all. There is no retry ladder: the
   serial ladder is for a Windows COM handle still closing, which a
   socket does not have, and the supervisor's interval is the retry.
 - **`TCP_NODELAY` is set.** Command frames are a few bytes, and Nagle's

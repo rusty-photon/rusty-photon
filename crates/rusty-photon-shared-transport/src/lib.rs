@@ -1,8 +1,8 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 //! Refcounted multi-client lifecycle scaffolding for duplex transports.
 //!
-//! Every serial and UDP Alpaca driver in this workspace talks to its
-//! device through this crate. It opens the conduit, shares it between the
+//! Every serial, UDP and TCP Alpaca driver in this workspace talks to
+//! its device through this crate. It opens the conduit, shares it between the
 //! driver's ASCOM devices and its poll task, puts one exchange on the wire
 //! at a time, keeps the device stopped while no client is attached, and
 //! recovers a link that drops. What a driver supplies, and why each part
@@ -54,6 +54,9 @@
 //! terminator the protocol carries on the wire (e.g. `\r` for
 //! Sky-Watcher, `}` for qhy-focuser's JSON) is the codec's
 //! responsibility in [`Codec::encode`].
+//! A codec whose device answers some command other than with one frame
+//! declares that reply's shape in [`Codec::reply`] ([`ReplySpec`]), and
+//! the transport reads that shape instead.
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
 #![cfg_attr(
@@ -84,6 +87,7 @@ pub mod codec;
 pub mod connection;
 pub mod error;
 pub mod read_stamp;
+pub mod reply;
 pub mod session;
 pub mod shared;
 pub mod transport;
@@ -92,10 +96,12 @@ pub use codec::Codec;
 pub use connection::{Connection, WireTiming};
 pub use error::{SessionError, TransportError};
 pub use read_stamp::{ReadStamp, Stamped};
+pub use reply::{Reply, ReplyShape, ReplySpec, Silence};
 pub use session::{Hooks, Session, StateAssertion, WhileOpen};
 pub use shared::SharedTransport;
 pub use transport::{
-    open_serial_port, FrameTransport, SerialFrameTransport, TransportFactory, UdpFrameTransport,
+    open_serial_port, open_tcp_stream, FrameTransport, SerialFrameTransport, TransportFactory,
+    UdpFrameTransport,
 };
 
 /// Pinned, heap-allocated, Send-able future used by [`Hooks`] closures.

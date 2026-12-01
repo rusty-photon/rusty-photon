@@ -6,8 +6,8 @@
 //! the same open transport.
 //!
 //! It's exposed publicly because [`crate::Hooks::handshake`],
-//! [`crate::Hooks::on_last_disconnect`] and [`crate::Hooks::shutdown`]
-//! receive `&Connection<C>`, so hook commands run through the same
+//! [`crate::Hooks::on_last_disconnect`], [`crate::Hooks::on_cold_start`]
+//! and [`crate::Hooks::shutdown`] receive `&Connection<C>`, so hook commands run through the same
 //! request arbitration as steady-state commands — `Session` and
 //! `WhileOpen` are views of the same underlying `Arc<Connection<C>>`.
 //!
@@ -59,6 +59,7 @@ use tracing::{debug, trace, Instrument};
 
 use crate::codec::Codec;
 use crate::error::{SessionError, TransportError};
+use crate::reply::{Reply, ReplySpec, Silence};
 use crate::transport::FrameTransport;
 
 /// Maximum number of bytes rendered inside one wire-trace event. Bytes
@@ -124,9 +125,12 @@ impl fmt::Display for DisplayWire<'_> {
 ///   had been handed to the OS. [`Self::send_gap`] is normally
 ///   microseconds; a larger one says the task was held up on the way
 ///   to the write, and by how much.
-/// * `received_at` — immediately after the `recv_frame` that returned
-///   the answering frame. The reply reached the host earlier than this
-///   by however long the host took to notice it: the kernel has to
+/// * `received_at` — immediately after the read that returned the
+///   answering frame, or the last read of a reply of another shape. For
+///   a command with no reply it is `written_at`, and for a silence that
+///   answers, the instant the exchange stopped listening. The reply
+///   reached the host earlier than this by however long the host took
+///   to notice it: the kernel has to
 ///   complete the transfer and wake the reader, the runtime has to
 ///   dispatch the readiness and run the task, and on a loaded host each
 ///   can wait tens of milliseconds.
@@ -327,8 +331,10 @@ impl<C: Codec> Connection<C> {
     /// Send `cmd` and return the matching typed response.
     ///
     /// Holds the command lock for the entire request/response
-    /// exchange: encode → `send_frame` → (read frames until one matches
-    /// or `max_skip` is exhausted) → decode. The lock is released when
+    /// exchange: encode → `send_frame` → (read replies of the shape
+    /// [`Codec::reply`] declares until one matches or `max_skip` is
+    /// exhausted; none for a command with no reply) → decode. A silence
+    /// that answers holds the lock until the line has settled. The lock is released when
     /// the exchange ends (success or error).
     ///
     /// # Cancellation
@@ -502,47 +508,127 @@ impl<C: Codec> Exchange<C> {
         }
         let written_at = Instant::now();
 
-        let mut buf = Vec::new();
-        let budget = codec.max_skip();
-        for skipped in 0..=budget {
-            if let Err(e) = transport.recv_frame(&mut buf).await {
+        let answer = read_answer(
+            transport.as_mut(),
+            codec.as_ref(),
+            &failures,
+            &cmd,
+            sent_at,
+            written_at,
+        )
+        .await;
+        drop(guard);
+        answer
+    }
+}
+
+/// Read and decode the answer to `cmd`, whose frame went out at
+/// `sent_at` and was written by `written_at`: a reply of the shape the
+/// codec declares, read past frames that do not match or do not decode
+/// within the skip budget, or no reply at all.
+async fn read_answer<C: Codec>(
+    transport: &mut dyn FrameTransport,
+    codec: &C,
+    failures: &WireFailures,
+    cmd: &C::Command,
+    sent_at: Instant,
+    written_at: Instant,
+) -> Result<(C::Response, WireTiming), SessionError<C::Error>> {
+    let spec = codec.reply(cmd);
+    // A command with no reply ends at its write: nothing is read, and
+    // its reply is received when it was written.
+    if spec == ReplySpec::Nothing {
+        trace!("wire recv: the command has no reply");
+        let timing = WireTiming {
+            sent_at,
+            written_at,
+            received_at: written_at,
+        };
+        return decoded(codec, cmd, Reply::Nothing, timing);
+    }
+
+    let mut buf = Vec::new();
+    let budget = codec.max_skip();
+    for skipped in 0..=budget {
+        let reply = match transport.recv_reply(spec, &mut buf).await {
+            Ok(reply) => reply,
+            Err(e) => {
                 failures.signal_reconnect();
                 return Err(SessionError::Transport(e));
             }
-            let timing = WireTiming {
-                sent_at,
-                written_at,
-                received_at: Instant::now(),
-            };
-            let rtt = timing.round_trip();
-            trace!(
-                len = buf.len(),
-                skipped,
-                rtt = ?rtt,
-                bytes = %DisplayWire(&buf),
-                "wire recv"
-            );
-            let resp = match codec.decode(&buf) {
-                Ok(resp) => resp,
-                Err(e) if codec.skip_undecodable(&cmd) => {
-                    debug!(
-                        error = %e,
-                        skipped,
-                        len = buf.len(),
-                        bytes = %DisplayWire(&buf),
-                        "a frame that does not decode is skipped"
-                    );
-                    continue;
+        };
+        let timing = WireTiming {
+            sent_at,
+            written_at,
+            received_at: Instant::now(),
+        };
+        let rtt = timing.round_trip();
+        // Silence, a late reply and a transport's `Nothing` end the
+        // exchange as they are: the skip budget is spent on replies
+        // read, and none of them is a wire failure.
+        let bytes = match reply {
+            Reply::Read(bytes) => bytes,
+            Reply::Silent => {
+                if let ReplySpec::Expect {
+                    silence: Silence::Answer { after, settle },
+                    ..
+                } = spec
+                {
+                    trace!(?after, ?settle, rtt = ?rtt, "wire recv: a silence answers");
                 }
-                Err(e) => return Err(SessionError::Codec(e)),
-            };
-            if codec.matches(&cmd, &resp) {
-                return Ok((resp, timing));
+                return decoded(codec, cmd, reply, timing);
             }
+            Reply::Late(late) => {
+                debug!(
+                    len = late.len(),
+                    rtt = ?rtt,
+                    bytes = %DisplayWire(late),
+                    "a reply came after its silence had answered"
+                );
+                return decoded(codec, cmd, reply, timing);
+            }
+            Reply::Nothing => return decoded(codec, cmd, reply, timing),
+        };
+        trace!(
+            len = bytes.len(),
+            skipped,
+            rtt = ?rtt,
+            bytes = %DisplayWire(bytes),
+            "wire recv"
+        );
+        let resp = match codec.decode_reply(cmd, reply) {
+            Ok(resp) => resp,
+            Err(e) if codec.skip_undecodable(cmd) => {
+                debug!(
+                    error = %e,
+                    skipped,
+                    len = bytes.len(),
+                    bytes = %DisplayWire(bytes),
+                    "a frame that does not decode is skipped"
+                );
+                continue;
+            }
+            Err(e) => return Err(SessionError::Codec(e)),
+        };
+        if codec.matches(cmd, &resp) {
+            return Ok((resp, timing));
         }
-        drop(guard);
-        Err(SessionError::SkipExhausted(budget.saturating_add(1)))
     }
+    Err(SessionError::SkipExhausted(budget.saturating_add(1)))
+}
+
+/// `reply` decoded for `cmd` and dated by `timing`, with no match or
+/// skip: what a reply that was not read ends the exchange with.
+fn decoded<C: Codec>(
+    codec: &C,
+    cmd: &C::Command,
+    reply: Reply<'_>,
+    timing: WireTiming,
+) -> Result<(C::Response, WireTiming), SessionError<C::Error>> {
+    codec
+        .decode_reply(cmd, reply)
+        .map(|resp| (resp, timing))
+        .map_err(SessionError::Codec)
 }
 
 /// Records, from the caller's side, a caller that stopped waiting while
@@ -1432,5 +1518,302 @@ mod tests {
     async fn a_panic_in_the_exchange_reaches_the_caller() {
         let conn = Connection::new(Box::new(EchoTransport(None)), PanicsOnDecode);
         let _ = conn.request(b"ping".to_vec()).await;
+    }
+
+    // -----------------------------------------------------------------
+    // Reply shapes: silence, a late reply and a command with no reply
+    // -----------------------------------------------------------------
+
+    /// The `after` of [`Shaped`]'s silence-bounded command.
+    const AFTER: Duration = Duration::from_millis(400);
+    /// The `settle` of [`Shaped`]'s silence-bounded command.
+    const SETTLE: Duration = Duration::from_millis(250);
+
+    /// A command starting `slew` has `:MS#`'s reply, one starting `quit`
+    /// has none, and any other one frame. Decodes each outcome to bytes
+    /// that name it, takes anything but `unsolicited` as the answer, and
+    /// skips up to two frames.
+    #[derive(Clone)]
+    struct Shaped;
+
+    impl Codec for Shaped {
+        type Command = Vec<u8>;
+        type Response = Vec<u8>;
+        type Error = StubCodecError;
+
+        fn encode(&self, cmd: &Self::Command) -> Vec<u8> {
+            cmd.clone()
+        }
+
+        fn decode(&self, bytes: &[u8]) -> Result<Self::Response, Self::Error> {
+            Ok(bytes.to_vec())
+        }
+
+        fn reply(&self, cmd: &Self::Command) -> ReplySpec {
+            if cmd.starts_with(b"slew") {
+                ReplySpec::Expect {
+                    shape: crate::ReplyShape::FirstDecides { alone: b"0" },
+                    silence: Silence::Answer {
+                        after: AFTER,
+                        settle: SETTLE,
+                    },
+                }
+            } else if cmd.starts_with(b"quit") {
+                ReplySpec::Nothing
+            } else {
+                ReplySpec::FRAME
+            }
+        }
+
+        fn decode_reply(
+            &self,
+            _cmd: &Self::Command,
+            reply: Reply<'_>,
+        ) -> Result<Self::Response, Self::Error> {
+            Ok(match reply {
+                Reply::Read(bytes) => bytes.to_vec(),
+                Reply::Nothing => b"<nothing>".to_vec(),
+                Reply::Silent => b"<silent>".to_vec(),
+                Reply::Late(bytes) => [b"<late>".as_slice(), bytes].concat(),
+            })
+        }
+
+        fn matches(&self, _cmd: &Self::Command, resp: &Self::Response) -> bool {
+            resp != b"unsolicited"
+        }
+
+        fn max_skip(&self) -> usize {
+            2
+        }
+    }
+
+    /// One outcome of [`FrameTransport::recv_reply`], as a script holds it.
+    enum Outcome {
+        Read(&'static [u8]),
+        Silent,
+        Late(&'static [u8]),
+    }
+
+    /// Answers each `recv_reply` with the next scripted outcome, and
+    /// counts the calls.
+    struct ScriptedOutcomes {
+        outcomes: std::collections::VecDeque<Outcome>,
+        replies_read: Arc<AtomicU32>,
+    }
+
+    #[async_trait::async_trait]
+    impl FrameTransport for ScriptedOutcomes {
+        async fn send_frame(&mut self, _bytes: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        async fn recv_frame(&mut self, _buf: &mut Vec<u8>) -> Result<(), TransportError> {
+            panic!("the exchange reads through recv_reply");
+        }
+
+        async fn recv_reply<'b>(
+            &mut self,
+            _spec: ReplySpec,
+            buf: &'b mut Vec<u8>,
+        ) -> Result<Reply<'b>, TransportError> {
+            self.replies_read.fetch_add(1, Ordering::SeqCst);
+            buf.clear();
+            match self.outcomes.pop_front() {
+                Some(Outcome::Read(bytes)) => {
+                    buf.extend_from_slice(bytes);
+                    Ok(Reply::Read(buf))
+                }
+                Some(Outcome::Late(bytes)) => {
+                    buf.extend_from_slice(bytes);
+                    Ok(Reply::Late(buf))
+                }
+                Some(Outcome::Silent) => Ok(Reply::Silent),
+                None => panic!("nothing more is scripted"),
+            }
+        }
+    }
+
+    /// A connection over `outcomes`, with a reconnect signal attached,
+    /// and the counter of replies read.
+    fn scripted_outcomes(
+        outcomes: Vec<Outcome>,
+        signal: &Arc<Notify>,
+    ) -> (Connection<Shaped>, Arc<AtomicU32>) {
+        let replies_read = Arc::new(AtomicU32::new(0));
+        let transport = ScriptedOutcomes {
+            outcomes: outcomes.into(),
+            replies_read: Arc::clone(&replies_read),
+        };
+        let conn =
+            Connection::new(Box::new(transport), Shaped).with_reconnect_signal(Arc::clone(signal));
+        (conn, replies_read)
+    }
+
+    /// Whether a wake is stored on `signal`, taking it if so.
+    fn raised(signal: &Notify) -> bool {
+        let taken = signal.notified();
+        tokio::pin!(taken);
+        taken.as_mut().enable()
+    }
+
+    #[tokio::test]
+    async fn a_silence_that_answers_is_no_wire_failure() {
+        let signal = Arc::new(Notify::new());
+        let (conn, _) = scripted_outcomes(vec![Outcome::Silent], &signal);
+
+        let reply = conn.request(b"slew".to_vec()).await.unwrap();
+
+        assert_eq!(
+            reply, b"<silent>",
+            "the silence reaches the codec as a reply"
+        );
+        assert_eq!(conn.wire_failures(), 0);
+        assert!(!raised(&signal), "and wakes no supervisor");
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_is_no_wire_failure() {
+        let signal = Arc::new(Notify::new());
+        let (conn, _) = scripted_outcomes(vec![Outcome::Late(b"0")], &signal);
+
+        let reply = conn.request(b"slew".to_vec()).await.unwrap();
+
+        assert_eq!(reply, b"<late>0");
+        assert_eq!(conn.wire_failures(), 0);
+        assert!(!raised(&signal));
+    }
+
+    #[tokio::test]
+    async fn a_command_with_no_reply_reads_nothing_and_is_no_wire_failure() {
+        let signal = Arc::new(Notify::new());
+        let (conn, replies_read) = scripted_outcomes(vec![], &signal);
+
+        let (reply, timing) = conn.request_timed(b"quit".to_vec()).await.unwrap();
+
+        assert_eq!(reply, b"<nothing>");
+        assert_eq!(replies_read.load(Ordering::SeqCst), 0, "nothing is read");
+        assert_eq!(
+            timing.received_at, timing.written_at,
+            "a command with no reply is received when it is written"
+        );
+        assert_eq!(conn.wire_failures(), 0);
+        assert!(!raised(&signal));
+    }
+
+    #[tokio::test]
+    async fn the_skip_budget_is_spent_on_replies_read_and_never_on_silence() {
+        let signal = Arc::new(Notify::new());
+        let (conn, replies_read) = scripted_outcomes(
+            vec![
+                Outcome::Read(b"unsolicited"),
+                Outcome::Silent,
+                Outcome::Read(b"never read"),
+            ],
+            &signal,
+        );
+
+        let reply = conn.request(b"slew".to_vec()).await.unwrap();
+
+        assert_eq!(
+            reply, b"<silent>",
+            "a frame that does not match is skipped; the silence after it ends the exchange"
+        );
+        assert_eq!(replies_read.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_ends_the_exchange_as_it_is() {
+        // `matches` would reject it were it a reply read; a late reply is
+        // the protocol's to interpret, not the skip budget's.
+        let signal = Arc::new(Notify::new());
+        let (conn, replies_read) = scripted_outcomes(
+            vec![Outcome::Late(b"unsolicited"), Outcome::Read(b"never read")],
+            &signal,
+        );
+
+        let reply = conn.request(b"slew".to_vec()).await.unwrap();
+
+        assert_eq!(reply, b"<late>unsolicited");
+        assert_eq!(replies_read.load(Ordering::SeqCst), 1);
+    }
+
+    /// A `#`-terminated stream connection over `duplex`, with
+    /// [`Shaped`]'s replies.
+    fn shaped_stream() -> (tokio::io::DuplexStream, Arc<Connection<Shaped>>) {
+        let (server, client) = tokio::io::duplex(256);
+        let transport = crate::SerialFrameTransport::new(client, b'#', 64)
+            .with_read_timeout(Duration::from_secs(2));
+        (
+            server,
+            Arc::new(Connection::new(Box::new(transport), Shaped)),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silence_is_received_when_the_exchange_stops_listening() {
+        let (_server, conn) = shaped_stream();
+        let before = Instant::now();
+
+        let (reply, timing) = conn.request_timed(b"slew#".to_vec()).await.unwrap();
+
+        assert_eq!(reply, b"<silent>");
+        assert_eq!(timing.sent_at, before);
+        assert_eq!(
+            timing.round_trip(),
+            AFTER.checked_add(SETTLE).unwrap(),
+            "the bound and then the settle"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_outlives_its_caller_and_keeps_its_late_reply_from_the_next_request() {
+        let (mut server, conn) = shaped_stream();
+        let started = Instant::now();
+        let lands = AFTER.checked_add(Duration::from_millis(100)).unwrap();
+
+        // The caller of the slew hangs up inside the silence bound.
+        tokio::select! {
+            _ = conn.request(b"slew#".to_vec()) => panic!("the slew answered before its caller left"),
+            () = tokio::time::sleep(AFTER.checked_div(2).unwrap()) => {}
+        }
+        let next = tokio::spawn({
+            let conn = Arc::clone(&conn);
+            async move { conn.request_timed(b"ping#".to_vec()).await }
+        });
+
+        // The controller accepts the slew late, then answers the ping.
+        let device = tokio::spawn(async move {
+            let mut written = vec![0_u8; 5];
+            tokio::io::AsyncReadExt::read_exact(&mut server, &mut written)
+                .await
+                .unwrap();
+            assert_eq!(written, b"slew#");
+            tokio::time::sleep_until(started.checked_add(lands).unwrap()).await;
+            tokio::io::AsyncWriteExt::write_all(&mut server, b"0")
+                .await
+                .unwrap();
+            tokio::io::AsyncReadExt::read_exact(&mut server, &mut written)
+                .await
+                .unwrap();
+            assert_eq!(written, b"ping#");
+            tokio::io::AsyncWriteExt::write_all(&mut server, b"pong#")
+                .await
+                .unwrap();
+            server
+        });
+
+        let (reply, timing) = next.await.unwrap().unwrap();
+        let _server = device.await.unwrap();
+
+        assert_eq!(reply, b"pong#", "the late `0` did not answer the ping");
+        assert_eq!(
+            timing.sent_at,
+            started
+                .checked_add(lands)
+                .unwrap()
+                .checked_add(SETTLE)
+                .unwrap(),
+            "the ping went out once the line had settled after the late reply"
+        );
     }
 }
