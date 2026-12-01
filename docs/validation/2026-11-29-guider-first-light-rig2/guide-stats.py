@@ -50,6 +50,13 @@ def main():
             drops += 1
             continue
         steps.append(dict(zip(names, fields)))
+    print(body[0] + (f", seconds {window[0]:g} to {window[1]:g}" if window else ""))
+    print(f"pixel scale {scale}\"/px")
+    if not steps:
+        print(f"guide steps 0, star-lost frames {drops}")
+        for note in notes:
+            print("  " + note)
+        return
     ra = [float(s["RARawDistance"]) for s in steps]
     dec = [float(s["DECRawDistance"]) for s in steps]
     times = [float(s["Time"]) for s in steps]
@@ -63,8 +70,6 @@ def main():
         median = sorted(sent)[len(sent) // 2] if sent else 0
         return f"{len(sent)} ({a} {count(a)}, {b} {count(b)}), median {median} ms, longest {max(sent, default=0)} ms"
 
-    print(body[0] + (f", seconds {window[0]:g} to {window[1]:g}" if window else ""))
-    print(f"pixel scale {scale}\"/px")
     print(f"guide steps {len(steps)} from {times[0]:.1f} s to {times[-1]:.1f} s, star-lost frames {drops}")
     for name, values in (("RA ", ra), ("Dec", dec)):
         print(f"{name} rms {rms(values):.3f} px = {rms(values) * scale:.2f}\", largest {max(map(abs, values)) * scale:.2f}\"")
@@ -73,7 +78,11 @@ def main():
     for name, values in (("RA ", ra), ("Dec", dec)):
         mean = sum(values) / len(values)
         dev = [v - mean for v in values]
-        r1 = sum(a * b for a, b in zip(dev, dev[1:])) / sum(d * d for d in dev)
+        spread = sum(d * d for d in dev)
+        if len(values) < 2 or spread == 0:
+            print(f"{name} error, frame to the next: too few steps for a correlation")
+            continue
+        r1 = sum(a * b for a, b in zip(dev, dev[1:])) / spread
         print(f"{name} error, frame to the next: correlation {r1:+.2f}")
     print("RA pulses " + pulses("RADuration", "RADirection", "W", "E"))
     print("Dec pulses " + pulses("DECDuration", "DECDirection", "N", "S"))

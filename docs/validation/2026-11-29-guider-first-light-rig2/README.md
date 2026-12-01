@@ -51,6 +51,10 @@ check a plan's stage asks for on a rig. Its evidence:
   [the Rosette hour](PHD2_GuideLog_2026-12-01_033333.txt);
 - [guide-stats.py](guide-stats.py): the script that reads guiding.txt's
   statistics out of the logs;
+- [dim-run.sh](dim-run.sh), with [guidecam-gain.ps1](guidecam-gain.ps1)
+  and [guider.ps1](guider.ps1) that it runs on the rig: night 3's
+  dimming test. The rig's user name in dim-run.sh's script path, line 4,
+  is replaced by `<user>`;
 - [guider-frames.txt](guider-frames.txt): the guider's per-frame debug
   line, with each frame's HFD, on night 3;
 - [star-shapes.txt](star-shapes.txt) and
@@ -139,13 +143,14 @@ frame's HFD at debug level.
 guided with the guide camera's gain at 90. Then the gain went to 0 for
 about 65 s and back to 90. Gain 0 cuts the guide stars' flux 16 to 23
 times, under the tenth of their brightest reference that the fix
-refuses. In run A the dimmed stars still measured signal-to-noise about
-64, so they were found and judged by their flux. Two runs,
-from [nights.txt](nights.txt) § 22 and § 24 and their guide logs:
+refuses. In run A the dimmed stars still measured signal-to-noise 62 to
+70, so they were found and judged by their flux. Two runs, driven by
+[dim-run.sh](dim-run.sh), from [nights.txt](nights.txt) § 22 and § 24
+and their guide logs:
 
 | Run | `stars.max` | Through the dimming | When the gain came back |
 |---|---|---|---|
-| A | 8 | The median flux fell from 797,000 to 35,000 at frame 46, and every frame stayed a guide step: 0.45″ over the 26 frames, 0 star-lost. The stars place one another, which keeps them usable at any flux | 0.43″ |
+| A | 8 | The median flux fell from 797,000 to 35,000 at frame 46, and every frame stayed a guide step: 0.45″ over the 25 dimmed frames, 46 to 70, at signal-to-noise 62 to 70, and 0 star-lost. The stars place one another, which keeps them usable at any flux | 0.43″ |
 | B | 2 | Frames 29 to 54 were 26 star-lost frames in a row, and no pulse was sent. Two stars cannot place each other, so the flux test alone judges them | Frame 55, 6 s after the gain was set back, was a guide step, at flux 865,000, back at the reference from before. Its correction, 50 ms West and 41 ms North, took out the 0.75 px the field drifted in 70 s unguided |
 
 Before #1993, run B's tenth dimmed frame would have started the
@@ -222,8 +227,9 @@ The correlations are guiding.txt's, made by
   `focus_train`.
 - **The hour's stars are longer than the short frames'** (star-shapes.txt).
   The Rosette hour's median eccentricity is 0.61, against 0.35 and 0.44
-  in two focus-sweep frames of the same night, field and filter, as
-  sharp. Night 2's focus check reads 0.43. In the hour it runs from 0.38
+  in two focus-sweep frames of the same night, field and filter, whose
+  stars are a little sharper, 2.0 and 2.1 px FWHM against the hour's
+  2.4 px. Night 2's focus check reads 0.43. In the hour it runs from 0.38
   at the top centre to 0.77 at the bottom left, so the elongation builds
   up through the exposure. A field turning slowly about the guide star,
   which sits beyond the main sensor's edge, as a polar axis a few

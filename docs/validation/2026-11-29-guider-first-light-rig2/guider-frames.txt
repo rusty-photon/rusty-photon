@@ -4,6 +4,11 @@ RUST_LOG=info,guider=debug set on the service. Night 3, on g62c1fa5. The
 log's colour codes are removed; nothing else is changed. The whole log
 stays on the rig.
 
+The line's frame number counts every frame since the guider's loop
+started; the guide log counts a run's frames from the run's start. In
+run B the loop took 8 frames before guiding began, so frame 37 here is
+the guide log's frame 29, and frame 63 its frame 55.
+
 == 1. Run B (stars.max 2) around the gain cut: every line from 09:22:58 to 09:24:35 UTC
    (gain 0 at 09:23:11, gain 90 again at 09:24:17)
 

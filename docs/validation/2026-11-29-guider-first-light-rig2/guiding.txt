@@ -91,34 +91,34 @@ SNR 3 to 243, star mass 1701 to 213475
 
 == 3. Night 3, 2026-12-01 UTC, on g62c1fa5
 
--- 3a. Run A, stars.max 8: before the gain cut (09:18:41 UTC), the gain at 0, after its return (09:19:48 UTC)
-$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_031640.txt 1 0 121
-Guiding Begins at 2026-12-01 03:16:40, seconds 0 to 121
+-- 3a. Run A, stars.max 8: frames 1 to 45 before the gain cut, frames 46 to 70 dimmed, frame 71 on after it
+$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_031640.txt 1 0 124
+Guiding Begins at 2026-12-01 03:16:40, seconds 0 to 124
 pixel scale 1.5567169811320754"/px
-guide steps 44 from 2.6 s to 120.4 s, star-lost frames 0
-RA  rms 0.377 px = 0.59", largest 1.34"
-Dec rms 0.174 px = 0.27", largest 0.53"
-total rms 0.415 px = 0.65"
-RA  error, frame to the next: correlation -0.12
-Dec error, frame to the next: correlation +0.29
+guide steps 45 from 2.6 s to 123.0 s, star-lost frames 0
+RA  rms 0.375 px = 0.58", largest 1.34"
+Dec rms 0.172 px = 0.27", largest 0.53"
+total rms 0.413 px = 0.64"
+RA  error, frame to the next: correlation -0.11
+Dec error, frame to the next: correlation +0.28
 RA pulses 22 (W 22, E 0), median 38 ms, longest 65 ms
 Dec pulses 6 (N 5, S 1), median 31 ms, longest 35 ms
 SNR 181 to 198, star mass 771934 to 819555
   after 0.0 s: INFO: SETTLING STATE CHANGE, Settling started
   after 60.6 s: INFO: SETTLING STATE CHANGE, Settling failed
 
-$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_031640.txt 1 121 191
-Guiding Begins at 2026-12-01 03:16:40, seconds 121 to 191
+$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_031640.txt 1 124 191
+Guiding Begins at 2026-12-01 03:16:40, seconds 124 to 191
 pixel scale 1.5567169811320754"/px
-guide steps 26 from 123.0 s to 190.4 s, star-lost frames 0
+guide steps 25 from 125.7 s to 190.4 s, star-lost frames 0
 RA  rms 0.254 px = 0.40", largest 0.78"
-Dec rms 0.139 px = 0.22", largest 0.56"
-total rms 0.290 px = 0.45"
-RA  error, frame to the next: correlation +0.24
+Dec rms 0.141 px = 0.22", largest 0.56"
+total rms 0.291 px = 0.45"
+RA  error, frame to the next: correlation +0.25
 Dec error, frame to the next: correlation +0.27
 RA pulses 9 (W 5, E 4), median 28 ms, longest 38 ms
 Dec pulses 2 (N 2, S 0), median 36 ms, longest 36 ms
-SNR 62 to 187, star mass 34310 to 797024
+SNR 62 to 70, star mass 34310 to 36135
 
 $ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_031640.txt 1 191 999
 Guiding Begins at 2026-12-01 03:16:40, seconds 191 to 999
@@ -135,42 +135,31 @@ SNR 174 to 198, star mass 765331 to 814254
   after 287.0 s: INFO: Server received guiding/stop
   after 287.0 s: Guiding Ends at 2026-12-01 03:21:28
 
--- 3b. Run B, stars.max 2: before the gain cut (09:23:11 UTC), the gain at 0, after its return (09:24:17 UTC)
-$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_032157.txt 1 0 74
-Guiding Begins at 2026-12-01 03:21:57, seconds 0 to 74
+-- 3b. Run B, stars.max 2: frames 1 to 28 before the gain cut, frames 29 to 54 dimmed, frame 55 on after it
+$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_032157.txt 1 0 76
+Guiding Begins at 2026-12-01 03:21:57, seconds 0 to 76
 pixel scale 1.5567169811320754"/px
-guide steps 27 from 2.5 s to 72.6 s, star-lost frames 0
-RA  rms 0.271 px = 0.42", largest 0.78"
-Dec rms 0.125 px = 0.19", largest 0.41"
-total rms 0.298 px = 0.46"
+guide steps 28 from 2.5 s to 75.3 s, star-lost frames 0
+RA  rms 0.266 px = 0.41", largest 0.78"
+Dec rms 0.133 px = 0.21", largest 0.42"
+total rms 0.297 px = 0.46"
 RA  error, frame to the next: correlation -0.09
-Dec error, frame to the next: correlation +0.14
+Dec error, frame to the next: correlation +0.18
 RA pulses 11 (W 8, E 3), median 25 ms, longest 36 ms
-Dec pulses 1 (N 1, S 0), median 27 ms, longest 27 ms
+Dec pulses 2 (N 2, S 0), median 27 ms, longest 27 ms
 SNR 185 to 212, star mass 828487 to 881865
   after 0.0 s: INFO: SETTLING STATE CHANGE, Settling started
   after 13.0 s: INFO: SETTLING STATE CHANGE, Settling complete
 
-$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_032157.txt 1 74 143
-Guiding Begins at 2026-12-01 03:21:57, seconds 74 to 143
+$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_032157.txt 1 76 145
+Guiding Begins at 2026-12-01 03:21:57, seconds 76 to 145
 pixel scale 1.5567169811320754"/px
-guide steps 1 from 75.3 s to 75.3 s, star-lost frames 25
-RA  rms 0.036 px = 0.06", largest 0.06"
-Dec rms 0.270 px = 0.42", largest 0.42"
-total rms 0.272 px = 0.42"
-Traceback (most recent call last):
-  File "/home/innyssen/repos/rusty-photon/.claude/worktrees/bridge-cse_01LuRwbn7SPzeZNnu9AzWf34/docs/validation/2026-11-29-guider-first-light-rig2/guide-stats.py", line 87, in <module>
-    main()
-    ~~~~^^
-  File "/home/innyssen/repos/rusty-photon/.claude/worktrees/bridge-cse_01LuRwbn7SPzeZNnu9AzWf34/docs/validation/2026-11-29-guider-first-light-rig2/guide-stats.py", line 76, in main
-    r1 = sum(a * b for a, b in zip(dev, dev[1:])) / sum(d * d for d in dev)
-         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~
-ZeroDivisionError: division by zero
+guide steps 0, star-lost frames 26
 
-$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_032157.txt 1 143 999
-Guiding Begins at 2026-12-01 03:21:57, seconds 143 to 999
+$ python3 guide-stats.py --scale 1.5567169811320754 PHD2_GuideLog_2026-12-01_032157.txt 1 145 999
+Guiding Begins at 2026-12-01 03:21:57, seconds 145 to 999
 pixel scale 1.5567169811320754"/px
-guide steps 38 from 146.3 s to 244.8 s, star-lost frames 1
+guide steps 38 from 146.3 s to 244.8 s, star-lost frames 0
 RA  rms 0.212 px = 0.33", largest 1.01"
 Dec rms 0.162 px = 0.25", largest 0.63"
 total rms 0.267 px = 0.42"

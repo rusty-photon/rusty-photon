@@ -90,7 +90,7 @@ environment: RUST_LOG=info,guider=debug   (on rusty-photon-guider, then restarte
 (summary) gain 30 (gainmin 0, gainmax 240): the guide stars' median flux about 345,000, HFD 3.1 to 3.4 px, SNR about 420, from the guider's frame measured lines
 (summary) gain 0: flux about 115,000; gain 60: about 880,000; gain 90: about 1,800,000, HFD 4.5 px, the brightest of the stars selected at gain 30 saturating
 
--- 22. Run A, stars.max 8 (dim-run.sh: guiding/start through the guider's API, the gain set through qhy-camera's Alpaca device 1)
+-- 22. Run A, stars.max 8 (dim-run.sh, in this directory: guiding/start through the guider's API, the gain set through qhy-camera's Alpaca device 1)
 [A-8stars] 09:16:28 gain 90: set gain 90 -> error 0 
 [A-8stars] 09:16:36 guiding/start ...
 {"error":"settle_timeout","message":"guiding did not settle within the settle timeout; guiding goes on"}
