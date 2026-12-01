@@ -293,7 +293,11 @@ cargo run -p qhy-focuser --features mock
 
 ## Connection Lifecycle
 
-1. ASCOM client calls `set_connected(true)`.
+1. ASCOM client calls `set_connected(true)`. While the transport
+   reconnects to a focuser that has gone, the connect is refused with
+   `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
+   so a connect that succeeds reads back as connected; a device that holds
+   a session keeps it, and reads connected again once the focuser answers.
 2. The device acquires a `Session<QhyCodec>` from `SharedTransport`,
    which is a refcount bump. The serial port was opened via
    `QhyTransportFactory`, handshaken and given its `while_open` poll

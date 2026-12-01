@@ -12,7 +12,9 @@
 //!
 //! [`FailingFactory`] wraps the driver's factory the same way and fails the
 //! next frame sent, so a unit test reaches what the driver does when the
-//! wire fails during the handshake or after it.
+//! wire fails during the handshake or after it. It also fails every open
+//! while the test says, so a reconnect stays in progress as against a device
+//! that has gone, and a test reaches what the driver does meanwhile.
 //!
 //! The crate depends only on the public transport traits, so any driver's
 //! mock factory is the inner factory, and is a dev-dependency only.
@@ -158,13 +160,16 @@ impl FrameTransport for HoldingTransport {
 }
 
 /// Wraps the transports `inner` opens and fails one send each time a test
-/// arms it.
+/// arms it, and every open while a test says.
 ///
 /// The armed send returns [`TransportError::Eof`], what a serial link that
 /// drops mid-session gives, and its frame never reaches the inner transport.
+/// A failed open returns [`TransportError::Open`] with
+/// [`std::io::ErrorKind::NotFound`], what a serial port that has gone gives.
 pub struct FailingFactory<F> {
     inner: F,
     fail_next_send: Arc<AtomicBool>,
+    fail_opens: AtomicBool,
 }
 
 impl<F: TransportFactory> FailingFactory<F> {
@@ -174,6 +179,7 @@ impl<F: TransportFactory> FailingFactory<F> {
         Self {
             inner,
             fail_next_send: Arc::default(),
+            fail_opens: AtomicBool::new(false),
         }
     }
 
@@ -182,11 +188,24 @@ impl<F: TransportFactory> FailingFactory<F> {
     pub fn fail_next_send(&self) {
         self.fail_next_send.store(true, Ordering::SeqCst);
     }
+
+    /// Fail every open while `failing`, as against a device that has gone
+    /// from its port, so a reconnect stays in progress until the test lets
+    /// the opens through again.
+    pub fn fail_opens(&self, failing: bool) {
+        self.fail_opens.store(failing, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
 impl<F: TransportFactory> TransportFactory for FailingFactory<F> {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if self.fail_opens.load(Ordering::SeqCst) {
+            return Err(TransportError::Open(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the device has gone from its port",
+            )));
+        }
         let inner = self.inner.open().await?;
         Ok(Box::new(FailingTransport {
             inner,
@@ -533,5 +552,22 @@ mod tests {
         let err = factory.open().await.err().unwrap();
 
         assert!(matches!(err, TransportError::Eof), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn opens_fail_as_a_gone_port_while_the_test_says_and_pass_after() {
+        let (factory, _) = failing_echo();
+
+        factory.fail_opens(true);
+        let err = factory.open().await.err().unwrap();
+        assert!(
+            matches!(&err, TransportError::Open(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "{err:?}"
+        );
+        factory.open().await.err().unwrap();
+
+        factory.fail_opens(false);
+        let mut transport = factory.open().await.unwrap();
+        assert_eq!(exchange_unheld(transport.as_mut(), b"PS").await, b"PS");
     }
 }

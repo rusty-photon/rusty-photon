@@ -26,7 +26,10 @@ Feature: Capture threads target identity into the file-naming template
   reserved slug equal to the lowercased frame type (`"dark"`/`"flat"`/
   `"bias"`) — a shared bucket per calibration type, `display_name`/
   `ra_hours`/`dec_degrees` left unset since it names no real
-  target-store row. `{frame_number}` is derived, not stored: `capture`
+  target-store row. The target is resolved before the exposure starts:
+  an invalid, unknown or missing target is refused with no
+  `exposure_started` event, so a bad slug costs no exposure.
+  `{frame_number}` is derived, not stored: `capture`
   scans the target's directory for existing frames sharing the same
   `(filter, binning, exposure_duration)` sub-spec and uses `count + 1`.
 
@@ -65,17 +68,26 @@ Feature: Capture threads target identity into the file-naming template
     And the document's target slug should be "dark"
     And the document body should not contain "light_source"
 
-  Scenario: A Light frame requires a target
-    Given rp is running with a capture rig and naming templates configured
+  Scenario: A Light frame with no target is refused before the exposure starts
+    Given a test webhook receiver subscribed to "exposure_started"
+    And rp is running with a capture rig and naming templates configured
     When the MCP client calls "capture" with camera "main-cam" for 1000 ms and frame_type "Light"
     Then the tool call should return an error
-    And the error message should contain "target"
+    And the error message should contain "capture: frame_type Light requires target"
+    And no "exposure_started" event arrives within 500 ms
 
-  Scenario: A Light frame with an unknown target slug is rejected
-    Given rp is running with a capture rig and naming templates configured
-    When the MCP client calls "capture" with camera "main-cam" for 1000 ms, target "does-not-exist", and frame_type "Light"
+  Scenario Outline: A Light frame whose target is <case> is refused before the exposure starts
+    Given a test webhook receiver subscribed to "exposure_started"
+    And rp is running with a capture rig and naming templates configured
+    When the MCP client calls "capture" with camera "main-cam" for 1000 ms, target "<target>", and frame_type "Light"
     Then the tool call should return an error
-    And the error message should contain "does-not-exist"
+    And the error message should contain "<message>"
+    And no "exposure_started" event arrives within 500 ms
+
+    Examples:
+      | case    | target         | message                                    |
+      | unknown | does-not-exist | capture: unknown target 'does-not-exist'   |
+      | invalid | m_33           | capture: invalid target slug 'm_33'        |
 
   Scenario: A Light frame with a known target renders a templated path and denormalizes the document target
     Given rp is running with a capture rig and naming templates configured

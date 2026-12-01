@@ -155,6 +155,28 @@ pub fn load_config(path: &Path) -> Result<Config> {
         .map_err(|e| SessionRunnerError::Config(format!("cannot parse {}: {e}", path.display())))
 }
 
+/// The checks a start applies to a loaded configuration before it binds.
+///
+/// A `night` block needs `mcp_server_url`, since the night runs through
+/// `rp`, and must pass [`crate::night::check`] (design § Night Schedule →
+/// `night` configuration). The `doctor` subcommand runs the same checks,
+/// so it fails exactly the files a start refuses.
+///
+/// # Errors
+///
+/// Returns [`SessionRunnerError::Config`] naming the field at fault.
+pub fn check(config: &Config) -> Result<()> {
+    if let Some(night) = &config.night {
+        if config.mcp_server_url.is_none() {
+            return Err(SessionRunnerError::Config(
+                "a night block needs mcp_server_url: the night runs through rp".to_owned(),
+            ));
+        }
+        crate::night::check(night, &config.workflows_dir).map_err(SessionRunnerError::Config)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -277,6 +299,48 @@ mod tests {
     fn test_missing_file_is_a_config_error() {
         let err = load_config(Path::new("/nonexistent/session-runner.json")).unwrap_err();
         assert!(matches!(err, SessionRunnerError::Config(_)), "{err}");
+    }
+
+    #[test]
+    fn test_check_passes_a_config_without_a_night_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(&dir, r#"{ "workflows_dir": "w", "state_dir": "s" }"#);
+        check(&load_config(&path).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn test_check_passes_a_night_block_with_mcp_server_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(
+            &dir,
+            r#"{ "workflows_dir": "w", "state_dir": "s",
+                 "mcp_server_url": "http://localhost:11115/mcp", "night": {} }"#,
+        );
+        check(&load_config(&path).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn test_check_refuses_a_night_block_without_mcp_server_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(
+            &dir,
+            r#"{ "workflows_dir": "w", "state_dir": "s", "night": {} }"#,
+        );
+        let err = check(&load_config(&path).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("mcp_server_url"), "{err}");
+    }
+
+    #[test]
+    fn test_check_refuses_a_night_block_the_night_checks_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(
+            &dir,
+            r#"{ "workflows_dir": "w", "state_dir": "s",
+                 "mcp_server_url": "http://localhost:11115/mcp",
+                 "night": { "dusk_offset": "7h" } }"#,
+        );
+        let err = check(&load_config(&path).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("night.dusk_offset"), "{err}");
     }
 }
 

@@ -300,7 +300,11 @@ device).
      is_moving, firmware),
    - spawns the `while_open` poll task (issues `A` on the configured interval).
 2. ASCOM client calls `set_connected(true)` → the device `acquire()`s a session
-   (fast refcount-bump; the port is already open).
+   (fast refcount-bump; the port is already open). While the transport
+   reconnects to an OAG that has gone, the connect is refused with
+   `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
+   so a connect that succeeds reads back as connected; a device that holds a
+   session keeps it, and reads connected again once the OAG answers.
 3. Background polling refreshes position + is_moving from `A`.
 4. Move: `move_(pos)` validates `0..=max_step`, sets cache `is_moving = true`
    optimistically, sends `M:<pos>`. The next report read after the move's

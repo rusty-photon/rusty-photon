@@ -105,6 +105,10 @@ pub struct SessionRunnerWorld {
     /// State for the shared TLS + auth smoke steps.
     pub tls_auth: TlsAuthState,
 
+    // --- Doctor subcommand (`doctor.feature`) ---
+    /// The staged config file and the doctor run's output.
+    pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
+
     // --- Flat plan ---
     /// Filter name → count, forwarded as the `filters` parameter of the
     /// run request (`sky_flat.feature`).
@@ -163,6 +167,19 @@ impl TlsAuthSmokeWorld for SessionRunnerWorld {
         )
         .await;
         self.session_runner = Some(handle);
+    }
+}
+
+impl bdd_infra::doctor_smoke::DoctorSmokeWorld for SessionRunnerWorld {
+    fn doctor_smoke(&mut self) -> &mut bdd_infra::doctor_smoke::DoctorSmokeState {
+        &mut self.doctor_smoke
+    }
+
+    fn valid_config(&self) -> serde_json::Value {
+        // The tls-auth smoke's base config plus a plain `server` block.
+        let mut config = TlsAuthSmokeWorld::base_test_config(self);
+        config["server"] = serde_json::json!({ "port": 0 });
+        config
     }
 }
 

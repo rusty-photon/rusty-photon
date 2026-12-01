@@ -1476,6 +1476,14 @@ platform config directory, e.g.
 file's `server.port`; `--port 0` binds an ephemeral port, printed at startup),
 `--bind-address` (overrides the file's `server.bind_address`), `--log-level`.
 
+`session-runner doctor [--config <file>] [--json]` diagnoses the config
+read-only and judges it as a start does: the typed load, then the
+`night` block's checks, which read the documents its runs name
+(§ Night Schedule → `night` configuration) — [doctor.md § Per-service
+doctors](doctor.md). Its `config.full-shape` check fails exactly the
+files a start refuses, naming the field. Central doctor runs it for an
+installed unit that is not active.
+
 The config file is **operator-provided, never self-created**:
 `workflows_dir` and `state_dir` are required with no usable defaults, so
 — unlike the services that bootstrap via
@@ -1964,7 +1972,9 @@ services/session-runner/
   src/
     main.rs            CLI entry point (rusty-photon-service-lifecycle)
     lib.rs             ServerBuilder (two-phase: build → start)
-    config.rs          Service configuration
+    config.rs          Service configuration and the checks a start
+                       applies to it
+    doctor.rs          `doctor` subcommand
     error.rs           SessionRunnerError (thiserror)
     document/          Document model, schema-layer and catalog
                        validation, parameter binding, workflow-name
@@ -2047,7 +2057,10 @@ directory.
 
 A separate TLS + auth smoke scenario (`auth.feature`) spawns only
 session-runner itself with `server.tls` and `server.auth` configured and
-proves `/health` requires HTTP Basic Auth over HTTPS.
+proves `/health` requires HTTP Basic Auth over HTTPS. `doctor.feature`
+runs only the binary's `doctor` subcommand: the shared doctor smoke,
+and a `night` block whose run names no document, which fails
+`config.full-shape` naming `night.runs[0].workflow`.
 
 ### Golden documents
 

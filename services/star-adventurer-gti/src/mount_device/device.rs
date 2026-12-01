@@ -43,6 +43,15 @@ impl Device for MountDevice {
         reason = "the write lock deliberately spans the whole check-and-modify so two concurrent connects cannot both observe an empty slot and double-acquire"
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
+        if connected {
+            // A session taken while the transport reconnects would read
+            // back as not connected, so the connect is refused until the
+            // link is back.
+            rusty_photon_driver::refuse_connect_while_reconnecting(
+                self.static_name(),
+                self.manager.transport().is_reconnecting(),
+            )?;
+        }
         // A disconnect first takes both axes from any guide pulse, under
         // `axis_ownership` and before the session slot — the lock order
         // every axis user follows — so a pulse's restore either lands

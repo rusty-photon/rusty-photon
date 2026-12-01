@@ -2,6 +2,7 @@
 
 pub mod auth_steps;
 pub mod deep_sky_steps;
+pub mod doctor_steps;
 pub mod event_steps;
 pub mod guider_steps;
 pub mod infrastructure;

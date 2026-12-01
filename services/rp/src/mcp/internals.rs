@@ -1176,6 +1176,17 @@ fn row_major_pixels(
         .copied())
 }
 
+/// A typed capture's frame type and its target resolved against the
+/// store (rp.md § Capture Tool Details, Target linkage): the document's
+/// `target` field, the slug the file-naming template renders, and the
+/// framing the target asks for.
+struct ResolvedTarget {
+    frame_type: FrameType,
+    target: persistence::ExposureTarget,
+    slug: rp_targets::TargetSlug,
+    framing: Framing,
+}
+
 /// What a capture's `frame_type` makes of a frame (rp.md § Capture Tool
 /// Details, Target linkage): the document's `target` and `frame_type`,
 /// and the templated path when the rig names its files.
@@ -1841,8 +1852,15 @@ impl McpHandler {
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> std::result::Result<(String, String), String> {
+        // Resolved before the camera is claimed: a bad target costs
+        // no exposure (rp.md § Capture Tool Details, Target linkage).
+        let target = self
+            .resolve_capture_target(req.target, req.frame_type)
+            .await?;
         let mut hold = CameraHold::default();
-        let outcome = self.capture_holding(req, &mut hold, progress, cancel).await;
+        let outcome = self
+            .capture_holding(req, target, &mut hold, progress, cancel)
+            .await;
         // A capture that ends before its download still holds its
         // camera. It goes back before the call answers, so a start of
         // guiding sent right after a failed capture is not refused over
@@ -1943,6 +1961,7 @@ impl McpHandler {
     async fn capture_holding(
         &self,
         req: CaptureRequest<'_>,
+        target: Option<ResolvedTarget>,
         hold: &mut CameraHold,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
@@ -2064,7 +2083,7 @@ impl McpHandler {
             };
 
             let naming = self
-                .frame_naming(&req, binning, &reads.conditions, &reads.filter_read, &uuid8)
+                .frame_naming(&req, target, binning, &reads, &uuid8)
                 .await?;
             if let Some(rendered) = naming.path {
                 image_path = rendered;
@@ -2107,10 +2126,10 @@ impl McpHandler {
         capture_result.map(|()| (image_path, document_id))
     }
 
-    /// `frame_type` stamps the document's `target`/`frame_type` fields
-    /// (rp.md § Capture Tool Details, Target linkage). `None` leaves
-    /// both unset. The *templated path* is a separate switch —
-    /// `session.file_naming_pattern` — so a rig with no pattern
+    /// `resolved` stamps the document's `target`/`frame_type` fields
+    /// (rp.md § Capture Tool Details, Target linkage); `None`, an
+    /// untyped capture, leaves both unset. The *templated path* is a
+    /// separate switch — `session.file_naming_pattern` — so a rig with no pattern
     /// configured still records what a frame is and what it is of, it
     /// just keeps the flat `<doc_uuid_8>.fits` name (and, having nothing
     /// on disk to attribute, derives no progress; rp.md § Progress
@@ -2118,24 +2137,28 @@ impl McpHandler {
     async fn frame_naming(
         &self,
         req: &CaptureRequest<'_>,
+        resolved: Option<ResolvedTarget>,
         binning: Binning,
-        conditions: &CaptureConditions,
-        filter: &FilterRead,
+        reads: &ReadyReads,
         uuid8: &str,
     ) -> std::result::Result<FrameNaming, String> {
-        let Some(frame_type) = req.frame_type else {
+        let Some(ResolvedTarget {
+            frame_type,
+            target,
+            slug: target_slug,
+            framing,
+        }) = resolved
+        else {
             return Ok(FrameNaming::default());
         };
-        let (target, target_slug, framing) =
-            self.resolve_capture_target(req.target, frame_type).await?;
         let path = if self.names_files(req.frame_type) {
             let ctx = TemplateRenderCtx {
                 frame_type,
                 duration: req.duration,
                 binning,
-                captured_at: conditions.captured_at,
-                sensor_temperature_c: conditions.sensor_temperature_c,
-                filter,
+                captured_at: reads.conditions.captured_at,
+                sensor_temperature_c: reads.conditions.sensor_temperature_c,
+                filter: &reads.filter_read,
                 uuid8,
             };
             self.render_templated_path(target_slug, ctx).await?
@@ -3016,7 +3039,9 @@ impl McpHandler {
 
     /// Resolves `do_capture`'s `target`/`frame_type` into the exposure
     /// document's `target` field plus the `TargetSlug` `render` needs
-    /// (rp.md § Capture Tool Details, Target linkage). An explicit
+    /// (rp.md § Capture Tool Details, Target linkage), before the
+    /// capture claims its camera. An untyped capture (`frame_type`
+    /// `None`) resolves to `None` and ignores `target`. An explicit
     /// `target` always resolves against the store regardless of
     /// `frame_type` (an unknown slug or an absent store both error).
     /// Absent `target`: `Light` errors (a Light frame always needs a
@@ -3025,9 +3050,11 @@ impl McpHandler {
     async fn resolve_capture_target(
         &self,
         target: Option<&str>,
-        frame_type: FrameType,
-    ) -> std::result::Result<(persistence::ExposureTarget, rp_targets::TargetSlug, Framing), String>
-    {
+        frame_type: Option<FrameType>,
+    ) -> std::result::Result<Option<ResolvedTarget>, String> {
+        let Some(frame_type) = frame_type else {
+            return Ok(None);
+        };
         if let Some(target) = target {
             let slug = rp_targets::TargetSlug::new(target)
                 .map_err(|e| format!("capture: invalid target slug '{target}': {e}"))?;
@@ -3043,7 +3070,12 @@ impl McpHandler {
             let framing = Framing::StoreTarget {
                 position_angle_degrees: found.position_angle_degrees,
             };
-            return Ok((persistence::ExposureTarget::from(&found), slug, framing));
+            return Ok(Some(ResolvedTarget {
+                frame_type,
+                target: persistence::ExposureTarget::from(&found),
+                slug,
+                framing,
+            }));
         }
 
         match frame_type.calibration_slug() {
@@ -3061,7 +3093,12 @@ impl McpHandler {
                     ra_hours: None,
                     dec_degrees: None,
                 };
-                Ok((field, slug, Framing::NoStoreTarget))
+                Ok(Some(ResolvedTarget {
+                    frame_type,
+                    target: field,
+                    slug,
+                    framing: Framing::NoStoreTarget,
+                }))
             }
             None => Err("capture: frame_type Light requires target".to_string()),
         }

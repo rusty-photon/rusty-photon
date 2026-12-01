@@ -342,6 +342,11 @@ explicitly. Therefore:
   a config-driven output state could leak onto the hardware. Their exclusion
   removes that path entirely.
 
+While the transport reconnects to a unit that has gone, `Connected = true`
+is refused with `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
+so a connect that succeeds reads back as connected. A device that holds a
+session keeps it, and reads connected again once the unit answers.
+
 A UPBv2 that is powered but has all outputs off is a normal, connectable
 state — the driver reports it and changes nothing.
 
