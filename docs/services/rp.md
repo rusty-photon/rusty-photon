@@ -2602,7 +2602,14 @@ neighbours.
    of a window's pixels above `background_mean + 2 × background_stddev`,
    capped at the threshold: at least five in a window on the pixel grid
    (in a full window, its median), and at least six in a window on every
-   second row and column. Windows are clipped at the frame's edge. A hot
+   second row and column. Windows are clipped at the frame's edge. The
+   same test is made against the sky around the pixel, and a pixel it
+   finds hot is hot too. That sky is the median of the 80 pixels on the
+   square ring 10 px from the pixel along a row or a column, those inside
+   the frame; its noise is their median absolute deviation × 1.4826, and
+   at least `background_stddev`. Against it a pixel is hot when it is
+   above that sky by `threshold_sigma` × its noise and no window holds a
+   body above that sky plus 2 × its noise, capped likewise. A hot
    pixel is replaced by the median of the pixels of the grid window
    centred on it that are not hot (the lower of the two middle values
    for an even count), or by `background_mean` when all of them are.
@@ -2692,7 +2699,8 @@ at best focus. PixInsight's star detector and Hocus Focus also remove
 hot pixels before they blur, for the same reason.
 
 A structure of up to four bright pixels holds no body, so single hot
-pixels, pairs and 2×2 clusters are removed. A star with at least five
+pixels, pairs and 2×2 clusters are removed, whatever the light elsewhere
+in the frame. A star with at least five
 pixels above the body level in one 3×3 window, or six in one on every
 second row and column, keeps every pixel: a window around its core holds
 its body, and so does a window around the core side of every pixel of
@@ -2728,17 +2736,53 @@ on that spacing completes a body and is kept. Measured on rig2's mono
 frames (18 frames, three parameter sets, 16,514 stars), six adds, drops
 or changes the measurement of 0.4% of the stars, five of 1%.
 
-**Why the HFR floor.** The body level is measured from the frame's
-global background, so where the sky is brighter than the frame's mean,
-in a gradient, a hot pixel's windows can reach the body level and the
-pixel survives suppression. It survives as a single bright pixel whose
-HFR is close to 0, and the floor removes it. A window built on the local
-background instead does not let it through, but on rig2's frames it
-keeps only 23–57% of the stars on a frame of defocused donuts, whose
-annulus raises the local background. On rig2's frames the floor removes 14–103 such
-detections per frame. In a frame taken hours or days later, 96–100% of
-them are bright at the same sensor pixel, as a hot pixel is; for the
-stars that rate is 0–5%. The floor also catches a cosmic-ray hit.
+**Why the sky around a pixel.** The frame's background describes the
+sky only where the frame is lit evenly. Where the sky is more than 2σ
+above the frame's mean (a gradient, amp glow, moonlight, or the edge of
+a cover or a dome in the light path), every window around a hot pixel
+holds a body against the frame's background, and that test keeps the
+pixel. A single one carries half its component's flux and the HFR floor
+would remove it, but a pair measures an HFR near 0.5 px, which the
+floor passes: on a frame where it is the only detection, a guider would
+select it as a guide star, and on a defocused star's wing an aperture
+would measure it as part of the star. Against the sky around it such a
+structure holds no body. The ring lies beyond every window that
+contains the pixel, which reach 4 px, and beyond the core of a star a
+few pixels across. The noise is the ring's own, at least the frame's,
+because brighter sky is noisier: on rig2's guide frames with a patch
+lit 3–4σ above the rest around a hot pair and over twice as noisy, the
+pair is detected in 59–88% of the frames against the frame's background
+alone, in 32–41% with the frame's σ above the ring's median, and in
+2–4% with the ring's own noise. Only a pixel above the threshold
+measured from the sky around it is judged against that sky:
+where a defocused star's annulus fills the ring, the annulus holds no
+body above the ring's median, but its pixels are not above that
+threshold either. Judging the body against the ring while the frame's
+threshold picks the pixels removes them instead: on rig2's 2026-09-08
+coarse sweep at `threshold_sigma 8`, `min_area 6` and `max_area 5000`,
+the frame 800 steps outside focus then measures none of its three stars,
+and the defocused samples' HFR reads up to 15% high.
+
+**Measured on rig2, the sky around a pixel.** On rig2's QHY600M frames
+at bin 1 (79 from 2026-09-08 and 2026-09-26, 66 from 2026-11-05), at
+`threshold_sigma` 5, 8 and 10, the test against the sky around a pixel
+drops 0.02–0.4% of the stars that the test against the frame's
+background admits. They are hot pixels on sky above the frame's mean,
+and apertures that a hot pixel seeded on a glow below the threshold.
+It moves no frame's aggregate HFR by more than 1.7%, except at
+`threshold_sigma 5` and `max_area 500` on defocused frames whose stars
+at that size were hot pixels, and no sweep's fitted vertex by more than
+a step. On 1,441 bin-2 frames of rig2's QHY5III678M guide camera from
+one night, the guider selects the same guide stars in every frame.
+
+**Why the HFR floor.** The floor removes what suppression keeps that
+carries its light in one pixel: a hot pixel beside a star's body or
+where the sky changes within 10 px of it, a cluster of five or more
+whose flux sits in one pixel, and a cosmic-ray hit. On rig2's bin-1
+frames at `threshold_sigma` 5 and 8 it removes 0–59 detections per
+frame. In a frame taken on another night, 98–100% of them are bright at
+the same sensor pixel, as a hot pixel is; for the stars that rate is
+0.4–1.8%.
 
 **Measured on rig2's QHY600M** (uncooled, 530 mm). The nine sweep frames of one
 2026-09-26 `auto_focus` run plus its confirmation frame were measured at
@@ -2801,8 +2845,8 @@ measure its HFR within 0.01 px. The fragments whose
 aperture does not grow are spots on the flat disc, where the annulus
 lies on the star itself and the aperture flux is a few hundred ADU;
 they settle inside the star's aperture and are dropped with the
-others. The frame reports 83 detections, at a median component HFR of
-1.43 px, and 7 stars, at 37.2–38.9 px; the threshold keeps the other
+others. The frame reports 79 detections, at a median component HFR of
+1.48 px, and 7 stars, at 37.2–38.9 px; the threshold keeps the other
 four whole. Counting each star once is also
 what gives `star_count` its meaning for a focus sweep's star floor.
 
@@ -2829,7 +2873,7 @@ who sizes `max_area` to the largest blur disc a sweep reaches gets it
 measured. The cap is the only size bound: step 7 does not also drop a
 component above `max_area`, because whether a star is one component or
 many depends on the threshold. The defocused fixture's star is one
-component at `threshold_sigma` 4 to 6 and 32 at 8, and measures
+component at `threshold_sigma` 4 to 6 and 31 at 8, and measures
 38.10–38.17 px at each; with components above `max_area` dropped, it
 would measure nothing below 8. At focus-model's default `max_area` of
 500, the rig2 frames whose stars measure 8–10 px would lose about half
@@ -2842,7 +2886,7 @@ the default sparse gate (`min_star_fraction 0.1`) accepts, at
 
 | Sweep | Settings | Component HFR: vertex, slope, R² | Aperture HFR: vertex, slope, R² |
 |---|---|---|---|
-| 2026-09-08 fine, 100-step grid | σ 10, area 40 | 29773, 4.09, 0.988 | 29775, 4.64, 0.997 |
+| 2026-09-08 fine, 100-step grid | σ 10, area 40 | 29774, 4.09, 0.989 | 29775, 4.64, 0.997 |
 | 2026-09-26 wide (second attempt), 100-step | σ 10, area 40 | 29745, 4.21, 0.978 | 29751, 4.65, 0.996 |
 | 2026-09-26 sized (second attempt), 20-step | σ 10, area 40 | 29741, 3.33, 0.995 | 29741, 4.38, 0.991 |
 | the same | σ 8, area 6 | 29740, 2.96, 0.945 | 29740, 4.22, 0.986 |
@@ -2860,8 +2904,8 @@ small:
 
 | Position | 29066 | 29366 | 29666 | 29966 | 30266 | 30566 | 30866 |
 |---|---|---|---|---|---|---|---|
-| Component HFR (detections) | 5.29 (12) | 16.67 (40) | 4.01 (370) | 7.95 (159) | 7.59 (33) | 4.09 (7) | 4.45 (5) |
-| Aperture HFR (stars) | 33.82 (7) | 19.33 (32) | 4.96 (369) | 9.03 (155) | 23.40 (19) | 37.77 (4) | none (0) |
+| Component HFR (detections) | 5.29 (12) | 16.83 (40) | 4.01 (370) | 7.98 (159) | 8.34 (32) | 4.09 (7) | 4.23 (6) |
+| Aperture HFR (stars) | 33.84 (7) | 19.37 (32) | 4.96 (369) | 9.03 (155) | 23.41 (19) | 37.74 (4) | none (0) |
 
 In apertures, the samples 400 and 700 steps inside focus lie on the
 line from the fine sweep's vertex at 4.6–4.7 px per 100 steps, the
@@ -2874,14 +2918,14 @@ slope that sweep's own V-curve rises at.
   onto itself, so the star measures under the HFR floor and is dropped.
   Removing it needs a defect map built from dark frames, which `rp` does
   not have.
-- Where the sky is more than 2σ above the frame's mean (a gradient, amp
-  glow), a hot pixel's windows can hold a body and it survives
-  suppression. The HFR floor removes it when it carries half its
-  component's flux; otherwise it counts as a star. On rig2's frames, the
-  stars sitting on a pixel that is also bright in a frame taken hours or
-  days later exceed the chance rate by 1–2% at bin 2 and
-  `threshold_sigma` 5 (at most 1% at 8), and not at all at bin 1.
-- A star whose only pixels more than 2σ above the background are its
+- Where the sky changes within 10 px of a hot pixel (at a sharp edge of
+  light, such as a cover's or a dome's, or across the structure of a
+  nebula or a galaxy), neither the frame's background nor the ring's
+  median is the sky beside it, and its windows can hold a body. The HFR
+  floor removes it when it carries half its component's flux; otherwise
+  it counts as a star.
+- A star whose only pixels more than 2σ above the background, or above
+  the sky around it, are its
   brightest one to four looks like a hot structure and is removed: a
   faint star, or a bright one undersampled to a FWHM under about 1 px
   and centred near a pixel corner, whose four core pixels hold nearly
@@ -2913,10 +2957,10 @@ slope that sweep's own V-curve rises at.
   otherwise it is counted as a star.
 - A star measures under the HFR floor when it is centred near a pixel's
   centre and undersampled: FWHM under about 1.1 px, or about 1.3 px for
-  a faint star whose component is only its core and four neighbours. On
-  rig2's bin-2 frames, with stars at a FWHM of about 1.5 px, 96–100% of
-  what the floor removed were hot pixels; a setup that samples its stars
-  more coarsely at best focus loses some of them there.
+  a faint star whose component is only its core and four neighbours. A
+  setup that samples its stars that coarsely at best focus loses some of
+  them there; on rig2's bin-2 frames, with stars at a FWHM of about
+  1.5 px, the floor removes few stars.
 - Neither step needs a large `min_area`. A value large enough to
   exclude hot pixels excludes only faint and compact stars. A
   `min_area` in the single digits admits every star the threshold finds.

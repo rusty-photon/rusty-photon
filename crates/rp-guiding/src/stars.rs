@@ -866,6 +866,29 @@ mod tests {
         );
     }
 
+    /// A starless frame, as through a cover that is opening, with a patch
+    /// of it lit 3σ above the rest and a hot pixel pair inside the patch:
+    /// the pair is no guide star, whatever the light around it.
+    #[test]
+    fn a_hot_pixel_pair_on_a_frame_lit_unevenly_is_not_a_guide_star() {
+        let mut sim = simulator(Vec::new(), |_| {});
+        let mut pixels = sim.expose(EXPOSURE).pixels;
+        let dark = Frame::new(&pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
+        let lift = (3.0 * dark.background().stddev).round().to_u16().unwrap();
+        for ((row, col), value) in pixels.indexed_iter_mut() {
+            if (95..145).contains(&row) && (140..190).contains(&col) {
+                *value = value.saturating_add(lift);
+            }
+        }
+        pixels[[120, 164]] = 30_000;
+        pixels[[121, 164]] = 30_000;
+        let frame = Frame::new(&pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
+        assert_eq!(
+            GuideStars::select(&frame, StarParams::default()).unwrap_err(),
+            SelectError::NoStars
+        );
+    }
+
     #[test]
     fn the_offset_follows_the_field() {
         let mut sim = simulator(field(), |_| {});

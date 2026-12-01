@@ -31,21 +31,22 @@ use super::pixel::Pixel;
 /// admitted as a star.
 ///
 /// A component under it carries its flux in the one pixel under its
-/// centroid: a hot pixel that suppression kept because the sky around it
-/// is brighter than the frame's mean, or a cosmic-ray hit. A star
-/// measures under it when it is centred near a pixel's centre and
-/// undersampled: FWHM under about 1.1 px, or about 1.3 px for a faint
-/// star whose component is only its core and four neighbours. On rig2's
-/// QHY600M frames, binned 1× and 2×, 96–100% of the detections it
-/// removes are bright at the same sensor pixel in a frame taken hours
-/// or days later.
+/// centroid: a hot pixel that suppression kept, beside a star's body or
+/// where the sky changes within [`SKY_RING_PX`] of it, or a cosmic-ray
+/// hit. A star measures under it when it is centred near a pixel's
+/// centre and undersampled: FWHM under about 1.1 px, or about 1.3 px for
+/// a faint star whose component is only its core and four neighbours. On
+/// rig2's QHY600M frames, binned 1×, 98–100% of the detections it
+/// removes are bright at the same sensor pixel in a frame taken on
+/// another night.
 pub const MIN_STAR_HFR: f64 = 0.25;
 
-/// How far above the background mean, in background standard deviations,
-/// a window's cells must be to count toward a star's body (capped at the
-/// detection threshold); [`WINDOWS`] says how many make one. Five of a
-/// full grid window's nine is its median, and the median of nine
-/// background pixels scatters by about 0.4 σ, so a median 2 σ up is
+/// How far above the sky, in standard deviations of its noise, a
+/// window's cells must be to count toward a star's body (capped at the
+/// detection threshold): the frame's background, or the sky around a
+/// pixel ([`suppress_hot_pixels`]); [`WINDOWS`] says how many make one.
+/// Five of a full grid window's nine is its median, and the median of
+/// nine background pixels scatters by about 0.4 σ, so a median 2 σ up is
 /// signal, while a hot structure of up to four pixels leaves it in the
 /// background's noise. A level at the threshold would also erase the
 /// faint stars that have only one to four pixels above it.
@@ -60,6 +61,17 @@ const BODY_SIGMA: f64 = 2.0;
 /// mono frames, six adds, drops or changes the measurement of about 0.4%
 /// of the stars, five about 1%.
 const WINDOWS: [(usize, usize); 2] = [(1, 5), (2, 6)];
+
+/// How far from a pixel, along a row or a column, suppression reads the
+/// sky around it: the 80 pixels of the square ring at that distance. The
+/// ring lies beyond every cell of the windows that contain the pixel,
+/// which reach 4 px, and beyond the core of a star a few pixels across,
+/// whose light reaches too little of the ring to move its median.
+const SKY_RING_PX: isize = 10;
+
+/// The standard deviation of a Gaussian over the median absolute
+/// deviation of its samples.
+const MAD_TO_STDDEV: f64 = 1.4826;
 
 /// A detected star.
 #[derive(Debug, Clone)]
@@ -143,11 +155,12 @@ pub fn detect<T: Pixel>(
         return Detection::default();
     }
 
-    let (threshold, body_level) = detection_levels(background, params.threshold_sigma);
+    let frame = Sky::from(background);
+    let (threshold, _) = frame.levels(params.threshold_sigma);
 
     // Clear hot pixels from a f64 copy of the input, then smooth it.
     let mut f64_data: Array2<f64> = view.mapv(super::pixel::Pixel::to_f64);
-    let hot = suppress_hot_pixels(view, &mut f64_data, threshold, body_level, background.mean);
+    let hot = suppress_hot_pixels(view, &mut f64_data, frame, params.threshold_sigma);
     let smoothed = if params.smoothing_sigma > 0.0 && rows > 4 && cols > 4 {
         gaussian_filter(&f64_data, params.smoothing_sigma, 0, BorderMode::Reflect, 4)
     } else {
@@ -180,36 +193,73 @@ struct Rejections {
     hfr_floor: usize,
 }
 
-/// The detection threshold for `threshold_sigma`, and the body level
-/// hot-pixel suppression tests windows against.
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "mean + k·stddev is the detection threshold in its textbook shape; fusing hides it for no observable gain"
-)]
-fn detection_levels(background: &BackgroundStats, threshold_sigma: f64) -> (f64, f64) {
-    let threshold = background.mean + threshold_sigma * background.stddev;
-    let body_level = (background.mean + BODY_SIGMA * background.stddev).min(threshold);
-    (threshold, body_level)
+/// A sky detection measures above: its level and its noise.
+#[derive(Debug, Clone, Copy)]
+struct Sky {
+    level: f64,
+    stddev: f64,
+}
+
+impl From<&BackgroundStats> for Sky {
+    /// The frame's background.
+    fn from(background: &BackgroundStats) -> Self {
+        Self {
+            level: background.mean,
+            stddev: background.stddev,
+        }
+    }
+}
+
+impl Sky {
+    /// The detection threshold `threshold_sigma` standard deviations above
+    /// this sky, and the body level hot-pixel suppression tests windows
+    /// against.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "level + k·stddev is the detection threshold in its textbook shape; fusing hides it for no observable gain"
+    )]
+    fn levels(self, threshold_sigma: f64) -> (f64, f64) {
+        let threshold = self.level + threshold_sigma * self.stddev;
+        (
+            threshold,
+            (self.level + BODY_SIGMA * self.stddev).min(threshold),
+        )
+    }
 }
 
 /// Replace, in `data`, every hot pixel of `view` with the median of the
 /// pixels around it that are not hot, and return the hot pixels in
-/// row-major order. A pixel is hot when it is above `threshold` and none
-/// of the 3×3 windows of [`WINDOWS`] that contain it holds a star's body:
-/// enough of its cells above `body_level`.
+/// row-major order. A pixel is hot when it is above the detection
+/// threshold, `threshold_sigma` standard deviations above `frame`, the
+/// frame's background, and no star's body lies around it: none of the
+/// 3×3 windows of [`WINDOWS`] that contain it holds enough cells above
+/// the body level. That is judged twice, and either verdict makes the
+/// pixel hot: against the frame's background, and against the sky around
+/// the pixel ([`sky_around`], its noise at least the frame's), where the
+/// pixel must also be above the threshold measured from that sky.
+///
+/// The frame's background describes the sky only where the frame is lit
+/// evenly. Where a gradient, glow or the edge of a cover or a dome puts
+/// the sky around a hot pixel above the frame's body level, every window
+/// around the pixel holds a body against the frame's background, and the
+/// sky around it does not. Only a pixel above the threshold from the sky
+/// around it is judged against that sky: on a defocused star's annulus,
+/// where the ring lies on the annulus, the annulus holds no body above
+/// that sky, but its pixels are not above that threshold either.
 ///
 /// Smoothing first would spread a hot pixel into a blob several pixels
 /// wide that passes the area filter. A structure of up to four bright
 /// pixels holds no body on the pixel grid, and one that fits in 2×2 puts
 /// one pixel in a window on every second row and column, so single hot
-/// pixels, pairs and 2×2 clusters go. So does a star with only one to
-/// four pixels above `body_level`: a faint one, or a bright one
+/// pixels, pairs and 2×2 clusters go, whatever the light elsewhere in the
+/// frame. So does a star with only one to four pixels above the body
+/// level: a faint one, or a bright one
 /// undersampled to a FWHM under about 1 px and centred near a pixel
 /// corner. A star with at least five of them in one grid window, or six
 /// in one on every second row and column, keeps every pixel: a window
 /// around its core holds its body, and so does a window around the core
 /// side of every pixel of its profile. The same holds for the edge of any
-/// extended shape whose pixels above `body_level` are at least two
+/// extended shape whose pixels above the body level are at least two
 /// pixels wide. A line of them one pixel wide, one per column or one per
 /// row at any angle, puts at most three in any window and goes, as a hot
 /// line does. A faint, thin trail at a slant is wider than that near its
@@ -224,17 +274,16 @@ fn detection_levels(background: &BackgroundStats, threshold_sigma: f64) -> (f64,
 /// Windows are read from `view`, so a replacement never feeds the next
 /// pixel's test, and they are clipped at the frame's edge. A pixel whose
 /// clipped window is all hot, a 2×2 cluster in a corner, is replaced by
-/// `background_mean`.
+/// the frame's background.
 fn suppress_hot_pixels<T: Pixel>(
     view: &ArrayView2<T>,
     data: &mut Array2<f64>,
-    threshold: f64,
-    body_level: f64,
-    background_mean: f64,
+    frame: Sky,
+    threshold_sigma: f64,
 ) -> Vec<(usize, usize)> {
-    let hot = find_hot_pixels(view, threshold, body_level);
+    let hot = find_hot_pixels(view, frame, threshold_sigma);
     for &(r, c) in &hot {
-        let replacement = median_of_the_rest(view, &hot, r, c).unwrap_or(background_mean);
+        let replacement = median_of_the_rest(view, &hot, r, c).unwrap_or(frame.level);
         if let Some(slot) = data.get_mut((r, c)) {
             *slot = replacement;
         }
@@ -255,34 +304,69 @@ pub fn hot_pixels<T: Pixel>(
     background: &BackgroundStats,
     threshold_sigma: f64,
 ) -> Vec<(usize, usize)> {
-    let (threshold, body_level) = detection_levels(background, threshold_sigma);
-    find_hot_pixels(view, threshold, body_level)
+    find_hot_pixels(view, Sky::from(background), threshold_sigma)
 }
 
-/// The pixels of `view` above `threshold` that no window of [`WINDOWS`]
-/// containing them shows to be part of a star's body, in row-major
-/// order ([`suppress_hot_pixels`] has the rule).
+/// The pixels of `view` above the detection threshold that no window of
+/// [`WINDOWS`] containing them shows to be part of a star's body, against
+/// the frame's background `frame` or against the sky around them, in
+/// row-major order ([`suppress_hot_pixels`] has the rule).
 fn find_hot_pixels<T: Pixel>(
     view: &ArrayView2<T>,
-    threshold: f64,
-    body_level: f64,
+    frame: Sky,
+    threshold_sigma: f64,
 ) -> Vec<(usize, usize)> {
+    let (threshold, body_level) = frame.levels(threshold_sigma);
     let dim = view.dim();
-    let holds_body = |step: usize, needed: usize, (r, c): (usize, usize)| {
-        window(dim, r, c, step)
-            .filter(|&cell| view.get(cell).is_some_and(|v| v.to_f64() > body_level))
-            .count()
-            >= needed
+    let holds_body = |(r, c): (usize, usize), body_level: f64| {
+        WINDOWS.iter().any(|&(step, needed)| {
+            window(dim, r, c, step).any(|(wr, wc)| {
+                window(dim, wr, wc, step)
+                    .filter(|&cell| view.get(cell).is_some_and(|v| v.to_f64() > body_level))
+                    .count()
+                    >= needed
+            })
+        })
     };
     view.indexed_iter()
-        .filter(|&((r, c), raw)| {
-            raw.to_f64() > threshold
-                && !WINDOWS.iter().any(|&(step, needed)| {
-                    window(dim, r, c, step).any(|centre| holds_body(step, needed, centre))
-                })
+        .filter(|&(cell, raw)| {
+            let raw = raw.to_f64();
+            raw > threshold
+                && (!holds_body(cell, body_level)
+                    || sky_around(view, cell).is_some_and(|sky| {
+                        let sky = Sky {
+                            stddev: sky.stddev.max(frame.stddev),
+                            ..sky
+                        };
+                        let (threshold, body_level) = sky.levels(threshold_sigma);
+                        raw > threshold && !holds_body(cell, body_level)
+                    }))
         })
         .map(|(cell, _)| cell)
         .collect()
+}
+
+/// The sky around `(r, c)`: the median of the pixels of `view` on the
+/// square ring [`SKY_RING_PX`] from it along a row or a column, those
+/// inside the frame, and their median absolute deviation from it as a
+/// Gaussian's standard deviation. `None` when none is inside.
+fn sky_around<T: Pixel>(view: &ArrayView2<T>, (r, c): (usize, usize)) -> Option<Sky> {
+    let (near, far) = (SKY_RING_PX.saturating_neg(), SKY_RING_PX);
+    let rows = (near..=far).flat_map(move |i| [(near, i), (far, i)]);
+    let columns = (near.saturating_add(1)..far).flat_map(move |i| [(i, near), (i, far)]);
+    let mut values: Vec<f64> = rows
+        .chain(columns)
+        .filter_map(|(dr, dc)| Some((r.checked_add_signed(dr)?, c.checked_add_signed(dc)?)))
+        .filter_map(|cell| view.get(cell).copied())
+        .map(Pixel::to_f64)
+        .collect();
+    let level = lower_median(&mut values)?;
+    let mut deviations: Vec<f64> = values.iter().map(|v| (v - level).abs()).collect();
+    let deviation = lower_median(&mut deviations)?;
+    Some(Sky {
+        level,
+        stddev: MAD_TO_STDDEV * deviation,
+    })
 }
 
 /// The cells of the 3×3 window centred on `(r, c)`, `step` pixels apart,
@@ -323,6 +407,12 @@ fn median_of_the_rest<T: Pixel>(
         .filter_map(|cell| view.get(cell).copied())
         .map(Pixel::to_f64)
         .collect();
+    lower_median(&mut values)
+}
+
+/// The median of `values`, the lower of the two middle ones for an even
+/// count; `None` when there are none.
+fn lower_median(values: &mut [f64]) -> Option<f64> {
     let middle = values.len().checked_sub(1)? / 2;
     let (_, median, _) = values.select_nth_unstable_by(middle, f64::total_cmp);
     Some(*median)
@@ -853,16 +943,8 @@ mod tests {
     /// `suppress_hot_pixels` over `arr` against the pinned background, at
     /// the levels detection uses at `threshold_sigma` 5.
     fn suppressed(arr: &Array2<u16>) -> Array2<f64> {
-        let background = flat_background();
-        let (threshold, body_level) = detection_levels(&background, 5.0);
         let mut data = arr.mapv(Pixel::to_f64);
-        suppress_hot_pixels(
-            &arr.view(),
-            &mut data,
-            threshold,
-            body_level,
-            background.mean,
-        );
+        suppress_hot_pixels(&arr.view(), &mut data, Sky::from(&flat_background()), 5.0);
         data
     }
 
@@ -999,6 +1081,124 @@ mod tests {
     fn suppression_leaves_a_hot_pixel_on_bright_signal() {
         let data = suppressed(&plateau(Some(60_000)));
         assert_eq!(data[[32, 32]], 60_000.0);
+    }
+
+    /// The sky of a frame lit unevenly where its hot structures lie: 1015
+    /// ADU, 3σ above the pinned background, so every pixel around them is
+    /// above the frame's body level, and none above its threshold.
+    const RAISED_SKY: u16 = 1015;
+
+    /// A 64×64 frame of [`RAISED_SKY`] with `pixels` set to `value`.
+    fn raised_with(pixels: &[(usize, usize)], value: u16) -> Array2<u16> {
+        let mut arr = Array2::<u16>::from_elem((64, 64), RAISED_SKY);
+        for &(r, c) in pixels {
+            arr[(r, c)] = value;
+        }
+        arr
+    }
+
+    /// A hot pixel, a pair and a 2×2 cluster on sky above the frame's
+    /// body level: every window around them holds a body against the
+    /// frame's background, and none against the sky around them.
+    #[test]
+    fn suppression_replaces_hot_structures_on_sky_above_the_frames_body_level() {
+        for structure in [
+            vec![(32, 32)],
+            vec![(32, 32), (33, 32)],
+            vec![(32, 32), (32, 33), (33, 32), (33, 33)],
+        ] {
+            let data = suppressed(&raised_with(&structure, 30_000));
+            let values: Vec<f64> = structure.iter().map(|&cell| data[cell]).collect();
+            assert_eq!(values, vec![f64::from(RAISED_SKY); structure.len()]);
+        }
+    }
+
+    #[test]
+    fn hot_pixel_pair_on_sky_above_the_frames_body_level_is_not_a_star() {
+        let stars = detect_any(&raised_with(&[(32, 32), (33, 32)], 30_000));
+        assert!(stars.is_empty(), "got {} stars", stars.len());
+    }
+
+    /// The stars of [`suppression_leaves_a_compact_star_untouched`] on
+    /// sky above the frame's body level: their own pixels hold their body
+    /// above the sky around them too.
+    #[test]
+    fn suppression_leaves_a_compact_star_on_sky_above_the_frames_body_level_untouched() {
+        for peak in [80.0, 3_000.0, 20_000.0] {
+            let arr = make_gaussian(64, 64, 32.0, 32.0, 0.85, peak, f64::from(RAISED_SKY));
+            assert_eq!(suppressed(&arr), arr.mapv(Pixel::to_f64), "peak {peak}");
+        }
+    }
+
+    /// A 41×41 plateau at 1022 ADU, under the frame's threshold and above
+    /// its body level, as a faint defocused star's annulus is, wide enough
+    /// to fill the ring around its centre, with `centre` at the centre.
+    fn wide_plateau(centre: u16) -> Array2<u16> {
+        let mut arr = Array2::<u16>::from_elem((64, 64), 1000);
+        for r in 12..53 {
+            for c in 12..53 {
+                arr[[r, c]] = 1022;
+            }
+        }
+        arr[[32, 32]] = centre;
+        arr
+    }
+
+    /// A pixel of the plateau above the frame's threshold, as the noise of
+    /// an annulus near the threshold puts one: the ring lies on the
+    /// plateau, so no window holds a body above the sky around it, but the
+    /// pixel is not above the threshold measured from that sky either, and
+    /// the plateau keeps it.
+    #[test]
+    fn suppression_leaves_a_pixel_of_a_shape_that_fills_the_ring_untouched() {
+        let arr = wide_plateau(1030);
+        assert_eq!(suppressed(&arr), arr.mapv(Pixel::to_f64));
+    }
+
+    /// A hot pixel on the plateau is above the sky around it by the
+    /// threshold, and the plateau holds no body above that sky.
+    #[test]
+    fn suppression_replaces_a_hot_pixel_on_a_shape_that_fills_the_ring() {
+        let data = suppressed(&wide_plateau(30_000));
+        assert_eq!(data[[32, 32]], 1022.0);
+    }
+
+    /// The sky around a pixel is read from the ring alone, whatever lies
+    /// nearer the pixel: 27 of its pixels at 990, 27 at 1000 and 26 at
+    /// 1010 have a median of 1000 and a median absolute deviation of 10.
+    #[test]
+    fn sky_around_is_the_ring_s_median_and_spread() {
+        let mut arr = make_gaussian(64, 64, 32.0, 32.0, 1.5, 20_000.0, 1000.0);
+        let ring = (22..=42)
+            .flat_map(|r: usize| (22..=42).map(move |c: usize| (r, c)))
+            .filter(|&(r, c)| r.abs_diff(32) == 10 || c.abs_diff(32) == 10);
+        for (k, cell) in ring.enumerate() {
+            arr[cell] = [990, 1000, 1010][k % 3];
+        }
+        let sky = sky_around(&arr.view(), (32, 32)).unwrap();
+        assert_eq!(sky.level, 1000.0);
+        assert!((sky.stddev - 14.826).abs() < 1e-9, "stddev {}", sky.stddev);
+    }
+
+    /// At a corner the ring keeps the 21 of its pixels that lie inside the
+    /// frame, rather than padding the rest.
+    #[test]
+    fn sky_around_is_clipped_at_the_frame_s_edge() {
+        let mut arr = Array2::<u16>::zeros((64, 64));
+        for c in 0..=10 {
+            arr[[10, c]] = 1000;
+        }
+        for r in 0..10 {
+            arr[[r, 10]] = 1000;
+        }
+        let sky = sky_around(&arr.view(), (0, 0)).unwrap();
+        assert_eq!((sky.level, sky.stddev), (1000.0, 0.0));
+    }
+
+    #[test]
+    fn a_frame_smaller_than_the_ring_has_no_sky_around_a_pixel() {
+        let arr = Array2::<u16>::from_elem((5, 5), 1000);
+        assert!(sky_around(&arr.view(), (2, 2)).is_none());
     }
 
     /// `make_gaussian`'s star seen in the red pixels of an RGGB mosaic
@@ -1251,9 +1451,8 @@ mod tests {
             rp_fits::reader::read_primary_as_i32(std::io::Cursor::new(bytes)).unwrap();
         let arr = Array2::from_shape_vec((height, width), pixels).unwrap();
         let bg = super::super::background::estimate_background(&arr.view()).unwrap();
-        let (threshold, body_level) = detection_levels(&bg, 5.0);
         let mut data = arr.mapv(Pixel::to_f64);
-        let hot = suppress_hot_pixels(&arr.view(), &mut data, threshold, body_level, bg.mean);
+        let hot = suppress_hot_pixels(&arr.view(), &mut data, Sky::from(&bg), 5.0);
         let kept: Vec<_> = CROP_HOT_PIXELS
             .iter()
             .filter(|cell| hot.binary_search(cell).is_err())

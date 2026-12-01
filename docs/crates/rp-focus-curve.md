@@ -111,7 +111,7 @@ The closed-form start alone would weight each residual by roughly the
 square of its value, so the wings would dominate. The wings are where a
 fragmenting detector puts its worst samples
 ([a defocused star of rig2's coarse sweep](../../services/rp/tests/fixtures/star_detection/README.md)
-is 32 components at a median HFR of 1.51 px, beside an aperture HFR of
+is 31 components at a median HFR of 1.55 px, beside an aperture HFR of
 38.2 px), so
 the refinement in the value itself is the fit; the starts are only
 where it begins. The crate's tests check this on noisy generated
