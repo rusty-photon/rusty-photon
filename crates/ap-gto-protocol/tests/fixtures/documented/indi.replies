@@ -1,0 +1,8 @@
+# controller: a GTOCP at Lima, as INDI's source records it
+# path: document
+# state: tracking
+# source: INDI at a12061d2cd8b6dd47713cdb71d8ad1b71eec76d0, as docs/references/astro-physics-gto-command-set.md cites it (Sign conventions)
+# note: INDI records the site, 77 W and UTC-5, not the controller's state; :SG's reply is [CMD]'s
+@ Lima: the longitude read west-positive, and the UTC offset written negated
+:Gg#	+77*01:42#
+:SG05:00:00#	1

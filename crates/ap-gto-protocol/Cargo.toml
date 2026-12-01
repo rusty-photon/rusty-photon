@@ -1,0 +1,32 @@
+[package]
+name = "ap-gto-protocol"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Codec for the Astro-Physics GTO servo controllers' command language (GTOCP4/5/6 on P02 firmware)"
+
+[package.metadata.miri]
+command = "cargo miri test -p ap-gto-protocol"
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[features]
+# `ap_gto_protocol::fixtures`: the `.replies` parser and the controller's
+# replies embedded from `tests/fixtures/`, for `ap-mount`'s simulator and BDD
+# steps to answer with the bytes this crate's parsers are tested on.
+fixtures = []
+
+[dev-dependencies]
+# This crate's own tests reach `fixtures` through a dev-dependency on itself,
+# so `tests/fixtures.rs` and the fixture parser's unit tests run under a plain
+# `cargo test` and `cargo miri test`. Not `required-features` on the test
+# target: that skips it silently when the feature is off, instead of failing.
+ap-gto-protocol = { path = ".", features = ["fixtures"] }
+proptest = { workspace = true }

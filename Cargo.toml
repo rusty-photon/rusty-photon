@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/ap-gto-protocol",
   "crates/bdd-infra",
   "crates/guide-replay",
   "crates/guide-simulator",
