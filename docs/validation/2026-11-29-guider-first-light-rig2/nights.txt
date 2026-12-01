@@ -1,0 +1,161 @@
+The two nights through rp, in order: each call to rp's MCP tools, sent
+from the dev box through ssh, and the text of rp's answer as it came back,
+with how long the call took. "..." marks fields of an answer left out.
+The mount lines are mount-state.ps1's read of the bridge's Telescope 0
+(rig2's local time first). A line that starts "(summary)" is not an
+answer: it says what a script read. Times are UTC unless marked as the
+rig's (CST, UTC-6).
+
+=============== Night 2: 2026-11-29 at the rig, 2026-11-30 UTC, build g534d682
+
+-- 1. The bridge, by hand, with the mount parked (bridge-state.ps1, read 2026-12-01)
+Mount bridge at sign-in (started for rusty-photon): state Ready, last run 2026-11-29 19:15:11 result 0
+AstroPhysicsV2 Driver pid 1656 session 2 started 2026-11-29 19:15:14
+RemoteServer pid 3788 session 2 started 2026-11-29 19:15:14
+
+-- 2. 01:56:49 unpark, set_tracking {"enabled":true}
+{}
+{}
+19:56:53 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=1 rightascension=5.919488888888889 declination=89.99972222222222 altitude=31.5...
+
+-- 3. 01:57:04 slew {"ra":22.85606,"dec":5.1428}   (in 26.05 s)
+{"actual_dec":5.142833333333334,"actual_ra":22.856069444444447}
+19:57:35 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=0 rightascension=22.856069444444447 declination=5.142833333333334 altitude=59.56741666666667 azimuth=213.1251388888889
+
+-- 4. 01:57:41 open_cover {"calibrator_id":"flat-panel"}   (in 6.14 s)
+{"calibrator_id":"flat-panel","status":"open","trains":["guide","main"]}
+
+-- 5. 01:58:46 start_guiding {}: no stored calibration, so the guider calibrated first   (in 183.56 s)
+{"rms_dec_arcsec":0.45636965033581794,"rms_dec_px":0.29316160603832875,"rms_ra_arcsec":0.5126166488525032,"rms_ra_px":0.3292934136812192,"sample_count":7,"state":"guiding","total_rms_arcsec":0.6863301584721506,"total_rms_px":0.44088306788626264}
+
+-- 6. 02:06:46 stop_guiding {}, so that qhy-camera could restart for the QHY600M, powered on at 02:06:59
+{"state":"idle"}
+
+-- 7. 02:08:25 start_cooldown {}, and get_camera_info {"camera_id":"qhy600m"} in the same second
+{"cameras":["qhy600m"]}
+... "ccd_temperature_c":-7.1,"cooler_on":true,"cooler_power_pct":0.0,"cooler_running":true ...
+
+-- 8. 02:08:42 start_guiding {}: on the stored calibration   (in 19.12 s)
+{"rms_dec_arcsec":0.1951760293976385,"rms_dec_px":0.1253766945200936,"rms_ra_arcsec":0.4354067331131689,"rms_ra_px":0.27969549917579273,"sample_count":6,"state":"guiding","total_rms_arcsec":0.47715061111949775,"total_rms_px":0.3065108281741132}
+
+-- 9. 02:19:22 capture {"camera_id":"qhy600m","duration":"5m","frame_type":"Light","target":"g7-pegasus-field"}   (in 301.87 s)
+capture: unknown target 'g7-pegasus-field'
+
+-- 10. 02:25:20 add_target {"display_name":"G7 Pegasus field","ra_hours":22.833333,"dec_degrees":5.0,...}
+{"created":true,"slug":"g7-pegasus-field",...,"coord":{"dec_degrees":5.0,"ra_hours":22.833333},"created_at":"2026-11-30T02:25:21.832Z",...}
+
+-- 11. 02:25:38 capture, 5 min L, target g7-pegasus-field   (in 303.41 s)
+{"document_id":"7967901f-762b-43b7-9f5e-6d298d4abe94","image_path":"C:\ProgramData\rusty-photon\rp\data/7967901f.fits"}
+
+-- 12. 02:30:43 capture, 15 min L   (in 903.65 s)
+{"document_id":"bfd138c8-02be-4034-833d-8ecd8e4529d2","image_path":"C:\ProgramData\rusty-photon\rp\data/bfd138c8.fits"}
+
+-- 13. 02:45:48 set_filter {"filter_wheel_id":"qhy600m-cfw","filter_name":"H"}   (in 6.06 s)
+{"filter_name":"H","filter_wheel_id":"qhy600m-cfw","position":4}
+
+-- 14. 02:46:22 focus_train {"train_id":"main","filter":"H"}, focus-model's tool through rp   (in 109.88 s)
+{"attempts":1,"attempts_log":[],"best_hfr":0.7158556787888098,"best_position":29340,"confirmation":{"accepted":true,"document_id":"3c97aa32-1375-4c04-b043-dda1cf554ab1","hfr":0.8629608425049787,"rejected":null,"star_count":34},"confirmed":true,"curve_points":[{"document_id":"ee1398a2-61a6-44c3-aab7-e169fa674c16","hfr":2.2766587928445317,"position":29286,"rejected":null,"star_count":34},{"document_id":"8b2d2613-5a6b-4371-869d-ec50a6d1514e","hfr":1.5358255956913685,"position":29309,"rejected":null,"star_count":34},{"document_id":"54e13d50-919e-4bed-8ce0-8367bc771da0","hfr":0.9729057883968111,"position":29332,"rejected":null,"star_count":34},{"document_id":"d99e5d93-06cd-4d32-833a-eea88c5eb1f5","hfr":0.9634561025604432,"position":29355,"rejected":null,"star_count":34},{"document_id":"59e476d1-0a3a-4290-ac17-33771f7ca1f1","hfr":1.6520123494610701,"position":29378,"rejected":null,"star_count":34},{"document_id":"828c878f-7883-4301-bbe6-934dd8c2ee83","hfr":2.6289143685536946,"position":29401,"rejected":null,"star_count":33},{"document_id":"d6b1e4e8-a460-4653-b505-7afc5d0916d4","hfr":3.6697982114287395,"position":29424,"rejected":null,"star_count":34},{"document_id":"371f73fd-0cc9-4eed-81f4-9d9320e4f36d","hfr":4.667962858997918,"position":29447,"rejected":null,"star_count":33},{"document_id":"5315336d-f725-4b33-8b2e-b4ee133a2a5a","hfr":6.0526241769892355,"position":29470,"rejected":null,"star_count":33}],"filter":"H","fit_r_squared":0.9909645091499872,"guiding_paused":true,"hfr":0.8629608425049787,"model":"fresh","position":29340,"prediction":{"from_position":29440,"missing":[],"moved":true,"skipped":null,"start":29378,"terms":{"last_good":29538,"offset":-41,"temperature":-119.43711798481202}},"recorded":{"last_good_updated":true,"runs":77},"reference":{"document_id":"715dbd9e-fdd2-45b1-88d0-71aec6dfd8f0","listed":34,"position":29378},"samples_used":9,"sweep":{"cfz_steps":38.127905,"end_ratio":4.0,"half_width":92,"hfr_focus":0.9325858826087288,"points":9,"predicted_slope":3.9492665970525276,"source":"derived","step_size":23,"wavelength_nm":656.3},"temperature_c":3.7,"train_id":"main","wing_slope":4.713161802391546}
+
+-- 15. 02:49:22 capture, 1 h H, target g7-pegasus-field   (in 3604.59 s)
+{"document_id":"f9061fe6-f9ea-4ff2-93c3-af205ebe15df","image_path":"C:\\ProgramData\\rusty-photon\\rp\\data/f9061fe6.fits"}
+
+-- 16. 03:52:39 stop_guiding {}, by hand, the guider still guiding in cloud
+{"state":"idle"}
+21:52:43 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=0 rightascension=22.8613 declination=5.1521388888888895 ...
+
+-- 17. 03:55:13 start_warmup {}, close_cover {"calibrator_id":"flat-panel"}, park {}
+{"cameras":["qhy600m"]}
+{"calibrator_id":"flat-panel","status":"closed","trains":["guide","main"]}
+{}
+21:55:53 atpark=True tracking=False slewing=False ispulseguiding=False sideofpier=1 ...
+
+=============== Night 3: 2026-12-01 UTC, build g62c1fa5
+
+-- 18. 09:11 the suite MSI 0.1.0+nightly.202612010801.g62c1fa5 installed, the mount parked
+msiexec exit: 0
+installed: 0.1.0.26335 rusty-photon 0.1.0+nightly.202612010801.g62c1fa5
+environment: RUST_LOG=info,guider=debug   (on rusty-photon-guider, then restarted)
+
+-- 19. 09:12 open_cover {"calibrator_id":"flat-panel"}   (in 6.08 s), unpark {}, set_tracking {"enabled":true}
+{"calibrator_id":"flat-panel","status":"open","trains":["guide","main"]}
+{}
+{}
+
+-- 20. 09:14 slew {"ra":6.25,"dec":10.0}   (in 24.11 s)
+{"actual_dec":10.000027777777778,"actual_ra":6.250008333333334}
+03:14:09 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=0 rightascension=6.250008333333334 declination=10.000027777777778 altitude=64.02483333333333 azimuth=217.34941666666668
+
+-- 21. 09:14 the guider's POST /api/v1/loop; the guide camera's gain, then the flux at gains 0, 60 and 90
+{"state":"looping","star_count":8}
+(summary) gain 30 (gainmin 0, gainmax 240): the guide stars' median flux about 345,000, HFD 3.1 to 3.4 px, SNR about 420, from the guider's frame measured lines
+(summary) gain 0: flux about 115,000; gain 60: about 880,000; gain 90: about 1,800,000, HFD 4.5 px, the brightest of the stars selected at gain 30 saturating
+
+-- 22. Run A, stars.max 8 (dim-run.sh, in this directory: guiding/start through the guider's API, the gain set through qhy-camera's Alpaca device 1)
+[A-8stars] 09:16:28 gain 90: set gain 90 -> error 0 
+[A-8stars] 09:16:36 guiding/start ...
+{"error":"settle_timeout","message":"guiding did not settle within the settle timeout; guiding goes on"}
+HTTP 504 in 63.673993s
+[A-8stars] 09:17:41 settled; guiding 60 s
+[A-8stars] 09:18:41 DIM gain 0: set gain 0 -> error 0 
+[A-8stars] 09:19:48 RESTORE gain 90: set gain 90 -> error 0 
+[A-8stars] 09:20:49 end
+{"state":"guiding","guiding":true,"settling":false,"pixel_scale_arcsec":1.5567169811320754,"rms_ra_px":0.23411777216596383,"rms_dec_px":0.15541508626488043,"total_rms_px":0.2810070822642632,"rms_ra_arcsec":0.36445511151556625,"rms_dec_arcsec":0.24193730391264573,"total_rms_arcsec":0.43744849677915654,"snr":186.91453298571685,"star_mass":789705.0577427814,"star_count":8,"sample_count":50,"last_stop":null,"totals":{"epoch":"c5b27871-6518-44ee-826d-f1e49f8a8b63","guide_steps":92,"ra_samples":92,"ra_sum_sq_px2":8.76800004255813,"dec_samples":92,"dec_sum_sq_px2":2.444467411714637,"star_lost":0,"interruptions":0}}
+HTTP 200 in 0.017573s
+
+-- 23. stars.max 2 in guider.json, the guider restarted, POST /api/v1/loop
+stars.max: 8 -> 2
+{"state":"looping","star_count":2}
+
+-- 24. Run B, stars.max 2
+[B-2stars] 09:21:44 gain 90: set gain 90 -> error 0 
+[B-2stars] 09:21:52 guiding/start ...
+{"state":"guiding","rms_ra_px":0.2084777223006186,"rms_dec_px":0.1211714216123895,"total_rms_px":0.2411337266149663,"rms_ra_arcsec":0.3245408104931101,"rms_dec_arcsec":0.18862960965192088,"total_rms_arcsec":0.37537696694517747,"sample_count":5}
+HTTP 200 in 17.429880s
+[B-2stars] 09:22:11 settled; guiding 60 s
+[B-2stars] 09:23:11 DIM gain 0: set gain 0 -> error 0 
+[B-2stars] 09:24:17 RESTORE gain 90: set gain 90 -> error 0 
+[B-2stars] 09:25:19 end
+{"state":"guiding","guiding":true,"settling":false,"pixel_scale_arcsec":1.5567169811320754,"rms_ra_px":0.24099288265000116,"rms_dec_px":0.15568485833374424,"total_rms_px":0.2869065084698415,"rms_ra_arcsec":0.3751577127532263,"rms_dec_arcsec":0.24235726267328114,"total_rms_arcsec":0.44663223373231586,"snr":204.43872467561664,"star_mass":846790.6753034496,"star_count":2,"sample_count":50,"last_stop":null,"totals":{"epoch":"4b2015f9-ebf0-4a96-bf1c-b95dcc12a8c2","guide_steps":50,"ra_samples":50,"ra_sum_sq_px2":2.903878474397861,"dec_samples":50,"dec_sum_sq_px2":1.2118887557199007,"star_lost":26,"interruptions":0}}
+HTTP 200 in 0.016875s
+
+-- 25. (summary) guider.json put back from its backup, byte for byte; the gain back at 30; the mount parked and the cover closed
+
+-- 26. 09:28 the QHY600, the focuser and the guide camera powered; qhy-camera restarted at 03:29:32 at the rig
+  Camera 0: QHY600M [QHY600M-3b1ea54688eb9f9d7]
+  Camera 1: QHY5III678M [QHY5III678M-4a94be45b27d3aa79]
+  FilterWheel 0: QHYCCD Filter Wheel QHY600M-3b1ea54688eb9f9d7 [CFW-QHY600M-3b1ea54688eb9f9d7]
+(summary) the FocusLynx connected, at position 29340, reading 4.2 C
+
+-- 27. 09:30 open_cover, unpark, set_tracking, slew {"ra":6.555,"dec":4.92}
+{"calibrator_id":"flat-panel","status":"open","trains":["guide","main"]}
+{"actual_dec":4.920027777777778,"actual_ra":6.555008333333333}
+03:30:37 atpark=False tracking=True slewing=False ispulseguiding=False sideofpier=0 rightascension=6.555008333333333 declination=4.920027777777778 altitude=59.79547222222222 azimuth=211.28180555555556
+
+-- 28. 09:31 get_camera_info {"camera_id":"qhy600m"}, before rp had cooled it; then start_cooldown {}
+{"bin_x":1,"bin_y":1,"camera_id":"qhy600m","can_asymmetric_bin":false,"ccd_temperature_c":-6.5,"cooler_on":false,"cooler_power_pct":0.0,"cooler_running":false,"exposure_max":"1h","exposure_min":"1us","gain":30,"max_adu":65535,"max_bin_x":4,"max_bin_y":4,"offset":30,"sensor_x":9576,"sensor_y":6384}
+{"cameras":["qhy600m"]}
+... "ccd_temperature_c":-9.7,"cooler_on":true,"cooler_power_pct":41.17647058823529,"cooler_running":true ...
+
+-- 29. 09:31 focus_train {"train_id":"main","filter":"H"}   (in 108.68 s)
+{"attempts":1,"attempts_log":[],"best_hfr":0.9666961167856736,"best_position":29353,"confirmation":{"accepted":true,"document_id":"836b2488-e7a1-419c-b764-ad8465c27ea1","hfr":1.031451455735879,"rejected":null,"star_count":193},"confirmed":true,"curve_points":[{"document_id":"2f03207d-1ce6-44be-9420-41f0b34c85bf","hfr":4.084993457043017,"position":29255,"rejected":null,"star_count":195},{"document_id":"2f033033-0c7c-44a1-901e-2d0124a9de41","hfr":3.231626084799781,"position":29277,"rejected":null,"star_count":192},{"document_id":"d681bec1-81fa-493d-a608-a7bfe345f2ae","hfr":2.370780569619139,"position":29299,"rejected":null,"star_count":192},{"document_id":"3efb5c80-6a8a-416d-b205-840e98dc1376","hfr":1.6082495742660894,"position":29321,"rejected":null,"star_count":194},{"document_id":"d46f03e2-0097-402f-baf0-d0619a0f217c","hfr":1.1016525999982516,"position":29343,"rejected":null,"star_count":193},{"document_id":"e8750eb5-4dcd-4e0a-b44f-adb960530505","hfr":1.03369227918017,"position":29365,"rejected":null,"star_count":193},{"document_id":"d3a14d8e-d19e-43ca-88d8-19c6c00e001e","hfr":1.6800221467833358,"position":29387,"rejected":null,"star_count":194},{"document_id":"f0ec50a2-be08-44c1-b589-af8ab9af15e4","hfr":2.507848638849519,"position":29409,"rejected":null,"star_count":194}],"filter":"H","fit_r_squared":0.9990821837113453,"guiding_paused":false,"hfr":1.031451455735879,"model":"fresh","position":29353,"prediction":{"from_position":29340,"missing":[],"moved":false,"skipped":"within 20 steps of the current position","start":29349,"terms":{"last_good":29340,"offset":0,"temperature":8.847193924800884}},"recorded":{"last_good_updated":true,"runs":78},"reference":{"document_id":"e1075575-1223-4b6d-9414-ad3402bc55a5","listed":198,"position":29340},"samples_used":8,"sweep":{"cfz_steps":38.127905,"end_ratio":4.0,"half_width":85,"hfr_focus":0.8629608425049787,"points":8,"predicted_slope":3.9492665970525276,"source":"derived","step_size":22,"wavelength_nm":656.3},"temperature_c":4.3,"train_id":"main","wing_slope":3.7628476912099242}
+
+-- 30. 09:33 start_guiding {}: on the stored calibration
+{"rms_dec_arcsec":0.1023897919982084,"rms_dec_px":0.06577290107271042,"rms_ra_arcsec":0.6288025501387188,"rms_ra_px":0.40392862528000506,"sample_count":10,"state":"guiding","total_rms_arcsec":0.6370842303545052,"total_rms_px":0.4092485905120692}
+
+-- 31. 09:34 add_target {"display_name":"Rosette Nebula","ra_hours":6.5319,"dec_degrees":4.933}; get_filter; get_camera_info
+{"created":true,"slug":"rosette-nebula",...}
+{"filter_name":"H","filter_wheel_id":"qhy600m-cfw","position":4}
+... "ccd_temperature_c":-10.0,"cooler_on":true,"cooler_power_pct":23.137254901960784 ...
+
+-- 32. 09:34:29 capture {"camera_id":"qhy600m","duration":"1h","frame_type":"Light","target":"rosette-nebula"}   (in 3604.59 s, answered 10:34:35)
+{"document_id":"ac1d3898-f732-4fa9-889c-fe3f883adc8b","image_path":"C:\\ProgramData\\rusty-photon\\rp\\data/ac1d3898.fits"}
+
+-- 33. 10:37 stop_guiding {}, park {}, close_cover {"calibrator_id":"flat-panel"}
+{"state":"idle"}
+{}
+{"calibrator_id":"flat-panel","status":"closed","trains":["guide","main"]}
+04:37:28 atpark=True tracking=False slewing=False ...
+
+-- 34. 10:38 start_warmup {}
+{"cameras":["qhy600m"]}
+(summary) get_camera_info read the cooler off at 10:47:03, the sensor at -0.4 C; then the QHY600, the focuser, the guide camera and the flat panel were powered off

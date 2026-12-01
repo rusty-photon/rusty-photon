@@ -1,0 +1,62 @@
+The guider's per-frame debug line, 'frame measured', from its service log
+on rig2 (C:\ProgramData\rusty-photon\logs\guider.2026-12-01.log), with
+RUST_LOG=info,guider=debug set on the service. Night 3, on g62c1fa5. The
+log's colour codes are removed; nothing else is changed. The whole log
+stays on the rig.
+
+The line's frame number counts every frame since the guider's loop
+started; the guide log counts a run's frames from the run's start. In
+run B the loop took 8 frames before guiding began, so frame 37 here is
+the guide log's frame 29, and frame 63 its frame 55.
+
+== 1. Run B (stars.max 2) around the gain cut: every line from 09:22:58 to 09:24:35 UTC
+   (gain 0 at 09:23:11, gain 90 again at 09:24:17)
+
+2026-12-01T09:22:59.688447Z DEBUG guider::guider: frame measured frame=31 state=Guiding hfd=3.936065509849131 snr=193.41735185068592 star_mass=867983.5401517383 star_count=2 star_lost=false
+2026-12-01T09:23:02.500491Z DEBUG guider::guider: frame measured frame=32 state=Guiding hfd=3.8376333243765357 snr=189.09105557618932 star_mass=860953.9644371596 star_count=2 star_lost=false
+2026-12-01T09:23:05.201861Z DEBUG guider::guider: frame measured frame=33 state=Guiding hfd=3.78661044017354 snr=191.65980110880565 star_mass=845184.7039871139 star_count=2 star_lost=false
+2026-12-01T09:23:07.840537Z DEBUG guider::guider: frame measured frame=34 state=Guiding hfd=3.7763937153011615 snr=195.63759983004314 star_mass=860590.0367354483 star_count=2 star_lost=false
+2026-12-01T09:23:10.618506Z DEBUG guider::guider: frame measured frame=35 state=Guiding hfd=3.583130092457041 snr=201.2484441683651 star_mass=868000.7734986951 star_count=2 star_lost=false
+2026-12-01T09:23:13.250719Z DEBUG guider::guider: frame measured frame=36 state=Guiding hfd=3.665417954853688 snr=207.15706700426813 star_mass=863850.3409381041 star_count=2 star_lost=false
+2026-12-01T09:23:15.986201Z DEBUG guider::guider: frame measured frame=37 state=Guiding star_count=0 star_lost=true
+2026-12-01T09:23:18.645293Z DEBUG guider::guider: frame measured frame=38 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:21.266087Z DEBUG guider::guider: frame measured frame=39 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:23.878396Z DEBUG guider::guider: frame measured frame=40 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:26.523842Z DEBUG guider::guider: frame measured frame=41 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:29.191653Z DEBUG guider::guider: frame measured frame=42 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:31.797264Z DEBUG guider::guider: frame measured frame=43 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:34.403762Z DEBUG guider::guider: frame measured frame=44 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:37.047898Z DEBUG guider::guider: frame measured frame=45 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:39.672031Z DEBUG guider::guider: frame measured frame=46 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:42.292684Z DEBUG guider::guider: frame measured frame=47 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:44.928347Z DEBUG guider::guider: frame measured frame=48 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:47.529135Z DEBUG guider::guider: frame measured frame=49 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:50.174829Z DEBUG guider::guider: frame measured frame=50 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:52.767714Z DEBUG guider::guider: frame measured frame=51 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:55.397701Z DEBUG guider::guider: frame measured frame=52 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:23:58.013042Z DEBUG guider::guider: frame measured frame=53 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:00.652167Z DEBUG guider::guider: frame measured frame=54 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:03.294573Z DEBUG guider::guider: frame measured frame=55 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:05.957840Z DEBUG guider::guider: frame measured frame=56 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:08.575462Z DEBUG guider::guider: frame measured frame=57 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:11.184412Z DEBUG guider::guider: frame measured frame=58 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:13.789789Z DEBUG guider::guider: frame measured frame=59 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:16.411784Z DEBUG guider::guider: frame measured frame=60 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:19.016433Z DEBUG guider::guider: frame measured frame=61 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:21.643715Z DEBUG guider::guider: frame measured frame=62 state=StarLost star_count=0 star_lost=true
+2026-12-01T09:24:24.280462Z DEBUG guider::guider: frame measured frame=63 state=StarLost hfd=4.10597689677053 snr=182.31742226726186 star_mass=865364.0539540405 star_count=2 star_lost=false
+2026-12-01T09:24:27.318264Z DEBUG guider::guider: frame measured frame=64 state=Guiding hfd=4.01716739272317 snr=183.03493325375598 star_mass=873613.6690263357 star_count=2 star_lost=false
+2026-12-01T09:24:29.938429Z DEBUG guider::guider: frame measured frame=65 state=Guiding hfd=3.872413259023096 snr=187.53596134169794 star_mass=858650.8503562948 star_count=2 star_lost=false
+2026-12-01T09:24:32.717304Z DEBUG guider::guider: frame measured frame=66 state=Guiding hfd=3.8028018172385765 snr=198.23583587582425 star_mass=870564.6662291654 star_count=2 star_lost=false
+2026-12-01T09:24:35.357681Z DEBUG guider::guider: frame measured frame=67 state=Guiding hfd=3.777604660788446 snr=197.7092299428847 star_mass=869179.0602010045 star_count=2 star_lost=false
+
+== 2. The Rosette hour, 09:34:31 to 10:34:31 UTC: the 'state=Guiding' lines'
+   hfd values, by 10 minutes from the exposure's start
+
+lines: 1339
+  minutes  0 to 10: 222 frames, median HFD 3.11 px, 2.78 to 3.54 px
+  minutes 10 to 20: 223 frames, median HFD 3.08 px, 2.75 to 4.57 px
+  minutes 20 to 30: 224 frames, median HFD 3.06 px, 2.62 to 3.49 px
+  minutes 30 to 40: 223 frames, median HFD 2.98 px, 2.59 to 3.64 px
+  minutes 40 to 50: 223 frames, median HFD 2.99 px, 2.60 to 3.42 px
+  minutes 50 to 60: 224 frames, median HFD 2.83 px, 2.45 to 3.20 px

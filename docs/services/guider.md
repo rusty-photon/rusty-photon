@@ -8,9 +8,13 @@ measures how far a set of guide stars has moved, and corrects the mount
 with `PulseGuide` on one ASCOM Alpaca Telescope. `rp` commands it over
 an HTTP API.
 
-**The service is built and has not yet guided on sky.** This document
-is the design the implementation is written against. The service, its
-setup page and its packages are built, and so is the guiding core,
+**The service is built and guides on sky on rig2.** It calibrates and
+guides the Mach 1 there under `rp`, with every control value at its
+default
+([its first light](../validation/2026-11-29-guider-first-light-rig2/README.md)).
+This document is the design the implementation is written against. The
+service, its setup page and its packages are built, and so is the
+guiding core,
 `crates/rp-guiding`: the star selection, the measurement, the
 calibration, the control, dither and settling.
 [ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)
@@ -423,7 +427,10 @@ held to the call deadline: a slow read is not a stuck pulse.
   rate, the last count of a pulse of 100 ms or less often arriving up
   to 1.9 s after the pulse. From 100 ms East and Dec deliver their
   travel within a count, once that last count is in, and West about
-  1.5 ticks (0.5″) more, its edge steps there being above the trim. The plan's stage G5 settles `mount.min_pulse` on sky.
+  1.5 ticks (0.5″) more, its edge steps there being above the trim. The plan's stage G5 settles `mount.min_pulse` on sky for the GTi.
+  rig2's Mach 1, which its driver passes each pulse to as a length in
+  milliseconds, guides on the default, 20 ms
+  ([its record](../validation/2026-11-29-guider-first-light-rig2/README.md#the-values-for-the-mach-1)).
 - No pulse is sent in `looping`, `paused` or `star_lost`, or after a
   frame that failed.
 
@@ -1757,7 +1764,12 @@ G1 found"). The stars': the star defaults keep all 8 guide stars usable
 in all 1,441 frames of an hour recorded on rig2, each scattering at most
 0.11 px
 ([its record](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)).
-The plan's stage G5 settles the control values and the rest on sky.
+On sky, rig2's Mach 1 guides with every `mount`, `control`, `stars`,
+`calibration` and `settling` value at these defaults: an hour at 0.47″
+total RMS, and its first night at 0.45″ to 0.61″
+([its record](../validation/2026-11-29-guider-first-light-rig2/README.md#the-values-for-the-mach-1)).
+The plan's stage G5 settles the control values and the rest for pier1's
+GTi.
 
 `guider doctor [--config <file>] [--json]` checks the configuration
 without starting the service, as every service's doctor does
@@ -1869,6 +1881,11 @@ service's records:
   Remote Server bridge, Windows 11 x64): `guider doctor` and `rp`'s check
   of the guider's devices pass, 8 guide stars are selected on sky, and a
   calibration's West leg is measured.
+- [2026-11-29 to 2026-12-01 — first light on rig2 under `rp`](../validation/2026-11-29-guider-first-light-rig2/README.md)
+  (the same devices): a calibration on the east pier side, guiding at
+  0.45″ to 0.61″ total RMS on the defaults, an hour at 0.47″ with no
+  star lost, and the flux floor holding a star lost through a test
+  dimming.
 
 ## MVP Scope
 
