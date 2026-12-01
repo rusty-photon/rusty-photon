@@ -105,13 +105,15 @@ sc.exe start rusty-photon-<svc>
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`,
 `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-`pa-scops-oag`, `dsd-fp2`, `star-adventurer-gti`)
+`pa-scops-oag`, `star-adventurer-gti`)
 validate their hardware eagerly at startup and exit if the device is
 missing — by design, so a broken device is never advertised on the
 network. Until the device is attached (and its COM port matches the
 config — the Windows default is `COM3`), the service sits in a
 restart-every-5s loop driven by the failure actions; it comes up by
-itself once the hardware appears. The cameras and the network-only
+itself once the hardware appears. `dsd-fp2` validates its flat panel at
+startup too, but serves the panel as not connected when that fails, and
+opens it at a client's connect. The cameras and the network-only
 services serve with no hardware attached.
 
 ## First wiring: rusty-photon-doctor
@@ -240,7 +242,8 @@ a placeholder meanwhile): QHY's SDK on Windows reliably lists only the
 cameras that were present when the process first initialised it, so a
 reload does not find one. A serial device that is off fails its service's
 start, or ends its process on a reload, and the service restarts every 5 s
-until the device answers.
+until the device answers. The FP2 flat panel is the exception: `dsd-fp2`
+serves it as not connected and opens it at a client's connect.
 
 ## Camera specifics
 

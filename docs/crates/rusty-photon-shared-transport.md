@@ -57,9 +57,14 @@ designed onto it.
 - **A manager** wrapping `Arc<SharedTransport<C>>`
   (`SharedTransport::new(factory, codec, hooks)`) and the cache its
   hooks fill. `ServerBuilder::build()` calls
-  `manager.transport().start()` before the HTTP listener binds, so a
-  missing or wrong device fails the process before it advertises
-  anything, and calls `shutdown()` if anything after the start fails.
+  `manager.transport().start()` before the HTTP listener binds, and
+  calls `shutdown()` if anything after the start fails. In most drivers
+  a start that fails fails the process, so a missing or wrong device is
+  never advertised. `dsd-fp2`, whose panel is unpowered whenever its
+  rig is idle, serves its device as not connected instead and runs the
+  start at a client's connect, reading `is_service_lifetime()` to tell
+  a transport no start has published from one whose supervisor owns its
+  recovery.
   `BoundServer::start()` calls `shutdown()` once the HTTP server has
   stopped, on a shutdown and a reload alike, so the port and the
   supervisor are released before the service rebinds.
@@ -94,6 +99,13 @@ released only by `Drop`'s detached fallback. The slot is the connected
 state: `Connected` answers `slot.is_some() && is_available()`, and the
 device keeps no flag beside it that could disagree.
 
+An `acquire()` during a reconnect hands out a session, so a
+`Connected = true` that stores it succeeds while `Connected` reads
+`false` until the link recovers. `dsd-fp2` refuses that connect with
+`NOT_CONNECTED` instead, reading `is_reconnecting()` first, so a connect
+that succeeds reads back as connected; the other drivers do not
+check.
+
 A disconnect closes the session with `close().await` rather than
 dropping it, so the last-disconnect hook has run before the ASCOM call
 returns, and fallible work after `acquire()` closes the session the
@@ -107,8 +119,9 @@ last-disconnect hook waits for the last of them.
 `dsd-fp2`, `gemini-powerbox-adv3-driver`, `pa-falcon-rotator`,
 `pa-scops-oag`, `ppba-driver`, `qhy-focuser`, `star-adventurer-gti`
 and `upbv2-driver`. All eight call `start()` from
-`ServerBuilder::build()`, so every production transport runs in
-`ServiceLifetime`. `star-adventurer-gti` is the one with a UDP
+`ServerBuilder::build()`, and `dsd-fp2` calls it again at a client's
+connect when that start failed, so every production transport that has
+opened runs in `ServiceLifetime`. `star-adventurer-gti` is the one with a UDP
 transport, and the one whose last-disconnect hook puts anything on the
 wire. None of the eight declares a reply other than one frame, sets a
 reply filler or a cold-start hook, or sends anything from its poll but
@@ -153,7 +166,8 @@ a lost link is the supervisor's to recover, not the next client's.
   slot with the refcount at zero, and spawns the poll task and then the
   supervisor. An error returns with nothing
   published, and a guard clears the flags so a failed start never reads
-  as serving or as being retried.
+  as serving or as being retried. The guard logs at `debug!`: the error
+  is the caller's to report.
 - `start()` on a transport a client has already opened lazily promotes
   it in place: it spawns the supervisor, then sets the mode, with no
   I/O and no assertion, since a client may be driving the device. On a
@@ -182,7 +196,8 @@ their sessions first. A request already past its checks would
 otherwise wait on the command lock, which `Hooks::shutdown` releases
 between its commands, and could reach the device after the final stop.
 
-The mode is an `AtomicBool`, set only by `start()` and never cleared.
+The mode is an `AtomicBool`, set only by `start()`, once it publishes,
+and never cleared; `is_service_lifetime()` reads it.
 `start`, `shutdown`, `acquire` and the last release read it under
 `acquire_lock`, which spans the whole 0→1 and the whole 1→0, so one
 transition sees one mode. The reconnect attempt cannot take that lock —
