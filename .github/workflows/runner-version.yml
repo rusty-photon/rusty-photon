@@ -30,8 +30,15 @@ jobs:
   # Open or update a tracking issue when the scheduled check fails, so a
   # rebuild is asked for while GitHub still queues jobs to the pool.
   notify:
+    # !cancelled() with the needed jobs' results, not failure(): a job killed
+    # by timeout-minutes concludes "cancelled", which failure() does not
+    # count, while cancelled() stays false unless the whole run is cancelled.
+    # So this files on a failed or timed-out job, and not when someone
+    # cancels the run or a newer run supersedes it.
     needs: [check]
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

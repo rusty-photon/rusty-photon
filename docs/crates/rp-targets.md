@@ -822,7 +822,6 @@ Crate-root attributes match the sibling crates:
 | `humantime-serde` | `exposure_duration` (`Duration`) config/value encoding |
 | `derive_more` | `Display` derive for `TargetSlug` |
 | `thiserror` | `TargetStoreError` derive |
-| `tracing` | `debug!` on store operations |
 | `async-trait` | the `TargetStore` async seam |
 
 `redb` is MIT-OR-Apache-2.0 and pure Rust with no `build.rs` C

@@ -377,8 +377,15 @@ jobs:
     # Tracking issue so a broken nightly channel surfaces without anyone
     # reading scheduled-workflow logs. Scheduled runs only: manual dispatches
     # are being watched by whoever dispatched them.
+    # !cancelled() with the needed jobs' results, not failure(): a job killed
+    # by timeout-minutes concludes "cancelled", which failure() does not
+    # count, while cancelled() stays false unless the whole run is cancelled.
+    # So this files on a failed or timed-out job, and not when someone
+    # cancels the run or a newer run supersedes it.
     needs: [plan, linux, msi, macos, repo, publish]
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
