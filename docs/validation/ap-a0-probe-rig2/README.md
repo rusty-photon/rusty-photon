@@ -254,7 +254,30 @@ watchdog captures below say which sets what.
 
 ### The day-time reads
 
-*Not yet run.*
+Run on 2026-12-01 at 17:56 rig time, with APCC running and the mount
+parked at Park 3, by `ap-gto-probe.ps1` in snapshot mode over TCP port
+23, UDP port 23 and HTTP: every one of the 24 reads answered on every
+path, nothing else was sent. The outputs are in [day-reads/](day-reads/):
+[run.log](day-reads/run.log), [exchanges.tsv](day-reads/exchanges.tsv)
+and a `.replies` file per path.
+
+- **The command ports.** `:ITP#` and `:IUP#` both answer `23#`: the
+  controller takes raw commands on TCP port 23 and UDP port 23 on its
+  wired Ethernet, as the probe's TCP and UDP paths confirm. The driver's
+  transport (decision 5) is TCP port 23.
+- **A fresh TCP connection answers in high precision**, with no `:U#`
+  sent: `:GR#` `04:02:42.57#`, `:GD#` `+89*59:59.1#`.
+- **A trailing line feed follows every reply** over TCP and UDP
+  (`…#\x0a`); over HTTP every body ends `#\x0a\x0d\x0a`. A reply's
+  first byte arrives within about a millisecond.
+- **The parked status** reads `P99000271P000039#`: parked, tracking
+  stopped, guide rate 1.0×, centering rate 1.0×, PEM playback.
+- **The date** reads with a one-digit day, `12/1/26#`.
+- `:GP#` reads `00:00:00.00#` with the mount parked; `:GM#` (the
+  meridian delay, likely) `00:00:00.00#`; `:Rr#` `-54148#` and `:Rd#`
+  `0#`; `:G_E#` `0#`; `:GH#` and `:Gh#` `-06:00:00.15#`.
+- The site reads `:Gt#` `+31*32:51.0#`, `:Gg#` `+99*22:55.0#` and the
+  UTC offset `:GG#` `06:00:00.00#` in the unsigned 24-hour form.
 
 ### The watchdog's commands
 
