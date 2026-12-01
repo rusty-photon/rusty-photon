@@ -951,7 +951,11 @@ Park()
 - **Park is asynchronous** (ITelescopeV4): it returns once the goto is
   accepted, with `Slewing` true and `AtPark` false, and `Slewing` stays
   true through the last step, `AtPark` turning true before `Slewing`
-  turns false. A status read can lag an accepted `:MS#`, and `rp`'s
+  turns false. `AtPark` reads false while the park is in flight
+  whatever the poll's status says: a re-park ends the park it finds with
+  `:Q#`, and the status can show that park for up to a polling interval
+  after `Park` returns, which `rp`'s `park`, polling `AtPark`, would
+  otherwise take as the new park done. A status read can lag an accepted `:MS#`, and `rp`'s
   `park` waits on `AtPark`.
 - **A mount already parked at the pose is a success with nothing sent.**
   Parking a parked mount "is harmless and must always be successful"
@@ -1917,7 +1921,7 @@ The device is Telescope 0, at the `InterfaceVersion` the pinned
 | `Altitude`, `Azimuth` | `:GA#`, `:GZ#` |
 | `SiderealTime` | `:GS#` |
 | `SideOfPier` | `:pS#`, mapped |
-| `AtPark` | The status shows the controller parked |
+| `AtPark` | The status shows the controller parked, and no park of the driver's is in flight: from the moment `Park` claims the slot until its `:KA#` is confirmed, `AtPark` reads false whatever the status, which can still show the park a re-park has just ended with its `:Q#` |
 | `AtHome` | `false` |
 | `Slewing` | A slew or park of the driver's, its settle and a park's last step included, or the status showing a goto |
 | `Tracking`, `TrackingRate` | The status; [§ Tracking](#tracking) |
@@ -2336,7 +2340,7 @@ feature description.
 | Initialized and uninitialized | `uninitialized.feature` | The signature in long format, either pole, never short; the latch; the verdict through a reload and a restart; the blind tracking stopped at a start, after a reconnect (by the poll) and mid-night; every refusal of the table; the way out and its refusal on a live signature |
 | Initialization | `initialization.feature` | From the stored park and from each named pose; each refusal; the writes and their order; PEM on and off by configuration, sent while unparked; the mount left parked; a sequence failed at each step |
 | Site and clock | `site_and_time.feature` | The reads; the setters' `NOT_IMPLEMENTED`; the start's warning on a site 0.01° away; the precision of a written site read back |
-| Park poses, Park | `park.feature` | Each pose in both hemispheres; the pole margin; at the pose and away from it (Park 1 told from Park 5 by side); already parked at the pose; the re-park; a refused park; a park ending away from its pose; an aborted park; the uninitialized cases; a link dropped mid-park, finishing with `:KA#` after the reconnect, failing away from the pose, after a power cut or at its deadline |
+| Park poses, Park | `park.feature` | Each pose in both hemispheres; the pole margin; at the pose and away from it (Park 1 told from Park 5 by side); already parked at the pose; the re-park, returning with `AtPark` false while the status still shows the old park, and `AtPark` true only after `:KA#`; a refused park; a park ending away from its pose; an aborted park; the uninitialized cases; a link dropped mid-park, finishing with `:KA#` after the reconnect, failing away from the pose, after a power cut or at its deadline |
 | Unpark | `unpark.feature` | Parked to unparked and not tracking; not parked to nothing sent; the record voided first |
 | Request order | `request_order.feature` | Each row of the table; a late abort |
 | Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the floor at the target; `Slewing` across the lag and the settle |
