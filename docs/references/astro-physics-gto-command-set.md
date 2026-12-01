@@ -149,8 +149,15 @@ the P02 line adds digits to long format.
   rig2 (`+00*02:39.0#`). Its form above 99° is not recorded; a parser
   takes two or three degree digits.
 - [CMD]'s long degree format has no fraction (`sDD*MM:SS#`); its long
-  hour format has tenths. Meade's `HH:MM:SS#` with no fraction is not an
-  Astro-Physics reply format.
+  hour format has tenths. An hours reply in whole seconds, Meade's
+  `HH:MM:SS#`, is on record once: an uninitialized VCP4-P02-22 answers
+  `:GR#` with `00:00:00#` while the same batch answers `:GS#` with
+  `22:03:06.66#` (rig2 after a power-up, APCC's log, 2026-11-29; § Verified
+  on each controller), so the precision of a reply belongs to the field,
+  not the port. The same batch answers `:GH#` and `:Gh#` with `0:00.0#`,
+  one hour digit, and `:HDG#` with `+239*21:18.4#`, three signed degree
+  digits. A parser takes one or two hour digits and the whole-seconds
+  form.
 - P01-07 fixed seconds fields that rounded up to `60` ([FW]); a P02
   reply never carries a `60`, and a parser rejects one.
 - The writes take any precision "regardless of whether long format has
@@ -212,7 +219,7 @@ issued" (at `:KA#`).
 | `:Gg#` | 1 | Longitude | Read | West-positive |
 | `:GG#` | 1 | Hours | Read | UTC offset, negated |
 | `:pS#` | 1 | `East#` or `West#` | Read | rig2's mount at Park 3 answers `West#` (G7a) |
-| `:Rr#`, `:Rd#` | 1 | Not recorded | Read | The custom RA and Dec rates, offsets from sidereal (Astro-Physics' `:GOS#` text, quoted in INDI). The write form is `:RR sxxx.xxxx#` ([CMD]) and P02-18 fixed a sign reversal reading them back ([FW]); no source shows the read format |
+| `:Rr#`, `:Rd#` | 1 | A signed integer: `0#`, `-54148#` (rig2, VCP4-P02-22) | Read | The custom RA and Dec rates, offsets from sidereal (Astro-Physics' `:GOS#` text, quoted in INDI). The write form is `:RR sxxx.xxxx#` ([CMD]) and P02-18 fixed a sign reversal reading them back ([FW]); rig2 answers a bare integer, whose units are not recorded |
 | `:SrHH:MM:SS.SS#` | 3 | `1` | Not in [CMD]'s list of what ends a park; not observed | The target right ascension; "automatically selects RA-DEC mode" ([CMD]) |
 | `:Sd±DD*MM:SS.S#` | 3 | `1` | As `:Sr` | The target declination |
 | `:Sh±HH:MM:SS.SS#` | 3 (provisional) | Not recorded | As `:Sr` | The target hour angle, converted to right ascension inside the controller, "the appropriate choice for parking" on a stopped mount ([CP3REV], Rev T). § The park sequence |
@@ -406,9 +413,24 @@ directly is published. The sources:
   `HH:MM:SS.SS`.
 - [FW] P01-09: "Both hour angle commands now return 0:00.0 if mount has
   not been initialized". The commands are not named; APCC's status
-  batch reads `:GH#` and `:Gh#` (G7a).
+  batch reads `:GH#` and `:Gh#` (G7a), and an uninitialized VCP4-P02-22
+  answers both with `0:00.0#`.
+- **rig2's VCP4-P02-22 after a power-up** (APCC's log of its first start
+  after the firmware upgrade, 2026-11-29, over HTTP, before APCC's
+  `:PO#`): `:GR#` `00:00:00#`, `:GD#` `+90*00:00#`, `:GH#` and `:Gh#`
+  `0:00.0#`, and `:GC#` `0/0/0#` until APCC wrote the date with `:SC`.
+  Its `:GOS#` reads `P29000272O000039#`: parked, and tracking sidereal.
+  So a fresh HTTP connection answers the declination with whole
+  arcseconds, the string FindMounts compares against, and the date is a
+  second sign: the controller keeps no date through a power cycle
+  ([CP4M] p. 40). `ap-mount` counts a controller as uninitialized when
+  its declination reads exactly ±90° **or** its date reads `0/0/0`
+  (`ap-gto-protocol`'s `is_power_up_signature`). After APCC's `:PO#`,
+  `:RT3#`, `:RT2#` and `:RT9#`, the same controller reads
+  `199000271P000039#`, `:GR#` `04:03:09.11#`, `:GD#` `+89*59:59.0#` and
+  `:GH#` `-06:00:00.34#`.
 
-No uninitialized controller's replies are on record. How near the pole
+How near the pole
 an initialized mount reads as the signature depends on the declination's
 precision, and on whether the controller rounds, as it once rounded
 seconds up to `60`, or truncates:
@@ -498,7 +520,7 @@ seconds up to `60`, or truncates:
 | Pulse digits on a GTOCP4 and later | § Pulses: three per [CMD] and INDI, up to five per INDIGO, up to 99.999 s per the AP V2 driver; the wire form of a long pulse is not recorded |
 | The meridian delay's command | N.I.N.A. sends `:SM0:00`; APCC sends `:SM` at higher precision from P01-04 and CP3 Rev V; [FW] gives its range, ±11:59:59 (P01-04), and a power cycle clears it. No source gives `:SM`'s reply. A read exists: the AP V2 driver reads the delay before setting it on Rev S and later ([V2H]); APCC's status batch reads `:GM#`, the likely read, unconfirmed |
 | `:ITP#` and `:IUP#` | Decimal integers, the TCP and UDP command ports (FindMounts). FindMounts broadcasts its query, in one datagram, to UDP port 23 on every interface's broadcast address and waits 1 s for replies |
-| `:Rr#` and `:Rd#` | No source shows the format (§ The commands) |
+| `:Rr#` and `:Rd#` | A bare signed integer on rig2 (`0#`, `-54148#`; § Verified on each controller); its units are not recorded |
 | The uninitialized signature | § The power-up signature |
 | Whether an uninitialized controller keeps the signature once its tracking is stopped | Not recorded; no source says |
 | What `:PO#` does to tracking | Not stated in [CMD]; INDI follows `:PO#` with `:Q#` and then sets tracking; [CMD]'s own initialization sequence ends `:PO#`, `:Q#`; AP GTO Utilities' Initialize Mount button sends `:SC`, `:SL` and `:PO#` alone ([GTOU]) |
@@ -537,8 +559,35 @@ sources it names, and awaits stage A0.
 rig2's controller runs this firmware (APCC's log: `Mount Version
 received: VCP4-P02-22`). APCC's status batch reads `199000271P000039#`:
 not parked with Auto-Park on, tracking stopped, guide rate 1.0×,
-centering rate 1.0×, PEM playback. Nothing else is captured yet: A0
-captures every read of the first version over each network path.
+centering rate 1.0×, PEM playback.
+
+From APCC Pro's command log on rig2, its first start after the firmware
+upgrade (2026-11-29, 18:05:05 to 18:05:08 CST), over the controller's
+HTTP interface; the redacted lines are the crate's fixtures
+`captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies` and
+`…-still-http.replies`. APCC's log separates a batch's replies with `#`
+and a line feed.
+
+- `:V#` `VCP4-P02-22#`.
+- Uninitialized, before APCC's `:SC`: `:GC#` `0/0/0#`.
+- Uninitialized, APCC's status batch
+  (`:GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#`), twice:
+  `P29000272O000039#`, `00:00:00#`, `+90*00:00#`, `West#`, `0:00.0#`,
+  `0:00.0#`, `22:03:06.66#` (then `22:03:07.03#`), `00:00:00.00#`,
+  `-69*31:38.1#`, `+239*21:18.4#`, `0#`, `0#`.
+- After APCC's `:SL` and `:SC`, still uninitialized: `:GL#:GG#:GC#:GP#`
+  `18:05:05.95#`, `06:00:00.00#` (UTC−6 negated), `11/29/26#`,
+  `00:04:59.63#`.
+- After APCC's `:PO#`, `:RT3#`, `:RT2#` and `:RT9#`: the status batch
+  reads `199000271P000039#`, `04:03:09.11#`, `+89*59:59.0#`, `West#`,
+  `-06:00:00.34#`, `-06:00:00.34#`, `22:03:08.77#`, `00:00:00.00#`,
+  `-69*31:38.1#`, `+239*21:18.4#`, `-54148#`, `0#`.
+- `:Rr#` answers a bare signed integer, `0#` uninitialized and `-54148#`
+  after the park-off with tracking off; its units, and so a decoder, wait
+  for a read at a known custom rate (A0).
+
+A0 captures every read of the first version over each network path and
+USB.
 
 ### The AP1100's controller
 

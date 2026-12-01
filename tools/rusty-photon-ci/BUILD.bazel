@@ -64,6 +64,7 @@ _SERVICES = [
 # filegroup the bare-reference guard reads (src/bare_refs.rs). The guard takes
 # the members from Cargo.toml, so a member missing here fails it.
 _MEMBERS = [
+    "crates/ap-gto-protocol",
     "crates/bdd-infra",
     "crates/guide-replay",
     "crates/guide-simulator",
