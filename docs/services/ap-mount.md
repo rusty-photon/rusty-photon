@@ -413,10 +413,33 @@ an outage. An outage longer than the watchdog's interval lets the
 countdown run out, and the controller parks the mount in place: the
 case the watchdog is armed for.
 
-A slew or park the driver was watching when the link dropped is ended
-in the driver's state: its claim is voided, `Slewing` reads what the
-next status says, and a park that had not reached its last step is
-reported as not parked. A pulse chain ends.
+A slew the driver was watching when the link dropped is ended in the
+driver's state: its claim is voided, and `Slewing` reads what the next
+status says. A pulse chain ends.
+
+**A park keeps its claim through a dropped link**, because the park in
+flight may be `rp`'s safety park, which `rp` does not repeat, or the
+dawn park the night schedule's power cut waits on. Its watch waits
+through the outage, within a deadline sized as the blocking slews' is
+([§ Blocking slews](#blocking-slews)), and resumes at the first status
+after the reconnect, under the motion lock with a fresh read:
+
+- a goto still running: it watches on, as before the drop;
+- the mount still and not parked: the at-pose check, then `:KA#`, the
+  park's own last step, then the record, as a park that never saw the
+  drop;
+- the mount already parked at the pose: the park is done;
+- the mount away from the pose, the controller judged uninitialized (a
+  power cut during the outage), or the deadline passed: the park fails,
+  as a park ending away from its pose fails, logged at `warn!`, and
+  nothing is sent.
+
+The `:KA#` belongs to the client's `Park`, not to the reconnect: the
+reconnect's hooks still only read, and a link that comes back with no
+park of the driver's in flight sends nothing. `Slewing` reads true and
+`AtPark` false until the park ends; requests during the outage answer
+`Reconnecting`. A reload or a shutdown during the outage ends the
+watch, as it ends one on a live link.
 
 ### Reload
 
@@ -500,6 +523,10 @@ mount already past a limit.
 | Uninitialized and moving | reads, `:Q#`, then `:RT9#` if it tracks | nothing | reads, `:RT9#` if it tracks | reads, `:Q#`, then `:RT9#` if it tracks |
 | Uninitialized and parked | reads | nothing | reads | reads |
 
+A park the driver had in flight when the link dropped finishes after
+the reconnect with its own `:KA#` ([§ Reconnect](#reconnect)); that
+frame is the client's `Park`, not the reconnect's, and the matrix seeds
+no park of the driver's.
 "Nothing" means the connect itself sends nothing; the poll and the
 safety work run as they did before it. The scenarios check each cell
 against the protocol crate's classification, and in every cell the log
@@ -2230,7 +2257,7 @@ of imaging logs its slews and parks at `debug!`.
 | `:V#` not a GTOCP4, GTOCP5 or GTOCP6 on P02 | The start fails, naming the reply |
 | `:GR#` still short after `:U#` | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
-| The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew, park or pulse chain in flight are voided; nothing is polled or fed |
+| The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
@@ -2309,7 +2336,7 @@ feature description.
 | Initialized and uninitialized | `uninitialized.feature` | The signature in long format, either pole, never short; the latch; the verdict through a reload and a restart; the blind tracking stopped at a start, after a reconnect (by the poll) and mid-night; every refusal of the table; the way out and its refusal on a live signature |
 | Initialization | `initialization.feature` | From the stored park and from each named pose; each refusal; the writes and their order; PEM on and off by configuration, sent while unparked; the mount left parked; a sequence failed at each step |
 | Site and clock | `site_and_time.feature` | The reads; the setters' `NOT_IMPLEMENTED`; the start's warning on a site 0.01° away; the precision of a written site read back |
-| Park poses, Park | `park.feature` | Each pose in both hemispheres; the pole margin; at the pose and away from it (Park 1 told from Park 5 by side); already parked at the pose; the re-park; a refused park; a park ending away from its pose; an aborted park; the uninitialized cases |
+| Park poses, Park | `park.feature` | Each pose in both hemispheres; the pole margin; at the pose and away from it (Park 1 told from Park 5 by side); already parked at the pose; the re-park; a refused park; a park ending away from its pose; an aborted park; the uninitialized cases; a link dropped mid-park, finishing with `:KA#` after the reconnect, failing away from the pose, after a power cut or at its deadline |
 | Unpark | `unpark.feature` | Parked to unparked and not tracking; not parked to nothing sent; the record voided first |
 | Request order | `request_order.feature` | Each row of the table; a late abort |
 | Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the floor at the target; `Slewing` across the lag and the settle |
