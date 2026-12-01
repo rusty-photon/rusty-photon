@@ -11,6 +11,7 @@
 // never-shipped mock lines would produce false coverage figures.
 #![cfg_attr(coverage_nightly, coverage(off))]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -99,16 +100,48 @@ impl MockState {
     }
 }
 
+/// The environment variable naming the mock binary's power file
+/// ([`MockTransportFactory::from_env`]).
+pub const POWER_FILE_ENV: &str = "DSD_FP2_MOCK_POWER_FILE";
+
 /// Factory producing in-process `FrameTransport`s backed by a shared [`MockState`].
+///
+/// With a power file, the simulated panel is powered only while that file
+/// exists: until then every `open` fails as an absent port's does, which is
+/// how a test meets a panel whose power is cut. Without one the panel is
+/// always powered.
 #[derive(Debug, Clone, Default)]
 pub struct MockTransportFactory {
     state: MockState,
+    power_file: Option<PathBuf>,
 }
 
 impl MockTransportFactory {
     #[must_use]
     pub const fn with_state(state: MockState) -> Self {
-        Self { state }
+        Self {
+            state,
+            power_file: None,
+        }
+    }
+
+    /// The mock binary's factory: powered by the file [`POWER_FILE_ENV`]
+    /// names, or always powered when the variable is unset. A test of the
+    /// spawned binary has no in-process handle, so the variable is how it
+    /// reaches the panel's power.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            state: MockState::default(),
+            power_file: std::env::var_os(POWER_FILE_ENV).map(PathBuf::from),
+        }
+    }
+
+    /// Power the simulated panel by `file`: opens fail until it exists.
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
     }
 
     #[must_use]
@@ -120,6 +153,15 @@ impl MockTransportFactory {
 #[async_trait]
 impl TransportFactory for MockTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(file) = self.power_file.as_ref().filter(|file| !file.exists()) {
+            return Err(TransportError::Open(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "the simulated panel is unpowered ({} is absent)",
+                    file.display()
+                ),
+            )));
+        }
         Ok(Box::new(MockFrameTransport::new(self.state.clone())))
     }
 }

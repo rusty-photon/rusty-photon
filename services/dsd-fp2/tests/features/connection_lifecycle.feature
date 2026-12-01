@@ -7,6 +7,12 @@ Feature: Connection lifecycle
   leaves the port open; a device that is not connected reports both
   states `Unknown`.
 
+  A start that fails, as against a panel whose power is cut, does not end
+  the service. It serves the panel as not connected, and each
+  `Connected = true` runs the start again: while the panel stays away the
+  connect answers `NOT_CONNECTED` naming the port, and once the panel is
+  powered it connects.
+
   Scenario: Device starts disconnected
     Given a running FP2 service
     Then the device should report disconnected
@@ -27,3 +33,23 @@ Feature: Connection lifecycle
     Then the device should report disconnected
     And cover_state should be Unknown
     And calibrator_state should be Unknown
+
+  Scenario: A service started with the panel unpowered serves it as not connected
+    Given a running FP2 service whose panel is unpowered
+    Then the device should report disconnected
+    And cover_state should be Unknown
+    And calibrator_state should be Unknown
+
+  Scenario: Connecting to an unpowered panel fails as not connected and the service serves on
+    Given a running FP2 service whose panel is unpowered
+    When the device is connected and the call is captured
+    Then the call should fail with a not-connected error naming the port /dev/mock
+    And the device should report disconnected
+
+  Scenario: A panel powered after the service started connects on a client's connect
+    Given a running FP2 service whose panel is unpowered
+    When the panel is powered
+    And the device is connected
+    Then the device should report connected
+    And cover_state should eventually be Closed
+    And calibrator_state should eventually be Off

@@ -7,6 +7,7 @@
 //! handle to the `MockState` simulator.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,11 @@ use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
 use cucumber::World;
 use tempfile::TempDir;
+
+/// The variable naming the mock binary's power file (`dsd_fp2::mock`'s
+/// `POWER_FILE_ENV`). The suite links the library without its `mock`
+/// feature, so the name is spelled here.
+const POWER_FILE_ENV: &str = "DSD_FP2_MOCK_POWER_FILE";
 
 #[derive(Debug, Default, World)]
 pub struct Fp2World {
@@ -36,6 +42,9 @@ pub struct Fp2World {
     pub service_restart: bdd_infra::service_restart::ServiceRestartState,
     /// Doctor-subcommand smoke state (staged config file + run output).
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
+    /// The simulated panel's power file, for a service started with the
+    /// panel unpowered: the panel is powered once the file exists.
+    pub power_file: Option<PathBuf>,
 }
 
 impl TlsAuthSmokeWorld for Fp2World {
@@ -144,6 +153,36 @@ impl Fp2World {
         let config_path = self.write_config();
         let handle = ServiceHandle::start(env!("CARGO_PKG_NAME"), &config_path).await;
         self.adopt(handle, config_path).await;
+    }
+
+    /// Spawn the binary with its simulated panel unpowered: its opens fail
+    /// as an absent port's do until [`Self::power_panel`] creates the power
+    /// file.
+    pub async fn start_unpowered(&mut self) {
+        let config_path = self.write_config();
+        let power_file = self
+            .temp_dir
+            .as_ref()
+            .expect("write_config made the temp dir")
+            .path()
+            .join("panel-power");
+        let handle = ServiceHandle::start_with_env(
+            env!("CARGO_PKG_NAME"),
+            &["--config", &config_path],
+            &[(POWER_FILE_ENV, power_file.to_str().unwrap())],
+        )
+        .await;
+        self.power_file = Some(power_file);
+        self.adopt(handle, config_path).await;
+    }
+
+    /// Power the simulated panel of a service started unpowered.
+    pub fn power_panel(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started with the panel unpowered");
+        std::fs::write(power_file, b"").expect("failed to write the power file");
     }
 
     /// Spawn the binary with `serial.port` pinned by a `--port` override,

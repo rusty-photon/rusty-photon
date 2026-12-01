@@ -134,7 +134,12 @@ impl Drop for ColdStartGuard<'_> {
         if !self.armed {
             return;
         }
-        warn!("start did not complete; withdrawing the transport it was publishing");
+        // `debug!`: a start that fails returns its error to the caller,
+        // which reports it. A driver that serves on without its device
+        // runs a start at each client's connect while the device is off
+        // (`dsd-fp2`), where a warning per start would log a powered-off
+        // device on every try.
+        debug!("start did not complete; withdrawing the transport it was publishing");
         self.reconnecting.store(false, Ordering::SeqCst);
 
         // Also withdraw availability. The publish sets it before the
@@ -470,11 +475,17 @@ impl<C: Codec> SharedTransport<C> {
         self.reconnecting.load(Ordering::SeqCst)
     }
 
-    /// Whether the transport is in `ServiceLifetime` mode. Only there
+    /// Whether the transport is in `ServiceLifetime` mode: set once a
+    /// [`start`](Self::start) publishes, and never cleared. Only there
     /// can [`shutdown`](Self::shutdown) have run, which is what lets
     /// [`Session::request`] tell a service going down from a
     /// `LazyAcquire` conduit that merely failed to reopen.
-    pub(crate) fn is_service_lifetime(&self) -> bool {
+    ///
+    /// A driver that serves on when its start at boot fails reads it to
+    /// run the start at a client's connect: `false` is a transport no
+    /// start has published, and `true` one whose supervisor owns its
+    /// recovery, which a fresh start would take away.
+    pub fn is_service_lifetime(&self) -> bool {
         self.service_lifetime.load(Ordering::SeqCst)
     }
 

@@ -98,15 +98,10 @@ impl Device for DsdFp2Device {
             return Ok(());
         }
         if connected {
-            // `?` does SessionError<DsdFp2Error> → DsdFp2Error via the
-            // From impl in error.rs, then DsdFp2Error → ASCOMError via
-            // the second From impl on `?`.
-            let session = self
-                .manager
-                .transport()
-                .acquire()
-                .await
-                .map_err(DsdFp2Error::from)?;
+            // The manager runs the start first when the one at startup
+            // failed (the panel unpowered then); `?` does DsdFp2Error →
+            // ASCOMError via the From impl in error.rs.
+            let session = self.manager.connect().await?;
             *slot = Some(session);
             debug!("FP2 device connected");
         } else if let Some(session) = slot.take() {

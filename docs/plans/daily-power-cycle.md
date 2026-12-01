@@ -98,11 +98,14 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
 - **The serial drivers run an eager startup handshake** before binding
   their listener: `dsd-fp2`, `ppba-driver`, `upbv2-driver`,
   `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-  `pa-scops-oag` and `star-adventurer-gti`. A port that is absent, or a
-  device that does not answer, fails the start, and a reload with the device
-  absent ends the process. The units restart on failure every 5 s with no
-  start limit, so a boot or an upgrade while a device is off loops until the
-  device has power (rig2, 2026-09-06: 608 starts in 69 minutes). Once
+  `pa-scops-oag` and `star-adventurer-gti`. In all but `dsd-fp2`, a port
+  that is absent, or a device that does not answer, fails the start, and a
+  reload with the device absent ends the process. The units restart on
+  failure every 5 s with no start limit, so a boot or an upgrade while a
+  device is off loops until the device has power (rig2, 2026-09-06: 608
+  starts in 69 minutes). `dsd-fp2` serves its panel as not connected when
+  its start fails, and runs the start again at a client's
+  `Connected = true` ([its design doc](../services/dsd-fp2.md#connection-lifecycle)). Once
   running, the shared transport's supervisor retries a lost link every 5 s
   and never gives up. It warns once when the link is lost, logs each failed
   retry at `debug!`, and logs at `INFO` when the link comes back. The

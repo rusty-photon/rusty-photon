@@ -116,7 +116,7 @@ What is **not** in this crate (because the shared-transport crate owns it):
   nothing until the host asserts DTR. Linux raises DTR when a tty is
   opened, so the requirement is invisible there; Windows does not, and a
   port opened without it accepts every command and answers none — the
-  `[GFRM]` handshake times out and the service crash-loops. The transport
+  `[GFRM]` handshake times out and no connect succeeds. The transport
   factory therefore asserts DTR on the opened stream on every platform.
   It cannot rely on the serial builder's `dtr_on_open` flag: on Windows
   the async open probes the port through a synchronous handle (where that
@@ -303,28 +303,55 @@ without any driver-specific code.
 ## Connection Lifecycle
 
 The lifecycle is the shared crate's `ServiceLifetime` flow
-([Lifecycles](../crates/rusty-photon-shared-transport.md#lifecycles));
-this section says what the FP2 does at each step.
+([Lifecycles](../crates/rusty-photon-shared-transport.md#lifecycles)),
+entered at startup or, when the panel is not there then, at the first
+client's connect; this section says what the FP2 does at each step.
 
-1. **`Connected = true`** on the ASCOM device calls
-   `manager.transport().acquire().await`, which through
-   `SharedTransport` increments the refcount and hands back a session.
-   The port is already open and handshaken by then: `ServerBuilder::build()`
-   calls `start()` before binding, and that is what calls
-   `TransportFactory::open()` (serial at 115200 8N1), constructs the
-   `Connection<Fp2Codec>`, runs the handshake hook, publishes the slot
-   and spawns the while-open task.
+1. **At startup** `ServerBuilder::build()` calls `start()` before it
+   binds: `TransportFactory::open()` opens the port (serial at 115200
+   8N1), the `Connection<Fp2Codec>` is built, the handshake hook runs,
+   and the slot is published with the while-open task and the reconnect
+   supervisor behind it.
 2. The handshake hook sends `[GFRM]`, verifies the board is `DeepSkyDad.FP2`,
-   and seeds the cached state with a single poll round. Failure (open
-   error, non-FP2 firmware, malformed response, IO timeout) fails
-   `start()`, and therefore `ServerBuilder::build()`: the service does
-   not come up, rather than binding with a transport no client could
-   use. Nothing is published, so there is no half-connected state to
-   escape. On a later reconnect the same failure is reported as a
-   failed attempt and retried at the supervisor's cadence, the shared
-   crate's default of 5 s
+   and seeds the cached state with a single poll round. Nothing is
+   published until it succeeds, so there is no half-connected state to
+   escape.
+3. **A start that fails leaves the service serving.** Whatever failed —
+   the port absent or held by another process, a board that is not an
+   FP2, a malformed answer or none — `build()` logs a warning naming it,
+   binds, and serves the CoverCalibrator as not connected: `Connected`
+   reads `false`, both states read `Unknown`, and every write answers
+   `NOT_CONNECTED`. Nothing retries in the background, so the port stays
+   closed until a client connects. On the daily power cycle the panel is
+   unpowered whenever the rig is idle
+   ([daily-power-cycle.md](../plans/daily-power-cycle.md)), so a boot, an
+   install or a restart in the day finds no port. A service that exited
+   there would be restarted by its service manager every 5 s, all day,
+   and no restart brings the panel back.
+4. **`Connected = true`** on a transport whose start failed runs the
+   start again, then takes a session. If the panel has been powered
+   since, the port opens, the handshake runs, and the transport serves as
+   though the start at boot had succeeded, its supervisor included. A
+   start that fails again answers `NOT_CONNECTED`, naming the port and
+   the cause (`the panel on COM4 is unavailable: connection failed: The
+   system cannot find the file specified.`), and the service goes on
+   serving for the next try. On a transport that has started,
+   `Connected = true` calls `acquire()`, which increments the refcount
+   and hands back a session on the port already open, with no handshake.
+   Either way, taking the panel up only reads it. The handshake and the
+   poll only inquire, and nothing moves the cover or lights the panel
+   ([tenet 3](../workspace.md#project-tenets)).
+5. **A started transport that loses the panel** keeps serving too. The
+   poll fails, and the supervisor retries at its cadence, the shared
+   crate's default of 5 s, until the panel answers. It warns once and
+   logs each later failure at `debug!`
    ([Reconnect](../crates/rusty-photon-shared-transport.md#reconnect)).
-3. The while-open task ticks every `polling_interval` (default 500 ms),
+   A handshake that fails on a reconnect is a failed attempt like any
+   other. `Connected` reads `false` until the panel answers. A
+   `Connected = true` meanwhile does not run the start again, because
+   the supervisor owns the recovery and a fresh start would take it
+   away.
+6. The while-open task ticks every `polling_interval` (default 500 ms),
    refreshing `[GMOV]`, `[GOPS]`, `[GLON]`, `[GLBR]`, `[GHTT]` into the
    cached state. Its first tick comes one interval after the handshake,
    which has just read the same five fields. The task uses
@@ -337,7 +364,7 @@ this section says what the FP2 does at each step.
    command can go between them, so without this a light turned on after
    the poll read it off would read off again until the next poll
    ([Stamped values](../crates/rusty-photon-shared-transport.md#stamped-values)).
-4. **`Connected = false`** calls `session.close().await`. On the 1→0
+7. **`Connected = false`** calls `session.close().await`. On the 1→0
    transition that runs the last-disconnect hook, which for the FP2 sends
    nothing and reports its state asserted: no panel state has to hold
    while no client is connected. The port, the poll task and the
@@ -617,6 +644,7 @@ are converted to `ASCOMError` for protocol boundaries:
 |------------------------------|----------------------|
 | `NotConnected`               | `NOT_CONNECTED`      |
 | `HandshakeFailed(_)`         | `NOT_CONNECTED`      |
+| `Unavailable { port, source }` | `NOT_CONNECTED`    |
 | `InvalidValue(String)`       | `INVALID_VALUE`      |
 | `Timeout(_)`                 | `INVALID_OPERATION`  |
 | `Communication(_)`           | `INVALID_OPERATION`  |
@@ -624,9 +652,15 @@ are converted to `ASCOMError` for protocol boundaries:
 | `Io(_)`                      | `INVALID_OPERATION`  |
 | `SerialPort(_)`              | `INVALID_OPERATION`  |
 
+`Unavailable` is a start run at a client's connect that failed
+([Connection Lifecycle](#connection-lifecycle), step 4): it names the
+configured port and carries the start's own error as its source.
+
 `debug!` is used for the per-operation breadcrumbs; only the
 once-per-lifecycle messages (the startup handshake, the registered device,
-the serial port, the bound address) use `info!` (CLAUDE.md rule 9).
+the serial port, the bound address) use `info!` (CLAUDE.md rule 9). A start
+that fails at startup is one `warn!`. A start that fails again at a connect
+is a `debug!`, because the client gets the error.
 
 ## Module Structure
 
@@ -634,13 +668,13 @@ the serial port, the bound address) use `info!` (CLAUDE.md rule 9).
 |-----------------------|----------------------------------------------------------------------------------------------|
 | `config.rs`           | `Config`, `SerialConfig`, `ServerConfig`, `CoverCalibratorConfig` + defaults + JSON load; `CliOverrides`, XDG path resolution, `load_effective_config` |
 | `setup.rs`            | The driver's `ConfigurableDriver` impl behind the setup pages: `normalize`, `validate`, the secret pointer, the override paths, and `device_sections` (the cover calibrator's section) |
-| `error.rs`            | `DsdFp2Error` (generated by `rusty_photon_driver::driver_error!`: the common transport-driver variants + `to_ascom_error()` + `From<TransportError>` + `From<DsdFp2Error> for ASCOMError`, plus device-specific `MalformedResponse` / `HandshakeFailed`) + `From<SessionError<…>>` |
+| `error.rs`            | `DsdFp2Error` (generated by `rusty_photon_driver::driver_error!`: the common transport-driver variants + `to_ascom_error()` + `From<TransportError>` + `From<DsdFp2Error> for ASCOMError`, plus device-specific `MalformedResponse` / `HandshakeFailed` / `Unavailable`) + `From<SessionError<…>>` |
 | `protocol.rs`         | `Command` enum + `RawResponse` body parsers                                                  |
 | `codec.rs`            | `Fp2Codec` — `rusty_photon_shared_transport::Codec` impl                                    |
 | `transport.rs`        | `Fp2SerialTransportFactory` — opens via the shared `open_serial_port`, asserts DTR, wraps in `SerialFrameTransport` |
-| `manager.rs`          | `FlatPanelManager` over `SharedTransport<Fp2Codec>` + `CachedState` + Hooks (handshake / while_open; nothing on last disconnect or shutdown) |
+| `manager.rs`          | `FlatPanelManager` over `SharedTransport<Fp2Codec>` + `CachedState` + Hooks (handshake / while_open; nothing on last disconnect or shutdown); the startup's start, which serves on when it fails, and the connect, which starts a transport whose start failed |
 | `device.rs`           | `DsdFp2Device` implementing ASCOM `Device + CoverCalibrator`; holds a per-device `Session<Fp2Codec>`; its `setup_request` answers the device setup page through the shared handler |
-| `mock.rs`             | `MockTransportFactory` + `MockFrameTransport` (feature `mock`); shared `MockState` simulator |
+| `mock.rs`             | `MockTransportFactory` + `MockFrameTransport` (feature `mock`); shared `MockState` simulator; an optional power file: while it is absent, every open fails as an absent port does |
 | `lib.rs`              | Public exports, `ServerBuilder` (wires the setup-page handler into the device and the server), `BoundServer` |
 | `main.rs`             | CLI (clap) + tracing init; lifecycle owned by `rusty-photon-service-lifecycle::ServiceRunner` |
 
@@ -649,6 +683,8 @@ the serial port, the bound address) use `info!` (CLAUDE.md rule 9).
 ### In Scope
 
 - Connect / disconnect over USB-CDC serial
+- Start and serve with the panel unpowered, and take it up at a client's
+  connect once it is powered
 - Cover open / close + state polling (`CoverState` ∈ {`Open`, `Closed`, `Moving`, `Unknown`, `Error`})
 - Calibrator on / off + brightness set (`CalibratorState` ∈ {`Off`, `Ready`, `Unknown`, `Error`})
 - Brightness read (cached) and `max_brightness` (the configured cap, at most 4096)
@@ -690,7 +726,9 @@ Follows `docs/skills/testing.md`.
 Seven feature files:
 
 - `connection_lifecycle.feature` — connect, disconnect, status after
-  disconnect.
+  disconnect; a service started with the panel unpowered serves it as not
+  connected, answers a connect with `NOT_CONNECTED` naming the port, and
+  connects once the panel is powered.
 - `cover_control.feature` — open, close, state transitions, errors when
   disconnected.
 - `calibrator_control.feature` — turn on at brightness, turn off, reject
@@ -726,6 +764,12 @@ Alpaca `CoverCalibrator` client — same pattern as `ppba-driver` and
 assigned server port, 100 ms polling interval) and the `bdd_infra::
 bdd_main!` macro handles the entry-point + Bazel-runfiles chdir.
 
+A scenario about an unpowered panel starts the binary with
+`DSD_FP2_MOCK_POWER_FILE` naming a file in the `World`'s temp directory.
+The mock factory's opens then fail as an absent port's do until that file
+exists, and creating it is how the scenario powers the panel. Without the
+variable the simulated panel is always powered.
+
 Scenarios that need the simulator in a non-default state (e.g. cover
 open before exercising `close_cover`) prime it through the client
 itself rather than poking `MockState` directly — the spawned binary
@@ -740,8 +784,11 @@ unit test `manager::mock_tests::handshake_rejects_non_fp2_firmware`.
 - `device.rs`: `derive_cover_state` / `derive_calibrator_state`
   state-derivation tables (every cell in the CoverState/CalibratorState
   tables above).
-- `manager.rs`: brightness validation; the shared-transport crate's
-  own integration suite covers refcount + handshake-rollback edge cases.
+- `manager.rs`: brightness validation; a connect to an unpowered panel is
+  refused as `NOT_CONNECTED` naming the port, the first connect once it is
+  powered starts the transport, and a connect while the supervisor recovers
+  a lost panel leaves the recovery to it. The shared-transport crate's own
+  integration suite covers refcount + handshake-rollback edge cases.
 - `setup.rs`: validation field-errors; normalization; the device section
   the device page edits. The save, the overlay, the pinned-field skip and
   the secret rules are pinned once, in `rusty-photon-setup`.

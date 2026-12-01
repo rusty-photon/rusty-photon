@@ -56,7 +56,7 @@ impl TransportFactory for Fp2SerialTransportFactory {
         // holds DTR high. Linux raises DTR as a side effect of opening the
         // tty, so the requirement is invisible there; Windows leaves the
         // line low and every command then times out unanswered — the
-        // startup handshake included, which crash-loops the service. The
+        // handshake included, so no connect ever succeeds. The
         // builder's `dtr_on_open` cannot carry this: on Windows the async
         // open probes the port through a synchronous handle (where that
         // flag is applied), closes it — dropping DTR with it — and reopens

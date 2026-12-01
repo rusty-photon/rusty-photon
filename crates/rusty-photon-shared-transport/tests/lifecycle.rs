@@ -78,6 +78,35 @@ async fn start_opens_transport_and_runs_handshake() {
 }
 
 #[tokio::test]
+async fn the_mode_reads_service_lifetime_only_once_a_start_has_published() {
+    let cfg = FactoryConfig::failing();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+    assert!(!st.is_service_lifetime(), "no start has run yet");
+
+    st.start().await.unwrap_err();
+    assert!(
+        !st.is_service_lifetime(),
+        "a start that failed published nothing"
+    );
+
+    cfg.set_fail(false);
+    let lazy = st.acquire().await.unwrap();
+    assert!(!st.is_service_lifetime(), "a lazy open is not a start");
+    lazy.close().await.unwrap();
+
+    st.start().await.unwrap();
+    assert!(st.is_service_lifetime());
+
+    st.shutdown().await.unwrap();
+    assert!(
+        st.is_service_lifetime(),
+        "a shutdown keeps the mode, so a later acquire refuses"
+    );
+}
+
+#[tokio::test]
 async fn a_cold_start_asserts_the_no_client_state_on_the_wire() {
     // The device on the other end of a port this process has just
     // opened may be acting on instructions from a lifecycle this

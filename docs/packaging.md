@@ -283,11 +283,13 @@ shipped providers up first. It is ordering only, not a requirement — an
 config-gated provider unit with no config file is simply skipped.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`, `gemini-powerbox-adv3-driver`,
-`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `dsd-fp2`, `star-adventurer-gti`) validate their
+`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`) validate their
 hardware eagerly at startup and exit if the device is missing — by design,
 so a broken device is never advertised on the network. Until the device is
 attached (and its path matches the config), the unit sits in a
 restart-every-5s loop; it comes up by itself once the hardware appears.
+`dsd-fp2` validates its flat panel at startup too, but serves the panel as
+not connected when that fails, and opens it at a client's connect.
 The cameras and the network-only services serve with no hardware attached.
 
 ## First wiring: rusty-photon-doctor
@@ -374,7 +376,9 @@ service's devices then. A camera that is off at that moment is not served
 until the service is restarted or reloaded with the camera powered (a
 listed camera is a placeholder meanwhile). A serial device that is off
 fails its service's start, or ends its process on a reload, and the service
-restarts every 5 s until the device answers.
+restarts every 5 s until the device answers. The FP2 flat panel is the
+exception: `dsd-fp2` serves it as not connected and opens it at a client's
+connect.
 
 ## Camera specifics
 
