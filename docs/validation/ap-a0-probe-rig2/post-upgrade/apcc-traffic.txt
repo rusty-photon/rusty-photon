@@ -1,0 +1,322 @@
+APCC Pro's traffic with the mount, 2026-11-29 18:04:59.000 to 2026-11-29 18:05:10.000 rig local time, from its logs; apcc-log-extract.ps1 sha256 d4490e8794a888fb0105a37507f908c57b38d84675242b2984c865a94fe54965.
+Addresses are written <address> or <mount>, and a command carrying a control byte <masked>, with its request and reply.
+== APCC-2026-11-29-175723.txt
+== APCC-2026-11-29-180459.txt
+0000018 2026-11-29 18:05:01.885:      Debug,  Command Thread, Thread STARTING...
+0000049 2026-11-29 18:05:04.989:      Debug,  Command Thread, TX (High Priority) = ':U#'
+0000050 2026-11-29 18:05:05.001:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AU%23   Timeout(msecs)= 500
+0000051 2026-11-29 18:05:05.008:      Debug,        WebReply, <--       (6 msecs)
+0000052 2026-11-29 18:05:05.024:      Debug,  Command Thread, TX (High Priority) = ':V#'
+0000053 2026-11-29 18:05:05.024:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AV%23   Timeout(msecs)= 500
+0000054 2026-11-29 18:05:05.025:      Debug,        WebReply, <-- VCP4-P02-22#      (0 msecs)
+0000055 2026-11-29 18:05:05.025:      Debug,  Command Thread, TX=':V#'|RX='VCP4-P02-22#'
+0000056 2026-11-29 18:05:05.053:      Debug,  Command Thread, TX = ':RG2#'
+0000057 2026-11-29 18:05:05.053:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARG2%23   Timeout(msecs)= 500
+0000058 2026-11-29 18:05:05.054:      Debug,        WebReply, <--       (0 msecs)
+0000059 2026-11-29 18:05:05.075:      Debug,  Command Thread, TX = ':SP00:05:00.0#'
+0000060 2026-11-29 18:05:05.075:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASP00%3A05%3A00%2E0%23   Timeout(msecs)= 500
+0000061 2026-11-29 18:05:05.076:      Debug,        WebReply, <-- 1      (1 msecs)
+0000062 2026-11-29 18:05:05.076:      Debug,  Command Thread, TX=':SP00:05:00.0#'|RX='1'
+0000063 2026-11-29 18:05:05.089:      Debug,  Command Thread, TX = ':G_S#'
+0000064 2026-11-29 18:05:05.089:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AG%5FS%23   Timeout(msecs)= 500
+0000065 2026-11-29 18:05:05.090:      Debug,        WebReply, <-- 110#      (1 msecs)
+0000066 2026-11-29 18:05:05.090:      Debug,  Command Thread, TX=':G_S#'|RX='110#'
+0000067 2026-11-29 18:05:05.091:      Debug,  Command Thread, TX = ':G_E#'
+0000068 2026-11-29 18:05:05.091:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AG%5FE%23   Timeout(msecs)= 500
+0000069 2026-11-29 18:05:05.091:      Debug,        WebReply, <-- 0#      (0 msecs)
+0000070 2026-11-29 18:05:05.091:      Debug,  Command Thread, TX=':G_E#'|RX='0#'
+0000071 2026-11-29 18:05:05.097:      Debug,  Command Thread, TX = ':SPh-06:00:00.00#'
+0000072 2026-11-29 18:05:05.097:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASPh%2D06%3A00%3A00%2E00%23   Timeout(msecs)= 500
+0000073 2026-11-29 18:05:05.098:      Debug,        WebReply, <-- 1      (0 msecs)
+0000074 2026-11-29 18:05:05.098:      Debug,  Command Thread, TX=':SPh-06:00:00.00#'|RX='1'
+0000075 2026-11-29 18:05:05.098:      Debug,  Command Thread, TX = ':SPd+89*59:59#'
+0000076 2026-11-29 18:05:05.098:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASPd%2B89%2A59%3A59%23   Timeout(msecs)= 500
+0000077 2026-11-29 18:05:05.099:      Debug,        WebReply, <-- 1      (0 msecs)
+0000078 2026-11-29 18:05:05.099:      Debug,  Command Thread, TX=':SPd+89*59:59#'|RX='1'
+0000079 2026-11-29 18:05:05.099:      Debug,  Command Thread, TX (High Priority) = '<masked>'
+0000080 2026-11-29 18:05:05.099:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=<masked>   Timeout(msecs)= 500
+0000081 2026-11-29 18:05:05.099:      Debug,        WebReply, <-- <masked>      (0 msecs)
+0000082 2026-11-29 18:05:05.099:      Debug,  Command Thread, TX='<masked>'|RX='<masked>'
+0000083 2026-11-29 18:05:05.100:      Debug,  Command Thread, TX (High Priority) = '<masked>'
+0000084 2026-11-29 18:05:05.100:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=<masked>   Timeout(msecs)= 500
+0000085 2026-11-29 18:05:05.100:      Debug,        WebReply, <-- <masked>      (0 msecs)
+0000086 2026-11-29 18:05:05.100:      Debug,  Command Thread, TX='<masked>'|RX='<masked>'
+0000087 2026-11-29 18:05:05.100:      Debug,  Command Thread, TX (High Priority) = '<masked>'
+0000088 2026-11-29 18:05:05.100:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=<masked>   Timeout(msecs)= 500
+0000089 2026-11-29 18:05:05.101:      Debug,        WebReply, <-- <masked>      (0 msecs)
+0000090 2026-11-29 18:05:05.101:      Debug,  Command Thread, TX='<masked>'|RX='<masked>'
+0000091 2026-11-29 18:05:05.101:      Debug,  Command Thread, TX = ':SPC00:05:00.0#'
+0000092 2026-11-29 18:05:05.101:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASPC00%3A05%3A00%2E0%23   Timeout(msecs)= 500
+0000093 2026-11-29 18:05:05.102:      Debug,        WebReply, <-- 1      (0 msecs)
+0000094 2026-11-29 18:05:05.102:      Debug,  Command Thread, TX=':SPC00:05:00.0#'|RX='1'
+0000095 2026-11-29 18:05:05.102:      Debug,  Command Thread, TX = ':U#'
+0000096 2026-11-29 18:05:05.102:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AU%23   Timeout(msecs)= 500
+0000097 2026-11-29 18:05:05.103:      Debug,        WebReply, <--       (0 msecs)
+0000099 2026-11-29 18:05:05.151:      Debug,  Command Thread, TX = ':G_N#'
+0000100 2026-11-29 18:05:05.152:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AG%5FN%23   Timeout(msecs)= 500
+0000101 2026-11-29 18:05:05.153:      Debug,        WebReply, <-- 504#      (1 msecs)
+0000102 2026-11-29 18:05:05.153:      Debug,  Command Thread, TX=':G_N#'|RX='504#'
+0000103 2026-11-29 18:05:05.153:      Debug,  Command Thread, TX = ':GC#'
+0000104 2026-11-29 18:05:05.153:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGC%23   Timeout(msecs)= 500
+0000105 2026-11-29 18:05:05.154:      Debug,        WebReply, <-- 0/0/0#      (0 msecs)
+0000106 2026-11-29 18:05:05.154:      Debug,  Command Thread, TX=':GC#'|RX='0/0/0#'
+0000107 2026-11-29 18:05:05.154:      Debug,  Command Thread, TX (High Priority) = ':K+#'
+0000108 2026-11-29 18:05:05.154:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AK%2B%23   Timeout(msecs)= 500
+0000109 2026-11-29 18:05:05.155:      Debug,        WebReply, <-- 1      (0 msecs)
+0000110 2026-11-29 18:05:05.155:      Debug,  Command Thread, TX=':K+#'|RX='1'
+0000111 2026-11-29 18:05:05.155:      Debug,  Command Thread, TX = ':Gt#'
+0000112 2026-11-29 18:05:05.155:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000113 2026-11-29 18:05:05.156:      Debug,        WebReply, <-- +31*32:51.0#      (0 msecs)
+0000114 2026-11-29 18:05:05.156:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000116 2026-11-29 18:05:05.214:      Debug,  Command Thread, TX (High Priority) = ':SL 18:05:05.3#'
+0000117 2026-11-29 18:05:05.214:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASL%2018%3A05%3A05%2E3%23   Timeout(msecs)= 500
+0000118 2026-11-29 18:05:05.216:      Debug,        WebReply, <-- 1      (1 msecs)
+0000119 2026-11-29 18:05:05.216:      Debug,  Command Thread, TX=':SL 18:05:05.3#'|RX='1'
+0000120 2026-11-29 18:05:05.216:      Debug,  Command Thread, TX (High Priority) = ':SC 11/29/26#'
+0000121 2026-11-29 18:05:05.216:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASC%2011%2F29%2F26%23   Timeout(msecs)= 500
+0000122 2026-11-29 18:05:05.217:      Debug,        WebReply, <--                                 #                                #      (1 msecs)
+0000123 2026-11-29 18:05:05.217:      Debug,  Command Thread, TX=':SC 11/29/26#'|RX='                                #                                #'
+0000124 2026-11-29 18:05:05.217:      Debug,  Command Thread, TX (High Priority) = '<masked>'
+0000125 2026-11-29 18:05:05.217:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=<masked>   Timeout(msecs)= 500
+0000126 2026-11-29 18:05:05.218:      Debug,        WebReply, <-- <masked>      (0 msecs)
+0000127 2026-11-29 18:05:05.218:      Debug,  Command Thread, TX='<masked>'|RX='<masked>'
+0000128 2026-11-29 18:05:05.218:      Debug,  Command Thread, TX = ':Gg#'
+0000129 2026-11-29 18:05:05.218:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000130 2026-11-29 18:05:05.219:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000131 2026-11-29 18:05:05.220:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000133 2026-11-29 18:05:05.277:      Debug,  Command Thread, TX = ':LR0#'
+0000134 2026-11-29 18:05:05.278:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ALR0%23   Timeout(msecs)= 500
+0000135 2026-11-29 18:05:05.280:      Debug,        WebReply, <-- 1      (2 msecs)
+0000136 2026-11-29 18:05:05.280:      Debug,  Command Thread, TX=':LR0#'|RX='1'
+0000137 2026-11-29 18:05:05.280:      Debug,  Command Thread, TX = ':LD0#'
+0000138 2026-11-29 18:05:05.280:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ALD0%23   Timeout(msecs)= 500
+0000139 2026-11-29 18:05:05.281:      Debug,        WebReply, <-- 1      (0 msecs)
+0000140 2026-11-29 18:05:05.281:      Debug,  Command Thread, TX=':LD0#'|RX='1'
+0000141 2026-11-29 18:05:05.512:      Debug,  Command Thread, TX = ':SPC00:05:00.0#'
+0000142 2026-11-29 18:05:05.512:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASPC00%3A05%3A00%2E0%23   Timeout(msecs)= 500
+0000143 2026-11-29 18:05:05.513:      Debug,        WebReply, <-- 1      (1 msecs)
+0000144 2026-11-29 18:05:05.513:      Debug,  Command Thread, TX=':SPC00:05:00.0#'|RX='1'
+0000147 2026-11-29 18:05:05.870:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000148 2026-11-29 18:05:05.870:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000149 2026-11-29 18:05:05.872:      Debug,        WebReply, <-- P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:06.66#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#      (1 msecs)
+0000150 2026-11-29 18:05:05.872:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:06.66#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#'
+0000151 2026-11-29 18:05:05.872:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000152 2026-11-29 18:05:05.872:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000153 2026-11-29 18:05:05.874:      Debug,        WebReply, <-- 18:05:05.95#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:59.63#      (1 msecs)
+0000154 2026-11-29 18:05:05.874:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:05.95#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:59.63#'
+0000159 2026-11-29 18:05:06.232:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000160 2026-11-29 18:05:06.232:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000161 2026-11-29 18:05:06.234:      Debug,        WebReply, <-- P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:07.03#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#      (1 msecs)
+0000162 2026-11-29 18:05:06.234:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:07.03#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#'
+0000163 2026-11-29 18:05:06.234:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000164 2026-11-29 18:05:06.234:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000165 2026-11-29 18:05:06.235:      Debug,        WebReply, <-- 18:05:06.32#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:59.27#      (1 msecs)
+0000166 2026-11-29 18:05:06.235:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:06.32#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:59.27#'
+0000167 2026-11-29 18:05:06.596:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000168 2026-11-29 18:05:06.596:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000169 2026-11-29 18:05:06.598:      Debug,        WebReply, <-- P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:07.39#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#      (1 msecs)
+0000170 2026-11-29 18:05:06.598:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:07.39#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#'
+0000171 2026-11-29 18:05:06.598:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000172 2026-11-29 18:05:06.598:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000173 2026-11-29 18:05:06.599:      Debug,        WebReply, <-- 18:05:06.68#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:58.91#      (1 msecs)
+0000174 2026-11-29 18:05:06.599:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:06.68#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:58.91#'
+0000175 2026-11-29 18:05:06.853:      Debug,  Command Thread, TX = ':GC#'
+0000176 2026-11-29 18:05:06.853:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGC%23   Timeout(msecs)= 500
+0000177 2026-11-29 18:05:06.854:      Debug,        WebReply, <-- 11/29/26#      (1 msecs)
+0000178 2026-11-29 18:05:06.854:      Debug,  Command Thread, TX=':GC#'|RX='11/29/26#'
+0000185 2026-11-29 18:05:06.932:      Debug,  Command Thread, TX (High Priority) = '<masked>'
+0000186 2026-11-29 18:05:06.932:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=<masked>   Timeout(msecs)= 500
+0000187 2026-11-29 18:05:06.933:      Debug,        WebReply, <-- <masked>      (0 msecs)
+0000188 2026-11-29 18:05:06.933:      Debug,  Command Thread, TX='<masked>'|RX='<masked>'
+0000190 2026-11-29 18:05:06.959:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000191 2026-11-29 18:05:06.959:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000192 2026-11-29 18:05:06.961:      Debug,        WebReply, <-- P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:07.75#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#      (1 msecs)
+0000193 2026-11-29 18:05:06.961:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:07.75#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#'
+0000194 2026-11-29 18:05:06.961:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000195 2026-11-29 18:05:06.961:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000196 2026-11-29 18:05:06.962:      Debug,        WebReply, <-- 18:05:07.05#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:58.55#      (1 msecs)
+0000197 2026-11-29 18:05:06.962:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:07.05#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:58.55#'
+0000203 2026-11-29 18:05:07.324:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000204 2026-11-29 18:05:07.324:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000205 2026-11-29 18:05:07.325:      Debug,        WebReply, <-- P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:08.11#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#      (1 msecs)
+0000206 2026-11-29 18:05:07.325:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='P29000272O000039#<LF>00:00:00#<LF>+90*00:00#<LF>West#<LF>0:00.0#<LF>0:00.0#<LF>22:03:08.11#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>0#<LF>0#'
+0000207 2026-11-29 18:05:07.325:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000208 2026-11-29 18:05:07.325:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000209 2026-11-29 18:05:07.326:      Debug,        WebReply, <-- 18:05:07.41#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:58.18#      (1 msecs)
+0000210 2026-11-29 18:05:07.326:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:07.41#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:58.18#'
+0000212 2026-11-29 18:05:07.379:      Debug,  Command Thread, TX = ':RT9#'
+0000213 2026-11-29 18:05:07.379:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ART9%23   Timeout(msecs)= 500
+0000214 2026-11-29 18:05:07.381:      Debug,        WebReply, <--       (1 msecs)
+0000215 2026-11-29 18:05:07.381:      Debug,  Command Thread, TX = ':SM0:00#'
+0000217 2026-11-29 18:05:07.381:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASM0%3A00%23   Timeout(msecs)= 500
+0000218 2026-11-29 18:05:07.382:      Debug,        WebReply, <-- 1      (1 msecs)
+0000219 2026-11-29 18:05:07.382:      Debug,  Command Thread, TX=':SM0:00#'|RX='1'
+0000220 2026-11-29 18:05:07.382:      Debug,  Command Thread, TX = ':SL 18:05:07.5#'
+0000221 2026-11-29 18:05:07.382:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASL%2018%3A05%3A07%2E5%23   Timeout(msecs)= 500
+0000222 2026-11-29 18:05:07.384:      Debug,        WebReply, <-- 1      (1 msecs)
+0000223 2026-11-29 18:05:07.384:      Debug,  Command Thread, TX=':SL 18:05:07.5#'|RX='1'
+0000224 2026-11-29 18:05:07.384:      Debug,  Command Thread, TX = ':SC 11/29/26#'
+0000225 2026-11-29 18:05:07.384:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASC%2011%2F29%2F26%23   Timeout(msecs)= 500
+0000226 2026-11-29 18:05:07.385:      Debug,        WebReply, <--                                 #                                #      (1 msecs)
+0000227 2026-11-29 18:05:07.385:      Debug,  Command Thread, TX=':SC 11/29/26#'|RX='                                #                                #'
+0000228 2026-11-29 18:05:07.385:      Debug,  Command Thread, TX = ':SG06:00:00.00#'
+0000229 2026-11-29 18:05:07.385:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASG06%3A00%3A00%2E00%23   Timeout(msecs)= 500
+0000232 2026-11-29 18:05:07.388:      Debug,        WebReply, <-- 1      (3 msecs)
+0000233 2026-11-29 18:05:07.388:      Debug,  Command Thread, TX=':SG06:00:00.00#'|RX='1'
+0000234 2026-11-29 18:05:07.389:      Debug,  Command Thread, TX = ':St31*32:51.0#'
+0000235 2026-11-29 18:05:07.389:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASt31%2A32%3A51%2E0%23   Timeout(msecs)= 500
+0000237 2026-11-29 18:05:07.396:      Debug,        WebReply, <-- 1      (7 msecs)
+0000238 2026-11-29 18:05:07.396:      Debug,  Command Thread, TX=':St31*32:51.0#'|RX='1'
+0000239 2026-11-29 18:05:07.396:      Debug,  Command Thread, TX = ':Sg99*22:55.00#'
+0000240 2026-11-29 18:05:07.396:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ASg99%2A22%3A55%2E00%23   Timeout(msecs)= 500
+0000241 2026-11-29 18:05:07.404:      Debug,        WebReply, <-- 1      (7 msecs)
+0000242 2026-11-29 18:05:07.404:      Debug,  Command Thread, TX=':Sg99*22:55.00#'|RX='1'
+0000243 2026-11-29 18:05:07.405:      Debug,  Command Thread, TX = ':PO#'
+0000244 2026-11-29 18:05:07.405:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3APO%23   Timeout(msecs)= 500
+0000246 2026-11-29 18:05:07.413:      Debug,        WebReply, <--       (8 msecs)
+0000247 2026-11-29 18:05:07.924:      Debug,  Command Thread, TX = ':RT3#'
+0000248 2026-11-29 18:05:07.924:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ART3%23   Timeout(msecs)= 500
+0000249 2026-11-29 18:05:07.925:      Debug,        WebReply, <--       (1 msecs)
+0000250 2026-11-29 18:05:07.925:      Debug,  Command Thread, TX = ':RT2#'
+0000251 2026-11-29 18:05:07.926:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ART2%23   Timeout(msecs)= 500
+0000252 2026-11-29 18:05:07.926:      Debug,        WebReply, <--       (0 msecs)
+0000253 2026-11-29 18:05:07.927:      Debug,  Command Thread, TX = ':RT9#'
+0000254 2026-11-29 18:05:07.927:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ART9%23   Timeout(msecs)= 500
+0000255 2026-11-29 18:05:07.928:      Debug,        WebReply, <--       (1 msecs)
+0000256 2026-11-29 18:05:07.928:      Debug,  Command Thread, TX = ':RG2#'
+0000257 2026-11-29 18:05:07.928:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARG2%23   Timeout(msecs)= 500
+0000258 2026-11-29 18:05:07.929:      Debug,        WebReply, <--       (0 msecs)
+0000259 2026-11-29 18:05:07.929:      Debug,  Command Thread, TX = ':RS1#'
+0000260 2026-11-29 18:05:07.929:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARS1%23   Timeout(msecs)= 500
+0000261 2026-11-29 18:05:07.930:      Debug,        WebReply, <--       (0 msecs)
+0000262 2026-11-29 18:05:07.930:      Debug,  Command Thread, TX = ':Rs#'
+0000263 2026-11-29 18:05:07.930:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ARs%23   Timeout(msecs)= 500
+0000264 2026-11-29 18:05:07.931:      Debug,        WebReply, <-- 900#      (0 msecs)
+0000265 2026-11-29 18:05:07.931:      Debug,  Command Thread, TX=':Rs#'|RX='900#'
+0000266 2026-11-29 18:05:07.931:      Debug,  Command Thread, TX = ':pP#'
+0000267 2026-11-29 18:05:07.931:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3ApP%23   Timeout(msecs)= 500
+0000268 2026-11-29 18:05:07.932:      Debug,        WebReply, <--       (0 msecs)
+0000269 2026-11-29 18:05:07.932:      Debug,  Command Thread, TX = ':GH#'
+0000270 2026-11-29 18:05:07.932:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGH%23   Timeout(msecs)= 500
+0000271 2026-11-29 18:05:07.933:      Debug,        WebReply, <-- -06:00:00.33#      (1 msecs)
+0000272 2026-11-29 18:05:07.934:      Debug,  Command Thread, TX=':GH#'|RX='-06:00:00.33#'
+0000273 2026-11-29 18:05:07.934:      Debug,  Command Thread, TX = ':Gh#'
+0000274 2026-11-29 18:05:07.934:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGh%23   Timeout(msecs)= 500
+0000275 2026-11-29 18:05:07.935:      Debug,        WebReply, <-- -06:00:00.34#      (1 msecs)
+0000276 2026-11-29 18:05:07.935:      Debug,  Command Thread, TX=':Gh#'|RX='-06:00:00.34#'
+0000277 2026-11-29 18:05:07.935:      Debug,  Command Thread, TX = ':GD#'
+0000278 2026-11-29 18:05:07.935:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGD%23   Timeout(msecs)= 500
+0000279 2026-11-29 18:05:07.936:      Debug,        WebReply, <-- +89*59:59.0#      (1 msecs)
+0000280 2026-11-29 18:05:07.936:      Debug,  Command Thread, TX=':GD#'|RX='+89*59:59.0#'
+0000281 2026-11-29 18:05:07.936:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000282 2026-11-29 18:05:07.936:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000284 2026-11-29 18:05:07.938:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:09.11#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:08.77#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000285 2026-11-29 18:05:07.938:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:09.11#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:08.77#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000286 2026-11-29 18:05:07.938:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000287 2026-11-29 18:05:07.938:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000288 2026-11-29 18:05:07.940:      Debug,        WebReply, <-- 18:05:08.05#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:57.57#      (1 msecs)
+0000289 2026-11-29 18:05:07.940:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:08.05#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:57.57#'
+0000290 2026-11-29 18:05:07.940:      Debug,  Command Thread, TX = ':Gt#'
+0000291 2026-11-29 18:05:07.940:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000292 2026-11-29 18:05:07.941:      Debug,        WebReply, <-- +31*32:51.0#      (1 msecs)
+0000293 2026-11-29 18:05:07.941:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000296 2026-11-29 18:05:08.004:      Debug,  Command Thread, TX = ':Gg#'
+0000297 2026-11-29 18:05:08.004:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000298 2026-11-29 18:05:08.005:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000299 2026-11-29 18:05:08.005:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000301 2026-11-29 18:05:08.067:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000302 2026-11-29 18:05:08.068:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000303 2026-11-29 18:05:08.069:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:09.24#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:08.90#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000304 2026-11-29 18:05:08.070:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:09.24#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:08.90#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000305 2026-11-29 18:05:08.070:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000306 2026-11-29 18:05:08.070:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000308 2026-11-29 18:05:08.071:      Debug,        WebReply, <-- 18:05:08.19#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:57.44#      (1 msecs)
+0000309 2026-11-29 18:05:08.071:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:08.19#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:57.44#'
+0000310 2026-11-29 18:05:08.071:      Debug,  Command Thread, TX = ':Gt#'
+0000311 2026-11-29 18:05:08.071:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000312 2026-11-29 18:05:08.073:      Debug,        WebReply, <-- +31*32:51.0#      (1 msecs)
+0000313 2026-11-29 18:05:08.073:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000315 2026-11-29 18:05:08.130:      Debug,  Command Thread, TX = ':Gg#'
+0000316 2026-11-29 18:05:08.130:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000317 2026-11-29 18:05:08.131:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000318 2026-11-29 18:05:08.132:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000319 2026-11-29 18:05:08.415:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000320 2026-11-29 18:05:08.415:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000321 2026-11-29 18:05:08.416:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:09.59#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:09.25#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000322 2026-11-29 18:05:08.417:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:09.59#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:09.25#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000323 2026-11-29 18:05:08.417:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000324 2026-11-29 18:05:08.417:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000326 2026-11-29 18:05:08.418:      Debug,        WebReply, <-- 18:05:08.53#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:57.09#      (1 msecs)
+0000327 2026-11-29 18:05:08.418:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:08.53#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:57.09#'
+0000328 2026-11-29 18:05:08.418:      Debug,  Command Thread, TX = ':Gt#'
+0000329 2026-11-29 18:05:08.418:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000330 2026-11-29 18:05:08.419:      Debug,        WebReply, <-- +31*32:51.0#      (0 msecs)
+0000331 2026-11-29 18:05:08.419:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000333 2026-11-29 18:05:08.478:      Debug,  Command Thread, TX = ':Gg#'
+0000334 2026-11-29 18:05:08.478:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000335 2026-11-29 18:05:08.480:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000336 2026-11-29 18:05:08.480:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000337 2026-11-29 18:05:08.779:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000338 2026-11-29 18:05:08.779:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000339 2026-11-29 18:05:08.781:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:09.95#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:09.61#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000340 2026-11-29 18:05:08.781:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:09.95#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:09.61#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000341 2026-11-29 18:05:08.781:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000342 2026-11-29 18:05:08.781:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000344 2026-11-29 18:05:08.782:      Debug,        WebReply, <-- 18:05:08.90#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:56.73#      (1 msecs)
+0000345 2026-11-29 18:05:08.783:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:08.90#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:56.73#'
+0000346 2026-11-29 18:05:08.783:      Debug,  Command Thread, TX = ':Gt#'
+0000347 2026-11-29 18:05:08.783:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000348 2026-11-29 18:05:08.784:      Debug,        WebReply, <-- +31*32:51.0#      (1 msecs)
+0000349 2026-11-29 18:05:08.784:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000351 2026-11-29 18:05:08.843:      Debug,  Command Thread, TX = ':Gg#'
+0000352 2026-11-29 18:05:08.843:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000353 2026-11-29 18:05:08.844:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000354 2026-11-29 18:05:08.844:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000355 2026-11-29 18:05:09.144:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000356 2026-11-29 18:05:09.144:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000357 2026-11-29 18:05:09.146:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:10.32#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.35#<LF>-06:00:00.35#<LF>22:03:09.97#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000358 2026-11-29 18:05:09.146:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:10.32#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.35#<LF>-06:00:00.35#<LF>22:03:09.97#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000359 2026-11-29 18:05:09.146:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000360 2026-11-29 18:05:09.146:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000362 2026-11-29 18:05:09.148:      Debug,        WebReply, <-- 18:05:09.27#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:56.36#      (1 msecs)
+0000363 2026-11-29 18:05:09.148:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:09.27#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:56.36#'
+0000364 2026-11-29 18:05:09.148:      Debug,  Command Thread, TX = ':Gt#'
+0000365 2026-11-29 18:05:09.148:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000366 2026-11-29 18:05:09.149:      Debug,        WebReply, <-- +31*32:51.0#      (0 msecs)
+0000367 2026-11-29 18:05:09.149:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000369 2026-11-29 18:05:09.208:      Debug,  Command Thread, TX = ':Gg#'
+0000370 2026-11-29 18:05:09.208:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000371 2026-11-29 18:05:09.209:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000372 2026-11-29 18:05:09.209:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000373 2026-11-29 18:05:09.495:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000374 2026-11-29 18:05:09.495:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000375 2026-11-29 18:05:09.497:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:10.67#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:10.33#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000376 2026-11-29 18:05:09.497:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:10.67#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:10.33#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000377 2026-11-29 18:05:09.497:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000378 2026-11-29 18:05:09.497:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000380 2026-11-29 18:05:09.498:      Debug,        WebReply, <-- 18:05:09.61#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:56.01#      (1 msecs)
+0000381 2026-11-29 18:05:09.498:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:09.61#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:56.01#'
+0000382 2026-11-29 18:05:09.498:      Debug,  Command Thread, TX = ':Gt#'
+0000383 2026-11-29 18:05:09.499:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000384 2026-11-29 18:05:09.499:      Debug,        WebReply, <-- +31*32:51.0#      (0 msecs)
+0000385 2026-11-29 18:05:09.499:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000387 2026-11-29 18:05:09.559:      Debug,  Command Thread, TX = ':Gg#'
+0000388 2026-11-29 18:05:09.559:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000389 2026-11-29 18:05:09.560:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000390 2026-11-29 18:05:09.560:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'
+0000391 2026-11-29 18:05:09.846:      Debug,  Command Thread, TX = ':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'
+0000392 2026-11-29 18:05:09.846:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGOS%23%3AGR%23%3AGD%23%3ApS%23%3AGH%23%3AGh%23%3AGS%23%3AGM%23%3AHRG%23%3AHDG%23%3ARr%23%3ARd%23   Timeout(msecs)= 500
+0000393 2026-11-29 18:05:09.848:      Debug,        WebReply, <-- 199000271P000039#<LF>04:03:11.02#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:10.68#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#      (1 msecs)
+0000394 2026-11-29 18:05:09.848:      Debug,  Command Thread, TX=':GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#'|RX='199000271P000039#<LF>04:03:11.02#<LF>+89*59:59.0#<LF>West#<LF>-06:00:00.34#<LF>-06:00:00.34#<LF>22:03:10.68#<LF>00:00:00.00#<LF>-69*31:38.1#<LF>+239*21:18.4#<LF>-54148#<LF>0#'
+0000395 2026-11-29 18:05:09.848:      Debug,  Command Thread, TX = ':GL#:GG#:GC#:GP#'
+0000396 2026-11-29 18:05:09.848:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGL%23%3AGG%23%3AGC%23%3AGP%23   Timeout(msecs)= 500
+0000398 2026-11-29 18:05:09.849:      Debug,        WebReply, <-- 18:05:09.97#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:55.66#      (1 msecs)
+0000399 2026-11-29 18:05:09.849:      Debug,  Command Thread, TX=':GL#:GG#:GC#:GP#'|RX='18:05:09.97#<LF>06:00:00.00#<LF>11/29/26#<LF>00:04:55.66#'
+0000400 2026-11-29 18:05:09.850:      Debug,  Command Thread, TX = ':Gt#'
+0000401 2026-11-29 18:05:09.850:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGt%23   Timeout(msecs)= 500
+0000402 2026-11-29 18:05:09.851:      Debug,        WebReply, <-- +31*32:51.0#      (1 msecs)
+0000403 2026-11-29 18:05:09.851:      Debug,  Command Thread, TX=':Gt#'|RX='+31*32:51.0#'
+0000405 2026-11-29 18:05:09.910:      Debug,  Command Thread, TX = ':Gg#'
+0000406 2026-11-29 18:05:09.911:      Debug,        Web Send, --> http://<mount>/cmd.cgi?CMD=%3AGg%23   Timeout(msecs)= 500
+0000407 2026-11-29 18:05:09.912:      Debug,        WebReply, <-- +99*22:55.0#      (1 msecs)
+0000408 2026-11-29 18:05:09.912:      Debug,  Command Thread, TX=':Gg#'|RX='+99*22:55.0#'

@@ -1,0 +1,115 @@
+The commands APCC Pro sent the mount, 2026-11-29 18:04:59.000 to 2026-11-29 18:05:10.000 rig local time, counted from its logs (APCC-2026-11-29-175723.txt, APCC-2026-11-29-180459.txt); apcc-log-extract.ps1 sha256 d4490e8794a888fb0105a37507f908c57b38d84675242b2984c865a94fe54965.
+Each command is counted from the line APCC's command thread logs as it sends it. A line that batches several polls counts as one. A command carrying a control byte counts as <masked>.
+== APCC's own commands, digits and separators at a command's end dropped (:RG2# counts as :RG#), as the bridge record's apcc-commands.txt counts them
+     12 :GL#:GG#:GC#:GP#
+     12 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+      8 :Gg#
+      8 :Gt#
+      4 :RT#
+      2 :GC#
+      2 :GH#
+      2 :RG#
+      2 :RS#
+      2 :SG#
+      2 :SPC#
+      1 :G_E#
+      1 :G_N#
+      1 :G_S#
+      1 :GD#
+      1 :LD#
+      1 :LR#
+      1 :PO#
+      1 :pP#
+      1 :SC#
+      1 :SL#
+      1 :SM#
+      1 :SP#
+      1 :SPd#
+      1 :SPh#
+      1 :St#
+      1 :U#
+== APCC's own commands, verbatim
+     12 :GL#:GG#:GC#:GP#
+     12 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+      8 :Gg#
+      8 :Gt#
+      2 :GC#
+      2 :GH#
+      2 :RG2#
+      2 :RT9#
+      2 :SPC00:05:00.0#
+      1 :G_E#
+      1 :G_N#
+      1 :G_S#
+      1 :GD#
+      1 :LD0#
+      1 :LR0#
+      1 :PO#
+      1 :pP#
+      1 :Rs#
+      1 :RS1#
+      1 :RT2#
+      1 :RT3#
+      1 :SC 11/29/26#
+      1 :SG06:00:00.00#
+      1 :Sg99*22:55.00#
+      1 :SL 18:05:07.5#
+      1 :SM0:00#
+      1 :SP00:05:00.0#
+      1 :SPd+89*59:59#
+      1 :SPh-06:00:00.00#
+      1 :St31*32:51.0#
+      1 :U#
+== commands passed through from virtual-port clients (TX (from VPort))
+      (none)
+== APCC's commands logged with another priority (TX (High Priority) and the like)
+      5 <masked>
+      1 :K+#
+      1 :SC 11/29/26#
+      1 :SL 18:05:05.3#
+      1 :U#
+      1 :V#
+== virtual-port clients' requests (RX from VPort), the :APCC,n, prefix dropped
+      (none)
+== every command but the routine polls, in order: time, origin, command, reply, APCC's reply time
+2026-11-29 18:05:04.989  high priority  :U#  ->  (nothing)  (6 ms)
+2026-11-29 18:05:05.024  high priority  :V#  ->  VCP4-P02-22#  (0 ms)
+2026-11-29 18:05:05.053  apcc           :RG2#  ->  (nothing)  (0 ms)
+2026-11-29 18:05:05.075  apcc           :SP00:05:00.0#  ->  1  (1 ms)
+2026-11-29 18:05:05.089  apcc           :G_S#  ->  110#  (1 ms)
+2026-11-29 18:05:05.091  apcc           :G_E#  ->  0#  (0 ms)
+2026-11-29 18:05:05.097  apcc           :SPh-06:00:00.00#  ->  1  (0 ms)
+2026-11-29 18:05:05.098  apcc           :SPd+89*59:59#  ->  1  (0 ms)
+2026-11-29 18:05:05.099  high priority  <masked>  ->  <masked>  (0 ms)
+2026-11-29 18:05:05.100  high priority  <masked>  ->  <masked>  (0 ms)
+2026-11-29 18:05:05.100  high priority  <masked>  ->  <masked>  (0 ms)
+2026-11-29 18:05:05.101  apcc           :SPC00:05:00.0#  ->  1  (0 ms)
+2026-11-29 18:05:05.102  apcc           :U#  ->  (nothing)  (0 ms)
+2026-11-29 18:05:05.151  apcc           :G_N#  ->  504#  (1 ms)
+2026-11-29 18:05:05.153  apcc           :GC#  ->  0/0/0#  (0 ms)
+2026-11-29 18:05:05.154  high priority  :K+#  ->  1  (0 ms)
+2026-11-29 18:05:05.214  high priority  :SL 18:05:05.3#  ->  1  (1 ms)
+2026-11-29 18:05:05.216  high priority  :SC 11/29/26#  ->                                  #                                #  (1 ms)
+2026-11-29 18:05:05.217  high priority  <masked>  ->  <masked>  (0 ms)
+2026-11-29 18:05:05.277  apcc           :LR0#  ->  1  (2 ms)
+2026-11-29 18:05:05.280  apcc           :LD0#  ->  1  (0 ms)
+2026-11-29 18:05:05.512  apcc           :SPC00:05:00.0#  ->  1  (1 ms)
+2026-11-29 18:05:06.853  apcc           :GC#  ->  11/29/26#  (1 ms)
+2026-11-29 18:05:06.932  high priority  <masked>  ->  <masked>  (0 ms)
+2026-11-29 18:05:07.379  apcc           :RT9#  ->  (nothing)  (1 ms)
+2026-11-29 18:05:07.381  apcc           :SM0:00#  ->  1  (1 ms)
+2026-11-29 18:05:07.382  apcc           :SL 18:05:07.5#  ->  1  (1 ms)
+2026-11-29 18:05:07.384  apcc           :SC 11/29/26#  ->                                  #                                #  (1 ms)
+2026-11-29 18:05:07.385  apcc           :SG06:00:00.00#  ->  1  (3 ms)
+2026-11-29 18:05:07.389  apcc           :St31*32:51.0#  ->  1  (7 ms)
+2026-11-29 18:05:07.396  apcc           :Sg99*22:55.00#  ->  1  (7 ms)
+2026-11-29 18:05:07.405  apcc           :PO#  ->  (nothing)  (8 ms)
+2026-11-29 18:05:07.924  apcc           :RT3#  ->  (nothing)  (1 ms)
+2026-11-29 18:05:07.925  apcc           :RT2#  ->  (nothing)  (0 ms)
+2026-11-29 18:05:07.927  apcc           :RT9#  ->  (nothing)  (1 ms)
+2026-11-29 18:05:07.928  apcc           :RG2#  ->  (nothing)  (0 ms)
+2026-11-29 18:05:07.929  apcc           :RS1#  ->  (nothing)  (0 ms)
+2026-11-29 18:05:07.930  apcc           :Rs#  ->  900#  (0 ms)
+2026-11-29 18:05:07.931  apcc           :pP#  ->  (nothing)  (0 ms)
+2026-11-29 18:05:07.932  apcc           :GH#  ->  -06:00:00.33#  (1 ms)
+2026-11-29 18:05:07.934  apcc           :Gh#  ->  -06:00:00.34#  (1 ms)

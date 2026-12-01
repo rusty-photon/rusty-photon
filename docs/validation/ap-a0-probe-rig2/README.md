@@ -221,6 +221,37 @@ as the crate's design names them.
 
 ## Results
 
+### The power-up after the firmware upgrade
+
+APCC's first start after the upgrade, at 18:04:59 on 2026-11-29, met the
+controller uninitialized, since flashing the firmware cycled its power,
+and logged every read it sent before initializing it.
+[post-upgrade/](post-upgrade/) holds that window as
+`apcc-log-extract.ps1` cut it from APCC's log (18:04:59 to 18:05:10,
+addresses redacted, the licence exchange masked):
+[apcc-traffic.txt](post-upgrade/apcc-traffic.txt), every exchange in
+order, and [apcc-counts.txt](post-upgrade/apcc-counts.txt). Nothing was
+sent to the controller to make it.
+
+| Read | Before APCC's `:PO#` | After `:PO#`, `:RT3#`, `:RT2#`, `:RT9#` |
+|---|---|---|
+| `:V#` | `VCP4-P02-22#` | |
+| `:GOS#` | `P29000272O000039#`: parked (Auto-Park at power-up), PEM off | `199000271P000039#`: not parked with Auto-Park on, tracking stopped, PEM playback |
+| `:GR#` | `00:00:00#`, whole seconds with no fraction | `04:03:09.11#` |
+| `:GD#` | `+90*00:00#`, whole arcseconds | `+89*59:59.0#` |
+| `:pS#` | `West#` | `West#` |
+| `:GH#`, `:Gh#` | `0:00.0#` | `-06:00:00.34#` |
+| `:GC#` | `0/0/0#` until APCC wrote the date | `11/29/26#` |
+| `:Rr#` | `0#` | `-54148#` |
+
+So the power-up signature on this controller is right ascension 0 and
+declination exactly +90°, as [V2M] has it, in a format with no
+fraction, and a date of `0/0/0` until one is written. The same window
+holds APCC's watchdog setup at its start: `:SP00:05:00.0#`,
+`:SPh-06:00:00.00#` and `:SPd+89*59:59#` (Park 3's pose), then
+`:SPC00:05:00.0#`, each answered `1`, and `:SM0:00#` at its unpark. The
+watchdog captures below say which sets what.
+
 ### The day-time reads
 
 *Not yet run.*
