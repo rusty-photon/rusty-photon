@@ -166,6 +166,55 @@ async fn set_connected_drives_transport_connect_and_disconnect() {
     assert!(!d.connected().await.unwrap());
 }
 
+/// A connect while the transport reconnects is refused, so it never
+/// succeeds while `Connected` reads `false`; the session the device held
+/// reads connected again once the controller answers.
+#[tokio::test]
+async fn a_connect_while_the_link_reconnects_is_refused_and_the_held_session_comes_back() {
+    let factory = CapturingMockFactory::new();
+    let mock = Arc::clone(&factory.state);
+    let mut cfg = base_config();
+    cfg.mount.cw_exclusion_zone = CwExclusionZone::Disabled;
+    cfg.mount.min_altitude_degrees = MinAltitudeDegrees::new(-90.0);
+    if let crate::config::TransportConfig::Usb(usb) = &mut cfg.transport {
+        usb.polling_interval = Duration::from_millis(20);
+    }
+    let manager = MountManager::new(&cfg, Arc::new(factory));
+    manager
+        .transport()
+        .set_reconnect_interval(Duration::from_millis(50))
+        .await;
+    manager.transport().start().await.unwrap();
+    let d = MountDevice::new(cfg.mount, Arc::clone(&manager));
+    d.set_connected(true).await.unwrap();
+
+    // The controller's 12 V is cut: the poll's next request fails, and the
+    // port does not open again until the power returns.
+    mock.lock().await.power_off();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !manager.transport().is_reconnecting() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the supervisor never took up the lost link");
+
+    let err = d.set_connected(true).await.unwrap_err();
+    assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+    assert!(!d.connected().await.unwrap());
+
+    mock.lock().await.power_on();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !d.connected().await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the held session never read connected again");
+    d.set_connected(false).await.unwrap();
+    manager.transport().shutdown().await.unwrap();
+}
+
 /// Build a device with the CW exclusion zone enabled and the given
 /// tracking-guard margin, then establish a session **directly** (not via
 /// `set_connected`, so the background guard task isn't spawned — these

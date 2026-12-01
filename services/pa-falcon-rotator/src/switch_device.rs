@@ -180,6 +180,15 @@ impl Device for FalconStatusSwitchDevice {
         reason = "the write lock deliberately spans the whole check-and-modify so two concurrent connects cannot both observe an empty slot and double-acquire"
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
+        if connected {
+            // A session taken while the transport reconnects would read
+            // back as not connected, so the connect is refused until the
+            // link is back.
+            rusty_photon_driver::refuse_connect_while_reconnecting(
+                self.static_name(),
+                self.manager.transport().is_reconnecting(),
+            )?;
+        }
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
             (true, false) => {
@@ -916,5 +925,61 @@ mod mock_tests {
         let (device, _) = connected_device().await;
         let err = device.cancel_async(2).await.unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::INVALID_VALUE);
+    }
+
+    /// A connect while the transport reconnects is refused, so it never
+    /// succeeds while `Connected` reads `false`; the session the device held
+    /// reads connected again once the link is back.
+    #[tokio::test]
+    async fn a_connect_while_the_link_reconnects_is_refused_and_the_held_session_comes_back() {
+        use std::time::Duration;
+        let factory = Arc::new(transport_doubles::FailingFactory::new(
+            crate::mock::MockFalconTransportFactory::default(),
+        ));
+        let dyn_factory: Arc<dyn rusty_photon_shared_transport::TransportFactory> =
+            Arc::<transport_doubles::FailingFactory<_>>::clone(&factory);
+        let manager = FalconManager::new(dyn_factory);
+        manager
+            .transport()
+            .set_reconnect_interval(Duration::from_millis(50))
+            .await;
+        manager.transport().start().await.unwrap();
+        let device = FalconStatusSwitchDevice::new(SwitchConfig::default(), Arc::clone(&manager));
+        device.set_connected(true).await.unwrap();
+
+        // The link drops and the device stays gone: the next voltage read
+        // fails (the Falcon is not polled), and so does every reopen.
+        factory.fail_opens(true);
+        factory.fail_next_send();
+        device
+            .get_switch_value(SWITCH_ID_VOLTAGE)
+            .await
+            .unwrap_err();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !manager.transport().is_reconnecting() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the supervisor never took up the lost link");
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(
+            err.code,
+            ascom_alpaca::ASCOMErrorCode::NOT_CONNECTED,
+            "{err}"
+        );
+        assert!(!device.connected().await.unwrap());
+
+        factory.fail_opens(false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !device.connected().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the held session never read connected again");
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
     }
 }

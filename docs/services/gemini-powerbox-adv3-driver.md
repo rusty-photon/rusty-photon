@@ -555,6 +555,11 @@ change. Therefore:
 - The DTR edge on open was measured harmless on the dev box's unit
   ([What the wire actually does](#what-the-wire-actually-does)).
 
+While the transport reconnects to a hub that has gone, `Connected = true`
+is refused with `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
+so a connect that succeeds reads back as connected. A device that holds a
+session keeps it, and reads connected again once the hub answers.
+
 A hub that is powered with every output off is a normal, connectable
 state; the driver reports it and changes nothing.
 
