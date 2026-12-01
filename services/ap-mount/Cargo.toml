@@ -1,0 +1,67 @@
+[package]
+name = "ap-mount"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "ASCOM Alpaca driver for Astro-Physics GTO mounts (GTOCP4/5/6)"
+
+[features]
+default = []
+# The GTO controller in software (`src/simulator/`), which a mock binary
+# serves in place of its configured link, answering with the replies
+# `ap-gto-protocol` holds as fixtures.
+mock = [
+  "dep:ap-gto-protocol",
+  "ap-gto-protocol/fixtures",
+  "dep:async-trait",
+  "dep:axum",
+  "dep:rusty-photon-shared-transport",
+  "dep:serde",
+  "dep:tokio",
+]
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty-photon-service-lifecycle = { workspace = true }
+tracing = { workspace = true }
+# The simulator's, behind `mock`.
+ap-gto-protocol = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+rusty-photon-shared-transport = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+# Enable the Windows Service Control Manager dispatch only on Windows;
+# on Unix the `scm` feature would pull in `tracing-appender` for no
+# runtime benefit.
+[target.'cfg(windows)'.dependencies]
+rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
+
+[dev-dependencies]
+# The tests reach the simulator through a dev-dependency on this crate with
+# `mock` on, as `ap-gto-protocol` reaches its fixtures: a plain `cargo test`
+# runs the simulator's tests, and crate_universe resolves `mock`'s optional
+# dependencies, which Bazel's `crate_features` alone does not.
+ap-mount = { path = ".", features = ["mock"] }
+ap-gto-protocol = { workspace = true }
+serde_json = { workspace = true }
+ascom-alpaca = { workspace = true, features = ["client", "telescope"] }
+bdd-infra = { workspace = true, features = ["tls-auth", "setup-pages"] }
+cargo-husky = { workspace = true }
+cucumber = { workspace = true }
+reqwest = { workspace = true }
+tempfile = { workspace = true }
+# `test-util` unlocks paused tokio time: the simulator's gotos and pulses run
+# on the tokio clock, so a unit test advances it rather than waiting.
+tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
+
+[[test]]
+name = "bdd"
+harness = false
