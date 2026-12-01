@@ -357,16 +357,55 @@ impl ApMountWorld {
             .expect("the state view")
     }
 
-    /// Every frame the simulator received.
-    pub async fn commands(&self) -> Vec<Value> {
-        debug_client()
+    /// Every frame the simulator received, or why the fetch failed: a
+    /// reload retires the server it is fetched from, and the new one serves
+    /// once it has announced its port.
+    pub async fn try_commands(&self) -> Result<Vec<Value>, String> {
+        let response = debug_client()
             .get(format!("{}/debug/v1/mock-commands", self.base_url()))
             .send()
             .await
-            .expect("GET /debug/v1/mock-commands")
+            .map_err(|e| format!("GET /debug/v1/mock-commands: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "GET /debug/v1/mock-commands: {}",
+                response.status()
+            ));
+        }
+        response
             .json()
             .await
-            .expect("the command log")
+            .map_err(|e| format!("the command log does not parse: {e}"))
+    }
+
+    /// Every frame the simulator received.
+    pub async fn commands(&self) -> Vec<Value> {
+        self.try_commands().await.unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Polls the command log until `done` accepts it, a failed fetch
+    /// counting as not yet, and fails at `deadline` with `what` never
+    /// having happened and the last fetch's error, if the last one failed.
+    async fn wait_on_log(
+        &self,
+        deadline: Duration,
+        what: &str,
+        mut done: impl FnMut(&[Value]) -> bool,
+    ) {
+        let until = tokio::time::Instant::now() + deadline;
+        loop {
+            let last_error = match self.try_commands().await {
+                Ok(log) if done(&log) => return,
+                Ok(_) => None,
+                Err(e) => Some(e),
+            };
+            assert!(
+                tokio::time::Instant::now() < until,
+                "{what} within {deadline:?}{}",
+                last_error.map_or_else(String::new, |e| format!("; the last fetch failed: {e}"))
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
     }
 
     /// The highest connection number the simulator has logged a frame on.
@@ -382,51 +421,36 @@ impl ApMountWorld {
     /// Waits until a connection opened after `before` has carried the
     /// handshake's `:V#` and a `:GOS#` after it: the reconnect done.
     pub async fn wait_for_handshake_after(&self, before: u64) {
-        let deadline = tokio::time::Instant::now() + RECONNECT_DEADLINE;
-        loop {
-            let log = self.commands().await;
+        let what = format!(
+            "no new connection after connection {before} carried the handshake's :V# and :GOS#"
+        );
+        self.wait_on_log(RECONNECT_DEADLINE, &what, |log| {
             let mut seen_version = false;
-            let done = log
-                .iter()
+            log.iter()
                 .filter(|f| f["connection"].as_u64().is_some_and(|c| c > before))
                 .any(|f| {
                     let command = f["command"].as_str().unwrap_or_default();
                     seen_version |= command == ":V#";
                     seen_version && command == ":GOS#"
-                });
-            if done {
-                return;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no new connection after connection {before} carried the handshake's :V# and :GOS# within {RECONNECT_DEADLINE:?}"
-            );
-            sleep(DEBUG_POLL_INTERVAL).await;
-        }
+                })
+        })
+        .await;
     }
 
     /// Waits until `n` status reads (`:GOS#`) have landed in the command
     /// log after its first `from` frames: `n` of the poll's ticks, once the
     /// start's or the handshake's own reads are behind `from`.
     pub async fn wait_for_ticks_after(&self, from: usize, n: usize) {
-        let deadline = tokio::time::Instant::now() + TICKS_DEADLINE;
-        loop {
-            let ticks = self
-                .commands()
-                .await
-                .iter()
+        let what =
+            format!("{n} status reads did not land after frame {from}: the poll is not ticking");
+        self.wait_on_log(TICKS_DEADLINE, &what, |log| {
+            log.iter()
                 .skip(from)
                 .filter(|f| f["command"].as_str() == Some(":GOS#"))
-                .count();
-            if ticks >= n {
-                return;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "{ticks} of {n} status reads landed after frame {from} within {TICKS_DEADLINE:?}: the poll is not ticking"
-            );
-            sleep(DEBUG_POLL_INTERVAL).await;
-        }
+                .count()
+                >= n
+        })
+        .await;
     }
 
     /// The number of frames logged so far.
@@ -437,23 +461,23 @@ impl ApMountWorld {
     /// Waits until the log, past its first `from` frames, holds a frame
     /// whose command is `mnemonic`.
     pub async fn wait_for_frame_after(&self, from: usize, mnemonic: &str) {
-        let deadline = tokio::time::Instant::now() + TICKS_DEADLINE;
-        loop {
-            if self
-                .commands()
-                .await
-                .iter()
+        let what = format!("no {mnemonic} reached the controller after frame {from}");
+        self.wait_on_log(TICKS_DEADLINE, &what, |log| {
+            log.iter()
                 .skip(from)
                 .any(|f| f["command"].as_str() == Some(mnemonic))
-            {
-                return;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "no {mnemonic} reached the controller after frame {from} within {TICKS_DEADLINE:?}"
-            );
-            sleep(DEBUG_POLL_INTERVAL).await;
-        }
+        })
+        .await;
+    }
+
+    /// Takes a new Alpaca client from the port the service announced last:
+    /// a reload on port 0 binds a new one, which `ServiceHandle::port()`
+    /// follows and a client built for the old port does not
+    /// (`docs/skills/testing.md`, Port discovery).
+    pub async fn follow_port(&mut self) {
+        let handle = self.service.as_ref().expect("the service was not started");
+        let mount = acquire_mount(handle).await;
+        self.mount = Some(mount);
     }
 
     pub async fn note(&mut self) {

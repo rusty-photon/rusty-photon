@@ -117,8 +117,10 @@ fn form_fields(prefix: &str, value: &Value, out: &mut Vec<(String, String)>) {
 }
 
 /// Posts `fields` to the setup page at `path`, from its own origin, and
-/// waits for the reload the save makes: a new connection's handshake.
-async fn save(world: &ApMountWorld, path: &str, fields: &[(String, String)]) {
+/// waits for the reload the save makes: a new connection's handshake, read
+/// through the new server once it has announced its port, whose client
+/// then replaces the one built for the old port.
+async fn save(world: &mut ApMountWorld, path: &str, fields: &[(String, String)]) {
     let before = world.last_connection().await;
     let response = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -136,6 +138,7 @@ async fn save(world: &ApMountWorld, path: &str, fields: &[(String, String)]) {
         response.status()
     );
     world.wait_for_handshake_after(before).await;
+    world.follow_port().await;
 }
 
 /// The two descriptions a reload alternates between, so each save changes
