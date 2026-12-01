@@ -68,8 +68,9 @@ own words, and none of their code is copied.
 | `VCP4-P01-yy#` | GTOCP4 on the P01 line, which ends at P01-14 ([FW]) | Refused |
 | A letter, or a letter and a digit (`V2`, `S1`) | GTOCP3 ROM chip revisions ([CP3REV]; INDI takes a reply of one or two characters as a chip letter) | Refused |
 
-rig2's controller answers `VCP4-P02-17` (G7a, `driver-connect.txt`, as
-the AP V2 driver logs it). INDIGO takes the generation from the digit
+rig2's controller answers `VCP4-P02-22` (APCC's log, after its upgrade);
+the G7a record, made before it, has `VCP4-P02-17` (`driver-connect.txt`,
+as the AP V2 driver logs it). INDIGO takes the generation from the digit
 after `VCP` and the revision from the text after the first `-`, and
 compares revisions as text (`P02-08` and later have the King rate).
 
@@ -316,8 +317,9 @@ firmware parks (`:Q#`, `:RD0#`, `:RT9#`, `$Kn#`) where it has them.
 The status string, from Astro-Physics' text that INDI's
 `lx200apdriver.cpp` quotes, with INDIGO's additions. The GTOCP3 Rev S
 answers the first 11 characters; Rev T through VCP4-P01-14 answer 13
-(A–M); VCPx-P02 adds the fourteenth (N). rig2's VCP4-P02-17 answers 16:
-`P99000261P000039#` in every snapshot of the G7a record.
+(A–M); VCPx-P02 adds the fourteenth (N). rig2's controller answers 16,
+on VCP4-P02-17 (`P99000261P000039#` in every snapshot of the G7a
+record) and on VCP4-P02-22 (`199000271P000039#` in APCC's log).
 
 | # | Field | Values | rig2 |
 |---|---|---|---|
@@ -532,9 +534,11 @@ sources it names, and awaits stage A0.
 
 ### GTOCP4, VCP4-P02-22 (rig2 after its upgrade)
 
-Nothing yet: rig2's controller is upgraded to current firmware before
-stage A0 (the plan's decision 4), and A0 captures every read of the
-first version over each network path and USB.
+rig2's controller runs this firmware (APCC's log: `Mount Version
+received: VCP4-P02-22`). APCC's status batch reads `199000271P000039#`:
+not parked with Auto-Park on, tracking stopped, guide rate 1.0×,
+centering rate 1.0×, PEM playback. Nothing else is captured yet: A0
+captures every read of the first version over each network path.
 
 ### The AP1100's controller
 
