@@ -466,7 +466,7 @@ services/pa-falcon-rotator/
 ## Connection Lifecycle
 
 1. Client `PUT /connected?Connected=true` on either device.
-2. The device's `set_connected(true)` takes the device's session-slot write lock and (if the slot is currently empty) calls `FalconManager::acquire`, which takes a session from `transport().acquire()` and counts the client.
+2. While the transport reconnects to a rotator that has gone, `set_connected(true)` is refused with `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)), so a connect that succeeds reads back as connected. Otherwise the device's `set_connected(true)` takes the device's session-slot write lock and (if the slot is currently empty) calls `FalconManager::acquire`, which takes a session from `transport().acquire()` and counts the client.
 3. `SharedTransport::acquire()` bumps the refcount and hands back a session. It does **not** open the port: `ServerBuilder::build()` called `start()` before binding, so the port was opened by `FalconTransportFactory::open` (through the shared `open_serial_port`, wrapped in a `SerialFrameTransport` with `\n` framing) and the handshake ran then. The port stays open for the life of the service, and only a reconnect runs the handshake again.
 4. The handshake below is what ran at service start (and runs again on each reconnect), not on this connect. Sequential, and a failure at start stops the service coming up rather than leaving a half-connected transport:
    - `F#` → expect `FR_OK` ack.
@@ -476,7 +476,7 @@ services/pa-falcon-rotator/
    - `VS` → smoke-test the voltage response shape.
    - Initialises `last_limit_detected` to `None` so the first `read_status` after the handshake triggers the rising-edge log if `limit_detect` is high.
 5. The device's session slot stores the returned `Session<FalconCodec>`. `Connected` reads true while the slot holds a session and the transport reports `is_available()`.
-6. A `set_connected(true)` call on the *other* device bumps the shared refcount without re-running the handshake; a repeated call on a device already connected does nothing.
+6. A `set_connected(true)` call on the *other* device bumps the shared refcount without re-running the handshake; a repeated call on a device already connected does nothing. A device that holds a session through a reconnect keeps it, and reads connected again once the rotator answers.
 7. `set_connected(false)` takes the slot lock and calls `FalconManager::release`, which closes the session (`session.close().await`) and propagates any error. On the 1→0 transition `SharedTransport` runs the last-disconnect hook, which sends nothing and asserts the [no-client state](../crates/rusty-photon-shared-transport.md#the-no-client-state) at once; the port stays open until the service stops.
 8. A release that leaves no client on either device clears `target_position` and resets the `last_limit_detected` edge tracker, whatever the state of the link. The count and the reset happen under one lock that `acquire` also takes, so a client connecting at the same moment starts after the reset, with no stored target. A disconnect that leaves the other device connected clears nothing: that client still reads both. The sync offset is never reset here ([The sync-offset record](#the-sync-offset-record)). Every handshake, at start and on each reconnect, also resets the edge tracker.
 

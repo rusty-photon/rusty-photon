@@ -375,10 +375,13 @@ same reason as below.
 
 The refcount is read without the acquire lock, so a client can attach
 while the halt is still going out. That cannot stop a mount someone is
-driving: a first client during a reconnect is handed a session
+driving: an `acquire()` during a reconnect is handed a session
 deliberately, so its first request can answer "reconnecting" rather than
 a misleading shutdown error, and the reconnect flag stays set until the
-attempt returns. A client inside that window therefore cannot have put a
+attempt returns. The device itself refuses a `Connected = true` while
+the transport reconnects ([§Connection Lifecycle](#connection-lifecycle)),
+so the clients that can attach then are a watcher's own acquire and a
+connect that read the flag just before it was set. A client inside that window therefore cannot have put a
 slew on the wire, because every request it makes is refused until the
 halt has already landed.
 
@@ -3912,9 +3915,16 @@ start background polling task (interval = config.polling_interval)
 ```
 
 ```
-Connected = true   → acquire a session (refcount bump; the transport is
-                     already open and polling — no wire handshake here),
-                     then the post-acquire hooks run in order:
+Connected = true   → refused with NOT_CONNECTED while the transport
+                     reconnects (rusty_photon_driver::
+                     refuse_connect_while_reconnecting), so a connect that
+                     succeeds reads back as connected and its hooks run
+                     on a link that answers; a device that holds a session
+                     keeps it and reads connected again once the mount
+                     answers. Otherwise acquire a session (refcount bump;
+                     the transport is already open and polling — no wire
+                     handshake here), then the post-acquire hooks run in
+                     order:
   1. seed_after_connect — if unpark_from_ap_position ∈ ap_park_1..ap_park_5
        AND the firmware encoder is within FRESH_POWER_UP_TICK_TOLERANCE of
        (0, 0), or a power-up check is pending (in memory, or as the mount

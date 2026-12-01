@@ -73,5 +73,7 @@ pub mod restart;
 pub mod sdk_float;
 pub mod setup;
 
-pub use connection::{connected_transition, ConnectedTransition};
+pub use connection::{
+    connected_transition, refuse_connect_while_reconnecting, ConnectedTransition,
+};
 pub use setup::{device_setup_request, ServerPages};

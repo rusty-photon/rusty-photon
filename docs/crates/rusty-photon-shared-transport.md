@@ -100,11 +100,15 @@ state: `Connected` answers `slot.is_some() && is_available()`, and the
 device keeps no flag beside it that could disagree.
 
 An `acquire()` during a reconnect hands out a session, so a
-`Connected = true` that stores it succeeds while `Connected` reads
-`false` until the link recovers. `dsd-fp2` refuses that connect with
-`NOT_CONNECTED` instead, reading `is_reconnecting()` first, so a connect
-that succeeds reads back as connected; the other drivers do not
-check.
+`Connected = true` that stored it would succeed while `Connected` read
+`false` until the link recovered. Every adopter's device refuses that
+connect with `NOT_CONNECTED` instead, reading `is_reconnecting()` first,
+so a connect that succeeds reads back as connected: through
+`rusty_photon_driver::refuse_connect_while_reconnecting`, and in
+`dsd-fp2` through its manager, which also runs the start a failed one at
+boot left undone. A device that already holds a session keeps it; the
+session follows the recovered link, and the device reads connected again
+with no second connect.
 
 A disconnect closes the session with `close().await` rather than
 dropping it, so the last-disconnect hook has run before the ASCOM call
