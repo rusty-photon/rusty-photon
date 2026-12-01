@@ -182,7 +182,7 @@ jobs:
       # init hang under the test runner is moot.
       - name: Install libusb (qhy-camera)
         if: runner.environment == 'github-hosted'
-        uses: awalsh128/cache-apt-pkgs-action@v1
+        uses: awalsh128/cache-apt-pkgs-action@v2
         with:
           packages: libusb-1.0-0-dev
           version: 1.0
