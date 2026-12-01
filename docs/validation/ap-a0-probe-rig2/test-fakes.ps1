@@ -32,7 +32,7 @@ $Probe = Join-Path $PSScriptRoot 'ap-gto-probe.ps1'
 $Extract = Join-Path $PSScriptRoot 'apcc-log-extract.ps1'
 $Reads = @(':V#', ':GR#', ':GD#', ':GOS#', ':G_E#', ':GA#', ':GZ#', ':GS#', ':GL#', ':GC#',
     ':Gt#', ':Gg#', ':GG#', ':pS#', ':Rr#', ':Rd#', ':ITP#', ':IUP#',
-    ':GH#', ':Gh#', ':GM#', ':HRG#', ':HDG#')
+    ':GH#', ':Gh#', ':GM#', ':HRG#', ':HDG#', ':GP#')
 $script:Failed = 0
 $script:Passed = 0
 
@@ -88,6 +88,7 @@ function Get-Reply([string]$Cmd, [hashtable]$Conn, $Shared) {
         ':GS#'  { return , @(@{ Delay = 0; Text = '02:14:40.45#' + $lf }) }
         ':GL#'  { return , @(@{ Delay = 0; Text = '22:15:58.18#' + $lf }) }
         ':GC#'  { return , @(@{ Delay = 0; Text = '11/29/26#' + $lf }) }
+        ':GP#'  { return , @(@{ Delay = 0; Text = '00:04:58.52#' + $lf }) }
         ':Gt#'  { return , @(@{ Delay = 0; Text = '+31*32:51.0#' + $lf }) }
         ':Gg#'  { return , @(@{ Delay = 0; Text = '+99*22:55.0#' + $lf }) }
         ':GG#'  { return , @(@{ Delay = 0; Text = '06:00:00.00#' + $lf }) }

@@ -33,8 +33,12 @@ The list, and the evidence that each is a read:
   :GH# :Gh# :GM# :HRG# :HDG#   not published; APCC's status batch, sent
                            every few seconds with the parked mount staying
                            parked (G7a apcc-commands.txt, park-windows.txt)
+  :GP#                     not published; APCC's second batch, every few
+                           seconds; its replies count down from rig2's
+                           five-minute Safety Park interval, so it is the
+                           likely read of the watchdog's countdown
 The command-language notes (docs/references/astro-physics-gto-command-set.md)
-list the first eighteen as reads; the last five are in APCC's routine poll.
+list the first eighteen as reads; the last six are in APCC's routine poll.
 
 Never sent:
   '#' alone. It clears the controller's input buffer. A new connection has
@@ -180,7 +184,7 @@ $ErrorActionPreference = 'Stop'
 Set-Variable -Name AllowedReads -Option Constant -Value ([System.Array]::AsReadOnly([string[]]@(
     ':V#', ':GR#', ':GD#', ':GOS#', ':G_E#', ':GA#', ':GZ#', ':GS#', ':GL#', ':GC#',
     ':Gt#', ':Gg#', ':GG#', ':pS#', ':Rr#', ':Rd#', ':ITP#', ':IUP#',
-    ':GH#', ':Gh#', ':GM#', ':HRG#', ':HDG#')))
+    ':GH#', ':Gh#', ':GM#', ':HRG#', ':HDG#', ':GP#')))
 Set-Variable -Name LongFormatSwitch -Option Constant -Value ':U#'
 Set-Variable -Name LongFormatTransports -Option Constant -Value ([System.Array]::AsReadOnly([string[]]@('tcp', 'serial')))
 Set-Variable -Name LongFormatRereads -Option Constant -Value ([System.Array]::AsReadOnly([string[]]@(':GR#', ':GD#')))

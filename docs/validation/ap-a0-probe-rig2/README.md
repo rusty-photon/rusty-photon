@@ -61,8 +61,8 @@ run, each run's log naming the probe's SHA-256, and their output.
   header comment holds its allowlist with the evidence for each command,
   what it never sends and why, its capture rules and its outputs. In
   short:
-  - It sends only the 23 reads on its list: the sixteen above,
-    `:ITP#` and `:IUP#`, and the five reads APCC polls that no document
+  - It sends only the 24 reads on its list: the sixteen above,
+    `:ITP#` and `:IUP#`, and the six reads APCC polls that no document
     names. No parameter adds a command. Before any network I/O it
     builds every command of the run and refuses, exit code 2, if one is
     not on the list, comparing case-sensitively (`:Rd#` reads the Dec
@@ -209,8 +209,8 @@ as the crate's design names them.
   In APCC's log of 2026-11-29 its replies count down from five minutes
   (`00:04:58.52#`, `00:04:58.17#`, `00:04:57.81#`, `00:04:57.47#`, a
   third of a second apart), rig2's Safety Park interval, which makes it
-  the likely read of the watchdog's countdown. It is not on the probe's
-  list; adding it is one entry in `$AllowedReads`, at the owner's word.
+  the likely read of the watchdog's countdown. It is on the probe's
+  list at the owner's word, so A0 records its reply on each path.
 - **Serial.** rig2's controller has no cable to the host, so the serial
   path has run only in its dry run.
 - **Batches.** APCC and FindMounts send several commands in one write;
