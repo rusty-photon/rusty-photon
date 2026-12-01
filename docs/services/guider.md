@@ -497,9 +497,10 @@ within `stars.search_region_px` of its position in the last frame in
 which it was usable. A star is **usable** in a frame when its
 signal-to-noise ratio is at least `stars.min_snr`, it is not too sharp
 to be a star, and either it lies where the other guide stars place it
-or its flux is within `stars.mass_change` of its reference. Its
-reference is the median of its flux over its last ten usable frames,
-or over all of them while it has fewer. The frame a star was selected in
+or it passes the flux test: its flux is within `stars.mass_change` of
+its reference and not under the flux floor below. Its reference is the
+median of its flux over its last ten usable frames, or over all of them
+while it has fewer. The frame a star was selected in
 is its first usable frame. The frame's offset is the median, on each
 sensor axis, of the usable stars' offsets from their reference
 positions.
@@ -566,15 +567,43 @@ fewer than three stars found.
   ten. They take the place of its last ten usable frames, so the frames
   from before the change no longer count, and each usable frame after
   them takes its place among the ten.
-- **The row.** A frame in which the star is not found, too faint, or
-  within `stars.mass_change` of its reference ends the row. The tenth
-  frame is judged against the new reference.
+- **The row.** A frame in which the star is not found, too faint,
+  within `stars.mass_change` of its reference, or under the flux floor
+  and not placed by the others ends the row. The tenth frame is judged
+  against the new reference.
 - **Noise.** The sharpness test keeps a hot pixel from becoming the
   reference while the star is behind cloud. For a star the others do not
   place, ten frames in a row keep out noise that reaches
-  `stars.min_snr` in a frame now and then.
+  `stars.min_snr` in a frame now and then, and the flux floor keeps out
+  light far fainter than the star's, however long it lasts.
 - **Ten** is a starting value of this design, for the frames the
   reference is taken over and for the frames in a row alike.
+
+**The flux floor.** A star's flux under a tenth of its brightest
+reference fails the flux test, whatever `stars.mass_change`. Behind
+thick cloud too little of a star's light is left to tell from the
+sky's. An aperture that looks for the star settles instead on what the
+cloud lights on the sensor, or on a cluster of warm pixels. Either stays
+where it is, so the pulses that answer it never move it, and each frame
+sends the same correction as the last.
+- **The brightest reference** is the highest the star's reference has
+  been since it was selected. It starts at the star's flux in the frame
+  it was selected in, rises with the reference, and never falls, so a
+  reference that follows a slow dimming down does not take the floor
+  down with it. A new selection starts it again.
+- **A frame under the floor that the others do not place ends the
+  row.** It adds nothing to the reference and does not count towards a
+  new one. The reference keeps the level it had before the cloud, and
+  the star is usable again in the first frame whose flux is back within
+  `stars.mass_change` of it. A star that comes back above the floor but
+  outside that band starts its reference again after ten frames in a
+  row.
+- **A star the others place** is usable under the floor, as it is
+  outside the band: its position says that it is the star.
+- **A tenth** is a starting value of this design. It keeps a star
+  usable through the dimming of haze and thin cloud, and refuses the
+  light a lost star's aperture settles on behind thick cloud, which has
+  measured a few hundredths of the star's flux.
 
 **A star-lost frame** is one with fewer than `stars.min` usable stars.
 It gives no offset and is followed by no pulse. In `guiding` it moves
@@ -596,6 +625,10 @@ half-flux diameter, signal-to-noise ratio and flux of its usable stars,
 their count, and whether it was a star-lost frame. A frame of `looping`
 on which selection found too few stars has no usable star, and is a
 star-lost frame. `GET /api/v1/guiding/metrics` returns the window.
+The service also logs each entry at debug level, as `frame measured`
+with the state the frame was measured in, so that every frame's
+half-flux diameter stays in its log once it has left the window. The
+guide log has no column for it: PHD2's has none.
 
 No dark frame and no defect map is applied.
 
