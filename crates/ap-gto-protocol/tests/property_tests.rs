@@ -55,6 +55,10 @@ fn precision() -> impl Strategy<Value = Precision> {
     prop::sample::select(Precision::ALL.to_vec())
 }
 
+fn degrees_precision() -> impl Strategy<Value = Precision> {
+    prop::sample::select(Precision::DEGREES.to_vec())
+}
+
 fn decode(read: Read, text: &str) -> Reply {
     let frame = format!("{text}#");
     Command::Read(read)
@@ -147,7 +151,7 @@ proptest! {
 
     /// Degree fields format and parse back to themselves at every precision.
     #[test]
-    fn degrees_round_trip(p in precision(), seed in any::<u32>()) {
+    fn degrees_round_trip(p in degrees_precision(), seed in any::<u32>()) {
         let step = p.degrees_step();
         let signed = (seed % (2 * DAS_PER_QUARTER as u32 / step as u32 + 1)) as i32 * step - DAS_PER_QUARTER;
         let dec = Declination::from_deciarcseconds(signed).unwrap();

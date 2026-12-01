@@ -20,7 +20,7 @@
 //!   [`Command::is_stop_class_on`], [`Command::reply_shape`].
 //! - [`Command::decode_reply`]: each reply decoded in the context of the
 //!   command that asked, positions and times held as exact integers in
-//!   three [`Precision`]s.
+//!   each [`Precision`] the wire uses.
 //! - The wire newtypes and their named conversions (longitude west-positive,
 //!   the UTC offset negated, the pier side as a pointing state, a pulse that
 //!   cannot be zero), [`StatusString`], [`ControllerVersion`] and the
@@ -86,8 +86,9 @@ pub use shape::{Received, ReplyShape, Silence};
 pub use signature::is_power_up_signature;
 pub use status::StatusString;
 pub use units::{
-    Altitude, Azimuth, CalendarDate, ClockTime, Declination, GuideDirection, HourAngle, Latitude,
-    LocalTime, Longitude, NetworkPort, PemPlayback, PhysicalSide, PierSide, PointingState,
-    PulseDuration, RightAscension, SiderealTime, SiteLatitude, SiteLongitude, UtcOffset,
+    Altitude, Azimuth, CalendarDate, ClockTime, DateReading, Declination, GuideDirection,
+    HourAngle, Latitude, LocalTime, Longitude, NetworkPort, PemPlayback, PhysicalSide, PierSide,
+    PointingState, PulseDuration, RightAscension, SiderealTime, SiteLatitude, SiteLongitude,
+    UtcOffset,
 };
 pub use version::{ChipLetter, ControllerVersion, Generation, SupportedController, Unsupported};

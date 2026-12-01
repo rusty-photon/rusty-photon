@@ -34,7 +34,7 @@ In scope:
   whether it is stop-class on a mount in a given park state, and the
   shape of its reply and what a silence means.
 - **The reply decoders**, one per command, and the parsers under them:
-  the three sexagesimal precisions, `:GOS#` in its 13- and 14-character
+  the sexagesimal precisions, `:GOS#` in its 13- and 14-character
   and longer forms, `:V#`, `:G_E#`, the date, the pier side, and the
   one-character and goto replies.
 - **The wire newtypes** ([ADR-006](../decisions/006-typed-physical-quantities-for-mount-pointing.md))
@@ -200,9 +200,8 @@ format", [CMD]), with or without a space after the letters, and refuses
 anything outside the command set by name (`NotInCommandSet`), a value out
 of range, and a missing `#`. In particular:
 
-- An hours argument takes the three reply precisions and also whole
-  seconds (`HH:MM:SS`), the form [CMD] prints for the setters; a reply
-  in that form is `Malformed`, since no reply uses it.
+- An hours argument takes every precision a reply does, whole seconds
+  (`HH:MM:SS`, the form [CMD] prints for the setters) among them.
 - `:SG` takes the offset signed, or unsigned in the 24-hour form, a value
   above 12 h folding to a negative one; `:SC` takes the date grammar of
   `:GC#`'s reply.
@@ -394,7 +393,7 @@ pub enum Reply {
     Azimuth(Reading<Azimuth>),
     SiderealTime(Reading<SiderealTime>),
     LocalTime(Reading<LocalTime>),
-    Date(CalendarDate),
+    Date(DateReading),                         // Set(CalendarDate), or NotSet for 0/0/0
     Latitude(Reading<Latitude>),
     Longitude(Reading<Longitude>),
     UtcOffset(Reading<UtcOffset>),
@@ -447,10 +446,17 @@ pub enum SyncReply { Matched, Other(String) }
 Every position and time is held as an **exact integer** in the finest
 unit the wire carries, never as a float:
 
-| Kind | Unit | Short | Long | High |
-|---|---|---|---|---|
-| Hours | centiseconds of time | `HH:MM.T` (T = tenths of a minute) | `HH:MM:SS.S` | `HH:MM:SS.SS` |
-| Degrees | deciarcseconds | `sDD*MM` | `sDD*MM:SS` | `sDD*MM:SS.S` |
+| Kind | Unit | Short | Whole seconds | Long | High |
+|---|---|---|---|---|---|
+| Hours | centiseconds of time | `HH:MM.T` (T = tenths of a minute) | `HH:MM:SS` | `HH:MM:SS.S` | `HH:MM:SS.SS` |
+| Degrees | deciarcseconds | `sDD*MM` | — | `sDD*MM:SS` | `sDD*MM:SS.S` |
+
+`WholeSeconds` is the form an uninitialized VCP4-P02-22 answers `:GR#` in
+(`00:00:00#`, rig2 after a power-up, 2026-11-29), while the same batch
+answers `:GS#` in `High`: a reading's precision is that field's, not
+the port's. It is an hours precision only; a degrees field in whole
+arcseconds is [CMD]'s `Long`, so no degrees reading carries
+`WholeSeconds`, and a degrees value formats at it as at `Long`.
 
 The degree field takes two or three digits in every precision, and the
 sign is optional where the quantity cannot be negative: rig2 answers
@@ -459,11 +465,12 @@ sign is optional where the quantity cannot be negative: rig2 answers
 `+` accepted, at each precision.
 
 ```rust
-pub enum Precision { Short, Long, High }
+pub enum Precision { Short, WholeSeconds, Long, High }   // ALL: the four; DEGREES: Short, Long, High
 ```
 
-The grammar is strict where the controller is: two digits for hours,
-minutes and seconds, minutes and seconds `00` to `59` (a `60`, which
+The grammar is strict where the controller is: one or two digits for
+hours (the same uninitialized controller answers `:GH#` with `0:00.0#`),
+two for minutes and seconds, minutes and seconds `00` to `59` (a `60`, which
 P01 firmware once produced, is `OutOfRange`), `*` as the degree mark,
 `:` and `.` as separators, an optional `+` or `-`, nothing before the
 value and nothing after it but `#`. A short reading is the value as
@@ -514,6 +521,7 @@ derived ([development-workflow.md § Typed physical quantities](../skills/develo
 | `SiteLongitude` | writes `DDD*MM:SS` | whole arcseconds **west** of Greenwich | [0°, 360°) | `from_east_degrees(f64)`, `east_degrees()` |
 | `UtcOffset` | writes `±HH:MM:SS`; reads signed or 24-hour | seconds **added to local time to give UTC** | [−12 h, +12 h] | `from_iso_seconds(i32)`, `iso_seconds() -> i32` |
 | `CalendarDate` | `MM/DD/YY`; reads `/` or `:`, one or two digits | year, month, day | 1997-01-01 to 2096-12-31 | `from_ymd(u16, u8, u8)`, `ymd()` |
+| `DateReading` | what `:GC#` reads: a date, or `0/0/0` (each field one or two zeros) | `Set(CalendarDate)` or `NotSet` | — | `is_not_set()`, `date() -> Option<CalendarDate>` |
 | `PierSide` | `East`, `West` | the side as reported | — | `pointing_state() -> PointingState`, `physical_side(counterweight_up: bool) -> PhysicalSide` |
 | `GuideDirection` | `n`, `s`, `e`, `w` | — | — | — |
 | `PulseDuration` | `NNN` | milliseconds | [1, 999] | `from_millis(u32)`, `millis()`, `split(total_ms: u32) -> impl Iterator<Item = PulseDuration>` |
@@ -557,6 +565,11 @@ exist to keep out of the service's arithmetic:
   a day off.
 - **`CalendarDate`**: the two-digit year wraps at 97 ([CMD]); a date
   outside 1997–2096 is refused.
+- **`DateReading`**: a controller keeps no date through a power cycle
+  ([CP4M] p. 40), and until one is written it answers `:GC#` with
+  `0/0/0#` (rig2's VCP4-P02-22 after a power-up, before APCC's `:SC`,
+  2026-11-29). That reads `NotSet`, a reading and not an error; `:SC`
+  cannot write it (`from_wire` refuses `:SC0/0/0#` as `OutOfRange`).
 - **`PierSide`**: `:pS#` reports the pointing state, in the convention
   Astro-Physics calls "mandated by ASCOM" ([CP4M] p. 32), so
   `pointing_state()` maps `East` to the normal state (ASCOM's `pierEast`)
@@ -663,26 +676,37 @@ More than ten digits, or a value past `u32`, is `Malformed`.
 ## The power-up signature
 
 ```rust
-pub fn is_power_up_signature(dec: Declination) -> bool;
+pub const fn is_power_up_signature(dec: Declination, date: DateReading) -> bool;
 ```
 
 True when the declination is exactly +90° or −90°, in whatever
-precision it was read. [V2M] names right ascension 0 and declination 90
-as an uninitialized controller's reading, and FindMounts tests both;
-the predicate takes the declination alone because whether the right
-ascension stays 0 once an uninitialized controller's tracking stops is
-not recorded, and a test that also required it could pass an
-uninitialized controller as initialized. It takes either pole because
-no source records a southern controller's reading, and a pole the
-predicate missed would fail open. The crate states the fact and leaves
-its weight to the service, which holds the precision of each reading
-and decides which replies count, the margin near the pole, and how a
-match fails closed (the plan's question 4;
-[ap-mount.md](../services/ap-mount.md)). Two properties of the replies
-it should know, both in the reference (§ The power-up signature): in
-[CMD]'s short format a declination near the pole reads `+90*00` across
-a window of up to 30″, so a mount parked at Park 3 can match there, and
-no uninitialized controller's replies are yet on record.
+precision it was read, **or** the date reads not set. rig2's VCP4-P02-22,
+powered up and not yet initialized, answers `:GD#` with `+90*00:00#` and,
+until a date is written, `:GC#` with `0/0/0#` (APCC's log, 2026-11-29;
+`captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies`); [V2M]
+names right ascension 0 and declination 90. Either half alone decides:
+the date stays unset only until the first `:SC`, which an initialization
+sends before its `:PO#`, and the declination stays at the pole only until
+the first sync or slew. One predicate over both reads, rather than two
+the service ORs, so that no caller can weigh one half and forget the
+other.
+
+The right ascension is not consulted: rig2's uninitialized controller
+reads `00:00:00#`, but whether it stays 0 once such a controller's
+tracking stops is not recorded, and a test that also required it could
+pass an uninitialized controller as initialized. Either pole counts
+because no source records a southern controller's reading, and a pole
+the predicate missed would fail open. The crate states the fact and
+leaves its weight to the service, which holds the precision of each
+reading and decides which replies count, the margin near the pole, and
+how a match fails closed (the plan's question 4;
+[ap-mount.md](../services/ap-mount.md)). A property of the replies it
+should know, in the reference (§ The power-up signature): in [CMD]'s
+short format a declination near the pole reads `+90*00` across a window
+of up to 30″, so a mount parked at Park 3 can match there; the date half
+has no such window. The same uninitialized controller's `:GOS#` reads
+parked (`P`) and tracking sidereal (`2`), so the status string does not
+tell an uninitialized controller from a parked one.
 
 ## Errors
 
@@ -731,7 +755,7 @@ goto) is a reply, not an error.
 - **Property tests** (`tests/property_tests.rs`), each over every value
   its generator can make:
   - every sexagesimal value formats and parses back to itself, at each
-    of the three precisions;
+    of the precisions its kind takes (four for hours, three for degrees);
   - `from_hours`, `from_degrees` and `from_east_degrees` land within
     half a unit of their input and carry correctly at every field
     boundary, 24 h folding to 0 and 360° to 0°;
@@ -765,8 +789,11 @@ same bytes, and a reply that rests on a document says so in its file.
 ```
 crates/ap-gto-protocol/tests/fixtures/
 ├── captured/
-│   └── vcp4-p02-17/
-│       └── 2026-11-27-rig2-parked-http.replies
+│   ├── vcp4-p02-17/
+│   │   └── 2026-11-27-rig2-parked-http.replies
+│   └── vcp4-p02-22/
+│       ├── 2026-11-29-rig2-power-up-http.replies   # uninitialized, APCC's log before its :PO#
+│       └── 2026-11-29-rig2-still-http.replies      # the same start after :PO# and :RT9#
 └── documented/
     ├── cmd.replies          # [CMD]'s replies: :CM#, :CMR#, :MS#'s refusal, :SC, the one-character sets
     ├── indi.replies         # replies INDI's source records: Lima's :Gg#, its :SG
@@ -820,19 +847,30 @@ the AP V2 driver's decoding of it (`driver-connect.txt`), not a raw
 reply, so it is a unit-test literal with that source beside it, not a
 fixture line.
 
+**The power-up fixtures** are APCC's reads in its log of its first
+start after rig2's firmware upgrade, over HTTP: the uninitialized
+controller before APCC's `:PO#`, and the same start after its `:PO#`,
+`:RT3#`, `:RT2#` and `:RT9#` as a `still` file. They keep only the
+commands of the crate's set; the other replies of APCC's batches are in
+the reference. The line feeds APCC's log shows between a batch's replies
+stay in them as `\x0a`. Both read `:Rr#` (`0#`, then `-54148#`), which
+the test checks decodes to `FormatNotRecorded` and to nothing else:
+two integers do not settle the format's units.
+
 **What A0 and A7 add.** A0 lands one file per state and path it
 captures on rig2 after the firmware upgrade, under
 `captured/vcp4-p02-22/`, with every read of the first version; A6 and A7
-add the writes' replies and the uninitialized state
+add the writes' replies and the AP1100's uninitialized state
 (`captured/<firmware>/<date>-ap1100-uninitialized-<path>.replies` from
-the AP1100's first power-up). A documented reply that a capture comes to
+its first power-up). A documented reply that a capture comes to
 cover stays in `documented/`, and the test that decodes it names both.
 
 **Shared with the service.** `tests/fixtures.rs` decodes every reply of
 every file with the decoder of its command and checks the header's
 claims (a `parked` file's `:GOS#` reads parked, a `tracking` file's
-reads tracking, an `uninitialized` file's `:GD#` is the power-up
-signature). The `fixtures` feature, off by default, compiles
+reads tracking, a `still` file's reads unparked and not tracking, an
+`uninitialized` file's `:GD#` is the pole, and only an `uninitialized`
+file reads a date not set). The `fixtures` feature, off by default, compiles
 `src/fixtures.rs`: the format's parser (`fixtures::parse`, giving
 `Replies` of `Snapshot`s of `Exchange`s) and the files embedded with
 `include_str!` (`fixtures::ALL`, each a `Fixture` with its path and

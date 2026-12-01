@@ -858,6 +858,36 @@ impl CalendarDate {
     }
 }
 
+/// The date `:GC#` reads: a date, or not set.
+///
+/// A controller whose date has not been written since power-up answers
+/// `0/0/0#` (rig2's VCP4-P02-22, 2026-11-29, before APCC's `:SC`): the
+/// controller keeps no date through a power cycle ([CP4M] p. 40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DateReading {
+    /// A date.
+    Set(CalendarDate),
+    /// Every field zero: no date since power-up.
+    NotSet,
+}
+
+impl DateReading {
+    /// True for [`DateReading::NotSet`].
+    #[must_use]
+    pub const fn is_not_set(self) -> bool {
+        matches!(self, Self::NotSet)
+    }
+
+    /// The date, when one is set.
+    #[must_use]
+    pub const fn date(self) -> Option<CalendarDate> {
+        match self {
+            Self::Set(date) => Some(date),
+            Self::NotSet => None,
+        }
+    }
+}
+
 /// The pier side as `:pS#` reports it: the pointing state, in the convention
 /// Astro-Physics calls mandated by ASCOM ([CP4M] p. 32).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

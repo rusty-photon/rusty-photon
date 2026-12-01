@@ -1,14 +1,14 @@
 //! The replies, decoded in the context of the command that asked, since the
 //! shape and the grammar are the command's, not the reply's.
 
-use crate::command::{parse_date, Command, Read, Setting, Sync};
+use crate::command::{parse_date_reading, Command, Read, Setting, Sync};
 use crate::error::{DecodeError, DecodeErrorKind, EscapedBytes, FieldError};
 use crate::features::FeatureMask;
 use crate::sexagesimal::{parse_degrees, parse_hours, Precision};
 use crate::shape::{Received, ReplyShape};
 use crate::status::StatusString;
 use crate::units::{
-    Altitude, Azimuth, CalendarDate, Declination, Latitude, LocalTime, Longitude, NetworkPort,
+    Altitude, Azimuth, DateReading, Declination, Latitude, LocalTime, Longitude, NetworkPort,
     PierSide, RightAscension, SiderealTime, UtcOffset,
 };
 use crate::version::ControllerVersion;
@@ -36,7 +36,8 @@ pub enum Reply {
     Azimuth(Reading<Azimuth>),
     SiderealTime(Reading<SiderealTime>),
     LocalTime(Reading<LocalTime>),
-    Date(CalendarDate),
+    /// `:GC#`'s: a date, or `0/0/0`, a controller whose date is not set.
+    Date(DateReading),
     Latitude(Reading<Latitude>),
     Longitude(Reading<Longitude>),
     UtcOffset(Reading<UtcOffset>),
@@ -125,9 +126,11 @@ fn hours_reading<T>(
     build: impl FnOnce(i32) -> Result<T, crate::RangeError>,
 ) -> Result<Reading<T>, DecodeErrorKind> {
     let parsed = field(parse_hours(body, name))?;
-    let precision = field(parsed.reply_precision(name))?;
     let value = field(build(parsed.centiseconds).map_err(FieldError::from))?;
-    Ok(Reading { value, precision })
+    Ok(Reading {
+        value,
+        precision: parsed.precision,
+    })
 }
 
 fn degrees_reading<T>(
@@ -180,9 +183,11 @@ fn decode_read(read: Read, body: &[u8]) -> Result<Reply, DecodeErrorKind> {
         )?),
         Read::UtcOffset => {
             let parsed = field(parse_hours(body, "UTC offset"))?;
-            let precision = field(parsed.reply_precision("UTC offset"))?;
             let value = field(UtcOffset::from_field(parsed.centiseconds, parsed.signed))?;
-            Reply::UtcOffset(Reading { value, precision })
+            Reply::UtcOffset(Reading {
+                value,
+                precision: parsed.precision,
+            })
         }
         Read::Declination => Reply::Declination(degrees_reading(
             body,
@@ -209,7 +214,7 @@ fn decode_read(read: Read, body: &[u8]) -> Result<Reply, DecodeErrorKind> {
             "longitude",
             Longitude::from_deciarcseconds,
         )?),
-        Read::Date => Reply::Date(field(parse_date(body))?),
+        Read::Date => Reply::Date(field(parse_date_reading(body))?),
         Read::PierSide => {
             Reply::PierSide(PierSide::parse(body).ok_or(DecodeErrorKind::Malformed("pier side"))?)
         }
@@ -357,7 +362,7 @@ mod tests {
     use super::*;
     use crate::command::{Link, Motion, Stop, Target};
     use crate::status::ParkStatus;
-    use crate::units::{ClockTime, HourAngle};
+    use crate::units::{CalendarDate, ClockTime, HourAngle};
 
     const SLEW: Command = Command::Motion(Motion::Slew);
 
@@ -408,7 +413,9 @@ mod tests {
     fn test_decode_rig2_date() {
         assert_eq!(
             read(Read::Date, b"11/27/26#").unwrap(),
-            Reply::Date(CalendarDate::from_ymd(2026, 11, 27).unwrap())
+            Reply::Date(DateReading::Set(
+                CalendarDate::from_ymd(2026, 11, 27).unwrap()
+            ))
         );
     }
 
@@ -416,8 +423,57 @@ mod tests {
     fn test_decode_cmd_date_with_colons() {
         assert_eq!(
             read(Read::Date, b"1:5:27#").unwrap(),
-            Reply::Date(CalendarDate::from_ymd(2027, 1, 5).unwrap())
+            Reply::Date(DateReading::Set(
+                CalendarDate::from_ymd(2027, 1, 5).unwrap()
+            ))
         );
+    }
+
+    #[test]
+    fn test_decode_date_not_set() {
+        // rig2's uninitialized VCP4-P02-22 before APCC's `:SC`, 2026-11-29.
+        assert_eq!(
+            read(Read::Date, b"0/0/0#").unwrap(),
+            Reply::Date(DateReading::NotSet)
+        );
+        assert_eq!(
+            read(Read::Date, b"00/00/00#").unwrap(),
+            Reply::Date(DateReading::NotSet)
+        );
+    }
+
+    #[test]
+    fn test_decode_date_one_digit_year_is_malformed_unless_not_set() {
+        assert_eq!(
+            kind(read(Read::Date, b"11/29/6#")),
+            DecodeErrorKind::Malformed("date")
+        );
+    }
+
+    #[test]
+    fn test_decode_date_zero_month_alone_is_out_of_range() {
+        assert_eq!(
+            kind(read(Read::Date, b"0/29/26#")),
+            DecodeErrorKind::OutOfRange("date")
+        );
+    }
+
+    #[test]
+    fn test_decode_uninitialized_right_ascension_in_whole_seconds() {
+        let Reply::RightAscension(r) = read(Read::RightAscension, b"00:00:00#").unwrap() else {
+            panic!("not a right ascension");
+        };
+        assert_eq!(r.value.centiseconds(), 0);
+        assert_eq!(r.precision, Precision::WholeSeconds);
+    }
+
+    #[test]
+    fn test_decode_uninitialized_declination_is_exactly_the_pole() {
+        let Reply::Declination(d) = read(Read::Declination, b"+90*00:00#").unwrap() else {
+            panic!("not a declination");
+        };
+        assert_eq!(d.value.deciarcseconds(), 3_240_000);
+        assert_eq!(d.precision, Precision::Long);
     }
 
     #[test]
@@ -553,11 +609,12 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_read_whole_seconds_hours_is_malformed() {
-        assert_eq!(
-            kind(read(Read::RightAscension, b"07:31:35#")),
-            DecodeErrorKind::Malformed("right ascension")
-        );
+    fn test_decode_read_whole_seconds_hours() {
+        let Reply::LocalTime(t) = read(Read::LocalTime, b"07:31:35#").unwrap() else {
+            panic!("not a local time");
+        };
+        assert_eq!(t.precision, Precision::WholeSeconds);
+        assert_eq!(t.value.centiseconds(), (7 * 3_600 + 31 * 60 + 35) * 100);
     }
 
     #[test]

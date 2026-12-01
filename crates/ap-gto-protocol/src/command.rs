@@ -10,8 +10,8 @@ use crate::error::{FieldError, FromWireError};
 use crate::sexagesimal::{parse_degrees, parse_hours, Cursor, DAS_PER_ARCSECOND};
 use crate::shape::{ReplyShape, Silence};
 use crate::units::{
-    CalendarDate, ClockTime, Declination, GuideDirection, HourAngle, PemPlayback, PulseDuration,
-    RightAscension, SiteLatitude, SiteLongitude, UtcOffset,
+    CalendarDate, ClockTime, DateReading, Declination, GuideDirection, HourAngle, PemPlayback,
+    PulseDuration, RightAscension, SiteLatitude, SiteLongitude, UtcOffset,
 };
 
 /// A command of the set.
@@ -603,8 +603,8 @@ fn parse_clock_time(text: &[u8]) -> Result<ClockTime, FromWireError> {
 }
 
 /// `MM/DD/YY`, `/` or `:` as the separators and one or two digits for the
-/// month and the day.
-pub(crate) fn parse_date(text: &[u8]) -> Result<CalendarDate, FieldError> {
+/// month and the day; or every field zero (`0/0/0`), a date not set.
+pub(crate) fn parse_date_reading(text: &[u8]) -> Result<DateReading, FieldError> {
     const FIELD: &str = "date";
     let mut c = Cursor::new(text, FIELD);
     let month = c.digits(1, 2)?;
@@ -615,14 +615,35 @@ pub(crate) fn parse_date(text: &[u8]) -> Result<CalendarDate, FieldError> {
     if !matches!(c.next(), Some(b'/' | b':')) {
         return Err(c.malformed());
     }
-    let year = c.exact_digits(2)?;
+    let year_digits = c.remaining();
+    let year = c.digits(1, 2)?;
     c.end()?;
+    if month == 0 && day == 0 && year == 0 {
+        return Ok(DateReading::NotSet);
+    }
+    // Only the year has a leading zero ([CMD]), so a set date's year has two
+    // digits.
+    if year_digits != 2 {
+        return Err(c.malformed());
+    }
     let byte = |v: u32| u8::try_from(v).map_err(|_| FieldError::Malformed(FIELD));
-    Ok(CalendarDate::from_ymd(
+    Ok(DateReading::Set(CalendarDate::from_ymd(
         CalendarDate::year_of(year),
         byte(month)?,
         byte(day)?,
-    )?)
+    )?))
+}
+
+/// `:SC`'s date: a [`DateReading::Set`] date; a date of zeros is out of range.
+fn parse_date(text: &[u8]) -> Result<CalendarDate, FieldError> {
+    match parse_date_reading(text)? {
+        DateReading::Set(date) => Ok(date),
+        DateReading::NotSet => Err(FieldError::OutOfRange(crate::RangeError::new(
+            "date",
+            String::from_utf8_lossy(text),
+            "an existing date from 1997-01-01 to 2096-12-31",
+        ))),
+    }
 }
 
 /// A degrees field in whole arcseconds, the form the site's setters hold; a
@@ -897,6 +918,14 @@ mod tests {
     }
 
     #[test]
+    fn test_from_wire_date_of_zeros_is_out_of_range() {
+        assert!(matches!(
+            Command::from_wire(b":SC0/0/0#").unwrap_err(),
+            FromWireError::OutOfRange(_)
+        ));
+    }
+
+    #[test]
     fn test_from_wire_refuses_missing_terminator() {
         assert_eq!(
             Command::from_wire(b":GOS").unwrap_err(),
@@ -927,7 +956,7 @@ mod tests {
     #[test]
     fn test_from_wire_refuses_malformed_target() {
         assert_eq!(
-            Command::from_wire(b":Sr7:31:35.64#").unwrap_err(),
+            Command::from_wire(b":Sr07:31:3#").unwrap_err(),
             FromWireError::Malformed("right ascension")
         );
     }

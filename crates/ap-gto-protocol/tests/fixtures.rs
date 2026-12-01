@@ -1,7 +1,9 @@
 //! Every embedded fixture decodes as its file says: each command parses with
 //! `Command::from_wire`, each reply decodes with that command's decoder, and
-//! the header's claims hold (a `parked` file's `:GOS#` reads parked, an
-//! `uninitialized` file's `:GD#` is the power-up signature).
+//! the header's claims hold (a `parked` file's `:GOS#` reads parked, a
+//! `still` file's unparked and not tracking, an `uninitialized` file's `:GD#`
+//! the pole). The custom rates' reads, whose format is not on record, decode
+//! to `FormatNotRecorded` and to nothing else.
 
 // Helpers outside `#[test]` functions unwrap and panic for the tests they serve.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -29,19 +31,25 @@
 
 use ap_gto_protocol::fixtures::{self, Fixture, Path, Replies, State};
 use ap_gto_protocol::{
-    is_power_up_signature, Command, ParkState, PierSide, Precision, Read, Reply, SetReply,
-    SlewReply, SyncReply,
+    is_power_up_signature, CalendarDate, Command, DateReading, DecodeErrorKind, ParkState,
+    PierSide, Precision, Read, Reply, SetReply, SlewReply, SyncReply,
 };
+
+fn a_date() -> DateReading {
+    DateReading::Set(CalendarDate::from_ymd(2026, 11, 29).unwrap())
+}
 
 fn parse(fixture: Fixture) -> Replies {
     fixtures::parse(fixture.text).unwrap_or_else(|err| panic!("{}: {err}", fixture.name))
 }
 
-/// Every reply of `fixture`, decoded by the decoder of its command.
+/// Every reply of `fixture`, decoded by the decoder of its command; the
+/// custom rates' reads are checked to decode to `FormatNotRecorded` and left
+/// out.
 fn decoded(fixture: Fixture) -> Vec<(Command, Reply)> {
     parse(fixture)
         .exchanges()
-        .map(|exchange| {
+        .filter_map(|exchange| {
             let command = Command::from_wire(&exchange.command).unwrap_or_else(|err| {
                 panic!(
                     "{}: {:?} does not parse: {err}",
@@ -49,10 +57,20 @@ fn decoded(fixture: Fixture) -> Vec<(Command, Reply)> {
                     String::from_utf8_lossy(&exchange.command)
                 )
             });
+            if let Command::Read(Read::CustomRaRate | Read::CustomDecRate) = command {
+                let err = command.decode_reply(exchange.received()).unwrap_err();
+                assert_eq!(
+                    err.kind,
+                    DecodeErrorKind::FormatNotRecorded,
+                    "{}",
+                    fixture.name
+                );
+                return None;
+            }
             let reply = command
                 .decode_reply(exchange.received())
                 .unwrap_or_else(|err| panic!("{}: {err}", fixture.name));
-            (command, reply)
+            Some((command, reply))
         })
         .collect()
 }
@@ -69,8 +87,20 @@ fn every_fixture_decodes_and_keeps_its_header_claims() {
                 (State::Tracking, Reply::Status(status)) => {
                     assert!(status.is_tracking(), "{}", fixture.name);
                 }
+                (State::Still, Reply::Status(status)) => {
+                    assert_eq!(status.park_state(), ParkState::Unparked, "{}", fixture.name);
+                    assert!(!status.is_tracking(), "{}", fixture.name);
+                }
                 (State::Uninitialized, Reply::Declination(dec)) => {
-                    assert!(is_power_up_signature(dec.value), "{}", fixture.name);
+                    assert_eq!(dec.value.deciarcseconds().unsigned_abs(), 3_240_000);
+                    assert!(
+                        is_power_up_signature(dec.value, a_date()),
+                        "{}",
+                        fixture.name
+                    );
+                }
+                (state, Reply::Date(DateReading::NotSet)) => {
+                    assert_eq!(state, State::Uninitialized, "{}", fixture.name);
                 }
                 _ => {}
             }
@@ -105,7 +135,7 @@ fn rig2_parked_http_reads_park_3_at_the_pole_without_the_signature() {
             Reply::Declination(dec) => {
                 let das = dec.value.deciarcseconds();
                 assert!((3_239_989..=3_239_990).contains(&das), "{das}");
-                assert!(!is_power_up_signature(dec.value));
+                assert!(!is_power_up_signature(dec.value, a_date()));
             }
             Reply::PierSide(side) => assert_eq!(side, PierSide::West),
             Reply::Status(status) => {
@@ -170,6 +200,65 @@ fn power_up_right_ascension_reads_zero_in_each_precision() {
     for (_, reply) in decoded(fixtures::POWER_UP) {
         if let Reply::RightAscension(ra) = reply {
             assert_eq!(ra.value.centiseconds(), 0);
+        }
+    }
+}
+
+#[test]
+fn rig2_power_up_reads_the_signature_both_ways() {
+    let replies = parse(fixtures::RIG2_POWER_UP_HTTP);
+    assert_eq!(replies.header.state, State::Uninitialized);
+    let decoded = decoded(fixtures::RIG2_POWER_UP_HTTP);
+    assert_eq!(
+        decoded[0].1,
+        Reply::Version(ap_gto_protocol::ControllerVersion::Vcp {
+            generation: 4,
+            line: 2,
+            revision: 22
+        })
+    );
+    assert_eq!(decoded[1].1, Reply::Date(DateReading::NotSet));
+    let mut declinations = 0;
+    for (command, reply) in &decoded {
+        match reply {
+            Reply::RightAscension(ra) => {
+                assert_eq!(ra.value.centiseconds(), 0);
+                assert_eq!(ra.precision, Precision::WholeSeconds);
+            }
+            Reply::Declination(dec) => {
+                declinations += 1;
+                assert_eq!(dec.value.deciarcseconds(), 3_240_000);
+                assert_eq!(dec.precision, Precision::Long);
+                assert!(is_power_up_signature(dec.value, a_date()));
+            }
+            Reply::Status(status) => {
+                // The uninitialized controller reads parked, tracking sidereal.
+                assert_eq!(status.park_state(), ParkState::Parked);
+                assert!(status.is_tracking());
+            }
+            Reply::UtcOffset(offset) => assert_eq!(offset.value.iso_seconds(), -6 * 3_600),
+            _ => assert_ne!(*command, Command::Read(Read::RightAscension)),
+        }
+    }
+    assert_eq!(declinations, 2);
+}
+
+#[test]
+fn rig2_still_after_park_off_is_initialized() {
+    for (_, reply) in decoded(fixtures::RIG2_STILL_HTTP) {
+        match reply {
+            Reply::Declination(dec) => {
+                assert_eq!(dec.value.deciarcseconds(), 3_239_990);
+                assert!(!is_power_up_signature(dec.value, a_date()));
+            }
+            Reply::Date(date) => assert!(!date.is_not_set()),
+            Reply::Status(status) => {
+                assert_eq!(
+                    status.park,
+                    ap_gto_protocol::status::ParkStatus::UnparkedAutoParkOn
+                );
+            }
+            _ => {}
         }
     }
 }

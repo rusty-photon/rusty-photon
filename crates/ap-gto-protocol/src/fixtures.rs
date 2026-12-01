@@ -33,6 +33,22 @@ pub const RIG2_PARKED_HTTP: Fixture = Fixture {
     ),
 };
 
+/// rig2's VCP4-P02-22 after a power-up, uninitialized, over HTTP: APCC's
+/// reads before its `:PO#`, 2026-11-29.
+pub const RIG2_POWER_UP_HTTP: Fixture = Fixture {
+    name: "captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies",
+    text: include_str!(
+        "../tests/fixtures/captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies"
+    ),
+};
+
+/// rig2's VCP4-P02-22 unparked and not tracking, over HTTP: APCC's reads
+/// after its `:PO#` and `:RT9#`, 2026-11-29.
+pub const RIG2_STILL_HTTP: Fixture = Fixture {
+    name: "captured/vcp4-p02-22/2026-11-29-rig2-still-http.replies",
+    text: include_str!("../tests/fixtures/captured/vcp4-p02-22/2026-11-29-rig2-still-http.replies"),
+};
+
 /// [CMD]'s replies: `:CM#`, `:CMR#`, `:MS#`, `:SC` and the one-character
 /// setters.
 pub const CMD: Fixture = Fixture {
@@ -53,7 +69,14 @@ pub const POWER_UP: Fixture = Fixture {
 };
 
 /// Every embedded fixture.
-pub const ALL: [Fixture; 4] = [RIG2_PARKED_HTTP, CMD, INDI, POWER_UP];
+pub const ALL: [Fixture; 6] = [
+    RIG2_PARKED_HTTP,
+    RIG2_POWER_UP_HTTP,
+    RIG2_STILL_HTTP,
+    CMD,
+    INDI,
+    POWER_UP,
+];
 
 /// The path the replies came over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

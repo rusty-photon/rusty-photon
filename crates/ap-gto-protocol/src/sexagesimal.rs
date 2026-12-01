@@ -4,12 +4,13 @@
 //! Hours are held in centiseconds of time and degrees in deciarcseconds, the
 //! finest units the wire carries:
 //!
-//! | Kind | Short | Long | High |
-//! |---|---|---|---|
-//! | Hours | `HH:MM.T` (tenths of a minute) | `HH:MM:SS.S` | `HH:MM:SS.SS` |
-//! | Degrees | `sDD*MM` | `sDD*MM:SS` | `sDD*MM:SS.S` |
+//! | Kind | Short | Whole seconds | Long | High |
+//! |---|---|---|---|---|
+//! | Hours | `HH:MM.T` (tenths of a minute) | `HH:MM:SS` | `HH:MM:SS.S` | `HH:MM:SS.SS` |
+//! | Degrees | `sDD*MM` | — | `sDD*MM:SS` | `sDD*MM:SS.S` |
 //!
-//! The grammar is strict where the controller is: two digits for hours,
+//! The grammar is strict where the controller is: one or two digits for
+//! hours (an uninitialized VCP4-P02-22 answers `:GH#` with `0:00.0`), two for
 //! minutes and seconds, two or three for degrees, minutes and seconds `00`
 //! to `59`, `*` as the degree mark, an optional sign, nothing before the
 //! value and nothing after it. A short reading is the value as written.
@@ -21,6 +22,12 @@ use crate::error::{FieldError, RangeError};
 pub enum Precision {
     /// [CMD]'s short format: `HH:MM.T`, `sDD*MM`.
     Short,
+    /// Whole seconds of time, `HH:MM:SS`: the form [CMD] prints for the
+    /// setters, and the form an uninitialized VCP4-P02-22 answers `:GR#` in
+    /// (`00:00:00#`, rig2, 2026-11-29) while its other hour fields answer in
+    /// `High`. Hours only: a degrees field in whole arcseconds is `Long`, so
+    /// no degrees field reads as this, and one formats at it as at `Long`.
+    WholeSeconds,
     /// [CMD]'s long format: `HH:MM:SS.S`, `sDD*MM:SS`.
     Long,
     /// The P02 line's long format: `HH:MM:SS.SS`, `sDD*MM:SS.S`.
@@ -29,13 +36,17 @@ pub enum Precision {
 
 impl Precision {
     /// Every precision, coarsest first.
-    pub const ALL: [Self; 3] = [Self::Short, Self::Long, Self::High];
+    pub const ALL: [Self; 4] = [Self::Short, Self::WholeSeconds, Self::Long, Self::High];
+
+    /// The precisions a degrees field arrives in, coarsest first.
+    pub const DEGREES: [Self; 3] = [Self::Short, Self::Long, Self::High];
 
     /// The size of this precision's step in centiseconds of time.
     #[must_use]
     pub const fn hours_step(self) -> i32 {
         match self {
             Self::Short => CS_PER_TENTH_MINUTE,
+            Self::WholeSeconds => CS_PER_SECOND,
             Self::Long => 10,
             Self::High => 1,
         }
@@ -46,7 +57,7 @@ impl Precision {
     pub const fn degrees_step(self) -> i32 {
         match self {
             Self::Short => DAS_PER_ARCMINUTE,
-            Self::Long => DAS_PER_ARCSECOND,
+            Self::WholeSeconds | Self::Long => DAS_PER_ARCSECOND,
             Self::High => 1,
         }
     }
@@ -61,34 +72,13 @@ pub(crate) const DAS_PER_ARCSECOND: i32 = 10;
 pub(crate) const DAS_PER_ARCMINUTE: i32 = 600;
 pub(crate) const DAS_PER_DEGREE: i32 = 36_000;
 
-/// The form an hours field arrived in: one of the three reply precisions,
-/// or whole seconds (`HH:MM:SS`), which the setters take and no reply uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HourForm {
-    Reply(Precision),
-    WholeSeconds,
-}
-
 /// A parsed hours field: its signed value in centiseconds, whether a sign
-/// was written, and its form.
+/// was written, and its precision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HoursField {
     pub(crate) centiseconds: i32,
     pub(crate) signed: bool,
-    pub(crate) form: HourForm,
-}
-
-impl HoursField {
-    /// The field's precision, refusing the whole-seconds form no reply takes.
-    pub(crate) const fn reply_precision(
-        self,
-        field: &'static str,
-    ) -> Result<Precision, FieldError> {
-        match self.form {
-            HourForm::Reply(precision) => Ok(precision),
-            HourForm::WholeSeconds => Err(FieldError::Malformed(field)),
-        }
-    }
+    pub(crate) precision: Precision,
 }
 
 /// A parsed degrees field: its signed value in deciarcseconds and its
@@ -215,44 +205,41 @@ const fn apply_sign(magnitude: i32, negative: bool) -> i32 {
 }
 
 /// Parses an hours field: `[±]HH:MM.T`, `[±]HH:MM:SS`, `[±]HH:MM:SS.S` or
-/// `[±]HH:MM:SS.SS`.
+/// `[±]HH:MM:SS.SS`, the hours in one or two digits.
 pub(crate) fn parse_hours(text: &[u8], field: &'static str) -> Result<HoursField, FieldError> {
     let mut c = Cursor::new(text, field);
     let sign = c.sign();
-    let hours = small(c.exact_digits(2)?);
+    let hours = small(c.digits(1, 2)?);
     c.expect(b':')?;
     let minutes = check_sexagesimal(c.exact_digits(2)?, field, text)?;
     let base = hours
         .saturating_mul(CS_PER_HOUR)
         .saturating_add(minutes.saturating_mul(CS_PER_MINUTE));
-    let (magnitude, form) = match c.next() {
+    let (magnitude, precision) = match c.next() {
         Some(b'.') => {
             let tenths = small(c.exact_digits(1)?);
             c.end()?;
             (
                 base.saturating_add(tenths.saturating_mul(CS_PER_TENTH_MINUTE)),
-                HourForm::Reply(Precision::Short),
+                Precision::Short,
             )
         }
         Some(b':') => {
             let seconds = check_sexagesimal(c.exact_digits(2)?, field, text)?;
             let whole = base.saturating_add(seconds.saturating_mul(CS_PER_SECOND));
             match c.next() {
-                None => (whole, HourForm::WholeSeconds),
+                None => (whole, Precision::WholeSeconds),
                 Some(b'.') => match c.remaining() {
                     1 => {
                         let tenths = small(c.exact_digits(1)?);
                         (
                             whole.saturating_add(tenths.saturating_mul(10)),
-                            HourForm::Reply(Precision::Long),
+                            Precision::Long,
                         )
                     }
                     2 => {
                         let hundredths = small(c.exact_digits(2)?);
-                        (
-                            whole.saturating_add(hundredths),
-                            HourForm::Reply(Precision::High),
-                        )
+                        (whole.saturating_add(hundredths), Precision::High)
                     }
                     _ => return Err(c.malformed()),
                 },
@@ -265,7 +252,7 @@ pub(crate) fn parse_hours(text: &[u8], field: &'static str) -> Result<HoursField
     Ok(HoursField {
         centiseconds: apply_sign(magnitude, sign == Some(true)),
         signed: sign.is_some(),
-        form,
+        precision,
     })
 }
 
@@ -330,6 +317,7 @@ pub(crate) fn format_hours(centiseconds: i32, precision: Precision, sign: Sign) 
     let prefix = sign_prefix(centiseconds, sign);
     match precision {
         Precision::Short => format!("{prefix}{hours:02}:{minutes:02}.{}", (cs % 6_000) / 600),
+        Precision::WholeSeconds => format!("{prefix}{hours:02}:{minutes:02}:{seconds:02}"),
         Precision::Long => format!(
             "{prefix}{hours:02}:{minutes:02}:{seconds:02}.{}",
             (cs % 100) / 10
@@ -381,7 +369,9 @@ pub(crate) fn format_degrees(
     };
     match precision {
         Precision::Short => format!("{prefix}{degrees}*{minutes:02}"),
-        Precision::Long => format!("{prefix}{degrees}*{minutes:02}:{seconds:02}"),
+        Precision::WholeSeconds | Precision::Long => {
+            format!("{prefix}{degrees}*{minutes:02}:{seconds:02}")
+        }
         Precision::High => format!("{prefix}{degrees}*{minutes:02}:{seconds:02}.{}", das % 10),
     }
 }
@@ -394,7 +384,7 @@ mod tests {
     fn test_parse_hours_high() {
         let field = parse_hours(b"07:31:35.64", "ra").unwrap();
         assert_eq!(field.centiseconds, 7 * 360_000 + 31 * 6_000 + 35 * 100 + 64);
-        assert_eq!(field.form, HourForm::Reply(Precision::High));
+        assert_eq!(field.precision, Precision::High);
         assert!(!field.signed);
     }
 
@@ -402,14 +392,14 @@ mod tests {
     fn test_parse_hours_long() {
         let field = parse_hours(b"00:00:00.5", "ra").unwrap();
         assert_eq!(field.centiseconds, 50);
-        assert_eq!(field.form, HourForm::Reply(Precision::Long));
+        assert_eq!(field.precision, Precision::Long);
     }
 
     #[test]
     fn test_parse_hours_short_is_the_value_as_written() {
         let field = parse_hours(b"00:00.0", "ra").unwrap();
         assert_eq!(field.centiseconds, 0);
-        assert_eq!(field.form, HourForm::Reply(Precision::Short));
+        assert_eq!(field.precision, Precision::Short);
         let field = parse_hours(b"12:34.5", "ra").unwrap();
         assert_eq!(field.centiseconds, 12 * 360_000 + 34 * 6_000 + 5 * 600);
     }
@@ -417,11 +407,16 @@ mod tests {
     #[test]
     fn test_parse_hours_whole_seconds() {
         let field = parse_hours(b"21:40:51", "time").unwrap();
-        assert_eq!(field.form, HourForm::WholeSeconds);
-        assert_eq!(
-            field.reply_precision("time").unwrap_err(),
-            FieldError::Malformed("time")
-        );
+        assert_eq!(field.precision, Precision::WholeSeconds);
+        assert_eq!(field.centiseconds, (21 * 3_600 + 40 * 60 + 51) * 100);
+    }
+
+    #[test]
+    fn test_parse_hours_uninitialized_right_ascension_is_zero() {
+        // rig2's uninitialized VCP4-P02-22 answers `:GR#` with `00:00:00#`.
+        let field = parse_hours(b"00:00:00", "ra").unwrap();
+        assert_eq!(field.centiseconds, 0);
+        assert_eq!(field.precision, Precision::WholeSeconds);
     }
 
     #[test]
@@ -444,10 +439,38 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_hours_refuses_one_digit_hours() {
+    fn test_parse_hours_one_digit_hours() {
+        // rig2's uninitialized VCP4-P02-22 answers `:GH#` with `0:00.0#`.
+        let field = parse_hours(b"0:00.0", "ha").unwrap();
+        assert_eq!(field.centiseconds, 0);
+        assert_eq!(field.precision, Precision::Short);
         assert_eq!(
-            parse_hours(b"7:31:35.64", "ra").unwrap_err(),
+            parse_hours(b"7:31:35.64", "ra").unwrap().centiseconds,
+            7 * 360_000 + 31 * 6_000 + 3_564
+        );
+    }
+
+    #[test]
+    fn test_parse_hours_refuses_three_digit_hours() {
+        assert_eq!(
+            parse_hours(b"007:31:35.64", "ra").unwrap_err(),
             FieldError::Malformed("ra")
+        );
+    }
+
+    #[test]
+    fn test_format_hours_whole_seconds() {
+        assert_eq!(
+            format_hours(0, Precision::WholeSeconds, Sign::NegativeOnly),
+            "00:00:00"
+        );
+        assert_eq!(
+            format_hours(
+                7 * 360_000 + 99,
+                Precision::WholeSeconds,
+                Sign::NegativeOnly
+            ),
+            "07:00:00"
         );
     }
 
