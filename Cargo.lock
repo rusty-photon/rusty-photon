@@ -5451,6 +5451,7 @@ dependencies = [
  "rp-auth",
  "rp-mcp-client",
  "rusty-photon-config",
+ "rusty-photon-doctor-checks",
  "rusty-photon-server-config",
  "rusty-photon-service-lifecycle",
  "rusty-photon-tls",

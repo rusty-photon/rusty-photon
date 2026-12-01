@@ -13,7 +13,8 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true }
-chrono = { workspace = true }
+# Run records, run manifests and `night.json` carry their times as serde values.
+chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true }
 humantime = { workspace = true }
 # `rp_outage_grace` / `safety_poll_interval` as humantime strings.
@@ -29,6 +30,7 @@ rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
+rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 serde = { workspace = true }
