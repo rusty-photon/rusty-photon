@@ -263,6 +263,10 @@ impl<C: Codec> WhileOpen<C> {
 
     /// Send `cmd` and return the matching typed response.
     ///
+    /// Straight to the connection, past the reconnecting and safety-debt
+    /// checks of [`Session::request`]: a poll sends only inquiries,
+    /// stop-class commands and keep-alives (see [`Hooks`]).
+    ///
     /// # Errors
     ///
     /// Returns the [`Connection::request`] failures unchanged: a
@@ -365,13 +369,17 @@ impl StateAssertion {
 pub type OnLastDisconnectFn<C> =
     Box<dyn for<'a> Fn(&'a Connection<C>) -> BoxFuture<'a, StateAssertion> + Send + Sync>;
 
+/// Closure type for the [`Hooks::on_cold_start`] hook: the same shape
+/// as [`OnLastDisconnectFn`], a verdict on the state it asserts.
+pub type OnColdStartFn<C> = OnLastDisconnectFn<C>;
+
 /// Closure type for the [`Hooks::shutdown`] hook.
 pub type ShutdownFn<C> = Box<dyn for<'a> Fn(&'a Connection<C>) -> BoxFuture<'a, ()> + Send + Sync>;
 
 /// Closure type for the [`Hooks::while_open`] hook.
 pub type WhileOpenFn<C> = Box<dyn Fn(WhileOpen<C>) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Service-specific plug for the four lifecycle phases, whose design is
+/// Service-specific plug for the lifecycle phases, whose design is
 /// in [§ Hooks](../../../docs/crates/rusty-photon-shared-transport.md#hooks).
 ///
 /// * `handshake` runs on every open, **before** any [`Session`] can
@@ -444,6 +452,19 @@ pub type WhileOpenFn<C> = Box<dyn Fn(WhileOpen<C>) -> BoxFuture<'static, ()> + S
 ///   of cleanup into `shutdown` (and rely on the reconnect supervisor
 ///   to refresh the cache via its own handshake call on the new
 ///   connection).
+/// * `on_cold_start` (optional) is what a service start does that the
+///   no-client state does not
+///   ([§ Hooks](../../../docs/crates/rusty-photon-shared-transport.md#hooks)).
+///   It runs on every cold [`crate::SharedTransport::start`], on the
+///   conduit just opened and handshaken, after `on_last_disconnect` has
+///   asserted the no-client state and before the publish, so no client
+///   can have commanded anything it acts on — and nowhere else: not on
+///   a promotion, an `acquire`, a lazy 0→1, a reconnect, a release or a
+///   `shutdown`. It sends inquiries, stop-class commands and
+///   keep-alives, and returns a verdict as `on_last_disconnect` does: a
+///   command of it that failed on the wire, or a `NotAsserted`, fails
+///   the start with nothing published. It records no safety debt.
+///   `None` makes a cold start the no-client assertion alone.
 /// * `shutdown` runs exactly once per `start()`/`shutdown()` cycle, from
 ///   [`crate::SharedTransport::shutdown`], with the supervisor joined
 ///   and `while_open` cancelled. Final cleanup before the port closes.
@@ -457,6 +478,15 @@ pub type WhileOpenFn<C> = Box<dyn Fn(WhileOpen<C>) -> BoxFuture<'static, ()> + S
 ///   `LazyAcquire` mode, before `shutdown` runs in `ServiceLifetime`
 ///   mode, and at each reconnect attempt, which spawns it again on the
 ///   replacement.
+///
+///   **What it sends goes past the request gate.** [`WhileOpen::request`]
+///   reaches the connection without the reconnecting and safety-debt
+///   checks a [`Session`]'s request makes, and a replacement's poll task
+///   is spawned before the safety replay. So a poll body sends only what
+///   cannot undo a stop: inquiries, stop-class commands and keep-alives
+///   ([§ Stops and keep-alives](../../../docs/crates/rusty-photon-shared-transport.md#stops-and-keep-alives)).
+///   The crate holds no debt for what a poll sends and checks none of it
+///   at run time; confirming it is the driver's.
 ///
 ///   **Liveness is the hook's own, not the transport's.** The task is
 ///   spawned and its handle parked in lifecycle state until a teardown
@@ -480,20 +510,22 @@ pub type WhileOpenFn<C> = Box<dyn Fn(WhileOpen<C>) -> BoxFuture<'static, ()> + S
 pub struct Hooks<C: Codec> {
     pub handshake: HandshakeFn<C>,
     pub on_last_disconnect: OnLastDisconnectFn<C>,
+    pub on_cold_start: Option<OnColdStartFn<C>>,
     pub shutdown: ShutdownFn<C>,
     pub while_open: Option<WhileOpenFn<C>>,
 }
 
 impl<C: Codec> Hooks<C> {
-    /// Hooks that do nothing on any transition and have no
-    /// background poll task. Useful as a base for `.handshake = ...`
-    /// chains in tests, and as a sane default for services that don't
-    /// need any of the four.
+    /// Hooks that do nothing on any transition, and have no
+    /// cold-start hook and no background poll task. Useful as a base
+    /// for `.handshake = ...` chains in tests, and as a sane default for
+    /// services that need none of them.
     #[must_use]
     pub fn noop() -> Self {
         Self {
             handshake: Box::new(|_| Box::pin(async { Ok(()) })),
             on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: None,
         }
@@ -525,7 +557,7 @@ const _: fn() = || {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::StateAssertion;
+    use super::{Hooks, StateAssertion};
 
     /// The fold is what a hook issuing several commands uses to answer
     /// one question, so both directions of it are contract.
@@ -549,6 +581,36 @@ mod tests {
             StateAssertion::NotAsserted.and(StateAssertion::NotAsserted),
             StateAssertion::NotAsserted
         );
+    }
+
+    #[derive(Clone)]
+    struct NoCodec;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("never")]
+    struct Never;
+
+    impl crate::Codec for NoCodec {
+        type Command = ();
+        type Response = ();
+        type Error = Never;
+
+        fn encode(&self, (): &Self::Command) -> Vec<u8> {
+            Vec::new()
+        }
+
+        fn decode(&self, _bytes: &[u8]) -> Result<Self::Response, Self::Error> {
+            Ok(())
+        }
+    }
+
+    /// A cold start with the default hooks is the no-client assertion
+    /// alone, which is what every adopter that sets none gets.
+    #[test]
+    fn the_default_hooks_have_no_cold_start_hook_and_no_poll() {
+        let hooks = Hooks::<NoCodec>::default();
+        assert!(hooks.on_cold_start.is_none());
+        assert!(hooks.while_open.is_none());
     }
 
     #[test]

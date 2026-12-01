@@ -176,6 +176,27 @@ rust_test(
     ),
 )
 
+# Against a listener on the loopback address; needs no helper module.
+rust_test(
+    name = "tcp",
+    size = "small",
+    srcs = ["tests/tcp.rs"],
+    aliases = aliases(
+        normal_dev = True,
+        proc_macro_dev = True,
+    ),
+    crate_root = "tests/tcp.rs",
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(
+        proc_macro = True,
+        proc_macro_dev = True,
+    ),
+    deps = [":rusty-photon-shared-transport_test_util"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
 # The files the tools crate's bare-reference guard reads
 # (tools/rusty-photon-ci/src/bare_refs.rs).
 filegroup(

@@ -21,12 +21,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UdpSocket;
-use tokio::time::timeout;
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::{timeout, Instant};
 use tokio_serial::SerialPortBuilderExt;
 use tracing::{debug, trace};
 
 use crate::error::TransportError;
+use crate::reply::{Reply, ReplyShape, ReplySpec, Silence};
 
 /// One open send/receive conduit.
 ///
@@ -37,8 +38,9 @@ use crate::error::TransportError;
 ///
 /// # Implementations must bound their own I/O
 ///
-/// Every `send_frame` and `recv_frame` MUST complete or fail within a
-/// bounded time, whatever the device does. This is a contract, not a
+/// Every `send_frame`, `recv_frame`, `recv_reply` and `discard_input`
+/// MUST complete or fail within a bounded time, whatever the device
+/// does. This is a contract, not a
 /// suggestion: the arbitration lock is what
 /// [`Connection::close`](crate::Connection) takes to release a conduit,
 /// so an implementation that can block forever on a silent device
@@ -77,6 +79,35 @@ pub trait FrameTransport: Send {
     /// For [`UdpFrameTransport`], reads exactly one datagram; the buffer
     /// is resized to the datagram's length.
     async fn recv_frame(&mut self, buf: &mut Vec<u8>) -> Result<(), TransportError>;
+
+    /// Receive one reply as `spec` describes, overwriting `buf`, and say
+    /// which outcome it was ([§ Reply shapes](../../../docs/crates/rusty-photon-shared-transport.md#reply-shapes)).
+    ///
+    /// The default treats each frame [`Self::recv_frame`] returns as one
+    /// unit of reply: `Frames(n)` is `n` units, `Bytes(n)` one unit of
+    /// exactly `n` bytes (another length is [`TransportError::Framing`]),
+    /// and
+    /// [`ReplyShape::FirstDecides`] one unit. Under
+    /// [`Silence::Answer`] the first unit is awaited for the shorter of
+    /// `after` and the read timeout, and the settle reads units until
+    /// none has arrived for `settle`, failing with `Framing` if the
+    /// line has not gone quiet within `settle` plus
+    /// [`DEFAULT_IO_TIMEOUT`], since the default cannot see the
+    /// transport's own read timeout. Under [`ReplySpec::FRAME`] it is a
+    /// plain `recv_frame`. That is right for a datagram transport and
+    /// for a test double that scripts whole replies; a byte-stream
+    /// transport overrides it, as [`SerialFrameTransport`] does.
+    ///
+    /// Bounded like every operation here: for a silence that answers,
+    /// `after` for the first byte and, when none comes, the settle's
+    /// bound after it.
+    async fn recv_reply<'b>(
+        &mut self,
+        spec: ReplySpec,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Reply<'b>, TransportError> {
+        recv_reply_by_units(self, spec, buf).await
+    }
 
     /// Drop whatever input has arrived on this conduit and not been read,
     /// so that the next `recv_frame` returns only bytes that land after
@@ -121,6 +152,156 @@ pub trait TransportFactory: Send + Sync + 'static {
 /// [`SerialFrameTransport::new`] / [`UdpFrameTransport::new`] alone, as
 /// in tests.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// [`FrameTransport::recv_reply`]'s default: each frame
+/// [`FrameTransport::recv_frame`] returns is one unit of reply.
+async fn recv_reply_by_units<'b, T>(
+    transport: &mut T,
+    spec: ReplySpec,
+    buf: &'b mut Vec<u8>,
+) -> Result<Reply<'b>, TransportError>
+where
+    T: FrameTransport + ?Sized,
+{
+    buf.clear();
+    let ReplySpec::Expect { shape, silence } = spec else {
+        return Ok(Reply::Nothing);
+    };
+    let units = units_of(shape);
+    if units == 0 {
+        return Ok(Reply::Read(buf));
+    }
+
+    // The first unit straight into `buf`, so one frame whose absence is
+    // a failure is exactly a `recv_frame`.
+    match silence {
+        Silence::Failure => transport.recv_frame(buf).await?,
+        Silence::Answer { after, settle } => {
+            match timeout(after, transport.recv_frame(buf)).await {
+                Ok(Ok(())) => {}
+                // The transport's own read timeout, shorter than
+                // `after`, is the same silence.
+                Ok(Err(TransportError::Timeout(_))) | Err(_) => {
+                    return settle_by_units(transport, settle, buf).await;
+                }
+                Ok(Err(e)) => return Err(e),
+            }
+        }
+    }
+    let mut unit = Vec::new();
+    for _ in 1..units {
+        transport.recv_frame(&mut unit).await?;
+        buf.extend_from_slice(&unit);
+    }
+    if let ReplyShape::Bytes(n) = shape {
+        if buf.len() != n {
+            return Err(TransportError::Framing(format!(
+                "expected a reply of {n} bytes, read {}",
+                buf.len()
+            )));
+        }
+    }
+    Ok(Reply::Read(buf))
+}
+
+/// How many units a reply of `shape` is read in: a frame each for
+/// `Frames`, and one for the rest, but none for an empty `Bytes`.
+const fn units_of(shape: ReplyShape) -> usize {
+    match shape {
+        ReplyShape::Frames(n) => n,
+        ReplyShape::Bytes(0) => 0,
+        ReplyShape::Bytes(_) | ReplyShape::FirstDecides { .. } => 1,
+    }
+}
+
+/// The settle of [`recv_reply_by_units`]: read units until none has
+/// arrived for `settle`, within `settle` plus [`DEFAULT_IO_TIMEOUT`].
+async fn settle_by_units<'b, T>(
+    transport: &mut T,
+    settle: Duration,
+    buf: &'b mut Vec<u8>,
+) -> Result<Reply<'b>, TransportError>
+where
+    T: FrameTransport + ?Sized,
+{
+    buf.clear();
+    let mut quiet = Quiet::new(settle, DEFAULT_IO_TIMEOUT);
+    let mut unit = Vec::new();
+    loop {
+        let wait = quiet.next_wait();
+        match timeout(wait.duration, transport.recv_frame(&mut unit)).await {
+            Err(_) if wait.ends_quiet => break,
+            Err(_) => return Err(quiet.unsettled()),
+            Ok(Err(TransportError::Timeout(_))) => {
+                if quiet.has_settled() {
+                    break;
+                }
+            }
+            Ok(Err(e)) => return Err(e),
+            Ok(Ok(())) => {
+                buf.extend_from_slice(&unit);
+                quiet.heard();
+            }
+        }
+    }
+    Ok(if buf.is_empty() {
+        Reply::Silent
+    } else {
+        Reply::Late(buf)
+    })
+}
+
+/// The clock of a settle: the line must stay quiet for `settle`, and
+/// must do so within `settle` plus one read timeout of the silence.
+struct Quiet {
+    settle: Duration,
+    bound: Duration,
+    started: Instant,
+    last_heard: Instant,
+}
+
+/// How long a settle's next read waits, and whether its running out
+/// means the line has settled or that the bound has passed first.
+struct QuietWait {
+    duration: Duration,
+    ends_quiet: bool,
+}
+
+impl Quiet {
+    fn new(settle: Duration, read_timeout: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            settle,
+            bound: settle.saturating_add(read_timeout),
+            started: now,
+            last_heard: now,
+        }
+    }
+
+    fn next_wait(&self) -> QuietWait {
+        let until_quiet = self.settle.saturating_sub(self.last_heard.elapsed());
+        let until_bound = self.bound.saturating_sub(self.started.elapsed());
+        QuietWait {
+            duration: until_quiet.min(until_bound),
+            ends_quiet: until_quiet <= until_bound,
+        }
+    }
+
+    fn has_settled(&self) -> bool {
+        self.last_heard.elapsed() >= self.settle
+    }
+
+    fn heard(&mut self) {
+        self.last_heard = Instant::now();
+    }
+
+    fn unsettled(&self) -> TransportError {
+        TransportError::Framing(format!(
+            "the line did not stay quiet for {:?} within {:?} of a silence",
+            self.settle, self.bound
+        ))
+    }
+}
 
 /// Classify an [`io::Error`] surfaced by a wrapped stream / socket into
 /// the right [`TransportError`] variant.
@@ -168,6 +349,9 @@ where
     max_frame_size: usize,
     read_timeout: Duration,
     write_timeout: Duration,
+    /// Bytes that never begin a reply, dropped where a reply's first
+    /// byte is awaited. Never holds the terminator.
+    filler: Vec<u8>,
 }
 
 impl<S> SerialFrameTransport<S>
@@ -185,6 +369,7 @@ where
             max_frame_size,
             read_timeout: DEFAULT_IO_TIMEOUT,
             write_timeout: DEFAULT_IO_TIMEOUT,
+            filler: Vec::new(),
         }
     }
 
@@ -204,6 +389,27 @@ where
         self
     }
 
+    /// Name bytes that never begin a reply, which
+    /// [`recv_reply`](FrameTransport::recv_reply) drops where a reply's
+    /// first byte is awaited — before each frame of
+    /// [`ReplyShape::Frames`] included — and nowhere inside a reply. The
+    /// terminator is never filler, so it is left out of `filler`, and
+    /// an empty frame stays a frame.
+    ///
+    /// Default: none. The GTOCP4 adds a line feed after its replies over
+    /// TCP, which a `Bytes(1)` or `FirstDecides` read could not tell from
+    /// its byte unless it is dropped before the reply begins
+    /// ([§ Reply shapes](../../../docs/crates/rusty-photon-shared-transport.md#reply-shapes)).
+    #[must_use]
+    pub fn with_reply_filler(mut self, filler: &[u8]) -> Self {
+        self.filler = filler
+            .iter()
+            .copied()
+            .filter(|&b| b != self.terminator)
+            .collect();
+        self
+    }
+
     /// Read into `buf` until the terminator is seen, EOF, or the
     /// in-progress frame would exceed `max_frame_size`.
     ///
@@ -213,24 +419,31 @@ where
     /// indefinitely without a terminator therefore errors out as soon
     /// as the would-be frame crosses `max_frame_size`, instead of
     /// growing `buf` unboundedly first.
-    async fn read_frame_bounded(&mut self, buf: &mut Vec<u8>) -> Result<(), TransportError> {
+    ///
+    /// The frame is appended to `buf` from `start`, which is where the
+    /// size guard counts from, so a reply of several frames guards each.
+    async fn read_frame_bounded(
+        &mut self,
+        buf: &mut Vec<u8>,
+        start: usize,
+    ) -> Result<(), TransportError> {
         loop {
             let chunk = self
                 .stream
                 .fill_buf()
                 .await
                 .map_err(|e| classify_io_error(e, self.read_timeout))?;
+            let read = buf.len().saturating_sub(start);
             if chunk.is_empty() {
-                if buf.is_empty() {
+                if read == 0 {
                     return Err(TransportError::Eof);
                 }
                 return Err(TransportError::Framing(format!(
-                    "stream ended without terminator after {} bytes",
-                    buf.len()
+                    "stream ended without terminator after {read} bytes"
                 )));
             }
 
-            let budget = self.max_frame_size.saturating_sub(buf.len());
+            let budget = self.max_frame_size.saturating_sub(read);
             let scan_end = chunk.len().min(budget);
             let terminator_pos = chunk
                 .iter()
@@ -264,6 +477,140 @@ where
             self.stream.consume(consumed);
         }
     }
+
+    /// Drop filler at the front of the stream until a byte that is not
+    /// filler is buffered, and return that byte without consuming it.
+    async fn await_reply_start(&mut self) -> Result<u8, TransportError> {
+        loop {
+            let chunk = self
+                .stream
+                .fill_buf()
+                .await
+                .map_err(|e| classify_io_error(e, self.read_timeout))?;
+            if chunk.is_empty() {
+                return Err(TransportError::Eof);
+            }
+            let filler = chunk.iter().take_while(|b| self.filler.contains(b)).count();
+            let first = chunk.get(filler).copied();
+            if filler > 0 {
+                trace!(len = filler, "reply filler dropped");
+            }
+            self.stream.consume(filler);
+            if let Some(first) = first {
+                return Ok(first);
+            }
+        }
+    }
+
+    /// Append exactly `n` bytes to `buf`.
+    async fn read_exact_bytes(
+        &mut self,
+        buf: &mut Vec<u8>,
+        n: usize,
+    ) -> Result<(), TransportError> {
+        let mut read = 0_usize;
+        while read < n {
+            let chunk = self
+                .stream
+                .fill_buf()
+                .await
+                .map_err(|e| classify_io_error(e, self.read_timeout))?;
+            if chunk.is_empty() {
+                if read == 0 {
+                    return Err(TransportError::Eof);
+                }
+                return Err(TransportError::Framing(format!(
+                    "stream ended after {read} of a {n}-byte reply"
+                )));
+            }
+            let take = chunk.len().min(n.saturating_sub(read));
+            buf.extend(chunk.iter().take(take));
+            self.stream.consume(take);
+            read = read.saturating_add(take);
+        }
+        Ok(())
+    }
+
+    /// Read one unit of a reply of `shape` into `buf` — a frame of
+    /// `Frames`, or the whole of `Bytes` and `FirstDecides` — dropping
+    /// filler before it, within one read timeout.
+    async fn read_unit(
+        &mut self,
+        shape: ReplyShape,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), TransportError> {
+        let read_timeout = self.read_timeout;
+        let read = async {
+            let first = self.await_reply_start().await?;
+            match shape {
+                ReplyShape::FirstDecides { alone } if alone.contains(&first) => {
+                    buf.push(first);
+                    self.stream.consume(1);
+                    Ok(())
+                }
+                ReplyShape::Bytes(n) => self.read_exact_bytes(buf, n).await,
+                ReplyShape::Frames(_) | ReplyShape::FirstDecides { .. } => {
+                    let start = buf.len();
+                    self.read_frame_bounded(buf, start).await
+                }
+            }
+        };
+        timeout(read_timeout, read)
+            .await
+            .unwrap_or(Err(TransportError::Timeout(read_timeout)))
+    }
+
+    /// Read a reply of `shape`, unit by unit, each within one read
+    /// timeout.
+    async fn read_shape(
+        &mut self,
+        shape: ReplyShape,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), TransportError> {
+        for _ in 0..units_of(shape) {
+            self.read_unit(shape, buf).await?;
+        }
+        Ok(())
+    }
+
+    /// After a silence, hold the line until no byte, filler included,
+    /// has arrived for `settle`, within `settle` plus one read timeout.
+    async fn settle<'b>(
+        &mut self,
+        settle: Duration,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Reply<'b>, TransportError> {
+        buf.clear();
+        let mut quiet = Quiet::new(settle, self.read_timeout);
+        loop {
+            let wait = quiet.next_wait();
+            match timeout(wait.duration, self.stream.fill_buf()).await {
+                Err(_) if wait.ends_quiet => break,
+                Err(_) => return Err(quiet.unsettled()),
+                Ok(Err(e)) => return Err(classify_io_error(e, self.read_timeout)),
+                Ok(Ok([])) => return Err(TransportError::Eof),
+                Ok(Ok(chunk)) => {
+                    let n = chunk.len();
+                    if buf.len().saturating_add(n) > self.max_frame_size {
+                        return Err(TransportError::Framing(format!(
+                            "a late reply exceeded max size {} bytes",
+                            self.max_frame_size
+                        )));
+                    }
+                    buf.extend_from_slice(chunk);
+                    self.stream.consume(n);
+                    quiet.heard();
+                }
+            }
+        }
+        let filler = buf.iter().take_while(|b| self.filler.contains(b)).count();
+        buf.drain(..filler);
+        Ok(if buf.is_empty() {
+            Reply::Silent
+        } else {
+            Reply::Late(buf)
+        })
+    }
 }
 
 #[async_trait]
@@ -294,10 +641,41 @@ where
 
     async fn recv_frame(&mut self, buf: &mut Vec<u8>) -> Result<(), TransportError> {
         buf.clear();
-        match timeout(self.read_timeout, self.read_frame_bounded(buf)).await {
+        match timeout(self.read_timeout, self.read_frame_bounded(buf, 0)).await {
             Ok(result) => result,
             Err(_) => Err(TransportError::Timeout(self.read_timeout)),
         }
+    }
+
+    /// Reads each shape byte by byte. The first byte is awaited for
+    /// `after` under [`Silence::Answer`], and each unit of the reply — a
+    /// frame of `Frames`, the whole of `Bytes` and `FirstDecides` — within
+    /// the read timeout, its first byte included under
+    /// [`Silence::Failure`]. Filler is dropped where each unit's first
+    /// byte is awaited and kept inside a unit. Under
+    /// [`ReplySpec::FRAME`] with no filler this reads what
+    /// [`Self::recv_frame`] reads, within the same timeout.
+    async fn recv_reply<'b>(
+        &mut self,
+        spec: ReplySpec,
+        buf: &'b mut Vec<u8>,
+    ) -> Result<Reply<'b>, TransportError> {
+        buf.clear();
+        let ReplySpec::Expect { shape, silence } = spec else {
+            return Ok(Reply::Nothing);
+        };
+        if units_of(shape) == 0 {
+            return Ok(Reply::Read(buf));
+        }
+        if let Silence::Answer { after, settle } = silence {
+            match timeout(after, self.await_reply_start()).await {
+                Err(_) => return self.settle(settle, buf).await,
+                Ok(Err(e)) => return Err(e),
+                Ok(Ok(_)) => {}
+            }
+        }
+        self.read_shape(shape, buf).await?;
+        Ok(Reply::Read(buf))
     }
 
     /// Drops the [`BufReader`]'s buffered bytes — which can hold whole
@@ -541,6 +919,86 @@ where
         );
         tokio::time::sleep(*delay).await;
     }
+}
+
+/// Open a TCP connection to `host:port` for a device whose command port
+/// is a byte stream, bounded as a whole by `connect_timeout`.
+///
+/// A TCP factory wraps what this returns in [`SerialFrameTransport`],
+/// which is generic over any byte stream, adding the reply filler its
+/// device sends ([§ Opening a TCP connection](../../../docs/crates/rusty-photon-shared-transport.md#opening-a-tcp-connection)):
+///
+/// - `host`, a name or an address literal, is resolved through the
+///   operating system's resolver on every call, so a reconnect follows a
+///   controller whose address has changed. The addresses are tried in
+///   the order returned until one connects.
+/// - `connect_timeout` bounds the resolution and every connect together.
+///   A connect to a host that drops the SYN would otherwise wait out the
+///   OS's retries.
+/// - `TCP_NODELAY` is set: command frames are a few bytes, and Nagle's
+///   algorithm would hold one back behind the device's delayed ACK of
+///   the frame before it.
+/// - No keepalive, and no retry: a poll's reads find a dead peer, and
+///   the reconnect supervisor's interval is the retry.
+///
+/// # Errors
+///
+/// Returns [`TransportError::Open`] for a name that does not resolve or
+/// resolves to nothing, for the last address's refused or unreachable
+/// connect, for a failure to set `TCP_NODELAY`, and, with an
+/// [`io::ErrorKind::TimedOut`] naming the bound, for an open that has
+/// not completed within `connect_timeout`.
+pub async fn open_tcp_stream(
+    host: &str,
+    port: u16,
+    connect_timeout: Duration,
+) -> Result<TcpStream, TransportError> {
+    within_connect_bound(connect_timeout, connect_in_turn(host, port)).await
+}
+
+/// Resolve `host` and connect to each address in turn until one takes.
+async fn connect_in_turn(host: &str, port: u16) -> Result<TcpStream, TransportError> {
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(TransportError::Open)?;
+    let mut last_error = None;
+    for address in addresses {
+        match TcpStream::connect(address).await {
+            Ok(stream) => {
+                stream.set_nodelay(true).map_err(TransportError::Open)?;
+                debug!(%address, "TCP connection opened");
+                return Ok(stream);
+            }
+            Err(e) => {
+                debug!(%address, error = %e, "TCP connect failed");
+                last_error = Some(e);
+            }
+        }
+    }
+    Err(TransportError::Open(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{host} resolved to no address"),
+        )
+    })))
+}
+
+/// Run `open` within `bound`, failing with [`TransportError::Open`] and
+/// an [`io::ErrorKind::TimedOut`] that names it when the bound passes
+/// first.
+///
+/// Split out from [`open_tcp_stream`] so the bound is testable on a
+/// paused clock without a host that drops the SYN.
+async fn within_connect_bound<T, F>(bound: Duration, open: F) -> Result<T, TransportError>
+where
+    F: Future<Output = Result<T, TransportError>>,
+{
+    timeout(bound, open).await.unwrap_or_else(|_| {
+        Err(TransportError::Open(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("TCP open did not complete within {bound:?}"),
+        )))
+    })
 }
 
 #[cfg(test)]
@@ -1139,6 +1597,652 @@ mod tests {
                 .and_then(|source| source.downcast_ref::<tokio_serial::Error>())
                 .is_some(),
             "while the shape the opener produces still answers to it"
+        );
+    }
+
+    // ============================================================================
+    // recv_reply on a byte stream: each shape, the filler, silence and the
+    // settle. Over `duplex`, which needs no reactor, so the silence tests run
+    // on paused time.
+    // ============================================================================
+
+    /// The `after` of the silence-bounded spec in these tests.
+    const AFTER: Duration = Duration::from_millis(400);
+    /// The `settle` of the silence-bounded spec in these tests.
+    const SETTLE: Duration = Duration::from_millis(250);
+    /// The read timeout of the transports in these tests.
+    const READ: Duration = Duration::from_secs(2);
+
+    /// A reply of `shape` whose absence is a failure.
+    const fn expect(shape: ReplyShape) -> ReplySpec {
+        ReplySpec::Expect {
+            shape,
+            silence: Silence::Failure,
+        }
+    }
+
+    /// `:MS#`'s reply: `0` alone, `1` and a reason to `#`, or a silence
+    /// that answers.
+    const fn slew() -> ReplySpec {
+        ReplySpec::Expect {
+            shape: ReplyShape::FirstDecides { alone: b"0" },
+            silence: Silence::Answer {
+                after: AFTER,
+                settle: SETTLE,
+            },
+        }
+    }
+
+    /// A `#`-terminated stream transport, as a GTO controller's is.
+    fn gto(client: tokio::io::DuplexStream) -> SerialFrameTransport<tokio::io::DuplexStream> {
+        SerialFrameTransport::new(client, b'#', 64).with_read_timeout(READ)
+    }
+
+    async fn write(server: &mut tokio::io::DuplexStream, bytes: &[u8]) {
+        tokio::io::AsyncWriteExt::write_all(server, bytes)
+            .await
+            .unwrap();
+    }
+
+    /// Write `bytes` once `delay` has passed, and keep the stream open.
+    fn write_after(
+        mut server: tokio::io::DuplexStream,
+        delay: Duration,
+        bytes: &'static [u8],
+    ) -> tokio::task::JoinHandle<tokio::io::DuplexStream> {
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            write(&mut server, bytes).await;
+            server
+        })
+    }
+
+    #[tokio::test]
+    async fn frames_n_reads_n_frames_back_to_back() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"1#Updating Planetary Data#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(expect(ReplyShape::Frames(2)), &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"1#Updating Planetary Data#"));
+    }
+
+    #[tokio::test]
+    async fn frames_n_guards_the_size_of_each_frame_alone() {
+        let (mut server, client) = duplex(64);
+        let mut transport = SerialFrameTransport::new(client, b'#', 4);
+        write(&mut server, b"abc#def#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(expect(ReplyShape::Frames(2)), &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"abc#def#"));
+    }
+
+    #[tokio::test]
+    async fn bytes_n_reads_exactly_n_bytes_and_leaves_the_rest() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"1next#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(expect(ReplyShape::Bytes(1)), &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(reply, Reply::Read(b"1"));
+
+        transport.recv_frame(&mut buf).await.unwrap();
+        assert_eq!(buf, b"next#");
+    }
+
+    #[tokio::test]
+    async fn bytes_n_cut_short_by_a_closed_peer_is_framing() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"12").await;
+        drop(server);
+
+        let mut buf = Vec::new();
+        let err = transport
+            .recv_reply(expect(ReplyShape::Bytes(3)), &mut buf)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, TransportError::Framing(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn first_decides_takes_a_byte_listed_alone_as_the_whole_reply() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"0next#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+        assert_eq!(reply, Reply::Read(b"0"));
+
+        transport.recv_frame(&mut buf).await.unwrap();
+        assert_eq!(buf, b"next#", "nothing past the lone byte was read");
+    }
+
+    #[tokio::test]
+    async fn first_decides_reads_any_other_first_byte_to_the_terminator() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"1Object Below Horizon#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Read(b"1Object Below Horizon#"));
+    }
+
+    #[tokio::test]
+    async fn nothing_reads_nothing() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"left#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(ReplySpec::Nothing, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(reply, Reply::Nothing);
+
+        transport.recv_frame(&mut buf).await.unwrap();
+        assert_eq!(buf, b"left#", "what was on the line is still there");
+    }
+
+    #[tokio::test]
+    async fn with_no_filler_a_frame_reads_as_recv_frame_reads_it() {
+        // Every adopter's exchange: a line feed is part of the frame.
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client);
+        write(&mut server, b"\nA#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(ReplySpec::FRAME, &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"\nA#"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_no_filler_a_frame_times_out_as_recv_frame_does() {
+        let (_server, client) = duplex(64);
+        let mut transport = gto(client);
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let err = transport
+            .recv_reply(ReplySpec::FRAME, &mut buf)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, TransportError::Timeout(d) if d == READ),
+            "got {err:?}"
+        );
+        assert_eq!(started.elapsed(), READ);
+    }
+
+    #[tokio::test]
+    async fn the_filler_is_dropped_where_a_reply_begins() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client).with_reply_filler(b"\n");
+        write(&mut server, b"\n\n1").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(expect(ReplyShape::Bytes(1)), &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"1"));
+    }
+
+    #[tokio::test]
+    async fn the_filler_is_dropped_before_each_frame_of_frames_n() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client).with_reply_filler(b"\n");
+        write(&mut server, b"\n1#\nUpdating Planetary Data#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(expect(ReplyShape::Frames(2)), &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"1#Updating Planetary Data#"));
+    }
+
+    #[tokio::test]
+    async fn the_filler_is_kept_inside_a_reply() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client).with_reply_filler(b"\n");
+        write(&mut server, b"\nA\nB#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(ReplySpec::FRAME, &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"A\nB#"));
+    }
+
+    #[tokio::test]
+    async fn the_terminator_is_never_filler_so_an_empty_frame_stays_a_frame() {
+        let (mut server, client) = duplex(64);
+        let mut transport = gto(client).with_reply_filler(b"#\n");
+        write(&mut server, b"\n#").await;
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(ReplySpec::FRAME, &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"#"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_within_the_silence_bound_is_read() {
+        let (server, client) = duplex(64);
+        let mut transport = gto(client);
+        let _server = write_after(
+            server,
+            AFTER.checked_sub(Duration::from_millis(1)).unwrap(),
+            b"0",
+        );
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Read(b"0"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silence_answers_once_the_line_has_stayed_quiet_for_the_settle() {
+        let (_server, client) = duplex(64);
+        let mut transport = gto(client);
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Silent);
+        assert_eq!(started.elapsed(), AFTER.checked_add(SETTLE).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_after_the_bound_is_late_and_the_settle_runs_on_after_it() {
+        let (server, client) = duplex(64);
+        let mut transport = gto(client);
+        let lands = AFTER.checked_add(Duration::from_millis(100)).unwrap();
+        let _server = write_after(server, lands, b"0");
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Late(b"0"));
+        assert_eq!(
+            started.elapsed(),
+            lands.checked_add(SETTLE).unwrap(),
+            "the line is quiet for a whole settle after the late reply"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_reply_has_the_filler_dropped_from_its_start_only() {
+        let (server, client) = duplex(64);
+        let mut transport = gto(client).with_reply_filler(b"\n");
+        let lands = AFTER.checked_add(Duration::from_millis(100)).unwrap();
+        let _server = write_after(server, lands, b"\n0\n");
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Late(b"0\n"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_alone_during_the_settle_holds_the_line_and_answers_silent() {
+        let (server, client) = duplex(64);
+        let mut transport = gto(client).with_reply_filler(b"\n");
+        let lands = AFTER.checked_add(Duration::from_millis(100)).unwrap();
+        let _server = write_after(server, lands, b"\n");
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Silent);
+        assert_eq!(
+            started.elapsed(),
+            lands.checked_add(SETTLE).unwrap(),
+            "filler is a byte on the line, so the settle waits it out"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_line_that_will_not_settle_fails_with_framing_within_its_bound() {
+        let (mut server, client) = duplex(64 * 1024);
+        let mut transport = gto(client);
+        tokio::spawn(async move {
+            tokio::time::sleep(AFTER).await;
+            loop {
+                tokio::time::sleep(SETTLE.checked_div(2).unwrap()).await;
+                if tokio::io::AsyncWriteExt::write_all(&mut server, b"x")
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let err = transport.recv_reply(slew(), &mut buf).await.unwrap_err();
+
+        assert!(matches!(err, TransportError::Framing(_)), "got {err:?}");
+        assert_eq!(
+            started.elapsed(),
+            AFTER
+                .checked_add(SETTLE)
+                .unwrap()
+                .checked_add(READ)
+                .unwrap(),
+            "the settle gives up at its bound, settle plus one read timeout"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_peer_within_the_silence_bound_is_eof_not_silence() {
+        let (server, client) = duplex(64);
+        let mut transport = gto(client);
+        drop(server);
+
+        let mut buf = Vec::new();
+        let err = transport.recv_reply(slew(), &mut buf).await.unwrap_err();
+
+        assert!(matches!(err, TransportError::Eof), "got {err:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_peer_during_the_settle_is_eof_not_silence() {
+        let (server, client) = duplex(64);
+        let mut transport = gto(client);
+        tokio::spawn(async move {
+            tokio::time::sleep(AFTER.checked_add(Duration::from_millis(100)).unwrap()).await;
+            drop(server);
+        });
+
+        let mut buf = Vec::new();
+        let err = transport.recv_reply(slew(), &mut buf).await.unwrap_err();
+
+        assert!(matches!(err, TransportError::Eof), "got {err:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_whose_silence_is_a_failure_times_out_at_the_read_timeout() {
+        let (_server, client) = duplex(64);
+        let mut transport = gto(client);
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let err = transport
+            .recv_reply(expect(ReplyShape::Bytes(1)), &mut buf)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, TransportError::Timeout(d) if d == READ),
+            "got {err:?}"
+        );
+        assert_eq!(started.elapsed(), READ);
+    }
+
+    // ============================================================================
+    // recv_reply's default, over a transport whose every recv_frame is one unit
+    // ============================================================================
+
+    /// Hands out each scripted unit once its arrival time, counted from the
+    /// transport's creation, has come, the way datagrams arrive whether or not
+    /// a read is waiting; a read with nothing arrived times out at `READ`.
+    struct Units {
+        created: tokio::time::Instant,
+        arrivals: std::collections::VecDeque<(Duration, Vec<u8>)>,
+        reads: usize,
+    }
+
+    impl Units {
+        fn new(arrivals: &[(Duration, &[u8])]) -> Self {
+            Self {
+                created: tokio::time::Instant::now(),
+                arrivals: arrivals
+                    .iter()
+                    .map(|(at, unit)| (*at, unit.to_vec()))
+                    .collect(),
+                reads: 0,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl FrameTransport for Units {
+        async fn send_frame(&mut self, _bytes: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        async fn recv_frame(&mut self, buf: &mut Vec<u8>) -> Result<(), TransportError> {
+            self.reads = self.reads.saturating_add(1);
+            let next = async {
+                match self.arrivals.front() {
+                    Some((at, _)) => {
+                        tokio::time::sleep_until(self.created.checked_add(*at).unwrap()).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+                self.arrivals.pop_front()
+            };
+            match timeout(READ, next).await {
+                Ok(Some((_, unit))) => {
+                    buf.clear();
+                    buf.extend_from_slice(&unit);
+                    Ok(())
+                }
+                Ok(None) | Err(_) => Err(TransportError::Timeout(READ)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_reads_frames_n_as_n_units() {
+        let mut transport = Units::new(&[(Duration::ZERO, b"1#"), (Duration::ZERO, b"data#")]);
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(expect(ReplyShape::Frames(2)), &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"1#data#"));
+    }
+
+    #[tokio::test]
+    async fn the_default_reads_one_frame_as_a_plain_recv_frame() {
+        let mut transport = Units::new(&[(Duration::ZERO, b"A"), (Duration::ZERO, b"B")]);
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(ReplySpec::FRAME, &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Read(b"A"));
+        assert_eq!(transport.reads, 1, "one unit read, the next left");
+    }
+
+    #[tokio::test]
+    async fn the_default_takes_bytes_n_as_one_unit_of_exactly_n_bytes() {
+        let mut exact = Units::new(&[(Duration::ZERO, b"1")]);
+        let mut buf = Vec::new();
+        let reply = exact
+            .recv_reply(expect(ReplyShape::Bytes(1)), &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(reply, Reply::Read(b"1"));
+
+        let mut long = Units::new(&[(Duration::ZERO, b"12")]);
+        let err = long
+            .recv_reply(expect(ReplyShape::Bytes(1)), &mut buf)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TransportError::Framing(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn the_default_reads_nothing_for_a_command_with_no_reply() {
+        let mut transport = Units::new(&[(Duration::ZERO, b"A")]);
+
+        let mut buf = Vec::new();
+        let reply = transport
+            .recv_reply(ReplySpec::Nothing, &mut buf)
+            .await
+            .unwrap();
+
+        assert_eq!(reply, Reply::Nothing);
+        assert_eq!(transport.reads, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_default_answers_silent_after_the_bound_and_a_quiet_settle() {
+        let mut transport = Units::new(&[]);
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Silent);
+        assert_eq!(started.elapsed(), AFTER.checked_add(SETTLE).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_default_takes_a_read_timeout_shorter_than_after_as_the_silence() {
+        let mut transport = Units::new(&[]);
+        let long_after = ReplySpec::Expect {
+            shape: ReplyShape::FirstDecides { alone: b"0" },
+            silence: Silence::Answer {
+                after: READ.checked_mul(10).unwrap(),
+                settle: SETTLE,
+            },
+        };
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(long_after, &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Silent);
+        assert_eq!(started.elapsed(), READ.checked_add(SETTLE).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_default_answers_late_with_the_units_of_the_settle() {
+        let lands = AFTER.checked_add(Duration::from_millis(100)).unwrap();
+        let mut transport = Units::new(&[(lands, b"0")]);
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let reply = transport.recv_reply(slew(), &mut buf).await.unwrap();
+
+        assert_eq!(reply, Reply::Late(b"0"));
+        assert_eq!(started.elapsed(), lands.checked_add(SETTLE).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_default_fails_a_settle_that_will_not_go_quiet_with_framing() {
+        let half = SETTLE.checked_div(2).unwrap();
+        let arrivals: Vec<(Duration, &[u8])> = (1..1000_u32)
+            .map(|k| {
+                (
+                    AFTER.checked_add(half.checked_mul(k).unwrap()).unwrap(),
+                    &b"x"[..],
+                )
+            })
+            .collect();
+        let mut transport = Units::new(&arrivals);
+        let started = tokio::time::Instant::now();
+
+        let mut buf = Vec::new();
+        let err = transport.recv_reply(slew(), &mut buf).await.unwrap_err();
+
+        assert!(matches!(err, TransportError::Framing(_)), "got {err:?}");
+        assert_eq!(
+            started.elapsed(),
+            AFTER
+                .checked_add(SETTLE)
+                .unwrap()
+                .checked_add(DEFAULT_IO_TIMEOUT)
+                .unwrap()
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // open_tcp_stream's connect bound
+    // -----------------------------------------------------------------
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_has_not_connected_by_the_bound_fails_as_open() {
+        let bound = Duration::from_secs(3);
+        let started = tokio::time::Instant::now();
+
+        let err = within_connect_bound(bound, std::future::pending::<Result<(), TransportError>>())
+            .await
+            .unwrap_err();
+
+        assert_eq!(started.elapsed(), bound, "no longer than the bound");
+        match err {
+            TransportError::Open(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                assert!(e.to_string().contains("3s"), "names the bound: {e}");
+            }
+            other => panic!("expected Open, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_completes_within_the_bound_is_its_own_answer() {
+        assert_eq!(
+            within_connect_bound(Duration::from_secs(3), async { Ok(7) })
+                .await
+                .unwrap(),
+            7
+        );
+        let refused = within_connect_bound(Duration::from_secs(3), async {
+            Err::<(), _>(TransportError::Open(io::Error::from(
+                io::ErrorKind::ConnectionRefused,
+            )))
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&refused, TransportError::Open(e) if e.kind() == io::ErrorKind::ConnectionRefused),
+            "got {refused:?}"
         );
     }
 }

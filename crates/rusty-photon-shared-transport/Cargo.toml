@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Refcounted multi-client lifecycle scaffolding for duplex transports (serial + UDP)"
+description = "Refcounted multi-client lifecycle scaffolding for duplex transports (serial, UDP and TCP)"
 
 [lints]
 workspace = true

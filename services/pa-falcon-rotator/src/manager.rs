@@ -146,6 +146,7 @@ impl FalconManager {
                 // client is attached, so the answer is trivially yes.
                 Box::pin(async { StateAssertion::Asserted })
             }),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: None,
         };
