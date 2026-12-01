@@ -87,6 +87,13 @@ impl Device for DsdFp2Device {
     }
 
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
+        if connected {
+            // The start the one at startup left undone (the panel
+            // unpowered then) opens the port and handshakes. It runs before
+            // the slot's lock is taken, so `Connected` reads do not wait on
+            // it; `?` does DsdFp2Error → ASCOMError via error.rs.
+            self.manager.ensure_started().await?;
+        }
         // Hold the write lock across the entire check-and-modify so two
         // concurrent `Connected=true` requests for this device can't both
         // observe `session.is_none()`, both call `transport.acquire()`,
@@ -98,10 +105,15 @@ impl Device for DsdFp2Device {
             return Ok(());
         }
         if connected {
-            // The manager runs the start first when the one at startup
-            // failed (the panel unpowered then); `?` does DsdFp2Error →
-            // ASCOMError via the From impl in error.rs.
-            let session = self.manager.connect().await?;
+            // `?` does SessionError<DsdFp2Error> → DsdFp2Error via the
+            // From impl in error.rs, then DsdFp2Error → ASCOMError via
+            // the second From impl on `?`.
+            let session = self
+                .manager
+                .transport()
+                .acquire()
+                .await
+                .map_err(DsdFp2Error::from)?;
             *slot = Some(session);
             debug!("FP2 device connected");
         } else if let Some(session) = slot.take() {
@@ -482,6 +494,39 @@ mod mock_tests {
         assert!(device.connected().await.unwrap());
         device.set_connected(false).await.unwrap();
         assert!(!device.connected().await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connected_answers_while_a_connect_runs_the_start() {
+        use crate::codec::Fp2Codec;
+        use rusty_photon_shared_transport::{Codec as _, TransportFactory};
+        use transport_doubles::HoldingFactory;
+
+        let factory = Arc::new(HoldingFactory::new(MockTransportFactory::default()));
+        let dyn_factory: Arc<dyn TransportFactory> = Arc::<HoldingFactory<_>>::clone(&factory);
+        let manager = FlatPanelManager::new(&test_config(), dyn_factory);
+        let device = Arc::new(DsdFp2Device::new(test_cover_calibrator(), manager));
+
+        // No start at startup: the connect runs it, and its handshake is
+        // held on the wire.
+        factory.hold_next_reply_to(Fp2Codec.encode(&Command::GetFirmware));
+        let connecting = tokio::spawn({
+            let device = Arc::clone(&device);
+            async move { device.set_connected(true).await }
+        });
+        factory.reply_held().await;
+
+        // On the paused clock the deadline fires as soon as every task
+        // waits, so a read queued behind the start fails here at once.
+        let connected = tokio::time::timeout(Duration::from_secs(1), device.connected())
+            .await
+            .expect("Connected waited on the start a connect is running")
+            .unwrap();
+        assert!(!connected, "the connect has not finished");
+
+        factory.release_reply();
+        connecting.await.unwrap().unwrap();
+        assert!(device.connected().await.unwrap());
     }
 
     #[tokio::test]

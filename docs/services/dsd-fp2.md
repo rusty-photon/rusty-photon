@@ -335,7 +335,11 @@ client's connect; this section says what the FP2 does at each step.
    start that fails again answers `NOT_CONNECTED`, naming the port and
    the cause (`the panel on COM4 is unavailable: connection failed: The
    system cannot find the file specified.`), and the service goes on
-   serving for the next try. On a transport that has started,
+   serving for the next try. The start runs before the device takes its
+   session slot's lock, so `Connected` reads answer while it opens the
+   port and handshakes, and the manager serialises starts, so a connect
+   that waited on another's start finds the transport that start left.
+   On a transport that has started,
    `Connected = true` calls `acquire()`, which increments the refcount
    and hands back a session on the port already open, with no handshake.
    Either way, taking the panel up only reads it. The handshake and the
@@ -672,7 +676,7 @@ is a `debug!`, because the client gets the error.
 | `protocol.rs`         | `Command` enum + `RawResponse` body parsers                                                  |
 | `codec.rs`            | `Fp2Codec` — `rusty_photon_shared_transport::Codec` impl                                    |
 | `transport.rs`        | `Fp2SerialTransportFactory` — opens via the shared `open_serial_port`, asserts DTR, wraps in `SerialFrameTransport` |
-| `manager.rs`          | `FlatPanelManager` over `SharedTransport<Fp2Codec>` + `CachedState` + Hooks (handshake / while_open; nothing on last disconnect or shutdown); the startup's start, which serves on when it fails, and the connect, which starts a transport whose start failed |
+| `manager.rs`          | `FlatPanelManager` over `SharedTransport<Fp2Codec>` + `CachedState` + Hooks (handshake / while_open; nothing on last disconnect or shutdown); the startup's start, which serves on when it fails, and `ensure_started`, the start a connect runs when that one failed |
 | `device.rs`           | `DsdFp2Device` implementing ASCOM `Device + CoverCalibrator`; holds a per-device `Session<Fp2Codec>`; its `setup_request` answers the device setup page through the shared handler |
 | `mock.rs`             | `MockTransportFactory` + `MockFrameTransport` (feature `mock`); shared `MockState` simulator; an optional power file: while it is absent, every open fails as an absent port does |
 | `lib.rs`              | Public exports, `ServerBuilder` (wires the setup-page handler into the device and the server), `BoundServer` |
@@ -783,7 +787,7 @@ unit test `manager::mock_tests::handshake_rejects_non_fp2_firmware`.
   malformed input handling (missing `)`, junk before `(`, empty body).
 - `device.rs`: `derive_cover_state` / `derive_calibrator_state`
   state-derivation tables (every cell in the CoverState/CalibratorState
-  tables above).
+  tables above); `Connected` answers while a connect runs the start.
 - `manager.rs`: brightness validation; a connect to an unpowered panel is
   refused as `NOT_CONNECTED` naming the port, the first connect once it is
   powered starts the transport, and a connect while the supervisor recovers

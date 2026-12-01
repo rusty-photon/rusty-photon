@@ -497,9 +497,14 @@ impl<C: Codec> SharedTransport<C> {
     ///
     /// Intended call site: service startup, before the Alpaca HTTP
     /// listener binds, as every driver's `ServerBuilder::build()` does.
-    /// On error, the service should map the returned [`SessionError`]
-    /// to a non-zero `ExitCode` so systemd / orchestration treats
-    /// startup as a failure instead of advertising a broken device.
+    /// On error most services map the returned [`SessionError`] to a
+    /// non-zero `ExitCode`, so systemd / orchestration treats startup as
+    /// a failure instead of advertising a broken device. A service whose
+    /// device is unpowered whenever its rig is idle serves on instead,
+    /// and calls this again at a client's connect only while
+    /// [`is_service_lifetime`](Self::is_service_lifetime) reads `false`,
+    /// so it never cold-starts a transport whose supervisor owns its
+    /// recovery; `dsd-fp2` does.
     ///
     /// Idempotent on a serving transport: a second call that finds
     /// `service_lifetime` and `available` both set returns `Ok(())`

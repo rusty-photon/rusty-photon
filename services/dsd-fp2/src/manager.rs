@@ -6,7 +6,7 @@
 //!
 //! * the typed shared-transport handle every device clones from,
 //! * the start at startup, which leaves the service serving when it fails,
-//!   and the connect, which runs the start a failed one left undone,
+//!   and the start a device's connect runs when that one failed,
 //! * the hooks: the `[GFRM]` handshake and the poll body, with nothing to
 //!   do on the last disconnect or at shutdown,
 //! * the cached state the device's `CoverState` / `CalibratorState` /
@@ -26,10 +26,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_photon_shared_transport::{
-    Hooks, Session, SessionError, SharedTransport, Stamped, StateAssertion, TransportFactory,
-    WireTiming,
+    Hooks, SessionError, SharedTransport, Stamped, StateAssertion, TransportFactory, WireTiming,
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
@@ -117,6 +116,10 @@ pub struct FlatPanelManager {
     cached_state: Arc<RwLock<CachedState>>,
     /// The configured serial port, which a start that fails names.
     port: String,
+    /// Held across [`ensure_started`](Self::ensure_started)'s check and
+    /// start, so two connects cannot both find the transport unstarted.
+    #[debug(skip)]
+    start_lock: Mutex<()>,
 }
 
 impl FlatPanelManager {
@@ -173,6 +176,7 @@ impl FlatPanelManager {
             transport: SharedTransport::new(factory, Fp2Codec, hooks),
             cached_state,
             port: config.serial.port.clone(),
+            start_lock: Mutex::new(()),
         })
     }
 
@@ -181,7 +185,7 @@ impl FlatPanelManager {
     ///
     /// A start that fails is logged and leaves the transport unstarted, so
     /// the service serves the panel as not connected until a client's
-    /// [`connect`](Self::connect) runs the start again. The panel is
+    /// connect runs the start again ([`ensure_started`](Self::ensure_started)). The panel is
     /// unpowered whenever its rig is idle, and a service that exited here
     /// would be restarted every few seconds until it had power, which no
     /// restart brings.
@@ -196,30 +200,34 @@ impl FlatPanelManager {
         }
     }
 
-    /// A session for a device's `Connected = true`, running the start
-    /// first on a transport no start has published.
+    /// Run the start on a transport no start has published. A device's
+    /// `Connected = true` calls it before it takes a session, because the
+    /// start at startup fails while the panel is unpowered.
     ///
-    /// A transport that has started is never started again here: its
-    /// supervisor owns the recovery of a lost panel, and a fresh start
-    /// would take the supervisor away and, failing, leave nothing to retry.
+    /// Starts are serialised here, so a connect that waited on another's
+    /// start reads the mode that start left. A transport that has started
+    /// is never started again: its supervisor owns the recovery of a lost
+    /// panel, and a fresh start would take the supervisor away and,
+    /// failing, leave nothing to retry.
     ///
     /// # Errors
     ///
     /// [`DsdFp2Error::Unavailable`], naming the port and carrying the
     /// cause, when the start fails; the transport stays unstarted for the
     /// next connect.
-    pub async fn connect(&self) -> Result<Session<Fp2Codec>> {
-        if !self.transport.is_service_lifetime() {
-            if let Err(e) = self.transport.start().await {
-                let source = DsdFp2Error::from(e);
-                debug!(port = %self.port, error = %source, "the panel did not start at a connect");
-                return Err(DsdFp2Error::Unavailable {
-                    port: self.port.clone(),
-                    source: Box::new(source),
-                });
-            }
+    pub async fn ensure_started(&self) -> Result<()> {
+        let _start = self.start_lock.lock().await;
+        if self.transport.is_service_lifetime() {
+            return Ok(());
         }
-        self.transport.acquire().await.map_err(DsdFp2Error::from)
+        self.transport.start().await.map_err(|e| {
+            let source = DsdFp2Error::from(e);
+            debug!(port = %self.port, error = %source, "the panel did not start at a connect");
+            DsdFp2Error::Unavailable {
+                port: self.port.clone(),
+                source: Box::new(source),
+            }
+        })
     }
 
     /// Clone the inner `Arc<SharedTransport<Fp2Codec>>` so a device can
@@ -562,7 +570,7 @@ mod mock_tests {
         let (manager, _power_file) = unpowered_manager(&dir);
         manager.start().await;
 
-        let err = manager.connect().await.unwrap_err();
+        let err = manager.ensure_started().await.unwrap_err();
 
         assert!(
             matches!(&err, DsdFp2Error::Unavailable { port, .. } if port == "/dev/mock"),
@@ -585,8 +593,9 @@ mod mock_tests {
         manager.start().await;
         std::fs::write(&power_file, b"").unwrap();
 
-        let session = manager.connect().await.unwrap();
+        manager.ensure_started().await.unwrap();
         assert!(manager.transport().is_service_lifetime());
+        let session = manager.transport().acquire().await.unwrap();
         session.close().await.unwrap();
 
         assert!(
@@ -607,7 +616,7 @@ mod mock_tests {
         let dyn_factory: Arc<dyn TransportFactory> = Arc::<FailingFactory<_>>::clone(&factory);
         let manager = FlatPanelManager::new(&test_config(), dyn_factory);
         manager.start().await;
-        let session = manager.connect().await.unwrap();
+        let session = manager.transport().acquire().await.unwrap();
 
         // The panel loses its power, and the next request fails on the wire.
         std::fs::remove_file(&power_file).unwrap();
@@ -621,13 +630,12 @@ mod mock_tests {
         .await
         .expect("the supervisor never took up the lost panel");
 
-        let second = manager.connect().await.unwrap();
+        manager.ensure_started().await.unwrap();
 
         assert!(
             manager.transport().is_reconnecting(),
             "a connect started the transport afresh and took the recovery from its supervisor"
         );
-        second.close().await.unwrap();
         session.close().await.unwrap();
         manager.transport().shutdown().await.unwrap();
     }
