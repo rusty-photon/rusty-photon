@@ -114,13 +114,15 @@ Every row is from the G7a record unless it says otherwise.
 
 ### What rig2 has
 
-From the G7a record, and from the AP driver's log of its connect there:
+From the G7a record, the AP driver's log of its connect there, and
+APCC's log after the firmware upgrade:
 
-- **Mount:** Mach 1 GTO, GTOCP4 controller, firmware `VCP4-P02-17`, on
-  the observatory's Ethernet. The AP driver's log reads `Controller:
-  GTOCP4`, `Mount Type: Mach 1 GTO`, `Mount has firmware parks = False`
-  and `Precision: RA=2, Dec=1`.
-- **The firmware predates three fixes that bear on this plan.**
+- **Mount:** Mach 1 GTO, GTOCP4 controller, firmware `VCP4-P02-22`, on
+  the observatory's Ethernet: APCC's log reads `Mount Version received:
+  VCP4-P02-22`. The G7a record, made on `VCP4-P02-17` before the upgrade
+  (decision 4), reads `Controller: GTOCP4`, `Mount Type: Mach 1 GTO`,
+  `Mount has firmware parks = False` and `Precision: RA=2, Dec=1`.
+- **The firmware carries three fixes that bear on this plan.**
   Astro-Physics' firmware history ([FW], updated 2026-03-13, newest
   version P02-22) lists in P02-18 "In rare conditions, disabling safety
   timer could cause unintended motion/park", and in P02-19 "Some use of
@@ -138,9 +140,11 @@ From the G7a record, and from the AP driver's log of its connect there:
   `07:31:35.64#` and `+89*59:58.9#`. Astro-Physics publishes nothing
   about that interface.
 - **The parked mount's status string** read `P99000261P000039#` in every
-  snapshot, before and after every start and park in the record: parked,
-  RA tracking stopped, no slew, guide rate 1.0× (§ The command
-  language).
+  snapshot, before and after every start and park in the G7a record:
+  parked, RA tracking stopped, no slew, guide rate 1.0× (§ The command
+  language). On P02-22, after APCC's initialization unparked the mount
+  with `:PO#`, it reads `199000271P000039#`: not parked **with Auto-Park
+  on**, tracking stopped, at the pole.
 - **Park 3 is roof-safe** on rig2, as the owner confirmed; it is where
   APCC parks the mount when `rp` asks for a park through the bridge.
 - **The mount stays powered.** It has been on since 2026-11-22, and
@@ -927,7 +931,10 @@ A new driver service touches the same places the last ones did
 ## Staging
 
 The stages run in the order of the table, but for A7, which waits for
-the AP1100's rig. A0 follows the firmware upgrade (decision 4), so that
+the AP1100's rig, and for A2, which runs beside A0: the protocol crate
+is built and tested on the documented replies and the G7a capture, and
+A0's captures join its fixtures when A0 runs. The shared transport's
+code, A3's first pull request, is built beside A2 as well. A0 follows the firmware upgrade (decision 4), so that
 the replies it captures are those of the firmware the driver will run
 against. A1 to A4 need no rig. A5 changes nothing on the mount; A6 is
 the first stage that moves it, with the owner there, and is a
@@ -946,7 +953,7 @@ session.
 | **A0b** | **PEMPro and the PE curve, on rig2**, with APCC running as it does today (decision 19). PEMPro connects to the AP V2 driver through the bridge and reads the PE curve from the controller, nothing written and nothing moved, while APCC's log records every command the driver passes through it; the owner saves the curve first. A write-back of the identical, saved curve, which confirms the write, is the owner's to schedule, with the mount parked. Then PEMPro is tried with the QHY600M through `qhy-camera` over Alpaca, by the ASCOM Platform's dynamic client, which 32-bit programs can use | The commands that read the curve, and its layout, are on record in the protocol reference, or the record says why not; the PEMPro camera trial's outcome is recorded | Not started |
 | **A1** | **The design.** `docs/services/ap-mount.md` as § Options and A0 settle it, the protocol crate's design, the shared transport's reply kinds in its design doc, the row in [workspace.md](../workspace.md#services), and ADR-028 (decision 13) | The owner has reviewed it, and it is merged | Merged |
 | **A2** | **The scenarios, the simulator and the protocol crate.** The feature files under `@wip`, the simulator answering with A0's replies, `ap-gto-protocol` with its parsers tested on the fixtures | The crate's tests pass; the scenarios compile and are skipped | In progress |
-| **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal, the initialization and the resume after a power cut; pulses and guide rates; the guard and the watchdog's feed; the custom Actions (PEM state, the initialization, the watchdog's disabling, `ParkMatchesPowerUpPose`) and the guarded `CommandString` that N.I.N.A.'s Astro-Physics park needs (decision 18); the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | Not started |
+| **A3** | **The driver.** Several pull requests, in this order: the stream transport and the shared transport's reply kinds; the connect, the reads and the poll; tracking, slews, abort and sync; park, unpark, the uninitialized refusal, the initialization and the resume after a power cut; pulses and guide rates; the guard and the watchdog's feed; the custom Actions (PEM state, the initialization, the watchdog's disabling, `ParkMatchesPowerUpPose`) and the guarded `CommandString` that N.I.N.A.'s Astro-Physics park needs (decision 18); the setup pages, TLS and auth | BDD green with `@wip` gone; ConformU on the simulator clean in CI | First pull request (the shared transport's code) in progress |
 | **A4** | **The workspace.** § Workspace integration | The nightly packages carry the service on three platforms; `doctor` passes on an install against the simulator | Not started |
 | **A5** | **rig2 by day, nothing moving**, the mount parked throughout. The owner sets APCC's Safety Park action to "In Place" and stops APCC and the bridge; the nightly with the service installed and configured, the watchdog's feed enabled; the service started and read over Alpaca directly; `doctor --fix` and `doctor`. Then the owner disables the watchdog from the setup page, which disarms it, stops the service, disables the feed in its configuration and moves the configuration aside, so that it stays stopped through reboots and upgrades: `ap-mount`'s configuration names the controller and has no default, so it is a config-gated service, which stops cleanly under the service manager while its configuration is absent ([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)); APCC's Safety Park action is set back as found; and APCC and the bridge start again, so that rig2's nights stay on the bridge, with the watchdog action they had, which `rp` and the guider still point at (decision 10) | The service serves the parked mount over HTTPS and feeds the watchdog; the mount's status, position and park state read the same before and after; the service stays stopped across a restart of rig2; the bridge serves the mount again afterwards, with APCC's Safety Park settings as A0 found them; a record | Not started |
 | **A6** | **rig2 on sky, the owner there: a validation session.** The owner sets APCC's Safety Park action to "In Place", clears the meridian delay in APCC (or checks its "Clear Meridian Delay on Exit") and resets its tracking to sidereal, which zeroes the custom rates, stops APCC and the bridge, puts the service's configuration back with the feed enabled, starts the service and re-arms the watchdog from the setup page, confirming its action where C5 asks; `rp`'s mount entry and the guider's mount URL move from the bridge to the service. Unpark, tracking, slews on both sides, a sync from a plate solve, a calibration and guiding by the guider, the guard stopping tracking at a limit set close for the test, the watchdog stopping the tracking mount in place when the service is stopped with a short interval set for the test, a park to Park 3, and N.I.N.A.'s core mount functions and its Astro-Physics park against the service; with `resume_after_power_cut` set for the test, a cut of the parked mount's power, the uninitialized controller's replies captured, and its resume by `Unpark` (C2); then ConformU's full run against the mount. Afterwards, pass or fail, the owner disables the watchdog from the setup page, which disarms it, stops the service, disables the feed in its configuration and moves the configuration aside, then puts `rp`, the guider and APCC back on the bridge with APCC's Safety Park action as found | ConformU clean on both suites; `rp` binds the service and its site check passes; each step behaves as the design says; a record | Not started |
@@ -1162,8 +1169,7 @@ PEMPro writes the curve, when the owner also revised decision 2.
   `:B1#` (perhaps the reticle-brightness command the AP driver's
   history mentions), `:G_N#`, `:HRG#`, `:HDG#` and `:K#` on rig2's
   controller.
-- Whether rig2's servo has Auto-Park set (its `:GOS#` shows it once the
-  mount is unparked), and the command that sets it.
+- The command that sets the servo's Auto-Park (rig2's reads on).
 - That `:PO#` starts tracking, which every source implies and [CMD]
   does not state; the reply of `:Sh`; the meridian delay's set command
   (likely `:SM`) and any command that reads it.
@@ -1188,8 +1194,6 @@ PEMPro writes the curve, when the owner also revised decision 2.
   `u_port`) AP's FindMounts stores their answers in.
 - Whether PEMPro, a 32-bit program, can use an Alpaca camera through
   the ASCOM Platform's dynamic client.
-- The exact commands N.I.N.A.'s Astro-Physics park sends, which A1
-  reads from its source.
 - How closely consecutive pulses deliver a pulse longer than one
   command's bound, which A6 measures.
 - Whether a park the watchdog makes in place, or one from the keypad,

@@ -542,7 +542,7 @@ pub struct StatusString {
 ```
 
 - **Forms.** It parses 13 characters (GTOCP3 Rev T through VCP4-P01-14),
-  14 (P02) and up to 32 (rig2's VCP4-P02-17 answers 16), all printable
+  14 (P02) and up to 32 (rig2's controller answers 16 on P02-17 and P02-22), all printable
   ASCII. Fewer than 13 is `Malformed`: the 11-character Rev S form
   belongs to a controller the gate refuses anyway.
 - **Every field enum has an `Unrecognised(u8)` variant.** A character no
