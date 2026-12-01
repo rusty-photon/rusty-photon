@@ -1966,6 +1966,16 @@ slug or an absent store both error); `capture` denormalizes
 `slug`/`display_name`/`ra_hours`/`dec_degrees` onto the document's
 `target` field (§ Exposure Document).
 
+`capture` resolves the target **before** it claims the camera, so
+before any frame geometry write, `exposure_started` or
+`StartExposure`. An invalid slug, an unknown slug, an absent store and
+a `Light` frame with no target are all known from the request and the
+store alone, so each is refused before the shutter opens, with no
+`exposure_started`/`exposure_failed` pair, rather than at the end of an
+exposure it would cost — on a 1-hour sub, the hour. The document
+carries the row as it read at that moment: a target edited or removed
+while the frame exposes changes nothing about the frame.
+
 When `frame_type` is `Dark`/`Flat`/`Bias` (calibration frames —
 `calibrator-flats`' `take_flats` and any future dark/bias capture
 flow, neither of which images a sky object), `target` is
