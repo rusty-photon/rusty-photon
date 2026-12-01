@@ -1856,6 +1856,20 @@ verifiers take that `503` as proof that the service serves
 - **Not ConformU.** The guider is no Alpaca device, so there is nothing
   for ConformU to check.
 
+## Real-hardware validation
+
+The evidence trail is [`docs/validation/`](../validation/README.md). This
+service's records:
+
+- [2026-11-22 — an hour of guide frames recorded on rig2 and replayed](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)
+  (the QHY5III678M binned 2 × 2, Windows 11 x64): the star selection and
+  measurement over 1,441 frames, with the default star values.
+- [2026-11-28 — the service brought up on rig2 under `rp`](../validation/2026-11-28-guider-bring-up-rig2/README.md)
+  (the QHY5III678M binned 2 × 2, and the Mach 1 GTO through an ASCOM
+  Remote Server bridge, Windows 11 x64): `guider doctor` and `rp`'s check
+  of the guider's devices pass, 8 guide stars are selected on sky, and a
+  calibration's West leg is measured.
+
 ## MVP Scope
 
 ### In scope for v1
