@@ -150,9 +150,13 @@ Feature: Park poses and Park
     And the controller is now "unparked and still"
 
   Scenario: A park whose goto ends away from its pose fails and is left still and not parked
-    Given the controller is seeded with:
+    A meridian delay of +1 h moves the meridian west of Park 4's hour angle,
+    +00:00:00.20, so the controller takes its goto on the West side, where
+    the pose reads East.
+    Given the configuration sets "mount.park.position" to "park_4"
+    And the controller is seeded with:
       | field                | value |
-      | meridian_delay_hours | -1.0  |
+      | meridian_delay_hours | 1.0   |
     And the controller is "unparked and tracking"
     And a running ap-mount service
     And a client is connected

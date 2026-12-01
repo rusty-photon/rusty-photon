@@ -2366,7 +2366,15 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   check on, a goto into the fixed limit refused in silence, a `0` that
   comes late;
 - timed pulses at the guide rate that a quit does not end, `000` as a
-  move with no end of its own, a ceiling of 999 ms;
+  move with no end of its own, a ceiling of 999 ms; a pulse across a pole
+  carries the mount over it, the declination folding back and the hour
+  angle and the side flipping, so no pulse lands exactly on the pole;
+- the short format rounding a declination to the arcminute, so one within
+  30″ of a pole reads `+90*00`;
+- a horizon check that refuses a target at or below 0°, the poses on the
+  horizon included;
+- a controller that answers `1` to the site's writes and keeps its own
+  site, so an initialization's read-back finds the site unwritten;
 - tracking at each rate, a custom rate left set, the side `:pS#` reports
   by hour angle, the fixed counterweight-up limit, at which tracking
   stops and the status reports the limit;

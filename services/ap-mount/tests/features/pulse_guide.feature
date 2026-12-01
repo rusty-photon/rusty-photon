@@ -19,9 +19,11 @@ Feature: Pulses
 
   Background:
     Given the controller is seeded with:
-      | field              | value |
-      | connections_answer | long  |
-    And the controller is "unparked and tracking"
+      | field               | value    |
+      | connections_answer  | long     |
+      | mount               | tracking |
+      | hour_angle_hours    | -2.0     |
+      | declination_degrees | 20.0     |
     And a running ap-mount service
     And a client is connected
     And the command log is noted

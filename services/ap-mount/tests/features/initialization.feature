@@ -15,13 +15,11 @@ Feature: Initialization
   captured power-up (VCP4-P02-22); the state after :PO# is rig2's capture
   after APCC's park-off.
 
-  Background:
+  Scenario: An initialization from the stored park writes clock, site, park-off, PEM and park, in order
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
     And a client is connected
     And the command log is noted
-
-  Scenario: An initialization from the stored park writes clock, site, park-off, PEM and park, in order
     When a client calls the Action "InitializeController" with parameters:
       """
       {"source": "stored_park", "power_cycled": true, "at_pose": true}
@@ -48,6 +46,10 @@ Feature: Initialization
     And the state record holds "verdict" as "initialized"
 
   Scenario Outline: An initialization from <pose> calibrates there with :CM# and parks
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
       """
       {"source": "<pose>", "power_cycled": true, "at_pose": true}
@@ -79,7 +81,8 @@ Feature: Initialization
 
   Scenario: PEM configured off leaves out :pP#
     Given the configuration sets "mount.pem.playback_at_initialization" to "false"
-    And a setup-page save reloads the service
+    And the controller is "uninitialized and parked"
+    And a running ap-mount service
     And a client is connected
     And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
@@ -90,6 +93,10 @@ Feature: Initialization
     And the controller did not receive ":pP#" since the note
 
   Scenario Outline: An initialization is refused when <why>, nothing sent
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
       """
       <parameters>
@@ -104,6 +111,10 @@ Feature: Initialization
       | at_pose is not true         | {"source": "park_3", "power_cycled": true, "at_pose": false}        | at_pose      |
 
   Scenario: Malformed parameters are an invalid value
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
       """
       {"source": "park_9", "power_cycled": true, "at_pose": true}
@@ -111,11 +122,8 @@ Feature: Initialization
     Then the request fails with INVALID_VALUE
 
   Scenario: An initialized controller is refused an initialization
-    Given the controller changes to "parked"
-    And the controller changes with:
-      | field       | value |
-      | initialized | true  |
-    And a setup-page save reloads the service
+    Given the controller is "parked"
+    And a running ap-mount service
     And a client is connected
     And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
@@ -126,7 +134,11 @@ Feature: Initialization
     And the controller received nothing but reads since the note
 
   Scenario: From the stored park a controller that does not read parked is refused
-    Given the controller changes to "uninitialized and still"
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
+    And the controller changes to "uninitialized and still"
     And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
       """
@@ -137,6 +149,10 @@ Feature: Initialization
     And the controller received nothing but reads since the note
 
   Scenario: The controller page initializes with its boxes ticked and redirects to the outcome
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
     When the operator runs "initialize" on the controller page with:
       | field        | value  |
       | source       | park_3 |
@@ -147,6 +163,10 @@ Feature: Initialization
     And the state record holds "verdict" as "initialized"
 
   Scenario: The controller page refuses an unticked box with 422
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
     When the operator runs "initialize" on the controller page with:
       | field        | value  |
       | source       | park_3 |
@@ -155,13 +175,31 @@ Feature: Initialization
     And the controller received nothing but reads since the note
 
   Scenario: A sequence that fails at the site's read-back stops there, the verdict latched
-    Given the controller changes with:
-      | field         | value |
-      | reply_delay_ms | 2500 |
+    The controller answers 1 to the site's writes and keeps its own site,
+    30 degrees north, so the read-back finds the site unwritten.
+    Given the controller is seeded with:
+      | field                 | value |
+      | site_latitude_degrees | 30.0  |
+      | ignore_site_writes    | true  |
+    And the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And a client is connected
+    And the command log is noted
     When a client calls the Action "InitializeController" with parameters:
       """
       {"source": "park_3", "power_cycled": true, "at_pose": true}
       """
     Then the request fails with INVALID_OPERATION
+    And the error names "site"
+    And the controller received, in order, since the note:
+      | frame |
+      | :SG   |
+      | :SC   |
+      | :SL   |
+      | :St   |
+      | :Sg   |
+      | :Gt#  |
+    And the controller did not receive ":Sr" since the note
+    And the controller did not receive ":CM#" since the note
     And the controller did not receive ":KA#" since the note
     And the state record holds "verdict" as "uninitialized"

@@ -128,6 +128,21 @@ async fn did_not_receive(world: &mut ApMountWorld, item: String) {
     );
 }
 
+/// `first` is received, and no `then` comes before it.
+#[then(expr = "the controller received {string} before any {string} since the note")]
+async fn received_before_any(world: &mut ApMountWorld, first: String, then: String) {
+    let frames = world.frames_since_note().await;
+    let first_at = frames
+        .iter()
+        .position(|f| frame_is(f, &first))
+        .unwrap_or_else(|| panic!("{first:?} is not among {frames:?}"));
+    let then_at = frames.iter().position(|f| frame_is(f, &then));
+    assert!(
+        then_at.is_none_or(|t| t > first_at),
+        "{then:?} comes before {first:?} in {frames:?}"
+    );
+}
+
 /// The table's frames appear in this order among those received, reads
 /// and other frames allowed between them.
 #[then("the controller received, in order, since the note:")]

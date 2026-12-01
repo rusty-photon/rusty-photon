@@ -48,13 +48,17 @@ Feature: Initialized and uninitialized
     Then the state record holds "verdict" as "initialized"
 
   Scenario: A short-format pole reading is never judged
+    A declination 1.1 arcseconds from the pole reads +90*00 in short
+    format and +89*59:58.9 in long; the declination is read only after the
+    connection's :U#, and the long reading decides.
     Given the controller is seeded with:
-      | field               | value  |
-      | connections_answer  | short  |
-      | mount               | parked |
-      | declination_degrees | 89.9995 |
-    And a running ap-mount service
-    Then the state record holds "verdict" as "initialized"
+      | field               | value     |
+      | connections_answer  | short     |
+      | mount               | parked    |
+      | declination_degrees | 89.999694 |
+    When the service starts
+    Then the controller received ":U#" before any ":GD#" since the note
+    And the state record holds "verdict" as "initialized"
 
   Scenario Outline: Blind tracking is stopped by a start whichever way the right ascension goes
     Given the controller is seeded with:
@@ -71,12 +75,15 @@ Feature: Initialized and uninitialized
       | advances   |
 
   Scenario: Blind tracking after a reconnect is stopped by the poll's first tick
-    Given a running ap-mount service
+    Given the controller is seeded with:
+      | field               | value    |
+      | auto_park           | false    |
+      | mount               | tracking |
+      | hour_angle_hours    | -2.0     |
+      | declination_degrees | 20.0     |
+    And a running ap-mount service
     And the command log is noted
     When the controller's power is cut
-    And the controller changes with:
-      | field     | value |
-      | auto_park | false |
     And the controller's power comes back
     And 3 polling intervals pass
     Then the controller received ":RT9#" since the note

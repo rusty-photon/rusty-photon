@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(read_until_hash(&mut a).await, b"+89*59:58.9#");
         let mut b = sim.connect().unwrap();
         write(&mut b, b":GD#").await;
-        assert_eq!(read_until_hash(&mut b).await, b"+89*59#");
+        assert_eq!(read_until_hash(&mut b).await, b"+90*00#");
     }
 
     #[tokio::test]

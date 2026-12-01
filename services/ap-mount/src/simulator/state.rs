@@ -174,6 +174,9 @@ pub struct StatePatch {
     /// How fast a goto travels, on the larger of its two axes.
     pub slew_degrees_per_second: Option<f64>,
     pub ra_when_uninitialized_and_still: Option<RaWhenStill>,
+    /// The controller answers `1` to the site's writes and keeps its own
+    /// site, so a read-back after them finds the site unwritten.
+    pub ignore_site_writes: Option<bool>,
     /// `false` gives the controller a power-up's uninitialized state with
     /// the power left on, its stored park kept; `true` gives an
     /// uninitialized controller back a pointing, the stored park's pose as

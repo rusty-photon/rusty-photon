@@ -50,6 +50,11 @@ use super::state::{
 const SIDEREAL_RATIO: f64 = 1.002_737_909_35;
 /// The sidereal rate, in arcseconds of hour angle per second.
 const SIDEREAL_ARCSECONDS_PER_SECOND: f64 = 15.041_067;
+/// How far above 0° a target must be for the horizon check to pass it: the
+/// poses on the horizon, which compute to within rounding of 0°, are
+/// refused as the design has it ("Parks 1, 2, 4 and 5 need the
+/// controller's horizon check off").
+const HORIZON_EPSILON_DEGREES: f64 = 1e-6;
 /// rig2's Park 3, as its capture reads it: hour angle −6 h, +89°59′58.9″.
 const RIG2_PARK3_DECLINATION: f64 = 89.0 + 59.0 / 60.0 + 58.9 / 3600.0;
 
@@ -130,6 +135,16 @@ struct Wire {
     slew_degrees_per_second: f64,
 }
 
+/// What the controller does with `:St` and `:Sg`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SiteWrites {
+    /// Keeps the site written.
+    Applied,
+    /// Answers `1` and keeps its own site, so a read-back finds the site
+    /// unwritten.
+    Ignored,
+}
+
 /// The controller.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
@@ -166,6 +181,7 @@ pub struct Model {
     centering_char: u8,
     slew_char: u8,
     wire: Wire,
+    site_writes: SiteWrites,
     power: Power,
     link: Link,
 }
@@ -222,6 +238,7 @@ impl Default for Model {
                 reply_delay: Duration::ZERO,
                 slew_degrees_per_second: 3.75,
             },
+            site_writes: SiteWrites::Applied,
             power: Power::On,
             link: Link::Up,
         }
@@ -409,11 +426,11 @@ impl Model {
             / 1_000.0;
         match pulse.direction {
             GuideDirection::North => {
-                self.declination = (self.declination + arcseconds / 3_600.0).min(90.0);
+                self.move_declination(self.declination + arcseconds / 3_600.0);
                 self.dec_pulse = None;
             }
             GuideDirection::South => {
-                self.declination = (self.declination - arcseconds / 3_600.0).max(-90.0);
+                self.move_declination(self.declination - arcseconds / 3_600.0);
                 self.dec_pulse = None;
             }
             GuideDirection::East | GuideDirection::West => {
@@ -431,6 +448,32 @@ impl Model {
             }
         }
         let _ = now;
+    }
+
+    /// Moves the declination axis to `dec`, carrying the mount over a pole
+    /// it passes: the declination folds back from it, and the hour angle
+    /// and the side flip, as the axis turning on through the pole does.
+    fn move_declination(&mut self, dec: f64) {
+        let folded = if dec > 90.0 {
+            Some(180.0 - dec)
+        } else if dec < -90.0 {
+            Some(-180.0 - dec)
+        } else {
+            None
+        };
+        let Some(folded) = folded else {
+            self.declination = dec;
+            return;
+        };
+        self.declination = folded;
+        self.side = match self.side {
+            Side::East => Side::West,
+            Side::West => Side::East,
+        };
+        self.anchor = match self.anchor {
+            Anchor::HourAngle(ha) => Anchor::HourAngle(fold12(ha + 12.0)),
+            Anchor::RightAscension(ra) => Anchor::RightAscension(fold24(ra + 12.0)),
+        };
     }
 
     /// Ends a park, as "a move, quit, calibrate, or park-off command" does
@@ -660,6 +703,13 @@ impl Model {
                 self.wire.slew_degrees_per_second = v;
             }
         }
+        if let Some(v) = patch.ignore_site_writes {
+            self.site_writes = if v {
+                SiteWrites::Ignored
+            } else {
+                SiteWrites::Applied
+            };
+        }
         if let Some(v) = patch.ra_when_uninitialized_and_still {
             self.ra_when_lost_and_still = v;
         }
@@ -800,7 +850,15 @@ impl Model {
         out
     }
 
+    /// A declination reply. The short format rounds to the arcminute, so a
+    /// declination within 30″ of a pole reads `+90*00` there, as the
+    /// command set gives it.
     fn degrees_reply(degrees: f64, precision: Precision) -> Vec<u8> {
+        let degrees = if precision == Precision::Short {
+            (degrees * 60.0).round() / 60.0
+        } else {
+            degrees
+        };
         let mut out = Declination::from_degrees(degrees.clamp(-90.0, 90.0))
             .map_or_default(|d| d.format(precision))
             .into_bytes();
@@ -1236,11 +1294,15 @@ impl Model {
                 one()
             }
             Setting::Latitude(l) => {
-                self.latitude = l.degrees();
+                if self.site_writes == SiteWrites::Applied {
+                    self.latitude = l.degrees();
+                }
                 one()
             }
             Setting::Longitude(l) => {
-                self.longitude_east = l.east_degrees();
+                if self.site_writes == SiteWrites::Applied {
+                    self.longitude_east = l.east_degrees();
+                }
                 one()
             }
             Setting::PemPlayback(PemPlayback::On) => {
@@ -1316,7 +1378,7 @@ impl Model {
             GotoTarget::HourAngle(ha) => ha,
             GotoTarget::RightAscension(ra) => fold12(self.lst(now) - ra),
         };
-        if self.servo.horizon_check && self.altitude_of(to_ha, dec) < 0.0 {
+        if self.servo.horizon_check && self.altitude_of(to_ha, dec) < HORIZON_EPSILON_DEGREES {
             return Answer::new(
                 replies::goto_below_horizon(),
                 Source::Documented("[CMD]: refused below the horizon"),
@@ -1386,7 +1448,8 @@ mod tests {
     fn test_connection_answers_short_until_u() {
         let mut m = Model::default();
         let mut long = false;
-        assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+89*59#");
+        // Park 3's +89°59′58.9″ rounds to the pole in short format.
+        assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+90*00#");
         assert_eq!(reply(&mut m, T0, b":U#", &mut long), "");
         assert!(long);
         assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+89*59:58.9#");
@@ -2161,6 +2224,94 @@ mod tests {
             },
         );
         assert!(!modelled(send(&mut m, T0, b":GOS#", &mut long)));
+    }
+
+    #[test]
+    fn test_north_pulse_carries_the_mount_over_the_pole() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                mount: Some(MountSeed::Still),
+                ..StatePatch::default()
+            },
+        );
+        // From +89°59′58.9″, 999 ms at 1.0× is 15.0″ north: 13.9″ past the
+        // pole, never exactly on it.
+        send(&mut m, T0, b":Mn999#", &mut long);
+        m.advance(secs(2));
+        let view = m.view(secs(2));
+        let expected = 180.0 - (RIG2_PARK3_DECLINATION + 15.026_026 / 3_600.0);
+        assert!(
+            (view.declination_degrees - expected).abs() < 1e-6,
+            "{view:?}"
+        );
+        assert_eq!(view.pier_side, Side::East);
+        assert!((view.hour_angle_hours - 6.0).abs() < 1e-6, "{view:?}");
+        assert!(!signature_reads(&mut m));
+    }
+
+    #[test]
+    fn test_horizon_check_refuses_a_pose_on_the_horizon() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                mount: Some(MountSeed::Tracking),
+                horizon_check: Some(true),
+                ..StatePatch::default()
+            },
+        );
+        // Park 2: hour angle −6 h, declination 0, altitude 0.
+        send(&mut m, T0, b":Sh-06:00:00.00#", &mut long);
+        send(&mut m, T0, b":Sd+00*00:00.0#", &mut long);
+        assert_eq!(
+            reply(&mut m, T0, b":MS#", &mut long),
+            "1Object is below horizon        #"
+        );
+        send(&mut m, T0, b":Sd+01*00:00.0#", &mut long);
+        assert_eq!(reply(&mut m, T0, b":MS#", &mut long), "0");
+    }
+
+    #[test]
+    fn test_ignored_site_writes_answer_one_and_keep_the_site() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                site_latitude_degrees: Some(30.0),
+                ignore_site_writes: Some(true),
+                ..StatePatch::default()
+            },
+        );
+        assert_eq!(reply(&mut m, T0, b":St+31*32:51#", &mut long), "1");
+        assert_eq!(reply(&mut m, T0, b":Gt#", &mut long), "+30*00:00.0#");
+    }
+
+    #[test]
+    fn test_meridian_delay_puts_park_4s_goto_on_the_other_side() {
+        for (delay, side) in [(0.0, Side::East), (1.0, Side::West)] {
+            let mut m = Model::default();
+            let mut long = true;
+            m.apply(
+                T0,
+                &StatePatch {
+                    mount: Some(MountSeed::Tracking),
+                    meridian_delay_hours: Some(delay),
+                    slew_degrees_per_second: Some(1_000.0),
+                    ..StatePatch::default()
+                },
+            );
+            send(&mut m, T0, b":RT9#", &mut long);
+            send(&mut m, T0, b":Sd-58*30:00.0#", &mut long);
+            send(&mut m, T0, b":Sh+00:00:00.20#", &mut long);
+            assert_eq!(reply(&mut m, T0, b":MS#", &mut long), "0");
+            m.advance(secs(5));
+            assert_eq!(m.view(secs(5)).pier_side, side, "delay {delay}");
+        }
     }
 
     #[test]
