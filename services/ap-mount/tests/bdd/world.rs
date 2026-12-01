@@ -1,0 +1,500 @@
+//! World for the ap-mount BDD suite.
+//!
+//! Drives a real `ap-mount` binary built with `--features mock`, spawned via
+//! `bdd_infra::ServiceHandle`. The binary serves the controller simulator in
+//! place of its configured link, starts it in the state a scenario seeded
+//! (`--simulator-state <file>`, a JSON patch of the simulator's state), and
+//! mounts `/debug/v1/mock-state` and `/debug/v1/mock-commands`, through
+//! which the steps change the controller while the service runs and read
+//! every frame it received. The steps judge frames with `ap-gto-protocol`'s
+//! own parser and classification, so a command the driver gains is held to
+//! the contract by its class.
+//!
+//! Every feature is `@wip` until the driver lands, and the runner skips it.
+
+#![allow(dead_code)]
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ap_gto_protocol::{Command, CommandClass, ParkEffect};
+use ascom_alpaca::api::telescope::Telescope;
+use ascom_alpaca::api::TypedDevice;
+use ascom_alpaca::{ASCOMError, Client as AlpacaClient};
+use bdd_infra::setup_pages::{self, SetupPagesState, SetupPagesWorld};
+use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
+use bdd_infra::ServiceHandle;
+use cucumber::World;
+use serde_json::{json, Map, Value};
+use tempfile::TempDir;
+use tokio::time::sleep;
+
+/// The poll's cadence the suite configures, `transport.polling_interval`.
+pub const POLLING_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Whole-request budget for one call to a `/debug/v1/*` route.
+const DEBUG_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The ASCOM error codes the feature files name.
+pub const ERROR_CODES: [(&str, u16); 7] = [
+    ("NOT_IMPLEMENTED", 0x400),
+    ("INVALID_VALUE", 0x401),
+    ("NOT_CONNECTED", 0x407),
+    ("INVALID_WHILE_PARKED", 0x408),
+    ("INVALID_OPERATION", 0x40B),
+    ("ACTION_NOT_IMPLEMENTED", 0x40C),
+    ("OPERATION_CANCELLED", 0x40D),
+];
+
+/// The mount states of the tenet-3 matrix, as simulator patches.
+pub fn mount_state(name: &str) -> Value {
+    match name {
+        "parked" => json!({"mount": "parked"}),
+        "unparked and tracking" => json!({"mount": "tracking"}),
+        "unparked and still" => json!({"mount": "still"}),
+        "slewing" => json!({"mount": "slewing"}),
+        "moving" => json!({"mount": "moving"}),
+        "uninitialized and tracking" => {
+            json!({"initialized": false, "auto_park": false, "mount": "tracking"})
+        }
+        "uninitialized and still" => {
+            json!({"initialized": false, "auto_park": false, "mount": "still"})
+        }
+        "uninitialized and moving" => {
+            json!({"initialized": false, "auto_park": false, "mount": "moving"})
+        }
+        "uninitialized and parked" => json!({"initialized": false, "mount": "parked"}),
+        other => panic!("no mount state named {other:?}"),
+    }
+}
+
+/// A feature-file value as JSON: a number, `true`, `false`, `null`, an
+/// object or array literal, or else the text itself as a string.
+pub fn json_value(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+}
+
+/// Sets the dotted `path` in `target`, making the objects on the way.
+pub fn set_path(target: &mut Value, path: &str, value: Value) {
+    let mut node = target;
+    let mut parts = path.split('.').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            node[part] = value;
+            return;
+        }
+        if !node[part].is_object() {
+            node[part] = json!({});
+        }
+        node = &mut node[part];
+    }
+}
+
+/// The configuration the suite starts from: the design's example, a TCP
+/// link the mock binary replaces with the simulator, server port 0, the
+/// poll at [`POLLING_INTERVAL`], rig2's site.
+pub fn default_config() -> Value {
+    json!({
+        "transport": {
+            "kind": "tcp",
+            "host": "simulator.invalid",
+            "port": 23,
+            "command_timeout": "2s",
+            "polling_interval": "500ms",
+            "slow_read_interval": "5s",
+            "goto_silence": "1s",
+            "goto_settle": "250ms"
+        },
+        "server": { "port": 0 },
+        "mount": {
+            "name": "AstroPhysics GTO Mount",
+            "unique_id": "5f0a3b8e-6c1d-4e2f-9a7b-1c2d3e4f5a6b",
+            "site": {
+                "latitude_degrees": 31.547_5,
+                "longitude_degrees": -99.383_3,
+                "elevation_metres": 400.0
+            },
+            "safety_work_stall": "5s"
+        }
+    })
+}
+
+#[derive(Debug, Default, World)]
+pub struct ApMountWorld {
+    pub service: Option<ServiceHandle>,
+    pub mount: Option<Arc<dyn Telescope>>,
+    pub temp_dir: Option<TempDir>,
+    /// The configuration the next start writes.
+    pub config: Option<Value>,
+    /// The simulator state the next start begins in.
+    pub seed: Map<String, Value>,
+    /// The state record the next start finds beside its configuration.
+    pub state_record: Option<Value>,
+    /// The outcome of the last client request: its answer, or the ASCOM
+    /// error's code and message.
+    pub last: Option<Result<String, (u16, String)>>,
+    /// The length of the command log at the note: the frames after it are
+    /// the scenario's.
+    pub mark: usize,
+    /// Whether the seeded mount was parked when the event happened.
+    pub parked_at_event: bool,
+    /// The start's failure, for a start a scenario expects to fail.
+    pub start_failure: Option<String>,
+    /// N.I.N.A.'s opening as sent: each command and what it answered,
+    /// `None` for an error.
+    pub nina_answers: Vec<(String, Option<String>)>,
+    /// The last controller-page response: its status and body.
+    pub page: Option<(u16, String)>,
+    pub setup_pages: SetupPagesState,
+    pub tls_auth: TlsAuthState,
+    pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
+    pub service_restart: bdd_infra::service_restart::ServiceRestartState,
+}
+
+impl SetupPagesWorld for ApMountWorld {
+    fn setup_pages(&mut self) -> &mut SetupPagesState {
+        &mut self.setup_pages
+    }
+}
+
+impl bdd_infra::doctor_smoke::DoctorSmokeWorld for ApMountWorld {
+    fn doctor_smoke(&mut self) -> &mut bdd_infra::doctor_smoke::DoctorSmokeState {
+        &mut self.doctor_smoke
+    }
+
+    fn valid_config(&self) -> Value {
+        self.base_test_config()
+    }
+}
+
+impl bdd_infra::service_restart::ServiceRestartWorld for ApMountWorld {
+    fn service_restart(&mut self) -> &mut bdd_infra::service_restart::ServiceRestartState {
+        &mut self.service_restart
+    }
+
+    fn restarted_service(&mut self) -> &mut ServiceHandle {
+        self.service.as_mut().expect("the service was not started")
+    }
+
+    fn service_behind_auth(&self) -> (u16, &bdd_infra::tls_auth::PkiFixture) {
+        (self.tls_auth.port(), self.tls_auth.pki())
+    }
+}
+
+impl TlsAuthSmokeWorld for ApMountWorld {
+    fn tls_auth(&mut self) -> &mut TlsAuthState {
+        &mut self.tls_auth
+    }
+
+    fn base_test_config(&self) -> Value {
+        self.config.clone().unwrap_or_else(default_config)
+    }
+
+    async fn start_with_tls_auth(&mut self, config: Value) {
+        let handle = bdd_infra::tls_auth::spawn_service_handle(
+            &mut self.tls_auth,
+            env!("CARGO_PKG_NAME"),
+            &config,
+        )
+        .await;
+        self.service = Some(handle);
+    }
+}
+
+fn debug_client() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(DEBUG_REQUEST_TIMEOUT)
+                .build()
+                .expect("reqwest client builds")
+        })
+        .clone()
+}
+
+impl ApMountWorld {
+    pub fn config_mut(&mut self) -> &mut Value {
+        self.config.get_or_insert_with(default_config)
+    }
+
+    fn dir(&mut self) -> PathBuf {
+        self.temp_dir
+            .get_or_insert_with(|| TempDir::new().expect("temp dir"))
+            .path()
+            .to_path_buf()
+    }
+
+    pub fn config_path(&mut self) -> PathBuf {
+        self.dir().join("ap-mount.json")
+    }
+
+    pub fn state_record_path(&mut self) -> PathBuf {
+        self.dir().join("ap-mount.state.json")
+    }
+
+    /// Adds `patch`'s fields to the state the next start begins in.
+    pub fn seed(&mut self, patch: &Value) {
+        for (k, v) in patch.as_object().expect("a patch is an object") {
+            self.seed.insert(k.clone(), v.clone());
+        }
+    }
+
+    fn write_start_files(&mut self) -> Vec<String> {
+        let config = self.config.clone().unwrap_or_else(default_config);
+        let config_path = self.config_path();
+        std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+        if let Some(record) = self.state_record.clone() {
+            let path = self.state_record_path();
+            std::fs::write(path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+        }
+        let seed_path = self.dir().join("simulator-state.json");
+        std::fs::write(
+            &seed_path,
+            serde_json::to_vec(&Value::Object(self.seed.clone())).unwrap(),
+        )
+        .unwrap();
+        vec![
+            "--config".to_owned(),
+            config_path.to_str().unwrap().to_owned(),
+            "--simulator-state".to_owned(),
+            seed_path.to_str().unwrap().to_owned(),
+        ]
+    }
+
+    /// Starts the service on the seeded simulator and acquires Telescope 0.
+    pub async fn start_service(&mut self) {
+        let args = self.write_start_files();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let handle = ServiceHandle::start_with_args(env!("CARGO_PKG_NAME"), &args).await;
+        self.mount = Some(acquire_mount(&handle).await);
+        let config_path = self.config_path();
+        setup_pages::adopt_plain(&mut self.setup_pages, handle.bound_port(), config_path);
+        self.service = Some(handle);
+    }
+
+    /// Starts the service where a scenario expects the start to fail.
+    pub async fn try_start_service(&mut self) {
+        let args = self.write_start_files();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match ServiceHandle::try_start_with_args(env!("CARGO_PKG_NAME"), &args).await {
+            Ok(handle) => {
+                self.mount = Some(acquire_mount(&handle).await);
+                self.service = Some(handle);
+            }
+            Err(e) => self.start_failure = Some(e),
+        }
+    }
+
+    pub async fn ensure_running(&mut self) {
+        if self.service.is_none() {
+            self.start_service().await;
+        }
+    }
+
+    pub async fn stop_service(&mut self) {
+        if let Some(mut handle) = self.service.take() {
+            handle.stop().await;
+        }
+        self.mount = None;
+    }
+
+    pub fn mount(&self) -> &Arc<dyn Telescope> {
+        self.mount.as_ref().expect("the service was not started")
+    }
+
+    pub fn base_url(&self) -> String {
+        let port = self
+            .service
+            .as_ref()
+            .expect("the service was not started")
+            .port();
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// Changes the running simulator's state.
+    pub async fn put_state(&self, patch: &Value) -> Value {
+        let response = debug_client()
+            .put(format!("{}/debug/v1/mock-state", self.base_url()))
+            .json(patch)
+            .send()
+            .await
+            .expect("PUT /debug/v1/mock-state");
+        assert!(
+            response.status().is_success(),
+            "PUT mock-state: {}",
+            response.status()
+        );
+        response.json().await.expect("the state view")
+    }
+
+    /// The running simulator's state.
+    pub async fn state(&self) -> Value {
+        debug_client()
+            .get(format!("{}/debug/v1/mock-state", self.base_url()))
+            .send()
+            .await
+            .expect("GET /debug/v1/mock-state")
+            .json()
+            .await
+            .expect("the state view")
+    }
+
+    /// Every frame the simulator received.
+    pub async fn commands(&self) -> Vec<Value> {
+        debug_client()
+            .get(format!("{}/debug/v1/mock-commands", self.base_url()))
+            .send()
+            .await
+            .expect("GET /debug/v1/mock-commands")
+            .json()
+            .await
+            .expect("the command log")
+    }
+
+    pub async fn note(&mut self) {
+        self.mark = self.commands().await.len();
+    }
+
+    /// The frames received since the note, as received.
+    pub async fn frames_since_note(&self) -> Vec<String> {
+        self.commands()
+            .await
+            .into_iter()
+            .skip(self.mark)
+            .map(|f| f["frame"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    /// The frames since the note, each parsed back with the protocol
+    /// crate's parser; a frame it refuses fails the scenario, since the
+    /// driver encodes only commands of the set.
+    pub async fn commands_since_note(&self) -> Vec<Command> {
+        self.frames_since_note()
+            .await
+            .iter()
+            .map(|f| {
+                Command::from_wire(f.as_bytes())
+                    .unwrap_or_else(|e| panic!("the driver sent {f:?}, outside the set: {e}"))
+            })
+            .collect()
+    }
+
+    /// Records a client request's outcome.
+    pub fn record<T: std::fmt::Debug>(&mut self, result: Result<T, ASCOMError>) {
+        self.last = Some(match result {
+            Ok(v) => Ok(format!("{v:?}")),
+            Err(e) => Err((e.code.raw(), e.message.to_string())),
+        });
+    }
+
+    /// Records a request whose answer is a string, kept verbatim.
+    pub fn record_string(&mut self, result: Result<String, ASCOMError>) {
+        self.last = Some(result.map_err(|e| (e.code.raw(), e.message.to_string())));
+    }
+
+    pub fn last_answer(&self) -> &str {
+        match self.last.as_ref().expect("no request was made") {
+            Ok(answer) => answer,
+            Err((code, message)) => panic!("the request failed: {code:#x} {message}"),
+        }
+    }
+
+    /// The JSON the last request answered.
+    pub fn last_json(&self) -> Value {
+        serde_json::from_str(self.last_answer()).expect("the answer is JSON")
+    }
+
+    pub async fn wait_polling_intervals(&self, n: u32) {
+        sleep(POLLING_INTERVAL * n).await;
+    }
+
+    /// The controller page's URL.
+    pub fn controller_page(&self) -> String {
+        format!("{}/setup/v1/telescope/0/setup?controller", self.base_url())
+    }
+
+    pub async fn get_page(&mut self) {
+        let response = debug_client()
+            .get(self.controller_page())
+            .send()
+            .await
+            .expect("GET the controller page");
+        let status = response.status().as_u16();
+        self.page = Some((status, response.text().await.unwrap_or_default()));
+    }
+
+    /// Posts the controller page's form, `command` and `fields`, from
+    /// `origin` or else the page's own, not following the redirect.
+    pub async fn post_page(
+        &mut self,
+        command: &str,
+        fields: &[(String, String)],
+        origin: Option<&str>,
+    ) {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(DEBUG_REQUEST_TIMEOUT)
+            .build()
+            .unwrap();
+        let mut form = vec![("command".to_owned(), command.to_owned())];
+        form.extend_from_slice(fields);
+        let response = client
+            .post(self.controller_page())
+            .header(
+                "Origin",
+                origin.map_or_else(|| self.base_url(), str::to_owned),
+            )
+            .form(&form)
+            .send()
+            .await
+            .expect("POST the controller page");
+        let status = response.status().as_u16();
+        self.page = Some((status, response.text().await.unwrap_or_default()));
+    }
+
+    pub fn read_state_record(&mut self) -> Value {
+        let path = self.state_record_path();
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        serde_json::from_str(&text).expect("the state record parses")
+    }
+}
+
+/// Whether `command`'s class is a read or a link command: what a connect,
+/// the handshake and the poll may send.
+pub const fn is_read(command: &Command) -> bool {
+    command.class().changes_nothing_on_the_mount()
+}
+
+/// What the tenet-3 contract forbids in every cell: the site, the time, a
+/// tracking or guide rate, backlash, the meridian delay or a park-off.
+/// Backlash, the guide rate and the meridian delay have no command in the
+/// set, so the protocol crate cannot encode them.
+pub const fn is_forbidden_on_any_event(command: &Command) -> bool {
+    matches!(
+        command.class(),
+        CommandClass::Setting | CommandClass::Tracking | CommandClass::Unpark
+    )
+}
+
+/// Whether `command` may end a park, by the protocol crate's table.
+pub const fn may_end_park(command: &Command) -> bool {
+    !matches!(command.park_effect(), ParkEffect::Keeps)
+}
+
+async fn acquire_mount(handle: &ServiceHandle) -> Arc<dyn Telescope> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], handle.port()));
+    let client = AlpacaClient::new_from_addr(addr);
+    for _ in 0..60 {
+        sleep(Duration::from_millis(500)).await;
+        if let Ok(mut devices) = client.get_devices().await {
+            if let Some(TypedDevice::Telescope(mount)) = devices.next() {
+                return mount;
+            }
+        }
+    }
+    panic!("ap-mount did not serve Telescope 0 within 30 seconds");
+}

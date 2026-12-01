@@ -1,0 +1,171 @@
+load("@cr//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+exports_files(
+    ["Cargo.toml"],
+    visibility = ["//visibility:public"],
+)
+
+_INTRA_WORKSPACE_DEPS = [
+    "//crates/rusty-photon-service-lifecycle:rusty-photon-service-lifecycle",
+    "//crates/rusty-photon-shared-transport:rusty-photon-shared-transport",
+]
+
+rust_library(
+    name = "ap-mount_lib",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    aliases = aliases(),
+    crate_name = "ap_mount",
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = ["//visibility:public"],
+    deps = _INTRA_WORKSPACE_DEPS + [
+        "//crates/ap-gto-protocol",
+    ] + all_crate_deps(normal = True),
+)
+
+rust_binary(
+    name = "ap-mount",
+    srcs = ["src/main.rs"],
+    aliases = aliases(),
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    rustc_env = {"CARGO_PKG_NAME": "ap-mount"},
+    visibility = ["//visibility:public"],
+    deps = [":ap-mount_lib"] + _INTRA_WORKSPACE_DEPS + all_crate_deps(normal = True),
+)
+
+# The `mock` feature compiles the controller simulator (src/simulator/),
+# which answers with ap-gto-protocol's fixtures, so this variant links the
+# protocol crate's `fixtures` library. Features are compile-time, not
+# per-target: the unit tests and the BDD binary build on this variant.
+rust_library(
+    name = "ap-mount_lib_mock",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    aliases = aliases(),
+    crate_features = ["mock"],
+    crate_name = "ap_mount",
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = _INTRA_WORKSPACE_DEPS + [
+        "//crates/ap-gto-protocol:ap-gto-protocol_fixtures",
+    ] + all_crate_deps(normal = True),
+)
+
+rust_binary(
+    name = "ap-mount_mock",
+    srcs = ["src/main.rs"],
+    aliases = aliases(),
+    crate_features = ["mock"],
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    rustc_env = {"CARGO_PKG_NAME": "ap-mount"},
+    deps = [":ap-mount_lib_mock"] + _INTRA_WORKSPACE_DEPS + all_crate_deps(normal = True),
+)
+
+# The simulator's unit tests, under `mock` as Cargo runs them with
+# `--features mock`. `crate_features` is set on the rust_test itself: a
+# rust_test with `crate = ...` does not inherit the library's features.
+rust_test(
+    name = "ap-mount_unit_test",
+    size = "small",
+    aliases = aliases(
+        normal_dev = True,
+        proc_macro_dev = True,
+    ),
+    crate = ":ap-mount_lib_mock",
+    crate_features = ["mock"],
+    proc_macro_deps = all_crate_deps(
+        proc_macro = True,
+        proc_macro_dev = True,
+    ),
+    deps = _INTRA_WORKSPACE_DEPS + [
+        "//crates/ap-gto-protocol:ap-gto-protocol_fixtures",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+_BDD_DEPS = [
+    "//crates/ap-gto-protocol",
+    "//crates/bdd-infra:bdd-infra_tls_auth",
+] + all_crate_deps(
+    normal = True,
+    normal_dev = True,
+)
+
+rust_test(
+    name = "bdd",
+    # Every scenario spawns a service process; generous timeout.
+    size = "large",
+    srcs = ["tests/bdd.rs"] + glob(["tests/bdd/**/*.rs"]),
+    aliases = aliases(
+        normal_dev = True,
+        proc_macro_dev = True,
+    ),
+    crate_root = "tests/bdd.rs",
+    data = [
+        "Cargo.toml",
+        ":ap-mount_mock",
+    ] + glob(["tests/features/**"]),
+    edition = "2021",
+    env = {
+        "BDD_PACKAGE_DIR": "services/ap-mount",
+        "AP_MOUNT_BINARY": "$(rootpath :ap-mount_mock)",
+        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :ap-mount_mock)",
+    },
+    proc_macro_deps = all_crate_deps(
+        proc_macro = True,
+        proc_macro_dev = True,
+    ),
+    # bdd-infra derives {PKG_UPPER_SNAKE}_BINARY from CARGO_PKG_NAME.
+    rustc_env = {"CARGO_PKG_NAME": "ap-mount"},
+    tags = ["bdd"],
+    use_libtest_harness = False,
+    deps = _BDD_DEPS,
+)
+
+# tests/step_match.rs: every step of every scenario, @wip ones included,
+# matches exactly one step definition. It starts no service.
+rust_test(
+    name = "step_match",
+    size = "small",
+    srcs = ["tests/step_match.rs"] + glob(["tests/bdd/**/*.rs"]),
+    aliases = aliases(
+        normal_dev = True,
+        proc_macro_dev = True,
+    ),
+    crate_root = "tests/step_match.rs",
+    data = glob(["tests/features/**"]),
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(
+        proc_macro = True,
+        proc_macro_dev = True,
+    ),
+    rustc_env = {"CARGO_PKG_NAME": "ap-mount"},
+    deps = _BDD_DEPS,
+)
+
+# The files the tools crate's bare-reference guard reads
+# (tools/rusty-photon-ci/src/bare_refs.rs).
+filegroup(
+    name = "sources",
+    srcs = glob(
+        [
+            "**/*.rs",
+            "**/*.feature",
+            "**/*.toml",
+            "**/*.bzl",
+            "**/*.bazel",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//tools/rusty-photon-ci:__pkg__"],
+)

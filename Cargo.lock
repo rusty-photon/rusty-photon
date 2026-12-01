@@ -121,6 +121,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ap-mount"
+version = "0.1.0"
+dependencies = [
+ "ap-gto-protocol",
+ "ap-mount",
+ "ascom-alpaca",
+ "async-trait",
+ "axum",
+ "bdd-infra",
+ "cargo-husky",
+ "cucumber",
+ "reqwest",
+ "rusty-photon-service-lifecycle",
+ "rusty-photon-shared-transport",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

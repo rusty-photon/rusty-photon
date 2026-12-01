@@ -341,7 +341,7 @@ releases a session on it.
      `:Gg#`, `:GC#`, `:GL#`, `:GG#`, and the custom rates and the
      meridian delay as the poll reads them, which fill the state;
    - the [uninitialized judgement](#the-signature) from the long-format
-     replies, latched and recorded.
+     `:GD#` and the `:GC#`, latched and recorded.
 3. **The no-client state**, which the transport asserts at every cold
    start: for this driver it is nothing, and nothing is sent.
 4. **The start's own work**, the transport's `on_cold_start`, which runs
@@ -552,52 +552,73 @@ and stops its blind tracking.
 ### The signature
 
 A controller is judged **uninitialized** when a long-format `:GD#`
-reply reads exactly +90°00′00.0″ or −90°00′00.0″, whatever `:GR#` reads
-and whether or not it tracks.
+reply reads exactly +90°00′00″ or −90°00′00″, **or** `:GC#` reads
+`0/0/0`, its date not written since a power-up; either half alone
+decides, whatever `:GR#` reads and whether or not it tracks. The
+protocol crate states the rule as one predicate,
+`is_power_up_signature(dec, date)`
+([ap-gto-protocol § The power-up signature](../crates/ap-gto-protocol.md#the-power-up-signature)).
+The declination half is judged at every handshake and every tick; the
+date half at every handshake and at each slow read, which reads `:GC#`.
 
-- **The sources.** Astro-Physics' V2 driver "recognizes the mount has
-  been power cycled by unique RA/Dec values (RA=0, Dec=90)" ([V2M]
+- **The capture.** rig2's VCP4-P02-22, powered up and not yet
+  initialized, answered `:GOS#` with `P29000272O000039` (parked by
+  Auto-Park, PEM off), `:GR#` with `00:00:00`, `:GD#` with `+90*00:00`,
+  `:pS#` with `West`, and `:GC#` with `0/0/0` until a date was written
+  (APCC's log of its first start after the firmware upgrade, 2026-11-29;
+  the fixture `captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies`
+  of `ap-gto-protocol`). After APCC's `:PO#` it read
+  `199000271P000039` and `+89*59:59.0`
+  (`captured/vcp4-p02-22/2026-11-29-rig2-still-http.replies`).
+- **The sources agree.** Astro-Physics' V2 driver "recognizes the mount
+  has been power cycled by unique RA/Dec values (RA=0, Dec=90)" ([V2M]
   p. 64). Astro-Physics' FindMounts requires both, `:GR#` exactly
   `00:00.0` and `:GD#` exactly `+90*00:00`; INDI tests `:GR#` alone,
   before it sends `:U#` (`lx200apdriver.cpp`, `isAPInitialized`); and
   [FW] P01-09 has "both hour angle commands" answer `0:00.0` on an
-  uninitialized controller, without naming them
+  uninitialized controller, which the capture's `:GH#` and `:Gh#` show
   ([the command set § The power-up signature](../references/astro-physics-gto-command-set.md#the-power-up-signature)).
-- **Declination alone.** Whether an uninitialized controller keeps
-  reading right ascension 0 once its tracking stops is not on record.
-  A signature that required it, as FindMounts' does, would pass a
-  controller as initialized on a reading taken after its tracking had
-  stopped, by the driver's own `:RT9#` or by Auto-Park, which fails
-  open. Right ascension alone, as INDI tests it, reads a mount tracking
-  a target at 0h as uninitialized, and a parked mount, whose right
-  ascension advances with the clock, reads `00:00.0` in short format for
-  six seconds of every sidereal day.
+- **Either half alone.** The date stays unset only until the first
+  `:SC`, and the declination stays at the pole only until the first sync
+  or goto, so a controller another program has half initialized (a date
+  written, no pointing given) is still caught, and so is one whose
+  pointing a sync gave before any date.
+- **Not the right ascension.** Whether an uninitialized controller keeps
+  reading right ascension 0 once its tracking stops is not on record: the
+  capture's controller was parked, not tracking. A signature that
+  required it, as FindMounts' does, would pass a controller as
+  initialized on a reading taken after its tracking had stopped, by the
+  driver's own `:RT9#` or by Auto-Park, which fails open. Right ascension
+  alone, as INDI tests it, reads a mount tracking a target at 0h as
+  uninitialized, and a parked mount, whose right ascension advances with
+  the clock, reads `00:00.0` in short format for six seconds of every
+  sidereal day.
 - **Both poles.** Which pole a controller in the southern hemisphere
   powers up at is not on record, and counting both costs nothing: the
   driver never points inside the pole margin.
-- **Long format only.** A short-format `+90*00` can stand for anything
-  within 30″ of the pole, and APCC's Park 3 on rig2 reads 89°59′58.9″
+- **Long format only, for the declination.** A short-format `+90*00` can
+  stand for anything within 30″ of the pole, and APCC's Park 3 on rig2
+  reads 89°59′58.9″
   ([its record](../validation/2026-11-27-mount-bridge-mach1-gto-rig2/README.md)),
   so a mount parked there shows FindMounts' short-format signature for
   a few seconds a day as its right ascension passes 0h. The handshake
-  makes the port answer long before it judges, and a short reply is
-  never judged.
+  makes the port answer long before it judges, and a short declination
+  is never judged. The date's reply has one form.
 - **Nothing the driver does reads as the signature.** Its slews and
   syncs keep the pole margin, 60″ by default and never under 10″, from
   the poles and its Park 3 sits at that margin
-  ([§ Park poses](#park-poses)), and the long format reads to 0.1″. A
-  reading of exactly ±90° is therefore the controller's power-up value,
-  or a mount another commander drove onto the pole; both are refused
-  motion, the safe side.
+  ([§ Park poses](#park-poses)), and a long-format reading resolves
+  0.1″. A reading of exactly ±90° is therefore the controller's power-up
+  value, or a mount another commander drove onto the pole; both are
+  refused motion, the safe side. The driver writes a date only in an
+  initialization or a resume, after which it reads back set.
 
 The signature is narrowed, to right ascension 0 as well, to an
-hour-angle read (APCC's status batch,
-`:GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#`, reads `:GH#` and
-`:Gh#`), or to a `:GOS#` field, only on a captured reply: A6's
-power cut, the AP1100's first power-up at A7, or a day-time power cycle
-of rig2's parked mount. Until one is on record the simulator's
-uninitialized state rests on [V2M], FindMounts and INDI and is marked
-so, and no unattended night depends on it.
+hour-angle read, or to a `:GOS#` field, only on a further capture: A6's
+power cut of a tracking mount, the AP1100's first power-up at A7. Until
+then the simulator's uninitialized state answers with the power-up
+capture's replies, its right ascension once tracking stops is modelled
+both ways, and no unattended night depends on that.
 
 ### The verdict
 
@@ -1627,8 +1648,10 @@ in degrees per second, one value for both axes. `CanSetGuideRates` is
 false and writing either is `NOT_IMPLEMENTED`: the guider's calibration
 measures the rate it gets, and a rate the driver set would be one more
 thing a connect could change. [CMD] gives 0.5× as the power-up default;
-[CP3REV] (Rev T) and the APCC Help File give 1.0×; A7 records the rate
-after a power-up.
+[CP3REV] (Rev T) and the APCC Help File give 1.0×, and rig2's VCP4-P02-22
+reads 1.0× at its power-up (its status's seventh character `2`, the
+capture of [§ The signature](#the-signature)); A7 records another
+controller's.
 
 ## PEM
 
@@ -1772,8 +1795,11 @@ does.
   tracking: the poll stops it, the record is void because the mount read
   not parked, and the way back is the operator's initialization.
 
-A6, with the key set for the test, and A7 capture these; until then
-the simulator models [CMD]'s text and is marked so.
+rig2's power-up capture shows the second case: a controller Auto-Park
+parked reads `P` in its status after the power-up
+([§ The signature](#the-signature)). A6, with the key set for the
+test, and A7 capture the other two; until then the simulator models
+[CMD]'s text for them and its replies say so.
 
 ### `ParkMatchesPowerUpPose`
 
@@ -2108,7 +2134,8 @@ part of an argument a setting would break:
   protocol crate's type;
 - the pole margin's floor of 10″, which keeps true that nothing the
   driver does reads as the uninitialized signature;
-- the signature itself, a declination of exactly ±90°;
+- the signature itself, a declination of exactly ±90° or the date not
+  set;
 - the poses' hour angles and declinations, which place each pose on the
   side of the meridian that selects its pier side;
 - the 0.01° at which a start warns of a site that differs, which is
@@ -2281,55 +2308,93 @@ lands.
 ### The simulator
 
 Behind the service's `mock` feature, the simulator is a GTO controller
-in software. It sits at the far end of an in-memory byte stream, and the
-service reaches it through its real stream transport, the
-`SerialFrameTransport` every TCP and serial link uses. So the tests
-exercise the reply shapes, the silence and its settle, the late reply
-and the line-feed filler where the driver meets them; a mock below the
-transport, as `star-adventurer-gti`'s plugs in, would leave untested
-exactly what this controller adds to the transport. It parses what it
-receives with `Command::from_wire`, never by matching text.
+in software. It sits at the far end of an in-memory byte stream
+(`tokio::io::duplex`), and the service reaches it through its real
+stream transport, the `SerialFrameTransport` every TCP and serial link
+uses, with the controller's line feed taken as reply filler as the TCP
+link takes it (`SimulatorFactory`). So the tests exercise the reply
+shapes, the silence and its settle, the late reply and the line-feed
+filler where the driver meets them; a mock below the transport, as
+`star-adventurer-gti`'s plugs in, would leave untested exactly what this
+controller adds to the transport. It parses what it receives with
+`Command::from_wire`, never by matching text; a frame outside the set
+is logged with the parser's refusal and answered with nothing, except
+`:Mn000#` and its kin, which it takes as [CMD]'s move with no end of its
+own. It lives as long as the process, so a reload's new transport opens
+a new connection, short again until its `:U#`, to the same controller.
 
 A binary built with `mock` serves the simulator in place of its
 configured link, and mounts `/debug/v1/mock-state` and
 `/debug/v1/mock-commands` beside the Alpaca API, as the GTi's mock
-binary does: a scenario seeds and changes the simulator's state through
-the first while the service runs, and reads every frame it received,
-with its time, from the second.
+binary does. `GET /debug/v1/mock-state` reads the state;
+`PUT /debug/v1/mock-state` applies a patch, a JSON object naming only
+what it changes, in a fixed order whatever the JSON's (the controller's
+settings and knobs, then whether it is initialized and whether its date
+is set, then the mount's state, the pointing, another commander's acts,
+and last the power and the link); `GET /debug/v1/mock-commands` reads
+every frame received, with its time, its connection, the parsed
+command or the parser's refusal, the reply, and the reply's source. The
+binary takes the state to start in with `--simulator-state <file>`, a
+patch, so a scenario seeds what the start's handshake reads; the
+`mock` binary's other flags and its configuration are the driver's.
+
+Its default state is rig2's mount as its captures read it: initialized,
+parked at Park 3 (hour angle −6 h, +89°59′58.9″, `West`), tracking
+stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
+`VCP4-P02-22`. A new connection answers short until its `:U#`.
 
 **What it models**, each a thing a commitment rests on:
 
-- the park that a quit, a move, a timed pulse, a calibrate, a park-off
-  and a goto end, and that lasts through a power cut; the park-off that
-  restores the position the last `:KA#` stored;
-- the uninitialized state after a power cut: the signature, blind
-  tracking unless Auto-Park parked it, the clock gone, the site kept;
-  and both answers to what is not on record, the right ascension holding
-  0 once tracking stops and advancing with its clock, which the
-  scenarios run both ways;
-- the one-way long format per connection, short until `:U#`;
-- gotos that take time, a goto refused in silence, a goto refused
-  below the horizon with the horizon check on, a `0` that comes late;
-- timed pulses at the guide rate that a quit does not end, `000` as an
-  open-ended move, a ceiling of 999 ms;
-- tracking at each rate, a custom rate left set, the meridian delay
-  moving the side a goto takes, the side `:pS#` reports by hour angle,
-  the fixed counterweight-up limit;
-- the watchdog's countdown, with In Place and slewing actions, once A0
-  gives its commands;
-- the trailing line feed the controller adds over TCP, as a knob;
+- the park that a quit, a timed move, a move with no end of its own, a
+  calibrate, a recalibrate, a park-off and a goto end, and that lasts
+  through a power cut; the park-off that restores the position the last
+  `:KA#` stored; a quit that ends a park starts tracking at the selected
+  rate, and `:RT9#` and the rate commands leave a park as it is, the
+  reading [§ Pending stage A0](#pending-stage-a0) leaves to A6;
+- the uninitialized state after a power cut, on rig2's power-up capture:
+  the declination at the pole, the right ascension at 0, the date
+  `0/0/0`, PEM off, the guide rate 1.0×, the site and the UTC offset
+  kept; Auto-Park's park, or blind tracking without it; and both answers
+  to what is not on record, the right ascension holding 0 once tracking
+  stops and advancing with its clock, which the scenarios run both ways;
+  each half of the signature can be seeded alone;
+- the one-way long format per connection, short until `:U#`; a second
+  `:U#` changes nothing;
+- gotos that take time and end at their target, on the side the target's
+  hour angle selects against the meridian a meridian delay moves; a goto
+  refused in silence, a goto refused below the horizon with the horizon
+  check on, a goto into the fixed limit refused in silence, a `0` that
+  comes late;
+- timed pulses at the guide rate that a quit does not end, `000` as a
+  move with no end of its own, a ceiling of 999 ms;
+- tracking at each rate, a custom rate left set, the side `:pS#` reports
+  by hour angle, the fixed counterweight-up limit, at which tracking
+  stops and the status reports the limit;
+- the trailing line feed the controller adds over TCP, and a delay on
+  every reply long enough to stall the safety work, as knobs;
 - another commander: a goto or a target set on another port, a keypad
   move held, a park made elsewhere;
-- the link dropped, with the controller powered or cut.
+- the link dropped, with the controller powered or cut: a drop closes
+  every connection and refuses new ones until it comes back.
 
-**Where its replies come from.** The reads answer with A0's captures,
-landed as fixtures in `ap-gto-protocol`
-([§ Fixtures](../crates/ap-gto-protocol.md#fixtures)); the writes'
-replies come from [CMD] and the sources where they are given, and each
-reply the simulator gives names its source in the simulator's table.
-The uninitialized state rests on [V2M], FindMounts and INDI until A6 or
-A7 captures it, and the scenarios that rest on it say so in their
-feature description.
+The watchdog's countdown is not modelled: its commands are not captured,
+so no command of the set reaches it, and its scenarios wait on A0. The
+controller's sidereal time runs from its seed, and the clock and site
+an initialization writes are kept and read back but do not move it.
+
+**Where its replies come from.** Each reply names its source in the
+simulator's table (`src/simulator/replies.rs`), and the command log
+carries it. The reads answer with the captures landed as fixtures in
+`ap-gto-protocol` ([§ Fixtures](../crates/ap-gto-protocol.md#fixtures)),
+looked up by the command the fixture pairs them with: `:V#`, the
+uninitialized `:GOS#`, `:GR#`, `:GD#`, `:GC#` and `:Rr#` from rig2's
+power-up, the custom rate from its capture after `:PO#`, `:pS#` and the
+initialized status's layout from its parked capture; the other reads are
+the model's values in the captured form. The writes' replies come from
+[CMD] (`:MS#`'s three answers, `:CM#`'s match, `:SC`'s two frames, the
+setters' `1`); `:Sh`'s `1`, `:G_E#`'s `0`, `:ITP#`'s `23`, an
+uninitialized controller's short-format `:GD#`, and what a sync ignored
+while slewing answers are the model's, and say so.
 
 ### Feature files
 
@@ -2356,7 +2421,12 @@ feature description.
 | The resume | `power_cut_resume.feature` | The record held, voided by each cause, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
 | N.I.N.A.'s park | `nina_park.feature` | Each pose's sequence from a parked and an unparked mount; Park 0; a closing `:KA` after a refused park; joined to and superseded by a park to the configured pose; a string outside the park refused |
 | Custom Actions | `actions.feature` | `SupportedActions`; each Action's answer and refusals; an unknown name |
-| Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | as the siblings' files, and `controller_page.feature` | Each command and refusal of the controller page |
+| Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | Each command and refusal of the controller page |
+
+Every feature is tagged `@wip`, which the runner skips, until the piece
+it covers lands. `tests/step_match.rs` holds them to the step
+definitions meanwhile: every step of every scenario, outlines expanded,
+matches exactly one definition, without starting the service.
 
 ### The tenet-3 matrix
 
@@ -2375,7 +2445,8 @@ by its class.
 
 ### Unit tests
 
-- the signature: exactly ±90° in long format, never a short reply;
+- the signature: exactly ±90° in long format, never a short reply, or
+  the date `0/0/0`, each half alone;
 - the poses in both hemispheres, the pole margin, the tolerance, Park 1
   told from Park 5 by side;
 - the mechanical hour angle's fold and the guard's zone;
@@ -2459,12 +2530,12 @@ Facts the design states a behaviour for without having them on record:
 | Whether APCC leaves the horizon check on, a meridian delay or a custom rate (rig2's Auto-Park reads on, [§ What APCC leaves in the servo](#what-apcc-leaves-in-the-servo)) | Parks 1, 2, 4 and 5; the procedures | A0, from APCC's settings |
 | `:pS#` at known hour angles on both sides | `SideOfPier`, the pose check, the guard | A0 on a night, A6 |
 | The reply latency over each path | `goto_silence`, `goto_settle` | A0 |
-| An uninitialized controller's replies, and whether its right ascension holds 0 once tracking stops | The signature | A6's power cut, A7, or a day-time power cycle of rig2's mount |
+| Whether an uninitialized controller's right ascension holds 0 once its tracking stops (rig2's power-up capture has its replies parked) | The signature | A6's power cut, A7 |
 | How a controller parked with `:KA#` reports a power-up, with Auto-Park on and off | The resume | A6, A7 |
 | The reply of `:Sh` (provisionally `1`) | Park | A6 |
 | That `:PO#` starts tracking; that a quit ends a park and keeps the pointing; what a quit does to tracking after an aborted slew; what `:RT9#` and `:pP#` do to a parked mount | Unpark, the resume, the abort, the parked gate | A6 |
 | Pulses longer than 999 ms; the length a chain delivers; pulses on both axes at once | Pulses | A6 |
-| The guide rate after a power-up | Guide rates | A7 |
+| The guide rate after a power-up of another controller than rig2's (rig2's VCP4-P02-22 powers up at 1.0×) | Guide rates | A7 |
 
 ## Open items
 
@@ -2526,10 +2597,15 @@ services/ap-mount/
       watchdog.rs            the watchdog's feed, arm and disarm
       actions.rs             the custom Actions
       command_string.rs      N.I.N.A.'s park translation
-    simulator/               (feature "mock") the controller in software,
-                             the /debug/v1/mock-* routes
+    simulator/               (feature "mock") the controller in software:
+                             mod.rs (the connections, the log,
+                             SimulatorFactory), model.rs, replies.rs (the
+                             reply sources' table), state.rs (the patch
+                             and the view), routes.rs (the
+                             /debug/v1/mock-* routes)
   tests/
     bdd.rs, bdd/, features/  the scenarios
+    step_match.rs            every scenario's steps match one definition
     test_lib.rs              server start and reload (feature "mock")
     conformu_integration.rs  ConformU (feature "conformu")
 ```

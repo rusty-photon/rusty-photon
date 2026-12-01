@@ -1,0 +1,31 @@
+@wip @serial
+Feature: Setup pages
+  The driver configures itself through the two pages the Alpaca
+  Management API defines: /setup holds the transport (the kind selector,
+  the chosen kind's fields and the timings), the server and the security
+  sections and the device list; /setup/v1/telescope/0/setup holds the
+  mount section, the park pose a dropdown of park_1 to park_5, and links
+  to the controller page. A save edits configuration and nothing else: it
+  sends nothing to the controller, and a change of a field reloads the
+  service in process. The rules that span fields refuse a save that
+  breaks them, naming the fields.
+
+  Scenario: The mount's page offers the park pose as a dropdown and links to the controller page
+    Given a running ap-mount service
+    When I open the setup page of device "telescope" 0
+    Then the page shows a dropdown named "mount.park.position" offering "park_1, park_2, park_3, park_4, park_5" with "park_3" chosen
+    And the page shows an input named "mount.name" with value "AstroPhysics GTO Mount"
+
+  Scenario: A save sends nothing to the controller and reloads the service
+    Given a running ap-mount service
+    And the bound port is pinned in the configuration file so a reload keeps the address
+    And the command log is noted
+    When I submit the setup page of device "telescope" 0 setting "mount.settle_after_slew" to "2s"
+    Then the page reports the configuration was saved and the service is reloading
+    And no frame since the note writes the site, the time, a tracking rate or a park-off
+    And no frame since the note ends the park of a parked mount
+
+  Scenario: A save whose safety-work stall is under three polling intervals is refused, naming the field
+    Given a running ap-mount service
+    When I submit the setup page of device "telescope" 0 setting "mount.safety_work_stall" to "1s"
+    Then the page reports the submitted values were rejected naming "mount.safety_work_stall"

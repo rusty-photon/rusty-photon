@@ -34,6 +34,7 @@ members = [
   "crates/rusty-photon-shared-transport",
   "crates/skywatcher-motor-protocol",
   "crates/transport-doubles",
+  "services/ap-mount",
   "services/filemonitor",
   "services/gemini-powerbox-adv3-driver",
   "services/pa-falcon-rotator",
@@ -124,6 +125,7 @@ pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
+ap-gto-protocol = { path = "crates/ap-gto-protocol" }
 bdd-infra = { path = "crates/bdd-infra" }
 guide-simulator = { path = "crates/guide-simulator" }
 guide-simulator-alpaca = { path = "crates/guide-simulator-alpaca" }
