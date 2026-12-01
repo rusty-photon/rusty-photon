@@ -155,7 +155,8 @@ pub enum Stop     { Quit /* :Q# */, TrackingOff /* :RT9# */ }
 pub enum Tracking { Sidereal, Lunar, Solar, King, KingOff } // :RT2# :RT0# :RT1# :RT8# :RT3#
 pub enum Motion   { Slew /* :MS# */, Pulse(Pulse) }         // :Mn|s|e|wNNN#
 pub struct Pulse  { pub direction: GuideDirection, pub duration: PulseDuration }
-pub enum KeepAlive { /* Reset, and Arm (the action set to In Place, then the reset, as one value), once A0 captures them from APCC's traffic */ }
+pub enum KeepAlive { /* Reset; SetInPlace, built only through Arm::commands(), once A0 captures both from APCC's traffic */ }
+pub struct Arm; // Arm::commands() -> [Command; 2]: KeepAlive(SetInPlace), then KeepAlive(Reset)
 ```
 
 There is no variant that carries text, so nothing outside this list can
@@ -247,9 +248,16 @@ action known to be "In Place". The write that sets the action to In
 Place belongs to the class only as the first half of an arm: the pair,
 that write and then the reset, schedules a stop in place and nothing
 else, which the transport's contract counts as one keep-alive. So the
-class holds the reset and `KeepAlive::Arm`, one value that encodes both
-frames, and no member that encodes the write alone; a write of the
-action on its own cannot be built as a `KeepAlive`. The class has no
+class holds two members, `KeepAlive::Reset` and `KeepAlive::SetInPlace`,
+and the second can be built only through `Arm`, a value outside
+`Command` whose one method yields the pair, `SetInPlace` then `Reset`,
+in that order. Each is an ordinary `Command`, one frame with its own
+reply shape, sent as its own exchange: the service sends the two under
+its motion lock, back to back, and treats a failed `Reset` after a sent
+`SetInPlace` as a failed arm, which leaves the action In Place and no
+countdown running. A write of the action on its own cannot be built by
+any caller, and `from_wire` parses `SetInPlace` for the simulator as any
+other frame. The class has no
 members until A0 captures the reset and the action's write from APCC's
 traffic; the watchdog's other commands (its interval, its action set to
 anything but In Place, its disarm) are `Setting`s.
@@ -270,7 +278,7 @@ anything but In Place, its disarm) are `Setting`s.
 | `:MnNNN#`, `:MsNNN#`, `:MeNNN#`, `:MwNNN#` | Motion | Ends | — | `Nothing` | A move |
 | `:KA#` | Park | Keeps | — | `Nothing` | It parks |
 | `:PO#` | Unpark | Ends | — | `Nothing` | Park-off |
-| The watchdog's reset, and `Arm`: its action set to In Place, then the reset (A0) | KeepAlive | — | — | — | A0 |
+| The watchdog's reset (`Reset`), and its action set to In Place (`SetInPlace`, built only through `Arm`, sent just before a `Reset`) (A0) | KeepAlive | — | — | — | A0 |
 
 **What the service builds on it.** "A connect only reads" is a gate that
 passes `Link` and `Read`, and the `Stop` commands C1 names where
