@@ -97,14 +97,16 @@ jobs:
         run: cargo test --locked --workspace --all-features --doc
   macos:
     runs-on: macos-latest
-    # The job takes 22–30 min on a restored Rust cache and 32–38 min cold. It
-    # starts cold whenever no cache entry for its toolchain is left: a new
-    # stable rustc re-keys the entry, and the repo's Actions cache sits at its
-    # 10 GB ceiling, so an entry nothing has read lately is evicted. A
-    # timed-out job saves no cache, so the next run starts cold as well. 60
-    # gives a cold run about 1.6x headroom for a slow hosted runner and still
-    # bounds a hung BDD scenario well short of GitHub's 6 h default.
-    timeout-minutes: 60
+    # The job takes 22–30 min on a restored Rust cache and 32–38 min cold, and
+    # an estimated 57–61 min cold on a hosted runner running about 1.7x
+    # slower than usual. It starts cold whenever no cache entry for its
+    # toolchain is left: a new stable rustc re-keys the entry, and the repo's
+    # Actions cache sits at its 10 GB ceiling, so an entry nothing has read
+    # lately is evicted. A timed-out job saves no cache, so the next run
+    # starts cold as well. 75 covers the cold run on that slow runner with
+    # about 1.25x headroom and still bounds a hung BDD scenario well short of
+    # GitHub's 6 h default.
+    timeout-minutes: 75
     name: macos-latest
     env:
       # macOS has no per-PR deny-warnings gate: bazel.yml's macOS leg is
