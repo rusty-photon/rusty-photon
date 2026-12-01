@@ -26,6 +26,10 @@ crates/rp-catalog/src/data/*.csv -text
 # Linux. A parser tested against them has to meet both.
 services/guider/tests/fixtures/guide-logs/*.txt -text
 
+# The guide logs a validation record holds are its evidence, kept byte for byte
+# as the guider wrote them on the rig: CR LF line endings on Windows.
+docs/validation/*/PHD2_GuideLog_*.txt -text
+
 # insta snapshot goldens (services/ui-htmx/tests/snapshots) are committed once
 # and compared byte-for-byte across OSes. The wildcard above already
 # normalizes them, but be explicit: a CRLF golden checked out on Windows would
