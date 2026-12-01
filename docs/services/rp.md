@@ -2606,8 +2606,10 @@ neighbours.
    same test is made against the sky around the pixel, and a pixel it
    finds hot is hot too. That sky is the median of the 80 pixels on the
    square ring 10 px from the pixel along a row or a column, those inside
-   the frame; its noise is their median absolute deviation × 1.4826, and
-   at least `background_stddev`. Against it a pixel above the detection
+   the frame. Its noise is the median absolute deviation of the sums of
+   the ring's 40 pairs of opposite pixels × 1.4826 / √2, and at least
+   `background_stddev`; where part of the ring lies outside the frame, it
+   is `background_stddev`. Against it a pixel above the detection
    threshold is hot when it is also above that sky by `threshold_sigma` ×
    its noise and no window holds a body above that sky plus 2 × its
    noise, capped likewise. A hot
@@ -2750,7 +2752,11 @@ would measure it as part of the star. Against the sky around it such a
 structure holds no body. The ring lies beyond every window that
 contains the pixel, which reach 4 px, and beyond the core of a star a
 few pixels across. The noise is the ring's own, at least the frame's,
-because brighter sky is noisier: on rig2's guide frames with a patch
+read from sums of opposite pixels, in each of which a plane's slope
+cancels: the ring's pixels themselves spread about their median by
+14.8 × a gradient's slope per pixel, which on a steep gradient would
+lift the threshold above a hot pair. Its own, because brighter sky is
+noisier: on rig2's guide frames with a patch
 lit 3–4σ above the rest around a hot pair and over twice as noisy, the
 pair is detected in 59–88% of the frames against the frame's background
 alone, in 32–41% with the frame's σ above the ring's median, and in
@@ -2767,7 +2773,7 @@ and the defocused samples' HFR reads up to 15% high.
 **Measured on rig2, the sky around a pixel.** On rig2's QHY600M frames
 at bin 1 (79 from 2026-09-08 and 2026-09-26, 66 from 2026-11-05), at
 `threshold_sigma` 5, 8 and 10, the test against the sky around a pixel
-drops 0.02–0.4% of the stars that the test against the frame's
+drops 0.03–0.4% of the stars that the test against the frame's
 background admits. They are hot pixels on sky above the frame's mean,
 and apertures that a hot pixel seeded on a glow below the threshold.
 It moves no frame's aggregate HFR by more than 1.7%, except at
@@ -2780,10 +2786,10 @@ one night, the guider selects the same guide stars in every frame.
 carries its light in one pixel: a hot pixel beside a star's body or
 where the sky changes within 10 px of it, a cluster of five or more
 whose flux sits in one pixel, and a cosmic-ray hit. On rig2's bin-1
-frames at `threshold_sigma` 5 and 8 it removes 0–59 detections per
+frames at `threshold_sigma` 5 and 8 it removes 0–56 detections per
 frame. In a frame taken on another night, 98–100% of them are bright at
 the same sensor pixel, as a hot pixel is; for the stars that rate is
-0.4–1.8%.
+0.3–1.8%.
 
 **Measured on rig2's QHY600M** (uncooled, 530 mm). The nine sweep frames of one
 2026-09-26 `auto_focus` run plus its confirmation frame were measured at
@@ -2887,7 +2893,7 @@ the default sparse gate (`min_star_fraction 0.1`) accepts, at
 
 | Sweep | Settings | Component HFR: vertex, slope, R² | Aperture HFR: vertex, slope, R² |
 |---|---|---|---|
-| 2026-09-08 fine, 100-step grid | σ 10, area 40 | 29774, 4.09, 0.989 | 29775, 4.64, 0.997 |
+| 2026-09-08 fine, 100-step grid | σ 10, area 40 | 29773, 4.09, 0.988 | 29775, 4.64, 0.997 |
 | 2026-09-26 wide (second attempt), 100-step | σ 10, area 40 | 29745, 4.21, 0.978 | 29751, 4.65, 0.996 |
 | 2026-09-26 sized (second attempt), 20-step | σ 10, area 40 | 29741, 3.33, 0.995 | 29741, 4.38, 0.991 |
 | the same | σ 8, area 6 | 29740, 2.96, 0.945 | 29740, 4.22, 0.986 |
@@ -2905,8 +2911,8 @@ small:
 
 | Position | 29066 | 29366 | 29666 | 29966 | 30266 | 30566 | 30866 |
 |---|---|---|---|---|---|---|---|
-| Component HFR (detections) | 5.29 (12) | 16.83 (40) | 4.01 (370) | 7.98 (159) | 8.34 (32) | 4.09 (7) | 4.23 (6) |
-| Aperture HFR (stars) | 33.84 (7) | 19.37 (32) | 4.96 (369) | 9.03 (155) | 23.41 (19) | 37.74 (4) | none (0) |
+| Component HFR (detections) | 5.29 (12) | 16.67 (40) | 4.01 (370) | 7.98 (159) | 8.34 (32) | 4.09 (7) | 4.23 (6) |
+| Aperture HFR (stars) | 33.84 (7) | 19.33 (32) | 4.96 (369) | 8.95 (155) | 23.41 (19) | 37.74 (4) | none (0) |
 
 In apertures, the samples 400 and 700 steps inside focus lie on the
 line from the fine sweep's vertex at 4.6–4.7 px per 100 steps, the

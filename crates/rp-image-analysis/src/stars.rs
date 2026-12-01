@@ -334,11 +334,7 @@ fn find_hot_pixels<T: Pixel>(
             let raw = raw.to_f64();
             raw > threshold
                 && (!holds_body(cell, body_level)
-                    || sky_around(view, cell, &mut ring).is_some_and(|sky| {
-                        let sky = Sky {
-                            stddev: sky.stddev.max(frame.stddev),
-                            ..sky
-                        };
+                    || sky_around(view, cell, frame.stddev, &mut ring).is_some_and(|sky| {
                         let (threshold, body_level) = sky.levels(threshold_sigma);
                         raw > threshold && !holds_body(cell, body_level)
                     }))
@@ -347,35 +343,53 @@ fn find_hot_pixels<T: Pixel>(
         .collect()
 }
 
-/// The sky around `(r, c)`: the median of the pixels of `view` on the
-/// square ring [`SKY_RING_PX`] from it along a row or a column, those
-/// inside the frame, and their median absolute deviation from it as a
-/// Gaussian's standard deviation. `None` when none is inside. `ring` is
-/// scratch space, whatever it held before.
+/// The sky around `(r, c)`. Its level is the median of the pixels of
+/// `view` on the square ring [`SKY_RING_PX`] from it along a row or a
+/// column, those inside the frame. Its noise is read from the sums of the
+/// ring's 40 pairs of opposite pixels, in each of which a plane's slope
+/// cancels, so that a gradient across the ring is not taken for noise:
+/// their median absolute deviation as a Gaussian's standard deviation,
+/// over √2 for the two pixels of a sum, and at least `floor`. Where part
+/// of the ring lies outside the frame, the noise is `floor`. `None` when
+/// no pixel of the ring is inside. `ring` is scratch space, whatever it
+/// held before.
 fn sky_around<T: Pixel>(
     view: &ArrayView2<T>,
     (r, c): (usize, usize),
+    floor: f64,
     ring: &mut Vec<f64>,
 ) -> Option<Sky> {
     let (near, far) = (SKY_RING_PX.saturating_neg(), SKY_RING_PX);
-    let rows = (near..=far).flat_map(move |i| [(near, i), (far, i)]);
-    let columns = (near.saturating_add(1)..far).flat_map(move |i| [(i, near), (i, far)]);
+    // One pixel of each opposite pair, the ring's top row and its right
+    // column below the corner; the other lies at the negated offset.
+    let half = (near..=far)
+        .map(move |i| (near, i))
+        .chain((near.saturating_add(1)..far).map(move |i| (i, far)));
+    let at = |(dr, dc): (isize, isize)| {
+        let cell = (r.checked_add_signed(dr)?, c.checked_add_signed(dc)?);
+        view.get(cell).map(|value| value.to_f64())
+    };
+    let opposite = |(dr, dc): (isize, isize)| (dr.saturating_neg(), dc.saturating_neg());
     ring.clear();
     ring.extend(
-        rows.chain(columns)
-            .filter_map(|(dr, dc)| Some((r.checked_add_signed(dr)?, c.checked_add_signed(dc)?)))
-            .filter_map(|cell| view.get(cell).copied())
-            .map(Pixel::to_f64),
+        half.clone()
+            .flat_map(|offset| [at(offset), at(opposite(offset))])
+            .flatten(),
     );
     let level = lower_median(ring)?;
-    for value in ring.iter_mut() {
-        *value = (*value - level).abs();
+    let mut stddev = floor;
+    if ring.len() == half.clone().count().saturating_mul(2) {
+        ring.clear();
+        ring.extend(half.filter_map(|offset| Some(at(offset)? + at(opposite(offset))?)));
+        if let Some(sum) = lower_median(ring) {
+            for value in ring.iter_mut() {
+                *value = (*value - sum).abs();
+            }
+            let deviation = lower_median(ring).unwrap_or(0.0);
+            stddev = stddev.max(MAD_TO_STDDEV * deviation / std::f64::consts::SQRT_2);
+        }
     }
-    let deviation = lower_median(ring)?;
-    Some(Sky {
-        level,
-        stddev: MAD_TO_STDDEV * deviation,
-    })
+    Some(Sky { level, stddev })
 }
 
 /// The cells of the 3×3 window centred on `(r, c)`, `step` pixels apart,
@@ -1172,36 +1186,76 @@ mod tests {
         assert_eq!(data[[32, 32]], 1022.0);
     }
 
-    /// A hot pair on sky noisier than the frame: 1011, 1030 and 1049 ADU
-    /// in turn along every diagonal, so every ring has a median of 1030
-    /// and a noise of 28 ADU, and every 3×3 window holds three of each.
-    /// The pair lies on a 1011 and a 1030. Above the median by the frame's
-    /// σ, a window's three 1049 cells would make a body with the pair;
-    /// above it by the ring's own noise, nothing but the pair is.
+    /// Sky noisier than the frame: 1030 ADU with noise spread evenly over
+    /// ±48 ADU (a standard deviation near 28) from a hash of the pixel's
+    /// place, so it repeats from run to run.
+    fn noisy_sky() -> Array2<u16> {
+        Array2::from_shape_fn((64, 64), |(r, c)| {
+            let hash = (r.wrapping_mul(73_856_093) ^ c.wrapping_mul(19_349_663)) % 97;
+            982 + u16::try_from(hash).unwrap()
+        })
+    }
+
+    /// A hot pair on [`noisy_sky`]: above the ring's median by the
+    /// frame's σ, its windows' brighter sky would make a body with the
+    /// pair; above it by the ring's own noise, nothing but the pair is.
+    /// Within 10 px of the edge the noise is the frame's, and the sky's
+    /// own peaks go there as well.
     #[test]
     fn suppression_judges_the_sky_around_a_pixel_by_its_own_noise() {
-        let mut arr = Array2::from_shape_fn((64, 64), |(r, c)| [1011_u16, 1030, 1049][(r + c) % 3]);
+        let mut arr = noisy_sky();
         arr[[31, 32]] = 30_000;
         arr[[32, 32]] = 30_000;
+        let inside: Vec<_> = hot_pixels(&arr.view(), &flat_background(), 5.0)
+            .into_iter()
+            .filter(|&(r, c)| (10..54).contains(&r) && (10..54).contains(&c))
+            .collect();
+        assert_eq!(inside, [(31, 32), (32, 32)]);
+    }
+
+    /// A hot pair 150 ADU (30σ) up on sky that climbs 3 ADU a pixel along
+    /// the rows, above the frame's body level around the pair. The ring's
+    /// pixels spread by 30 ADU about their median, but their opposite pairs
+    /// sum alike: the slope is no noise, and the pair stands above the
+    /// threshold from the sky around it.
+    #[test]
+    fn suppression_reads_no_noise_from_a_gradient() {
+        let mut arr = Array2::from_shape_fn((64, 64), |(_, c)| u16::try_from(924 + 3 * c).unwrap());
+        arr[[32, 32]] = 1170;
+        arr[[33, 32]] = 1170;
         let hot = hot_pixels(&arr.view(), &flat_background(), 5.0);
-        assert_eq!(hot, [(31, 32), (32, 32)]);
+        assert_eq!(hot, [(32, 32), (33, 32)]);
     }
 
     /// The sky around a pixel is read from the ring alone, whatever lies
-    /// nearer the pixel: 27 of its pixels at 990, 27 at 1000 and 26 at
-    /// 1010 have a median of 1000 and a median absolute deviation of 10.
+    /// nearer the pixel. Its bottom row and left column hold 1000; its top
+    /// row and right column 990, 1000 and 1010 in turn, 14, 13 and 13 of
+    /// them. The level is the ring's median, 1000; the opposite pairs sum to
+    /// 1990, 2000 and 2010, whose median absolute deviation is 10, a noise
+    /// of 10 × 1.4826 / √2.
     #[test]
-    fn sky_around_is_the_ring_s_median_and_spread() {
+    fn sky_around_is_the_ring_s_median_and_its_opposite_pairs_spread() {
         let mut arr = make_gaussian(64, 64, 32.0, 32.0, 1.5, 20_000.0, 1000.0);
-        let ring = (22..=42)
-            .flat_map(|r: usize| (22..=42).map(move |c: usize| (r, c)))
-            .filter(|&(r, c)| r.abs_diff(32) == 10 || c.abs_diff(32) == 10);
-        for (k, cell) in ring.enumerate() {
-            arr[cell] = [990, 1000, 1010][k % 3];
+        let half = (22..=42).map(|c| (22, c)).chain((23..42).map(|r| (r, 42)));
+        for (k, (r, c)) in half.enumerate() {
+            arr[[r, c]] = [990, 1000, 1010][k % 3];
+            arr[[64 - r, 64 - c]] = 1000;
         }
-        let sky = sky_around(&arr.view(), (32, 32), &mut Vec::new()).unwrap();
+        let sky = sky_around(&arr.view(), (32, 32), 0.0, &mut Vec::new()).unwrap();
         assert_eq!(sky.level, 1000.0);
-        assert!((sky.stddev - 14.826).abs() < 1e-9, "stddev {}", sky.stddev);
+        let stddev = 10.0 * MAD_TO_STDDEV / std::f64::consts::SQRT_2;
+        assert!((sky.stddev - stddev).abs() < 1e-9, "stddev {}", sky.stddev);
+    }
+
+    /// Within 10 px of the frame's edge, part of the ring lies outside it,
+    /// and its noise is the floor.
+    #[test]
+    fn sky_around_near_the_edge_takes_the_floor_for_its_noise() {
+        let arr = noisy_sky();
+        let inside = sky_around(&arr.view(), (32, 32), 5.0, &mut Vec::new()).unwrap();
+        let near_the_edge = sky_around(&arr.view(), (5, 32), 5.0, &mut Vec::new()).unwrap();
+        assert!(inside.stddev > 5.0, "stddev {}", inside.stddev);
+        assert_eq!(near_the_edge.stddev, 5.0);
     }
 
     /// At a corner the ring keeps the 21 of its pixels that lie inside the
@@ -1215,14 +1269,14 @@ mod tests {
         for r in 0..10 {
             arr[[r, 10]] = 1000;
         }
-        let sky = sky_around(&arr.view(), (0, 0), &mut Vec::new()).unwrap();
+        let sky = sky_around(&arr.view(), (0, 0), 0.0, &mut Vec::new()).unwrap();
         assert_eq!((sky.level, sky.stddev), (1000.0, 0.0));
     }
 
     #[test]
     fn a_frame_smaller_than_the_ring_has_no_sky_around_a_pixel() {
         let arr = Array2::<u16>::from_elem((5, 5), 1000);
-        assert!(sky_around(&arr.view(), (2, 2), &mut Vec::new()).is_none());
+        assert!(sky_around(&arr.view(), (2, 2), 0.0, &mut Vec::new()).is_none());
     }
 
     /// `make_gaussian`'s star seen in the red pixels of an RGGB mosaic
