@@ -1042,7 +1042,7 @@ impl Model {
                 let source = if self.lost && self.parked {
                     Source::Captured(replies::POWER_UP)
                 } else {
-                    Source::Captured("the layout of rig2's statuses, fields set by the model")
+                    Source::Modelled("rig2's captured layout, its fields the model's")
                 };
                 Answer::new(s, source)
             }
@@ -1164,7 +1164,13 @@ impl Model {
                 let text = text
                     .strip_prefix('+')
                     .map_or_else(|| text.clone(), str::to_owned);
-                Answer::new(Self::with_hash(text), Source::Captured(replies::POWER_UP))
+                // rig2's controller sits at UTC-6, which the wire writes +6 h.
+                let source = if self.utc_offset_iso_seconds == -6 * 3_600 {
+                    Source::Captured(replies::POWER_UP)
+                } else {
+                    Source::Modelled("an offset other than the captured one, in its form")
+                };
+                Answer::new(Self::with_hash(text), source)
             }
             Read::PierSide
             | Read::CustomRaRate
@@ -2136,6 +2142,25 @@ mod tests {
             .source
             .to_string()
             .starts_with("modelled"));
+    }
+
+    #[test]
+    fn test_status_and_offset_sources_follow_the_capture() {
+        let mut m = Model::default();
+        let mut long = true;
+        let modelled = |a: Answer| a.source.to_string().starts_with("modelled");
+        assert!(modelled(send(&mut m, T0, b":GOS#", &mut long)));
+        assert!(!modelled(send(&mut m, T0, b":GG#", &mut long)));
+        send(&mut m, T0, b":SG+07:00:00#", &mut long);
+        assert!(modelled(send(&mut m, T0, b":GG#", &mut long)));
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(false),
+                ..StatePatch::default()
+            },
+        );
+        assert!(!modelled(send(&mut m, T0, b":GOS#", &mut long)));
     }
 
     #[test]

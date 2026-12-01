@@ -38,6 +38,10 @@ pub const POLLING_INTERVAL: Duration = Duration::from_millis(500);
 /// and then runs the handshake, on a runner that may be loaded.
 const RECONNECT_DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long a step waits for the poll's ticks or a frame it expects, on a
+/// runner that may be loaded.
+const TICKS_DEADLINE: Duration = Duration::from_secs(30);
+
 /// The gap between two reads of the command log while a step waits on it.
 const DEBUG_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -135,6 +139,9 @@ pub struct ApMountWorld {
     pub temp_dir: Option<TempDir>,
     /// The configuration the next start writes.
     pub config: Option<Value>,
+    /// The configuration the running service last loaded: at its start,
+    /// or at the last reload a step made.
+    pub applied_config: Option<Value>,
     /// The simulator state the next start begins in.
     pub seed: Map<String, Value>,
     /// The state record the next start finds beside its configuration.
@@ -280,6 +287,7 @@ impl ApMountWorld {
         let config_path = self.config_path();
         setup_pages::adopt_plain(&mut self.setup_pages, handle.bound_port(), config_path);
         self.service = Some(handle);
+        self.applied_config = Some(self.config.clone().unwrap_or_else(default_config));
     }
 
     /// Starts the service where a scenario expects the start to fail.
@@ -392,6 +400,57 @@ impl ApMountWorld {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "no new connection after connection {before} carried the handshake's :V# and :GOS# within {RECONNECT_DEADLINE:?}"
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
+    }
+
+    /// Waits until `n` status reads (`:GOS#`) have landed in the command
+    /// log after its first `from` frames: `n` of the poll's ticks, once the
+    /// start's or the handshake's own reads are behind `from`.
+    pub async fn wait_for_ticks_after(&self, from: usize, n: usize) {
+        let deadline = tokio::time::Instant::now() + TICKS_DEADLINE;
+        loop {
+            let ticks = self
+                .commands()
+                .await
+                .iter()
+                .skip(from)
+                .filter(|f| f["command"].as_str() == Some(":GOS#"))
+                .count();
+            if ticks >= n {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{ticks} of {n} status reads landed after frame {from} within {TICKS_DEADLINE:?}: the poll is not ticking"
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
+    }
+
+    /// The number of frames logged so far.
+    pub async fn log_len(&self) -> usize {
+        self.commands().await.len()
+    }
+
+    /// Waits until the log, past its first `from` frames, holds a frame
+    /// whose command is `mnemonic`.
+    pub async fn wait_for_frame_after(&self, from: usize, mnemonic: &str) {
+        let deadline = tokio::time::Instant::now() + TICKS_DEADLINE;
+        loop {
+            if self
+                .commands()
+                .await
+                .iter()
+                .skip(from)
+                .any(|f| f["command"].as_str() == Some(mnemonic))
+            {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no {mnemonic} reached the controller after frame {from} within {TICKS_DEADLINE:?}"
             );
             sleep(DEBUG_POLL_INTERVAL).await;
         }

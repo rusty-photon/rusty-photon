@@ -13,6 +13,10 @@ Feature: Pulses
   uninitialized verdict, the link dropping and a reload end a chain: no
   further segment is sent, and the segment in flight runs out.
 
+  The single-command scenarios pulse for 900 ms and read IsPulseGuiding
+  first, one Alpaca request after the pulse's own: a window of 900 ms
+  for a round trip of milliseconds.
+
   Background:
     Given the controller is seeded with:
       | field              | value |
@@ -22,19 +26,19 @@ Feature: Pulses
     And a client is connected
     And the command log is noted
 
-  Scenario Outline: A pulse <direction> of 500 ms is one command
-    When a client pulses <direction> for 500 ms
-    Then the request succeeds
-    And the controller received "<frame>" since the note
-    And IsPulseGuiding reads "true"
+  Scenario Outline: A pulse <direction> of 900 ms is one command
+    When a client pulses <direction> for 900 ms
+    Then IsPulseGuiding reads "true"
+    And the request succeeds
     And Slewing reads "false"
+    And the controller received "<frame>" since the note
 
     Examples:
       | direction | frame    |
-      | north     | :Mn500#  |
-      | south     | :Ms500#  |
-      | east      | :Me500#  |
-      | west      | :Mw500#  |
+      | north     | :Mn900#  |
+      | south     | :Ms900#  |
+      | east      | :Me900#  |
+      | west      | :Mw900#  |
 
   Scenario: A 2000 ms pulse is a chain of three equal segments summing to it
     When a client pulses north for 2000 ms

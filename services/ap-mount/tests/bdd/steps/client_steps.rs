@@ -101,13 +101,18 @@ async fn client_calls(world: &mut ApMountWorld, name: String) {
     world.record(result);
 }
 
+/// The abort is sent in a task of its own and not awaited; the Park is
+/// sent once the abort's `:Q#` has reached the controller, so the abort
+/// is ahead of it on the motion lock.
 #[when("a client calls AbortSlew and then Park without waiting")]
 async fn abort_then_park(world: &mut ApMountWorld) {
     let mount = Arc::clone(world.mount());
+    let from = world.log_len().await;
     let abort = tokio::spawn({
         let mount = Arc::clone(&mount);
         async move { mount.abort_slew().await }
     });
+    world.wait_for_frame_after(from, ":Q#").await;
     let park = mount.park().await;
     abort.await.expect("the abort's task").expect("the abort");
     world.record(park);

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::time::sleep;
 
-use crate::world::{json_value, set_path, ApMountWorld, POLLING_INTERVAL};
+use crate::world::{json_value, set_path, ApMountWorld};
 
 #[given(expr = "the configuration sets {string} to {string}")]
 #[when(expr = "the configuration sets {string} to {string}")]
@@ -102,33 +102,91 @@ async fn power_back(world: &mut ApMountWorld) {
     world.wait_for_handshake_after(before).await;
 }
 
-/// A setup-page save that changes a field: the in-process reload. The
-/// simulator lives as long as the process, so the reload's new transport
-/// opens a new connection to the same controller.
+/// `value`'s leaves as form fields: each under its dotted path from
+/// `prefix`, a string as itself and any other value as its JSON.
+fn form_fields(prefix: &str, value: &Value, out: &mut Vec<(String, String)>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                form_fields(&format!("{prefix}.{key}"), child, out);
+            }
+        }
+        Value::String(text) => out.push((prefix.to_owned(), text.clone())),
+        other => out.push((prefix.to_owned(), other.to_string())),
+    }
+}
+
+/// Posts `fields` to the setup page at `path`, from its own origin, and
+/// waits for the reload the save makes: a new connection's handshake.
+async fn save(world: &ApMountWorld, path: &str, fields: &[(String, String)]) {
+    let before = world.last_connection().await;
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client")
+        .post(format!("{}{path}", world.base_url()))
+        .header("Origin", world.base_url())
+        .form(fields)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("POST {path}: {e}"));
+    assert!(
+        response.status().is_success() || response.status().is_redirection(),
+        "the save to {path} answered {}",
+        response.status()
+    );
+    world.wait_for_handshake_after(before).await;
+}
+
+/// The two descriptions a reload alternates between, so each save changes
+/// a field no scenario sets and the service reloads whatever else it holds.
+const DESCRIPTIONS: [&str; 2] = [
+    "Astro-Physics GTO mount (GTOCP4/5/6)",
+    "Astro-Physics GTO mount (GTOCP4/5/6), reloaded",
+];
+
+/// A setup-page save that reloads the service in process, carrying the
+/// scenario's whole configuration: the `transport` section through the
+/// server page where it differs from what the service loaded, then the
+/// `mount` section through the mount's page, its description alternated
+/// so the save always changes a field. The simulator lives as long as the
+/// process, so each reload's new transport opens a new connection to the
+/// same controller, and the step returns once that connection has carried
+/// its handshake.
 pub async fn reload(world: &mut ApMountWorld) {
     let config = world
         .config
         .clone()
         .unwrap_or_else(crate::world::default_config);
-    let settle = if config["mount"]["settle_after_slew"] == json!("1s") {
-        "2s"
+    let applied = world
+        .applied_config
+        .clone()
+        .unwrap_or_else(crate::world::default_config);
+    if config["transport"] != applied["transport"] {
+        let mut fields = Vec::new();
+        let kind = config["transport"]["kind"]
+            .as_str()
+            .unwrap_or("tcp")
+            .to_owned();
+        if let Value::Object(map) = &config["transport"] {
+            for (key, value) in map.iter().filter(|(k, _)| *k != "kind") {
+                form_fields(&format!("transport:{kind}.{key}"), value, &mut fields);
+            }
+        }
+        fields.push(("transport.kind".to_owned(), kind));
+        save(world, "/setup", &fields).await;
+    }
+    let description = if applied["mount"]["description"] == json!(DESCRIPTIONS[1]) {
+        DESCRIPTIONS[0]
     } else {
-        "1s"
+        DESCRIPTIONS[1]
     };
-    let response = reqwest::Client::new()
-        .post(format!("{}/setup/v1/telescope/0/setup", world.base_url()))
-        .header("Origin", world.base_url())
-        .form(&[("mount.settle_after_slew", settle)])
-        .send()
-        .await
-        .expect("POST the mount's setup page");
-    assert!(
-        response.status().is_success() || response.status().is_redirection(),
-        "the save answered {}",
-        response.status()
-    );
-    set_path(world.config_mut(), "mount.settle_after_slew", json!(settle));
-    sleep(POLLING_INTERVAL * 4).await;
+    set_path(world.config_mut(), "mount.description", json!(description));
+    let mount = world.config.clone().unwrap_or_default()["mount"].clone();
+    let mut fields = Vec::new();
+    form_fields("mount", &mount, &mut fields);
+    save(world, "/setup/v1/telescope/0/setup", &fields).await;
+    world.applied_config.clone_from(&world.config);
 }
 
 #[given("a setup-page save reloads the service")]
@@ -145,19 +203,26 @@ async fn service_restarts(world: &mut ApMountWorld) {
 }
 
 /// One of the tenet-3 matrix's four events, in the state already seeded.
-/// The note is taken just before the event, so the frames after it are
-/// the event's and the poll's.
+///
+/// For a connect, a reconnect or a reload the service is started first,
+/// and the note is taken only once its start is behind it: the service
+/// serves Telescope 0 only after its handshake and its start's own work
+/// (`docs/services/ap-mount.md` § Start), and the poll's first tick after
+/// that is in the log. The window the cell judges then runs to two of the
+/// poll's ticks after the event, counted in the log, not timed.
 #[when(expr = "the event {string} happens")]
 async fn event_happens(world: &mut ApMountWorld, event: String) {
     if event == "start" {
         world.mark = 0;
         world.parked_at_event = world.seed.get("mount") == Some(&json!("parked"));
         world.start_service().await;
-        sleep(POLLING_INTERVAL * 2).await;
+        let served = world.log_len().await;
+        world.wait_for_ticks_after(served, 2).await;
         return;
     }
     world.start_service().await;
-    sleep(POLLING_INTERVAL * 2).await;
+    let served = world.log_len().await;
+    world.wait_for_ticks_after(served, 1).await;
     world.parked_at_event = world.state().await["parked"] == json!(true);
     world.note().await;
     match event.as_str() {
@@ -168,5 +233,6 @@ async fn event_happens(world: &mut ApMountWorld, event: String) {
         "reload" => reload(world).await,
         other => panic!("no event named {other:?}"),
     }
-    sleep(POLLING_INTERVAL * 2).await;
+    let after = world.log_len().await;
+    world.wait_for_ticks_after(after, 2).await;
 }

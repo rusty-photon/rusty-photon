@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(log[0].frame, "#");
         assert_eq!(log[1].command.as_deref(), Some(":GOS#"));
         assert_eq!(log[1].connection, 1);
-        assert!(log[1].reply_source.starts_with("captured"));
+        assert!(log[1].reply_source.starts_with("modelled"));
     }
 
     #[tokio::test]
