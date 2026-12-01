@@ -42,8 +42,8 @@ pub struct Fp2World {
     pub service_restart: bdd_infra::service_restart::ServiceRestartState,
     /// Doctor-subcommand smoke state (staged config file + run output).
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
-    /// The simulated panel's power file, for a service started with the
-    /// panel unpowered: the panel is powered once the file exists.
+    /// The simulated panel's power file, for a service started on a
+    /// switched panel output: the panel is powered while the file exists.
     pub power_file: Option<PathBuf>,
 }
 
@@ -155,10 +155,11 @@ impl Fp2World {
         self.adopt(handle, config_path).await;
     }
 
-    /// Spawn the binary with its simulated panel unpowered: its opens fail
-    /// as an absent port's do until [`Self::power_panel`] creates the power
-    /// file.
-    pub async fn start_unpowered(&mut self) {
+    /// Spawn the binary with its simulated panel on a switched output:
+    /// powered, or not, until [`Self::power_panel`] and
+    /// [`Self::cut_panel_power`] switch it. While it is unpowered its opens
+    /// fail as an absent port's do, and its frames as a port that has gone.
+    pub async fn start_switched(&mut self, powered: bool) {
         let config_path = self.write_config();
         let power_file = self
             .temp_dir
@@ -166,6 +167,9 @@ impl Fp2World {
             .expect("write_config made the temp dir")
             .path()
             .join("panel-power");
+        if powered {
+            std::fs::write(&power_file, b"").expect("failed to write the power file");
+        }
         let handle = ServiceHandle::start_with_env(
             env!("CARGO_PKG_NAME"),
             &["--config", &config_path],
@@ -176,12 +180,21 @@ impl Fp2World {
         self.adopt(handle, config_path).await;
     }
 
-    /// Power the simulated panel of a service started unpowered.
+    /// Cut the power of a service's switched panel.
+    pub fn cut_panel_power(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started on a switched panel output");
+        std::fs::remove_file(power_file).expect("failed to remove the power file");
+    }
+
+    /// Power a service's switched panel.
     pub fn power_panel(&self) {
         let power_file = self
             .power_file
             .as_ref()
-            .expect("the service was started with the panel unpowered");
+            .expect("the service was started on a switched panel output");
         std::fs::write(power_file, b"").expect("failed to write the power file");
     }
 
@@ -231,6 +244,19 @@ impl Fp2World {
 
     pub fn device(&self) -> &Arc<dyn CoverCalibrator> {
         self.device.as_ref().expect("device not acquired")
+    }
+
+    /// Poll the device until `Connected` reads `expected`, panicking after
+    /// 15 s: a link the supervisor recovers comes back at its next attempt,
+    /// up to 5 s after the panel answers.
+    pub async fn wait_for_connected(&self, expected: bool) {
+        for _ in 0..150 {
+            if self.device().connected().await.unwrap() == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("Connected did not read {expected} within 15s");
     }
 
     /// Poll the device until `cover_state` matches `expected`, panicking

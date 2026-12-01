@@ -6,7 +6,8 @@
 //!
 //! * the typed shared-transport handle every device clones from,
 //! * the start at startup, which leaves the service serving when it fails,
-//!   and the start a device's connect runs when that one failed,
+//!   and the check a device's connect runs: the start when that one failed,
+//!   and a refusal while the supervisor recovers a lost panel,
 //! * the hooks: the `[GFRM]` handshake and the poll body, with nothing to
 //!   do on the last disconnect or at shutdown,
 //! * the cached state the device's `CoverState` / `CalibratorState` /
@@ -26,7 +27,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_photon_shared_transport::{
-    Hooks, SessionError, SharedTransport, Stamped, StateAssertion, TransportFactory, WireTiming,
+    Hooks, SessionError, SharedTransport, Stamped, StateAssertion, TransportError,
+    TransportFactory, WireTiming,
 };
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::Instant;
@@ -116,7 +118,7 @@ pub struct FlatPanelManager {
     cached_state: Arc<RwLock<CachedState>>,
     /// The configured serial port, which a start that fails names.
     port: String,
-    /// Held across [`ensure_started`](Self::ensure_started)'s check and
+    /// Held across [`ensure_serving`](Self::ensure_serving)'s check and
     /// start, so two connects cannot both find the transport unstarted.
     #[debug(skip)]
     start_lock: Mutex<()>,
@@ -185,7 +187,7 @@ impl FlatPanelManager {
     ///
     /// A start that fails is logged and leaves the transport unstarted, so
     /// the service serves the panel as not connected until a client's
-    /// connect runs the start again ([`ensure_started`](Self::ensure_started)). The panel is
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)). The panel is
     /// unpowered whenever its rig is idle, and a service that exited here
     /// would be restarted every few seconds until it had power, which no
     /// restart brings.
@@ -200,34 +202,49 @@ impl FlatPanelManager {
         }
     }
 
-    /// Run the start on a transport no start has published. A device's
-    /// `Connected = true` calls it before it takes a session, because the
-    /// start at startup fails while the panel is unpowered.
+    /// Make the transport ready for a device's `Connected = true`: run the
+    /// start on a transport no start has published, and refuse while the
+    /// supervisor recovers a lost panel. The device calls it before it
+    /// takes a session.
     ///
-    /// Starts are serialised here, so a connect that waited on another's
-    /// start reads the mode that start left. A transport that has started
-    /// is never started again: its supervisor owns the recovery of a lost
-    /// panel, and a fresh start would take the supervisor away and,
-    /// failing, leave nothing to retry.
+    /// The start at startup fails while the panel is unpowered, so a
+    /// connect runs it again. Starts are serialised here, so a connect that
+    /// waited on another's start reads the mode that start left. A
+    /// transport that has started is never started again: its supervisor
+    /// owns the recovery of a lost panel, and a fresh start would take the
+    /// supervisor away and, failing, leave nothing to retry. While that
+    /// recovery runs the connect is refused, as the request gate refuses a
+    /// session's requests, so a `Connected = true` that succeeds is one
+    /// that `Connected` reads back as true.
     ///
     /// # Errors
     ///
-    /// [`DsdFp2Error::Unavailable`], naming the port and carrying the
-    /// cause, when the start fails; the transport stays unstarted for the
-    /// next connect.
-    pub async fn ensure_started(&self) -> Result<()> {
+    /// [`DsdFp2Error::Unavailable`], naming the port, with the start's own
+    /// error when the start fails (the transport stays unstarted for the
+    /// next connect), or with `transport is reconnecting` while the
+    /// supervisor recovers the panel.
+    pub async fn ensure_serving(&self) -> Result<()> {
         let _start = self.start_lock.lock().await;
-        if self.transport.is_service_lifetime() {
-            return Ok(());
+        if !self.transport.is_service_lifetime() {
+            return self.transport.start().await.map_err(|e| {
+                let source = DsdFp2Error::from(e);
+                debug!(port = %self.port, error = %source, "the panel did not start at a connect");
+                self.unavailable(source)
+            });
         }
-        self.transport.start().await.map_err(|e| {
-            let source = DsdFp2Error::from(e);
-            debug!(port = %self.port, error = %source, "the panel did not start at a connect");
-            DsdFp2Error::Unavailable {
-                port: self.port.clone(),
-                source: Box::new(source),
-            }
-        })
+        if self.transport.is_reconnecting() {
+            debug!(port = %self.port, "refusing a connect while the panel's link reconnects");
+            return Err(self.unavailable(DsdFp2Error::from(TransportError::Reconnecting)));
+        }
+        Ok(())
+    }
+
+    /// The panel on the configured port is unavailable, for `source`.
+    fn unavailable(&self, source: DsdFp2Error) -> DsdFp2Error {
+        DsdFp2Error::Unavailable {
+            port: self.port.clone(),
+            source: Box::new(source),
+        }
     }
 
     /// Clone the inner `Arc<SharedTransport<Fp2Codec>>` so a device can
@@ -570,7 +587,7 @@ mod mock_tests {
         let (manager, _power_file) = unpowered_manager(&dir);
         manager.start().await;
 
-        let err = manager.ensure_started().await.unwrap_err();
+        let err = manager.ensure_serving().await.unwrap_err();
 
         assert!(
             matches!(&err, DsdFp2Error::Unavailable { port, .. } if port == "/dev/mock"),
@@ -593,7 +610,7 @@ mod mock_tests {
         manager.start().await;
         std::fs::write(&power_file, b"").unwrap();
 
-        manager.ensure_started().await.unwrap();
+        manager.ensure_serving().await.unwrap();
         assert!(manager.transport().is_service_lifetime());
         let session = manager.transport().acquire().await.unwrap();
         session.close().await.unwrap();
@@ -606,21 +623,17 @@ mod mock_tests {
     }
 
     #[tokio::test]
-    async fn a_connect_while_the_supervisor_recovers_a_lost_panel_leaves_the_recovery_to_it() {
+    async fn a_connect_while_the_supervisor_recovers_a_lost_panel_is_refused_and_leaves_the_recovery_to_it(
+    ) {
         let dir = tempfile::tempdir().unwrap();
-        let power_file = dir.path().join("panel-power");
+        let (manager, power_file) = unpowered_manager(&dir);
         std::fs::write(&power_file, b"").unwrap();
-        let factory = Arc::new(FailingFactory::new(
-            MockTransportFactory::default().with_power_file(&power_file),
-        ));
-        let dyn_factory: Arc<dyn TransportFactory> = Arc::<FailingFactory<_>>::clone(&factory);
-        let manager = FlatPanelManager::new(&test_config(), dyn_factory);
         manager.start().await;
         let session = manager.transport().acquire().await.unwrap();
 
-        // The panel loses its power, and the next request fails on the wire.
+        // The panel loses its power: the next request fails on the wire,
+        // and the supervisor takes up the lost link.
         std::fs::remove_file(&power_file).unwrap();
-        factory.fail_next_send();
         session.request(Command::GetBrightness).await.unwrap_err();
         tokio::time::timeout(Duration::from_secs(10), async {
             while !manager.transport().is_reconnecting() {
@@ -630,8 +643,17 @@ mod mock_tests {
         .await
         .expect("the supervisor never took up the lost panel");
 
-        manager.ensure_started().await.unwrap();
+        let err = manager.ensure_serving().await.unwrap_err();
 
+        assert!(
+            matches!(&err, DsdFp2Error::Unavailable { port, .. } if port == "/dev/mock"),
+            "expected the port named, got: {err}"
+        );
+        assert!(err.to_string().contains("reconnecting"), "{err}");
+        assert_eq!(
+            err.to_ascom_error().code,
+            ascom_alpaca::ASCOMErrorCode::NOT_CONNECTED
+        );
         assert!(
             manager.transport().is_reconnecting(),
             "a connect started the transport afresh and took the recovery from its supervisor"
@@ -643,7 +665,7 @@ mod mock_tests {
     // ---- a poll against a command ---------------------------------------
 
     use rusty_photon_shared_transport::Codec as _;
-    use transport_doubles::{FailingFactory, HoldingFactory};
+    use transport_doubles::HoldingFactory;
 
     #[tokio::test]
     async fn a_light_turned_on_after_the_poll_read_it_off_stays_on() {

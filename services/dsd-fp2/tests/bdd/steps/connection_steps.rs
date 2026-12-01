@@ -12,7 +12,12 @@ async fn running_fp2_service(world: &mut Fp2World) {
 
 #[given("a running FP2 service whose panel is unpowered")]
 async fn running_fp2_service_unpowered(world: &mut Fp2World) {
-    world.start_unpowered().await;
+    world.start_switched(false).await;
+}
+
+#[given("a running FP2 service whose panel is powered from a switched output")]
+async fn running_fp2_service_switched(world: &mut Fp2World) {
+    world.start_switched(true).await;
 }
 
 #[given("a connected FP2 device")]
@@ -34,6 +39,11 @@ async fn connect_capture(world: &mut Fp2World) {
 #[when("the panel is powered")]
 async fn power_panel(world: &mut Fp2World) {
     world.power_panel();
+}
+
+#[when("the panel loses its power")]
+async fn cut_panel_power(world: &mut Fp2World) {
+    world.cut_panel_power();
 }
 
 #[when("the device is disconnected")]
@@ -68,6 +78,12 @@ async fn assert_disconnected(world: &mut Fp2World) {
         !world.device().connected().await.unwrap(),
         "expected disconnected, got connected"
     );
+}
+
+#[then(regex = r"^the device should eventually report (connected|disconnected)$")]
+async fn assert_eventually_connected(world: &mut Fp2World, expected: String) {
+    let expected = expected == "connected";
+    world.wait_for_connected(expected).await;
 }
 
 #[then(regex = r"^cover_state should be (\w+)$")]

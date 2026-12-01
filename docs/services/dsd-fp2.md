@@ -352,9 +352,14 @@ client's connect; this section says what the FP2 does at each step.
    ([Reconnect](../crates/rusty-photon-shared-transport.md#reconnect)).
    A handshake that fails on a reconnect is a failed attempt like any
    other. `Connected` reads `false` until the panel answers. A
-   `Connected = true` meanwhile does not run the start again, because
-   the supervisor owns the recovery and a fresh start would take it
-   away.
+   `Connected = true` meanwhile is refused with `NOT_CONNECTED`, naming
+   the port (`the panel on COM4 is unavailable: device communication
+   error: transport is reconnecting`), so a connect that succeeds is one
+   that `Connected` reads back as `true`. It does not run the start
+   again, because the supervisor owns the recovery and a fresh start
+   would take it away. A client connected before the cut keeps its
+   session, which follows the new port once the panel answers:
+   `Connected` reads `true` again with no second connect.
 6. The while-open task ticks every `polling_interval` (default 500 ms),
    refreshing `[GMOV]`, `[GOPS]`, `[GLON]`, `[GLBR]`, `[GHTT]` into the
    cached state. Its first tick comes one interval after the handshake,
@@ -676,9 +681,9 @@ is a `debug!`, because the client gets the error.
 | `protocol.rs`         | `Command` enum + `RawResponse` body parsers                                                  |
 | `codec.rs`            | `Fp2Codec` — `rusty_photon_shared_transport::Codec` impl                                    |
 | `transport.rs`        | `Fp2SerialTransportFactory` — opens via the shared `open_serial_port`, asserts DTR, wraps in `SerialFrameTransport` |
-| `manager.rs`          | `FlatPanelManager` over `SharedTransport<Fp2Codec>` + `CachedState` + Hooks (handshake / while_open; nothing on last disconnect or shutdown); the startup's start, which serves on when it fails, and `ensure_started`, the start a connect runs when that one failed |
+| `manager.rs`          | `FlatPanelManager` over `SharedTransport<Fp2Codec>` + `CachedState` + Hooks (handshake / while_open; nothing on last disconnect or shutdown); the startup's start, which serves on when it fails, and `ensure_serving`, which a connect runs: the start when that one failed, and a refusal while the supervisor recovers a lost panel |
 | `device.rs`           | `DsdFp2Device` implementing ASCOM `Device + CoverCalibrator`; holds a per-device `Session<Fp2Codec>`; its `setup_request` answers the device setup page through the shared handler |
-| `mock.rs`             | `MockTransportFactory` + `MockFrameTransport` (feature `mock`); shared `MockState` simulator; an optional power file: while it is absent, every open fails as an absent port does |
+| `mock.rs`             | `MockTransportFactory` + `MockFrameTransport` (feature `mock`); shared `MockState` simulator; an optional power file: while it is absent, every open fails as an absent port does and every frame sent as a port that has gone |
 | `lib.rs`              | Public exports, `ServerBuilder` (wires the setup-page handler into the device and the server), `BoundServer` |
 | `main.rs`             | CLI (clap) + tracing init; lifecycle owned by `rusty-photon-service-lifecycle::ServiceRunner` |
 
@@ -732,7 +737,9 @@ Seven feature files:
 - `connection_lifecycle.feature` — connect, disconnect, status after
   disconnect; a service started with the panel unpowered serves it as not
   connected, answers a connect with `NOT_CONNECTED` naming the port, and
-  connects once the panel is powered.
+  connects once the panel is powered; a panel that loses its power while
+  connected reads disconnected, a connect then answers `NOT_CONNECTED`,
+  and the held session reads connected again once the panel is back.
 - `cover_control.feature` — open, close, state transitions, errors when
   disconnected.
 - `calibrator_control.feature` — turn on at brightness, turn off, reject
@@ -768,11 +775,13 @@ Alpaca `CoverCalibrator` client — same pattern as `ppba-driver` and
 assigned server port, 100 ms polling interval) and the `bdd_infra::
 bdd_main!` macro handles the entry-point + Bazel-runfiles chdir.
 
-A scenario about an unpowered panel starts the binary with
+A scenario about the panel's power starts the binary with
 `DSD_FP2_MOCK_POWER_FILE` naming a file in the `World`'s temp directory.
-The mock factory's opens then fail as an absent port's do until that file
-exists, and creating it is how the scenario powers the panel. Without the
-variable the simulated panel is always powered.
+While that file is absent the mock factory's opens fail as an absent
+port's do, and frames sent on an open transport fail as a port that has
+gone; creating and removing the file is how the scenario switches the
+panel's power. Without the variable the simulated panel is always
+powered.
 
 Scenarios that need the simulator in a non-default state (e.g. cover
 open before exercising `close_cover`) prime it through the client
@@ -787,12 +796,15 @@ unit test `manager::mock_tests::handshake_rejects_non_fp2_firmware`.
   malformed input handling (missing `)`, junk before `(`, empty body).
 - `device.rs`: `derive_cover_state` / `derive_calibrator_state`
   state-derivation tables (every cell in the CoverState/CalibratorState
-  tables above); `Connected` answers while a connect runs the start.
+  tables above); `Connected` answers while a connect runs the start; a
+  connect while a lost panel reconnects is refused, and the session the
+  device held reads connected once the panel answers.
 - `manager.rs`: brightness validation; a connect to an unpowered panel is
   refused as `NOT_CONNECTED` naming the port, the first connect once it is
   powered starts the transport, and a connect while the supervisor recovers
-  a lost panel leaves the recovery to it. The shared-transport crate's own
-  integration suite covers refcount + handshake-rollback edge cases.
+  a lost panel is refused and leaves the recovery to it. The
+  shared-transport crate's own integration suite covers refcount +
+  handshake-rollback edge cases.
 - `setup.rs`: validation field-errors; normalization; the device section
   the device page edits. The save, the overlay, the pinned-field skip and
   the secret rules are pinned once, in `rusty-photon-setup`.

@@ -13,6 +13,12 @@ Feature: Connection lifecycle
   connect answers `NOT_CONNECTED` naming the port, and once the panel is
   powered it connects.
 
+  A panel that loses its power while the service runs reads disconnected
+  while the transport reconnects to it. A connect meanwhile answers
+  `NOT_CONNECTED` naming the port, so a connect that succeeds is one that
+  reads back as connected. A client connected before the cut reads
+  connected again once the panel answers, with no second connect.
+
   Scenario: Device starts disconnected
     Given a running FP2 service
     Then the device should report disconnected
@@ -53,3 +59,13 @@ Feature: Connection lifecycle
     Then the device should report connected
     And cover_state should eventually be Closed
     And calibrator_state should eventually be Off
+
+  Scenario: A connect while a lost panel reconnects is refused, and the held session comes back
+    Given a running FP2 service whose panel is powered from a switched output
+    When the device is connected
+    And the panel loses its power
+    Then the device should eventually report disconnected
+    When the device is connected and the call is captured
+    Then the call should fail with a not-connected error naming the port /dev/mock
+    When the panel is powered
+    Then the device should eventually report connected

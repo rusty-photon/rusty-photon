@@ -83,6 +83,13 @@ released only by `Drop`'s detached fallback. The slot is the connected
 state: `Connected` answers `slot.is_some() && is_available()`, and the
 device keeps no flag beside it that could disagree.
 
+An `acquire()` during a reconnect hands out a session, so a
+`Connected = true` that stores it succeeds while `Connected` reads
+`false` until the link recovers. `dsd-fp2` refuses that connect with
+`NOT_CONNECTED` instead, reading `is_reconnecting()` first, so a connect
+that succeeds reads back as connected; the other drivers do not
+check.
+
 A disconnect closes the session with `close().await` rather than
 dropping it, so the last-disconnect hook has run before the ASCOM call
 returns, and fallible work after `acquire()` closes the session the

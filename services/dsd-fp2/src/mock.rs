@@ -107,9 +107,10 @@ pub const POWER_FILE_ENV: &str = "DSD_FP2_MOCK_POWER_FILE";
 /// Factory producing in-process `FrameTransport`s backed by a shared [`MockState`].
 ///
 /// With a power file, the simulated panel is powered only while that file
-/// exists: until then every `open` fails as an absent port's does, which is
-/// how a test meets a panel whose power is cut. Without one the panel is
-/// always powered.
+/// exists. While it is absent every `open` fails as an absent port's does,
+/// and every frame sent on a transport already open fails as a port that
+/// has gone does, which is how a test cuts the panel's power before or
+/// during a session. Without one the panel is always powered.
 #[derive(Debug, Clone, Default)]
 pub struct MockTransportFactory {
     state: MockState,
@@ -153,17 +154,28 @@ impl MockTransportFactory {
 #[async_trait]
 impl TransportFactory for MockTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
-        if let Some(file) = self.power_file.as_ref().filter(|file| !file.exists()) {
-            return Err(TransportError::Open(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "the simulated panel is unpowered ({} is absent)",
-                    file.display()
-                ),
-            )));
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
         }
-        Ok(Box::new(MockFrameTransport::new(self.state.clone())))
+        Ok(Box::new(MockFrameTransport::new(
+            self.state.clone(),
+            self.power_file.clone(),
+        )))
     }
+}
+
+/// The error an unpowered panel's port gives, or `None` while the panel is
+/// powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated panel is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 /// Parses a setter argument and applies it, answering with the panel's
@@ -186,13 +198,16 @@ fn set_parsed<T: std::str::FromStr>(arg: &str, apply: impl FnOnce(T)) -> String 
 pub struct MockFrameTransport {
     state: MockState,
     pending: Option<Vec<u8>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 impl MockFrameTransport {
-    const fn new(state: MockState) -> Self {
+    const fn new(state: MockState, power_file: Option<PathBuf>) -> Self {
         Self {
             state,
             pending: None,
+            power_file,
         }
     }
 
@@ -275,6 +290,9 @@ impl MockFrameTransport {
 #[async_trait]
 impl FrameTransport for MockFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         let cmd = std::str::from_utf8(bytes)
             .map_err(|e| TransportError::Framing(format!("non-UTF8 frame in mock: {e}")))?;
         let response = self.handle(cmd).await;
