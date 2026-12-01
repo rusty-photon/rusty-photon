@@ -175,11 +175,26 @@ mod scm_file {
         )))
     }
 
-    /// Build the non-blocking rolling-file writer for a service: daily
-    /// rotation, [`MAX_LOG_FILES`] retained, files named
+    /// Build the rolling-file appender for a service: daily rotation,
+    /// [`MAX_LOG_FILES`] retained, files named
     /// `<service_name>.<YYYY-MM-DD>.log` in `log_dir`. Creates `log_dir` if
-    /// missing. The [`WorkerGuard`](tracing_appender::non_blocking::WorkerGuard)
-    /// must outlive all logging (drop it to flush).
+    /// missing.
+    fn build_rolling_appender(
+        service_name: &str,
+        log_dir: &Path,
+    ) -> Result<tracing_appender::rolling::RollingFileAppender, tracing_appender::rolling::InitError>
+    {
+        tracing_appender::rolling::Builder::new()
+            .rotation(tracing_appender::rolling::Rotation::DAILY)
+            .filename_prefix(service_name)
+            .filename_suffix("log")
+            .max_log_files(MAX_LOG_FILES)
+            .build(log_dir)
+    }
+
+    /// [`build_rolling_appender`] behind a non-blocking writer. The
+    /// [`WorkerGuard`](tracing_appender::non_blocking::WorkerGuard) must
+    /// outlive all logging (drop it to flush).
     fn build_rolling_writer(
         service_name: &str,
         log_dir: &Path,
@@ -190,13 +205,10 @@ mod scm_file {
         ),
         tracing_appender::rolling::InitError,
     > {
-        let appender = tracing_appender::rolling::Builder::new()
-            .rotation(tracing_appender::rolling::Rotation::DAILY)
-            .filename_prefix(service_name)
-            .filename_suffix("log")
-            .max_log_files(MAX_LOG_FILES)
-            .build(log_dir)?;
-        Ok(tracing_appender::non_blocking(appender))
+        Ok(tracing_appender::non_blocking(build_rolling_appender(
+            service_name,
+            log_dir,
+        )?))
     }
 
     /// Install the SCM-mode subscriber: same `EnvFilter` + `ErrorLayer`
@@ -280,19 +292,21 @@ mod scm_file {
         }
 
         #[test]
-        fn rolling_writer_creates_dated_service_log_file() {
+        fn rolling_appender_writes_a_dated_service_log_file() {
             use std::io::Write as _;
 
             let tmp = tempfile::tempdir().unwrap();
             let log_dir = tmp.path().join("logs");
 
-            let (mut writer, worker) = build_rolling_writer("test-svc", &log_dir).unwrap();
+            // The appender itself, written synchronously: the non-blocking
+            // writer's guard waits only a bounded time for its worker to
+            // flush, so reading the file after dropping it can find it empty.
+            let mut appender = build_rolling_appender("test-svc", &log_dir).unwrap();
 
-            writer
-                .write_all(b"hello from the rolling writer\n")
+            appender
+                .write_all(b"hello from the rolling appender\n")
                 .unwrap();
-            drop(writer);
-            drop(worker); // flush
+            appender.flush().unwrap();
 
             let entries: Vec<_> = std::fs::read_dir(&log_dir)
                 .unwrap()
@@ -306,7 +320,7 @@ mod scm_file {
                 "expected test-svc.<date>.log, got {name}"
             );
             let content = std::fs::read_to_string(log_dir.join(name)).unwrap();
-            assert!(content.contains("hello from the rolling writer"));
+            assert!(content.contains("hello from the rolling appender"));
         }
 
         #[test]
