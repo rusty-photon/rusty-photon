@@ -99,6 +99,9 @@ pub struct RpWorld {
     /// The guider binary and the simulated devices it guides, in place of
     /// the stub (`guider_service.feature`).
     pub guider_service: Option<GuiderService>,
+    /// `guide-simulator-alpaca`'s devices without a guider, for a camera
+    /// that keeps a gain and an offset (`capture_gain_offset.feature`).
+    pub sim_devices: Option<guide_simulator_alpaca::SimDevices>,
     /// Optional `(latitude_degrees, longitude_degrees)` site for
     /// ephemeris-driven scenarios; emitted as the `site` block in
     /// the generated rp config. Used by `target_catalog`,
