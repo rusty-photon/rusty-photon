@@ -409,7 +409,14 @@ impl Model {
                 self.finish_pulse(now, pulse);
             }
         }
-        if self.tracking.is_some() && !self.parked && self.goto.is_none() {
+        // The fixed limit is held against the hour angle the controller
+        // believes in. An uninitialized controller believes it points at the
+        // pole from right ascension 0, an hour angle that is the sidereal
+        // time and says nothing of where the mount is; what its limit does
+        // then is not on record, and the model leaves its blind tracking
+        // running, as a controller without Auto-Park "may begin tracking
+        // when next powered up" ([PARK]).
+        if self.tracking.is_some() && !self.parked && self.goto.is_none() && !self.lost {
             let mech = mechanical(self.hour_angle(now), self.side);
             if mech > self.fixed_limit_hours && mech < 12.0 - self.fixed_limit_hours {
                 self.tracking = None;
@@ -1738,6 +1745,22 @@ mod tests {
         assert!(!view.parked);
         assert_eq!(view.tracking, Some(Rate::Sidereal));
         assert_eq!(reply(&mut m, secs(30), b":GR#", &mut long), "00:00:00#");
+    }
+
+    #[test]
+    fn test_blind_tracking_is_not_stopped_by_the_fixed_limit() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(false),
+                auto_park: Some(false),
+                mount: Some(MountSeed::Tracking),
+                ..StatePatch::default()
+            },
+        );
+        m.advance(secs(60));
+        assert_eq!(m.view(secs(60)).tracking, Some(Rate::Sidereal));
     }
 
     #[test]

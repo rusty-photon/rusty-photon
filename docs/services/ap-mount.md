@@ -1355,7 +1355,7 @@ SyncToCoordinates(ra, dec)             SyncToTarget() uses the target
   mislead `rp`'s meridian tools.
 - **`DestinationSideOfPier(ra, dec)`** is the side the controller takes
   for the target: `pierWest` for a target east of its meridian,
-  `pierEast` for one west of it, counterweight down either way, the
+  `pierEast` for one on it or west of it, counterweight down either way, the
   meridian moved by the meridian delay where A0 finds the command that
   reads it, and taken as unmoved otherwise, which the controller page
   says. Coordinates out of range are `INVALID_VALUE`.
@@ -1951,7 +1951,7 @@ The device is Telescope 0, at the `InterfaceVersion` the pinned
 | `AtHome` | `false` |
 | `Slewing` | A slew or park of the driver's, its settle and a park's last step included, or the status showing a goto |
 | `Tracking`, `TrackingRate` | The status; [§ Tracking](#tracking) |
-| `RightAscensionRate`, `DeclinationRate` | `:Rr#`, `:Rd#` while the rate is sidereal, 0 otherwise |
+| `RightAscensionRate`, `DeclinationRate` | `:Rr#`, `:Rd#` while the rate is sidereal, 0 otherwise; 0 while A0 has not recorded their reply format, which the driver does not read until then |
 | `GuideRateRightAscension`, `GuideRateDeclination` | The status's guide rate |
 | `IsPulseGuiding` | The driver's pulses |
 | `TargetRightAscension`, `TargetDeclination` | The last slew's, sync's or write's; `INVALID_OPERATION` before any |
@@ -2022,8 +2022,10 @@ and the operator's way out from an uninitialized verdict only there
 
 JSON, deserialised with `serde` and `humantime-serde` for durations.
 Every block rejects unknown keys (`deny_unknown_fields`), and every field
-with a range or a rule is a type whose `try_from` refuses a bad value at
-load, naming the field
+with a range or a rule is checked as it is deserialized, by a checking
+deserializer of its own or, for the transport whose kind decides what
+its `port` is, by the block's `try_from`, refusing a bad value at load
+and naming the field
 ([development-workflow.md § Parse-don't-validate for config](../skills/development-workflow.md#parse-dont-validate-for-config)),
 so a bad configuration fails at startup, on a reload and in `doctor`,
 never in the night.
@@ -2377,7 +2379,10 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   site, so an initialization's read-back finds the site unwritten;
 - tracking at each rate, a custom rate left set, the side `:pS#` reports
   by hour angle, the fixed counterweight-up limit, at which tracking
-  stops and the status reports the limit;
+  stops and the status reports the limit; an uninitialized controller's
+  blind tracking, which the limit does not stop, since the limit is held
+  against an hour angle the controller does not know, and what it does
+  then is not on record;
 - the trailing line feed the controller adds over TCP, and a delay on
   every reply long enough to stall the safety work, as knobs;
 - another commander: a goto or a target set on another port, a keypad

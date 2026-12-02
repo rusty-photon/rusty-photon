@@ -1,0 +1,805 @@
+//! The configuration's types, parsed at load.
+//!
+//! Every block rejects unknown keys, and every field with a range or a rule
+//! is checked as it is deserialized, the error naming the field, so a bad
+//! file fails the start, a reload and `doctor` rather than the night. The
+//! rules that span fields are [`ConfigFile::check`]'s. See
+//! `docs/services/ap-mount.md` § Configuration.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusty_photon_config::ConfigFile;
+pub use rusty_photon_server_config::AlpacaServerConfig;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
+
+/// The port the service serves on unless the file names another.
+pub const DEFAULT_SERVER_PORT: u16 = 11133;
+
+/// Where the mount's ASCOM `UniqueID` lives in the file: the JSON pointer
+/// the start mints into.
+pub const IDENTITY_POINTERS: &[&str] = &["/mount/unique_id"];
+
+/// The whole file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub transport: TransportConfig,
+    #[serde(default = "default_server")]
+    pub server: AlpacaServerConfig,
+    pub mount: MountConfig,
+}
+
+const fn default_server() -> AlpacaServerConfig {
+    AlpacaServerConfig::new(DEFAULT_SERVER_PORT)
+}
+
+impl ConfigFile for Config {
+    fn check(&self) -> Result<(), String> {
+        let polling = self.transport.polling_interval;
+        if self.mount.safety_work_stall < polling.saturating_mul(3) {
+            return Err(format!(
+                "mount.safety_work_stall ({}) must be at least three transport.polling_interval ({})",
+                humantime_serde::re::humantime::format_duration(self.mount.safety_work_stall),
+                humantime_serde::re::humantime::format_duration(polling),
+            ));
+        }
+        let watchdog = &self.mount.watchdog;
+        if watchdog.reset_every < polling {
+            return Err(
+                "mount.watchdog.reset_every must be at least transport.polling_interval".to_owned(),
+            );
+        }
+        if watchdog.reset_every.saturating_mul(3) > watchdog.interval {
+            return Err(
+                "mount.watchdog.reset_every must be at most a third of mount.watchdog.interval"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Loads the file at `path`, failing when there is none: the service has no
+/// default configuration (`docs/services/ap-mount.md` § Configuration).
+///
+/// # Errors
+///
+/// The load's error, naming the field, or that no file exists at `path`.
+pub fn load_config(path: &Path) -> Result<Config, rusty_photon_config::ConfigError> {
+    rusty_photon_config::load_file::<Config>(path)?.ok_or_else(|| {
+        rusty_photon_config::ConfigError::Rejected {
+            path: path.to_path_buf(),
+            reason: "no configuration file: the service has no default, and its transport and \
+                     site must be named"
+                .to_owned(),
+        }
+    })
+}
+
+/// What the command line overrides in the file.
+#[derive(Debug, Clone, Default)]
+pub struct CliOverrides {
+    pub server_port: Option<u16>,
+}
+
+impl CliOverrides {
+    /// Applies the overrides to `config`.
+    pub const fn apply(&self, config: &mut Config) {
+        if let Some(port) = self.server_port {
+            config.server.port = port;
+        }
+    }
+}
+
+/// How the link reaches the controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// The controller's TCP command port.
+    Tcp { host: String, port: u16 },
+    /// An RS-232 or USB serial port, 8N1 with no flow control.
+    Serial { port: String, baud_rate: u32 },
+}
+
+impl std::fmt::Display for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp { host, port } => write!(f, "tcp://{host}:{port}"),
+            Self::Serial { port, baud_rate } => write!(f, "serial {port} at {baud_rate} baud"),
+        }
+    }
+}
+
+/// The `transport` block: the link and its timings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawTransport")]
+pub struct TransportConfig {
+    pub link: Link,
+    pub command_timeout: Duration,
+    pub polling_interval: Duration,
+    pub slow_read_interval: Duration,
+    pub goto_silence: Duration,
+    pub goto_settle: Duration,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TransportKind {
+    Tcp,
+    Serial,
+}
+
+/// `transport.port`: a number for TCP, a path for serial.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum PortValue {
+    Number(u64),
+    Path(String),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTransport {
+    kind: TransportKind,
+    host: Option<String>,
+    port: PortValue,
+    baud_rate: Option<u32>,
+    #[serde(default = "d_command_timeout", deserialize_with = "command_timeout")]
+    command_timeout: Duration,
+    #[serde(default = "d_polling_interval", deserialize_with = "polling_interval")]
+    polling_interval: Duration,
+    #[serde(
+        default = "d_slow_read_interval",
+        deserialize_with = "slow_read_interval"
+    )]
+    slow_read_interval: Duration,
+    #[serde(default = "d_goto_silence", deserialize_with = "goto_silence")]
+    goto_silence: Duration,
+    #[serde(default = "d_goto_settle", deserialize_with = "goto_settle")]
+    goto_settle: Duration,
+}
+
+impl TryFrom<RawTransport> for TransportConfig {
+    type Error = String;
+
+    fn try_from(raw: RawTransport) -> Result<Self, String> {
+        let link = match (raw.kind, raw.port) {
+            (TransportKind::Tcp, PortValue::Number(port)) => {
+                if raw.baud_rate.is_some() {
+                    return Err("transport:tcp.baud_rate: a TCP link has no baud rate".to_owned());
+                }
+                let host = raw
+                    .host
+                    .filter(|h| !h.trim().is_empty())
+                    .ok_or("transport:tcp.host: required, and not empty")?;
+                let port = u16::try_from(port)
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or("transport:tcp.port: must be 1 to 65535")?;
+                Link::Tcp { host, port }
+            }
+            (TransportKind::Tcp, PortValue::Path(_)) => {
+                return Err("transport:tcp.port: must be a number, 1 to 65535".to_owned())
+            }
+            (TransportKind::Serial, PortValue::Path(port)) => {
+                if raw.host.is_some() {
+                    return Err("transport:serial.host: a serial link has no host".to_owned());
+                }
+                if port.trim().is_empty() {
+                    return Err("transport:serial.port: must not be empty".to_owned());
+                }
+                let baud_rate = raw.baud_rate.unwrap_or(9_600);
+                if baud_rate == 0 {
+                    return Err("transport:serial.baud_rate: must be greater than 0".to_owned());
+                }
+                Link::Serial { port, baud_rate }
+            }
+            (TransportKind::Serial, PortValue::Number(_)) => {
+                return Err("transport:serial.port: must be the serial port's path".to_owned())
+            }
+        };
+        Ok(Self {
+            link,
+            command_timeout: raw.command_timeout,
+            polling_interval: raw.polling_interval,
+            slow_read_interval: raw.slow_read_interval,
+            goto_silence: raw.goto_silence,
+            goto_settle: raw.goto_settle,
+        })
+    }
+}
+
+/// The `mount` block.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MountConfig {
+    #[serde(default = "d_name", deserialize_with = "name")]
+    pub name: String,
+    /// Minted when absent or empty ([`IDENTITY_POINTERS`]).
+    #[serde(default)]
+    pub unique_id: String,
+    #[serde(default = "d_description", deserialize_with = "description")]
+    pub description: String,
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    pub site: SiteConfig,
+    #[serde(default, deserialize_with = "settle_after_slew")]
+    pub settle_after_slew: Duration,
+    #[serde(default = "d_pole_margin", deserialize_with = "pole_margin")]
+    pub pole_margin_arcseconds: f64,
+    #[serde(default = "d_start_stop_wait", deserialize_with = "start_stop_wait")]
+    pub start_stop_wait: Duration,
+    #[serde(
+        default = "d_safety_work_stall",
+        deserialize_with = "safety_work_stall"
+    )]
+    pub safety_work_stall: Duration,
+    #[serde(default)]
+    pub slew: SlewConfig,
+    #[serde(default)]
+    pub park: ParkConfig,
+    #[serde(default)]
+    pub guard: GuardConfig,
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
+    #[serde(default)]
+    pub nina_park: NinaParkConfig,
+    #[serde(default)]
+    pub pem: PemConfig,
+}
+
+/// `mount.site`: what an initialization writes, WGS84, north and east
+/// positive.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteConfig {
+    #[serde(deserialize_with = "latitude")]
+    pub latitude_degrees: f64,
+    #[serde(deserialize_with = "longitude")]
+    pub longitude_degrees: f64,
+    #[serde(default, deserialize_with = "elevation")]
+    pub elevation_metres: f64,
+}
+
+/// `mount.slew`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlewConfig {
+    #[serde(default = "d_status_lag", deserialize_with = "status_lag")]
+    pub status_lag: Duration,
+    #[serde(default = "d_deadline_factor", deserialize_with = "deadline_factor")]
+    pub blocking_deadline_factor: f64,
+    #[serde(default = "d_deadline_floor", deserialize_with = "deadline_floor")]
+    pub blocking_deadline_floor: Duration,
+}
+
+impl Default for SlewConfig {
+    fn default() -> Self {
+        Self {
+            status_lag: d_status_lag(),
+            blocking_deadline_factor: d_deadline_factor(),
+            blocking_deadline_floor: d_deadline_floor(),
+        }
+    }
+}
+
+/// One of Astro-Physics' Park 1 to 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub enum ParkPosition {
+    #[serde(rename = "park_1")]
+    Park1,
+    #[serde(rename = "park_2")]
+    Park2,
+    #[default]
+    #[serde(rename = "park_3")]
+    Park3,
+    #[serde(rename = "park_4")]
+    Park4,
+    #[serde(rename = "park_5")]
+    Park5,
+}
+
+/// `mount.park`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParkConfig {
+    #[serde(default)]
+    pub position: ParkPosition,
+    #[serde(default)]
+    pub resume_after_power_cut: bool,
+    #[serde(default = "d_park_stop_wait", deserialize_with = "park_stop_wait")]
+    pub stop_wait: Duration,
+    #[serde(default)]
+    pub pose_tolerance: PoseTolerance,
+}
+
+impl Default for ParkConfig {
+    fn default() -> Self {
+        Self {
+            position: ParkPosition::default(),
+            resume_after_power_cut: false,
+            stop_wait: d_park_stop_wait(),
+            pose_tolerance: PoseTolerance::default(),
+        }
+    }
+}
+
+/// `mount.park.pose_tolerance`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoseTolerance {
+    #[serde(default = "d_tolerance_dec", deserialize_with = "tolerance_dec")]
+    pub declination_degrees: f64,
+    #[serde(default = "d_tolerance_ha", deserialize_with = "tolerance_ha")]
+    pub hour_angle_minutes: f64,
+}
+
+impl Default for PoseTolerance {
+    fn default() -> Self {
+        Self {
+            declination_degrees: d_tolerance_dec(),
+            hour_angle_minutes: d_tolerance_ha(),
+        }
+    }
+}
+
+/// `mount.guard`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardConfig {
+    #[serde(default = "d_west_limit", deserialize_with = "west_limit")]
+    pub west_limit_hours: f64,
+    #[serde(default, deserialize_with = "min_altitude")]
+    pub min_altitude_degrees: f64,
+    #[serde(default = "d_tracking_grace", deserialize_with = "tracking_grace")]
+    pub tracking_grace: Duration,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            west_limit_hours: d_west_limit(),
+            min_altitude_degrees: 0.0,
+            tracking_grace: d_tracking_grace(),
+        }
+    }
+}
+
+/// `mount.watchdog`. The feed cannot be enabled while its commands are not
+/// on record (`docs/services/ap-mount.md` § Pending A0: the commands).
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchdogConfig {
+    #[serde(default, deserialize_with = "watchdog_enabled")]
+    pub enabled: bool,
+    #[serde(
+        default = "d_watchdog_interval",
+        deserialize_with = "watchdog_interval"
+    )]
+    pub interval: Duration,
+    #[serde(default = "d_reset_every", deserialize_with = "reset_every")]
+    pub reset_every: Duration,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval: d_watchdog_interval(),
+            reset_every: d_reset_every(),
+        }
+    }
+}
+
+/// `mount.nina_park`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NinaParkConfig {
+    #[serde(default = "d_opening_timeout", deserialize_with = "opening_timeout")]
+    pub opening_timeout: Duration,
+    #[serde(default = "d_ha_window", deserialize_with = "ha_window")]
+    pub hour_angle_window_seconds: f64,
+    #[serde(default = "d_dec_window", deserialize_with = "dec_window")]
+    pub declination_window_degrees: f64,
+}
+
+impl Default for NinaParkConfig {
+    fn default() -> Self {
+        Self {
+            opening_timeout: d_opening_timeout(),
+            hour_angle_window_seconds: d_ha_window(),
+            declination_window_degrees: d_dec_window(),
+        }
+    }
+}
+
+/// `mount.pem`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PemConfig {
+    #[serde(default = "d_true")]
+    pub playback_at_initialization: bool,
+}
+
+impl Default for PemConfig {
+    fn default() -> Self {
+        Self {
+            playback_at_initialization: true,
+        }
+    }
+}
+
+/// The lower end of a range: whether its bound is in it.
+#[derive(Debug, Clone, Copy)]
+enum Low<T> {
+    Closed(T),
+    Open(T),
+}
+
+fn duration_in(
+    field: &str,
+    v: Duration,
+    low: Low<Duration>,
+    high: Duration,
+) -> Result<Duration, String> {
+    let fmt = humantime_serde::re::humantime::format_duration;
+    let (above, low_text) = match low {
+        Low::Closed(l) => (v >= l, format!("[{}", fmt(l))),
+        Low::Open(l) => (v > l, format!("({}", fmt(l))),
+    };
+    if above && v <= high {
+        Ok(v)
+    } else {
+        Err(format!(
+            "{field}: {} is outside {low_text}, {}]",
+            fmt(v),
+            fmt(high)
+        ))
+    }
+}
+
+fn float_in(field: &str, v: f64, low: f64, high: f64, high_closed: bool) -> Result<f64, String> {
+    let below_high = if high_closed { v <= high } else { v < high };
+    if v.is_finite() && v >= low && below_high {
+        Ok(v)
+    } else {
+        let close = if high_closed { ']' } else { ')' };
+        Err(format!("{field}: {v} is outside [{low}, {high}{close}"))
+    }
+}
+
+macro_rules! duration_field {
+    ($($fn:ident, $field:literal, $low:expr, $high:expr;)*) => {$(
+        fn $fn<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+            let v: Duration = humantime_serde::deserialize(d)?;
+            duration_in($field, v, $low, $high).map_err(D::Error::custom)
+        }
+    )*};
+}
+
+macro_rules! float_field {
+    ($($fn:ident, $field:literal, $low:expr, $high:expr, $closed:expr;)*) => {$(
+        fn $fn<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+            float_in($field, f64::deserialize(d)?, $low, $high, $closed).map_err(D::Error::custom)
+        }
+    )*};
+}
+
+const fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+const fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+duration_field! {
+    command_timeout, "transport.command_timeout", Low::Open(Duration::ZERO), secs(30);
+    polling_interval, "transport.polling_interval", Low::Closed(ms(200)), secs(5);
+    slow_read_interval, "transport.slow_read_interval", Low::Closed(secs(5)), Duration::from_mins(10);
+    goto_silence, "transport.goto_silence", Low::Open(Duration::ZERO), secs(5);
+    goto_settle, "transport.goto_settle", Low::Open(Duration::ZERO), secs(2);
+    settle_after_slew, "mount.settle_after_slew", Low::Closed(Duration::ZERO), secs(300);
+    start_stop_wait, "mount.start_stop_wait", Low::Closed(secs(1)), secs(30);
+    safety_work_stall, "mount.safety_work_stall", Low::Closed(secs(5)), Duration::from_mins(2);
+    status_lag, "mount.slew.status_lag", Low::Closed(ms(500)), secs(10);
+    deadline_floor, "mount.slew.blocking_deadline_floor", Low::Closed(secs(10)), Duration::from_mins(30);
+    park_stop_wait, "mount.park.stop_wait", Low::Closed(secs(1)), secs(30);
+    tracking_grace, "mount.guard.tracking_grace", Low::Closed(secs(5)), Duration::from_mins(10);
+    watchdog_interval, "mount.watchdog.interval", Low::Closed(Duration::from_mins(1)), Duration::from_hours(1);
+    reset_every, "mount.watchdog.reset_every", Low::Closed(secs(1)), Duration::from_mins(1);
+    opening_timeout, "mount.nina_park.opening_timeout", Low::Closed(secs(5)), Duration::from_mins(5);
+}
+
+float_field! {
+    latitude, "mount.site.latitude_degrees", -90.0, 90.0, true;
+    longitude, "mount.site.longitude_degrees", -180.0, 180.0, true;
+    elevation, "mount.site.elevation_metres", -300.0, 10_000.0, true;
+    pole_margin, "mount.pole_margin_arcseconds", 10.0, 3_600.0, true;
+    deadline_factor, "mount.slew.blocking_deadline_factor", 1.0, 10.0, true;
+    tolerance_dec, "mount.park.pose_tolerance.declination_degrees", 0.01, 2.0, true;
+    tolerance_ha, "mount.park.pose_tolerance.hour_angle_minutes", 1.0 / 60.0, 10.0, true;
+    west_limit, "mount.guard.west_limit_hours", 0.0, 6.0, false;
+    min_altitude, "mount.guard.min_altitude_degrees", -90.0, 90.0, true;
+    ha_window, "mount.nina_park.hour_angle_window_seconds", 0.1, 1_800.0, true;
+    dec_window, "mount.nina_park.declination_window_degrees", 0.01, 5.0, true;
+}
+
+fn name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = String::deserialize(d)?;
+    if v.trim().is_empty() {
+        return Err(D::Error::custom("mount.name: must not be empty"));
+    }
+    Ok(v)
+}
+
+fn description<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = String::deserialize(d)?;
+    if v.chars().count() > 64 {
+        return Err(D::Error::custom(
+            "mount.description: at most 64 characters (ASCOM)",
+        ));
+    }
+    Ok(v)
+}
+
+fn watchdog_enabled<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    if bool::deserialize(d)? {
+        return Err(D::Error::custom(
+            "mount.watchdog.enabled: the servo's watchdog commands are not on record (stage A0), \
+             so the driver cannot feed the watchdog; set it to false",
+        ));
+    }
+    Ok(false)
+}
+
+const fn d_true() -> bool {
+    true
+}
+fn d_name() -> String {
+    "AstroPhysics GTO Mount".to_owned()
+}
+fn d_description() -> String {
+    "Astro-Physics GTO mount (GTOCP4/5/6)".to_owned()
+}
+const fn d_command_timeout() -> Duration {
+    secs(2)
+}
+const fn d_polling_interval() -> Duration {
+    secs(1)
+}
+const fn d_slow_read_interval() -> Duration {
+    secs(30)
+}
+const fn d_goto_silence() -> Duration {
+    secs(1)
+}
+const fn d_goto_settle() -> Duration {
+    ms(250)
+}
+const fn d_pole_margin() -> f64 {
+    60.0
+}
+const fn d_start_stop_wait() -> Duration {
+    secs(3)
+}
+const fn d_safety_work_stall() -> Duration {
+    secs(10)
+}
+const fn d_status_lag() -> Duration {
+    secs(2)
+}
+const fn d_deadline_factor() -> f64 {
+    2.0
+}
+const fn d_deadline_floor() -> Duration {
+    Duration::from_mins(1)
+}
+const fn d_park_stop_wait() -> Duration {
+    secs(5)
+}
+const fn d_tolerance_dec() -> f64 {
+    0.25
+}
+const fn d_tolerance_ha() -> f64 {
+    1.0
+}
+const fn d_west_limit() -> f64 {
+    0.5
+}
+const fn d_tracking_grace() -> Duration {
+    Duration::from_mins(1)
+}
+const fn d_watchdog_interval() -> Duration {
+    Duration::from_mins(5)
+}
+const fn d_reset_every() -> Duration {
+    secs(10)
+}
+const fn d_opening_timeout() -> Duration {
+    secs(30)
+}
+const fn d_ha_window() -> f64 {
+    1.0
+}
+const fn d_dec_window() -> f64 {
+    0.5
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn minimal() -> Value {
+        json!({
+            "transport": {"kind": "tcp", "host": "mount.lan", "port": 23},
+            "mount": {"site": {"latitude_degrees": 31.5, "longitude_degrees": -99.4}}
+        })
+    }
+
+    fn parse(value: Value) -> Result<Config, String> {
+        let config: Config = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        config.check()?;
+        Ok(config)
+    }
+
+    fn with(path: &[&str], value: Value) -> Value {
+        let mut v = minimal();
+        let mut node = &mut v;
+        for part in &path[..path.len() - 1] {
+            if node.get(*part).is_none() {
+                node[*part] = json!({});
+            }
+            node = &mut node[*part];
+        }
+        node[path[path.len() - 1]] = value;
+        v
+    }
+
+    #[test]
+    fn test_config_minimal_file_takes_the_design_defaults() {
+        let c = parse(minimal()).unwrap();
+        assert_eq!(
+            c.transport.link,
+            Link::Tcp {
+                host: "mount.lan".to_owned(),
+                port: 23
+            }
+        );
+        assert_eq!(c.transport.command_timeout, secs(2));
+        assert_eq!(c.transport.polling_interval, secs(1));
+        assert_eq!(c.transport.slow_read_interval, secs(30));
+        assert_eq!(c.transport.goto_silence, secs(1));
+        assert_eq!(c.transport.goto_settle, ms(250));
+        assert_eq!(c.server.port, DEFAULT_SERVER_PORT);
+        assert_eq!(c.mount.name, "AstroPhysics GTO Mount");
+        assert_eq!(c.mount.start_stop_wait, secs(3));
+        assert_eq!(c.mount.safety_work_stall, secs(10));
+        assert_eq!(c.mount.park.position, ParkPosition::Park3);
+        assert!(!c.mount.watchdog.enabled);
+        assert!(c.mount.pem.playback_at_initialization);
+        assert_eq!(c.mount.site.elevation_metres, 0.0);
+    }
+
+    #[test]
+    fn test_config_serial_link_defaults_its_baud_rate() {
+        let c = parse(with(
+            &["transport"],
+            json!({"kind": "serial", "port": "/dev/ttyUSB0"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            c.transport.link,
+            Link::Serial {
+                port: "/dev/ttyUSB0".to_owned(),
+                baud_rate: 9_600
+            }
+        );
+    }
+
+    #[test]
+    fn test_config_tcp_port_zero_is_refused() {
+        let err = parse(with(&["transport", "port"], json!(0))).unwrap_err();
+        assert!(err.contains("transport:tcp.port"), "{err}");
+    }
+
+    #[test]
+    fn test_config_tcp_without_host_is_refused() {
+        let err = parse(with(&["transport"], json!({"kind": "tcp", "port": 23}))).unwrap_err();
+        assert!(err.contains("transport:tcp.host"), "{err}");
+    }
+
+    #[test]
+    fn test_config_unknown_key_is_refused() {
+        let err = parse(with(&["mount", "parkk"], json!({}))).unwrap_err();
+        assert!(err.contains("parkk"), "{err}");
+    }
+
+    #[test]
+    fn test_config_polling_interval_below_its_floor_is_refused_naming_it() {
+        let err = parse(with(&["transport", "polling_interval"], json!("100ms"))).unwrap_err();
+        assert!(err.contains("transport.polling_interval"), "{err}");
+    }
+
+    #[test]
+    fn test_config_command_timeout_of_zero_is_refused() {
+        let err = parse(with(&["transport", "command_timeout"], json!("0s"))).unwrap_err();
+        assert!(err.contains("transport.command_timeout"), "{err}");
+    }
+
+    #[test]
+    fn test_config_latitude_out_of_range_is_refused_naming_it() {
+        let err = parse(with(&["mount", "site", "latitude_degrees"], json!(91.0))).unwrap_err();
+        assert!(err.contains("mount.site.latitude_degrees"), "{err}");
+    }
+
+    #[test]
+    fn test_config_west_limit_of_six_hours_is_refused() {
+        let err = parse(with(&["mount", "guard", "west_limit_hours"], json!(6.0))).unwrap_err();
+        assert!(err.contains("mount.guard.west_limit_hours"), "{err}");
+    }
+
+    #[test]
+    fn test_config_park_position_names_a_pose() {
+        let c = parse(with(&["mount", "park", "position"], json!("park_5"))).unwrap();
+        assert_eq!(c.mount.park.position, ParkPosition::Park5);
+    }
+
+    #[test]
+    fn test_config_watchdog_enabled_is_refused_naming_the_watchdog() {
+        let err = parse(with(&["mount", "watchdog", "enabled"], json!(true))).unwrap_err();
+        assert!(err.contains("mount.watchdog.enabled"), "{err}");
+    }
+
+    #[test]
+    fn test_config_description_over_64_characters_is_refused() {
+        let err = parse(with(&["mount", "description"], json!("x".repeat(65)))).unwrap_err();
+        assert!(err.contains("mount.description"), "{err}");
+    }
+
+    #[test]
+    fn test_config_safety_work_stall_under_three_polls_is_refused() {
+        let mut v = with(&["transport", "polling_interval"], json!("2s"));
+        v["mount"]["safety_work_stall"] = json!("5s");
+        let err = parse(v).unwrap_err();
+        assert!(err.contains("mount.safety_work_stall"), "{err}");
+    }
+
+    #[test]
+    fn test_config_reset_every_under_the_polling_interval_is_refused() {
+        let mut v = with(&["transport", "polling_interval"], json!("2s"));
+        v["mount"]["watchdog"] = json!({"reset_every": "1s"});
+        let err = parse(v).unwrap_err();
+        assert!(err.contains("mount.watchdog.reset_every"), "{err}");
+    }
+
+    #[test]
+    fn test_config_reset_every_over_a_third_of_the_interval_is_refused() {
+        let v = with(
+            &["mount", "watchdog"],
+            json!({"interval": "1m", "reset_every": "30s"}),
+        );
+        let err = parse(v).unwrap_err();
+        assert!(err.contains("a third"), "{err}");
+    }
+
+    #[test]
+    fn test_config_cli_server_port_overrides_the_file() {
+        let mut c = parse(minimal()).unwrap();
+        CliOverrides {
+            server_port: Some(4242),
+        }
+        .apply(&mut c);
+        assert_eq!(c.server.port, 4242);
+    }
+
+    #[test]
+    fn test_config_load_without_a_file_names_the_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = load_config(&dir.path().join("ap-mount.json")).unwrap_err();
+        assert!(err.to_string().contains("no configuration file"), "{err}");
+    }
+}

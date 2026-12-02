@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Tracking
   Tracking reads the status: tracking unless the second character is 9.
   Tracking true sends the selected rate's command (:RT2# sidereal, :RT0#
@@ -17,6 +17,7 @@ Feature: Tracking
       | field              | value |
       | connections_answer | long  |
 
+  @wip
   Scenario Outline: Tracking true at <rate> sends <command>
     Given the controller is "unparked and still"
     And a running ap-mount service
@@ -35,6 +36,7 @@ Feature: Tracking
       | solar    | :RT1#   |
       | king     | :RT8#   |
 
+  @wip
   Scenario: A rate written while tracking is off is kept, nothing sent until tracking starts
     Given the controller is "unparked and still"
     And a running ap-mount service
@@ -45,6 +47,7 @@ Feature: Tracking
     And TrackingRate reads "Lunar"
     And Tracking reads "false"
 
+  @wip
   Scenario: A rate written while tracking is sent at once
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -53,6 +56,7 @@ Feature: Tracking
     When a client sets TrackingRate to "solar"
     Then the controller received ":RT1#" since the note
 
+  @wip
   Scenario: Tracking false sends :RT9#
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -63,6 +67,7 @@ Feature: Tracking
     And the controller received ":RT9#" since the note
     And Tracking reads "false"
 
+  @wip
   Scenario: Tracking false on a parked mount sends nothing
     Given the controller is "parked"
     And a running ap-mount service
@@ -72,6 +77,7 @@ Feature: Tracking
     Then the request succeeds
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario: Tracking true on a parked mount is refused while parked
     Given the controller is "parked"
     And a running ap-mount service
