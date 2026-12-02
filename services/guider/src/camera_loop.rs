@@ -1510,6 +1510,15 @@ mod tests {
     /// A 320 × 240 frame at 2″ a pixel of `stars`, each at `east`, `north`
     /// arcseconds from the centre, as the camera serves it.
     fn image(stars: &[(f64, f64)], shift_east: f64) -> ImageArray {
+        image_with(stars, shift_east, |_| {})
+    }
+
+    /// [`image`], its pixels, indexed `[[y, x]]`, changed by `edit`.
+    fn image_with(
+        stars: &[(f64, f64)],
+        shift_east: f64,
+        edit: impl FnOnce(&mut ndarray::Array2<u16>),
+    ) -> ImageArray {
         let mut sim = Simulator::new(SimConfig {
             seed: 3,
             camera: CameraConfig {
@@ -1540,7 +1549,8 @@ mod tests {
             ..SimConfig::default()
         })
         .unwrap();
-        let shot = sim.expose(Duration::from_millis(500));
+        let mut shot = sim.expose(Duration::from_millis(500));
+        edit(&mut shot.pixels);
         ImageArray::from(shot.pixels.reversed_axes())
     }
 
@@ -1583,6 +1593,57 @@ mod tests {
             optional("ReadoutMode", Err::<usize, _>(MemberError::Deadline)).unwrap_err(),
             "reading ReadoutMode failed: no answer within 10s"
         );
+    }
+
+    /// A warm 3 × 3 cluster well inside the edge margin and away from the
+    /// field's stars holds a body of nine, and a frame alone selects it as
+    /// a fourth star. A master that maps it, 100 ADU everywhere, is taken
+    /// from the frame, and its defects are no guide stars.
+    #[test]
+    fn a_master_is_taken_from_the_frame_and_its_defects_are_no_guide_stars() {
+        let cluster: Vec<(usize, usize)> = (59..62)
+            .flat_map(|row| (209..212).map(move |col| (row, col)))
+            .collect();
+        let warm = image_with(&FIELD, 0.0, |pixels| {
+            for &cell in &cluster {
+                pixels[cell] += 400;
+            }
+        });
+        assert_eq!(job(None, false).run(&warm).unwrap().selection, Some(Ok(4)));
+        let dark = Dark::with_defects(
+            ndarray::Array2::from_elem((240, 320), 100),
+            rp_guiding::SensorType::Monochrome,
+            cluster,
+        );
+        let measured = Job {
+            dark: Some(Arc::new(dark)),
+            ..job(None, false)
+        }
+        .run(&warm)
+        .unwrap();
+        assert_eq!(measured.selection, Some(Ok(3)));
+        let raw = warm
+            .index_axis(Axis(2), 0)
+            .reversed_axes()
+            .mapv(|v| v - 100);
+        assert_eq!(measured.frame.pixels(), raw);
+    }
+
+    #[test]
+    fn a_master_of_another_size_fails_the_frame() {
+        let dark = Dark::with_defects(
+            ndarray::Array2::zeros((10, 10)),
+            rp_guiding::SensorType::Monochrome,
+            Vec::new(),
+        );
+        let error = Job {
+            dark: Some(Arc::new(dark)),
+            ..job(None, false)
+        }
+        .run(&image(&FIELD, 0.0))
+        .err()
+        .unwrap();
+        assert!(error.contains("the master dark is 10 × 10"), "{error}");
     }
 
     #[test]
