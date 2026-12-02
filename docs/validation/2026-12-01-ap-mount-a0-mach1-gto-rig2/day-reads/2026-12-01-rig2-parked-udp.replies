@@ -1,0 +1,30 @@
+# controller: VCP4-P02-22 (GTOCP4, VCP4-P02-22 (rig2 Mach 1 GTO, GTOCP4))
+# path: udp
+# state: parked
+# source: docs/validation/ap-a0-probe-rig2/2026-12-01-rig2-parked-udp.replies
+# note: ap-gto-probe.ps1 sha256 03b5a4fe2b96, snapshot mode; the state is each snapshot's own :GOS# reply; idle 400 ms, total 3000 ms, gap 250 ms; timings, late bytes and outcomes in exchanges.tsv; A0 day-time reads, APCC running
+@ 2026-12-01T17:57:06-06:00 snapshot over udp, one datagram a command from one socket; A0 day-time reads, APCC running
+:V#	VCP4-P02-22#\x0a
+:GR#	04:02:58.93#\x0a
+:GD#	+89*59:59.1#\x0a
+:GOS#	P99000271P000039#\x0a
+:G_E#	0#\x0a
+:GA#	+31*32:50.9#\x0a
+:GZ#	+00*02:39.1#\x0a
+:GS#	22:03:02.83#\x0a
+:GL#	17:57:10.99#\x0a
+:GC#	12/1/26#\x0a
+:Gt#	+31*32:51.0#\x0a
+:Gg#	+99*22:55.0#\x0a
+:GG#	06:00:00.00#\x0a
+:pS#	West#\x0a
+:Rr#	-54148#\x0a
+:Rd#	0#\x0a
+:ITP#	23#\x0a
+:IUP#	23#\x0a
+:GH#	-06:00:00.15#\x0a
+:Gh#	-06:00:00.15#\x0a
+:GM#	00:00:00.00#\x0a
+:HRG#	-69*31:32.9#\x0a
+:HDG#	+239*21:18.5#\x0a
+:GP#	00:00:00.00#\x0a
