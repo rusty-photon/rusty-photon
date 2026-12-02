@@ -1,4 +1,4 @@
-APCC Pro's traffic with the mount, 2026-11-29 18:04:59.000 to 2026-11-29 18:05:10.000 rig local time, from its logs; apcc-log-extract.ps1 sha256 d4490e8794a888fb0105a37507f908c57b38d84675242b2984c865a94fe54965.
+APCC Pro's traffic with the mount, 2026-11-29 18:04:59.000 to 2026-11-29 18:05:10.000 rig local time, from its logs; apcc-log-extract.ps1 sha256 fd0d7c3718bcbbe03cf9af7c886c3f90de59902d9827b8615cddfd8cf5fd66c2.
 Addresses are written <address> or <mount>, and a command carrying a control byte <masked>, with its request and reply.
 == APCC-2026-11-29-175723.txt
 == APCC-2026-11-29-180459.txt

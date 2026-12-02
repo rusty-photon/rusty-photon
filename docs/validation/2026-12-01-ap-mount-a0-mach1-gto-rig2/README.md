@@ -185,7 +185,9 @@ the controller's host name or address, which no file of the record holds.
 The output folders are copied into this one and each file is read for
 addresses and account names before it is committed. The `.replies`
 files are copied to `crates/ap-gto-protocol/tests/fixtures/captured/vcp4-p02-22/`,
-as the crate's design names them.
+as the crate's design names them, keeping only the commands in the
+crate's set (the six reads APCC polls that no document names stay in
+this record) and listed in the crate's `fixtures::ALL`.
 
 ## Outputs
 
@@ -197,14 +199,8 @@ as the crate's design names them.
 | `apcc-traffic.txt` | APCC's traffic lines for the window, file by file |
 | `apcc-counts.txt` | Their counts per command, and every command that is not a routine poll, in order, with its reply |
 
-## What the probe does not do
+## What the probe reads beyond the first version
 
-- **An uninitialized controller.** rig2's controller stays powered and
-  initialized. That state's replies come at A6's power cut, at the
-  AP1100's first power-up (A7), or at a day-time power cycle of rig2's
-  parked mount by the owner.
-- **The horizon check.** No command that reads `:ho#`'s state is on
-  record, so it comes from APCC's settings.
 - **`:GP#`.** APCC polls it every few seconds in its second batch
   (`:GL#:GG#:GC#:GP#`, 120,510 times in the G7a record's third start).
   In APCC's log of 2026-11-29 its replies count down from five minutes
@@ -212,6 +208,11 @@ as the crate's design names them.
   third of a second apart), rig2's Safety Park interval, which makes it
   the likely read of the watchdog's countdown. It is on the probe's
   list at the owner's word, so A0 records its reply on each path.
+
+## What the probe does not do
+
+- **The horizon check.** No command that reads `:ho#`'s state is on
+  record, so it comes from APCC's settings.
 - **Serial.** rig2's controller has no cable to the host, so the serial
   path has run only in its dry run.
 - **Batches.** APCC and FindMounts send several commands in one write;
@@ -258,7 +259,11 @@ watchdog captures below say which sets what.
 Run on 2026-12-01 at 17:56 rig time, with APCC running and the mount
 parked at Park 3, by `ap-gto-probe.ps1` in snapshot mode over TCP port
 23, UDP port 23 and HTTP: every one of the 24 reads answered on every
-path, nothing else was sent. The outputs are in [day-reads/](day-reads/):
+path, nothing else was sent. Over TCP and UDP the reads went 250 ms
+apart; over HTTP the probe applies no gap, and its 24 requests went
+out within about 110 ms. The `.replies` files' `source:` lines name the folder's working name
+when the probe ran, `docs/validation/ap-a0-probe-rig2/`, as the probe
+wrote them. The outputs are in [day-reads/](day-reads/):
 [run.log](day-reads/run.log), [exchanges.tsv](day-reads/exchanges.tsv)
 and a `.replies` file per path.
 
@@ -294,8 +299,12 @@ and a `.replies` file per path.
 
 ## What this leaves
 
-A0's gate is met for the reads, the TCP command port and the
-uninitialized controller's replies. Owed, each needing the owner:
+The reads answered on every path, the TCP command port is known and
+the uninitialized controller's replies are on record. The gate's
+before-and-after check is half met: the mount's status, position and
+pier side read the same on the three paths, but APCC's settings were
+not read before and after, and the run's minutes of APCC's log were not
+extracted. Owed, each needing the owner:
 
 - **The watchdog's commands** (the plan's C5): with the mount parked,
   Safety Park turned off and on and its interval and action changed in

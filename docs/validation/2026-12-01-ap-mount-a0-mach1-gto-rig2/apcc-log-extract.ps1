@@ -157,7 +157,10 @@ if ((Test-Path -LiteralPath $trafficPath) -or (Test-Path -LiteralPath $countsPat
 $sha = 'not run from a file'
 if ($PSCommandPath) { $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash.ToLowerInvariant() }
 
-$own = @{}; $ownVerbatim = @{}; $passed = @{}; $high = @{}; $requests = @{}
+# Commands differ by case alone (:Rs# reads, :RS sets; :SG and :Sg), so the
+# count tables compare keys ordinally, not as @{} does.
+function New-OrdinalTable { New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal) }
+$own = New-OrdinalTable; $ownVerbatim = New-OrdinalTable; $passed = New-OrdinalTable; $high = New-OrdinalTable; $requests = New-OrdinalTable
 $others = New-Object System.Collections.Generic.List[string]
 $traffic = New-Object System.IO.StreamWriter($trafficPath, $false, $Utf8NoBom)
 $traffic.NewLine = "`n"

@@ -1,7 +1,7 @@
 # controller: VCP4-P02-22 (GTOCP4, VCP4-P02-22 (rig2 Mach 1 GTO, GTOCP4))
 # path: tcp
 # state: parked
-# source: docs/validation/2026-12-01-ap-mount-a0-mach1-gto-rig2/2026-12-01-rig2-parked-tcp.replies
+# source: docs/validation/ap-a0-probe-rig2/2026-12-01-rig2-parked-tcp.replies
 # note: ap-gto-probe.ps1 sha256 03b5a4fe2b96, snapshot mode; the state is each snapshot's own :GOS# reply; idle 400 ms, total 3000 ms, gap 250 ms; timings, late bytes and outcomes in exchanges.tsv; A0 day-time reads, APCC running
 @ 2026-12-01T17:56:49-06:00 snapshot over tcp, the first commands on a new connection; A0 day-time reads, APCC running
 :V#	VCP4-P02-22#\x0a
