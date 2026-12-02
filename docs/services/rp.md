@@ -1518,7 +1518,7 @@ Operators can move any tool across the line with `safety.gate`
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared for the whole pipeline (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot and gate permit instead; without it, a capture through a camera a [train lease](#train-lease) reserves waits for the lease to end |
+| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the gain and the offset when the call names them. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared for the whole pipeline (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot and gate permit instead; without it, a capture through a camera a [train lease](#train-lease) reserves waits for the lease to end |
 | `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read once at connect time with the other invariant sensor properties, and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on) |
 | `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) reserves, waits for the lease to end |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
@@ -1818,11 +1818,37 @@ filename token record.
 
 The phase is raced against cancellation the same way the motion-gate
 acquire is ([In-Flight Tool Calls](#in-flight-tool-calls)). These are
-up to nine device round-trips, and a camera slow to answer them would
-otherwise let a cancelled call go on to start a real exposure and
-notice only at its first readout poll. Abandoning the writes half-done
-is safe: nothing has been exposed, and the next capture writes all four
-properties again from scratch.
+up to nine device round-trips, thirteen with a gain and an offset, and a
+camera slow to answer them would otherwise let a cancelled call go on to
+start a real exposure and notice only at its first readout poll.
+Abandoning the writes half-done is safe: nothing has been exposed, and
+the next capture writes all four geometry properties again from scratch.
+A gain or an offset written before the cancel stays on the camera, as
+another client's would, and the next capture records what it reads.
+
+**Gain and offset.** `capture` takes an optional `gain` and an optional
+`offset`, integers written to the camera's `Gain` and `Offset` as the
+driver takes them: the value, or, for a driver in ASCOM's gain-index
+mode, the index into its `Gains` list. When the call names them, two
+steps follow the four above:
+
+5. `Gain`, then `Offset`, each that the call names.
+6. Read each back. A read that fails, or reads back another value,
+   fails the capture here, before anything is exposed, as a binning
+   read back does: a frame at a gain nobody asked for would be recorded
+   as the one asked for.
+
+A driver that does not implement the property fails a capture that
+names it, with a tool error naming the property. A value the driver
+refuses fails the capture with the driver's error. A call that names
+neither writes neither: the camera keeps what the last client left on
+it, and the document records what was read
+([Core Fields](#core-fields-owned-by-rp)). A client whose frames must
+match frames taken at known settings names both. The guide camera's
+dark library is one: its darks must be at the gain and offset of the
+guider's frames ([guide-darks.md](guide-darks.md)). The writes are part
+of the geometry phase, before `exposure_started`, and are raced against
+cancellation with it.
 
 `center_on_target` takes the same optional `binning` and captures
 through this same path; see its contract. It validates it against the
@@ -3612,7 +3638,10 @@ a first-party tool provider: it serves `train_flats`, `take_flats` and
 `rp` back — [calibrator-flats.md](calibrator-flats.md). `focus-model`
 is another: it serves `focus_train` and its seven companion tools the
 same way, and owns knowing how to focus a train —
-[focus-model.md](focus-model.md).)
+[focus-model.md](focus-model.md). `guide-darks` is a third: it serves
+`build_guide_darks` and `get_guide_darks`, takes the guide camera's
+darks through `rp` with the guiding train's cover closed, and sends
+each master dark to the guider — [guide-darks.md](guide-darks.md).)
 
 ```
 ┌─────────────────┐  tools/list   ┌──────────────────┐
@@ -9403,7 +9432,9 @@ Out of scope, and not built:
 - **Automated dark-library capture per rung** — a cloudy-night
   orchestrator job, sibling of calibrator-flats.
 
-Calibration-frame automation needs no change to `rp`: it is a plugin
-driving `rp`'s tools, as the calibrator-flats tool provider does for
-flats ([calibrator-flats.md](calibrator-flats.md)), and the dark-library
-job above would be one too.
+Calibration-frame automation is a plugin driving `rp`'s tools, as the
+calibrator-flats tool provider does for flats
+([calibrator-flats.md](calibrator-flats.md)) and the guide-darks tool
+provider does for the guider's dark library
+([guide-darks.md](guide-darks.md)), and the dark-library job above
+would be one too.
