@@ -849,10 +849,10 @@ A sweep through the guide camera keeps these rules:
   focuser the imaging train holds in the imaging train.
 - **The guider.** That the guider is idle is `rp`'s to check when it
   grants the lease, and every capture of the sweep reads it again. A
-  guider the provider found guiding it has stopped by then ([Guiding](#guiding)). A
-  guider in any other state but idle — looping, calibrating, or a start
-  of guiding through `rp` under way — or whose state cannot be read is
-  refused at the acquire; the provider relays `rp`'s refusal. A guider
+  guider the provider found in a run — guiding, paused, star-lost or
+  calibrating — it has stopped by then ([Guiding](#guiding)). A guider
+  looping, one with a start of guiding through `rp` under way, or one
+  whose state cannot be read is refused at the acquire; the provider relays `rp`'s refusal. A guider
   that a client other than the provider starts mid-sweep fails the
   sweep's next capture with `rp`'s refusal, and the sweep puts back and
   records like any failed run. Where `rp` has no guider configured, it
@@ -1095,7 +1095,7 @@ recorded: a night must not continue unguided, or off its target, while
 it looks like a success. A re-centre that fails leaves guiding
 stopped rather than starting it off the target, so a caller that
 answers a stopped guider by acquiring the target again finds it
-stopped. A guider that was in no run when the call stopped it is neither
+stopped. A guider the call did not stop is neither
 re-centred nor started. The re-centre and the start run on the
 caller's client, so a cancellation that lands during either cancels
 it: `rp` stops a half-started guider. `guiding_stopped` on the result

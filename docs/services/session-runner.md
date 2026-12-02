@@ -1381,9 +1381,10 @@ Three layers, all sharing one implementation:
    full, and issue pointers extend into the literal
    (`…/args/target/ra_hours`). An object argument with `$expr` members
    is checked as the object of its literal members alone: those meet
-   their properties' constraints in full, and a nested `required` or
-   `additionalProperties: false` counts the `$expr` members' names as
-   present and declared, as the top level does, so
+   their properties' constraints in full, and a nested `required` counts the
+   `$expr` members' names as present, and a nested
+   `additionalProperties: false` requires every member name, literal or
+   `$expr`, to be a declared property, as the top level does, so
    `center: { "ra": { "$expr": … }, … }` is not refused for an `ra` that
    is not a number.
 3. **Parameter validation** — the `POST /runs` body's `params` against
@@ -1770,7 +1771,9 @@ catch-log:
   `time_to_flip_seconds` drops under `meridian_margin` (default 300 s):
   stop guiding if active, re-slew to the current target (the
   post-meridian slew is what flips a GEM), re-center, and restart
-  guiding if it was stopped. Self-limiting: after the flip the next
+  guiding if it was stopped; then a guide refocus that
+  `guide-af-on-degraded` put off for the flip
+  (`session.guide_refocus_due`). Self-limiting: after the flip the next
   crossing is ~24 h out, so the gate goes false without
   `once`/`cooldown` bookkeeping.
 - `guide-af-on-degraded` — on `guide_focus_degraded` (rp's
@@ -1792,8 +1795,11 @@ catch-log:
   `null` or above `meridian_margin + focus_flip_clearance` (a parameter,
   default `1800` s: an imaging sweep, a sweep through the guide camera
   under a train lease of at most ten minutes, and the re-centre). A
-  firing it skips leaves the watch's episode open, so the watch fires
-  again once its cooldown has passed, by then usually after the flip.
+  firing it skips sets `session.guide_refocus_due` to the event's
+  `train_id`, and `flip-when-due`, once it has started guiding again
+  after the flip, runs that `focus_train` (with `center`, as above) and
+  clears the flag: the flip restarts guiding, which re-arms the watch
+  on the degraded focus, so the watch alone would not fire again.
   What the rule records follows from which camera measured. The plan
   runs every step in an imaging train before the guiding train's own
   step, so a walk that moved the imaging train's focuser has it as its

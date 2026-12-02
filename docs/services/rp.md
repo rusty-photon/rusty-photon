@@ -1207,9 +1207,9 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `centering_iteration` | camera_id, document_id, residual_arcsec, solved_ra, solved_dec, action | One centering iteration completed |
 | `centering_complete` | camera_id, final_error_arcsec, attempts, final_ra, final_dec | Centering converged |
 | `centering_failed` | error | Centering failed |
-| `focus_started` | camera_id, focuser_id, position, temperature | Auto-focus begins. rp emits it in the bracket it puts around a provider tool declared in a registration's `focus_tools` map (§ [Tool Provider Registration](#tool-provider-registration)): the train's terminal camera and focuser, and the focuser's position and temperature read before the call (`null` when a read fails) |
-| `focus_complete` | camera_id, focuser_id, position, hfr, best_position, best_hfr, confirmed, fit_r_squared, samples_used, attempts, steps | Auto-focus result. `position`/`hfr` are where the focuser ended and the HFR measured there; `best_position`/`best_hfr` are the fit's vertex; `confirmed` says whether the two agree. Every field comes from the result's top-level field of the same name — one the result lacks is `null`, `attempts` and `steps` present only when the result carries them; `steps`, present when the run walked a refocus plan ([`get_refocus_plan`](#get_refocus_plan-contract)), lists one `{focuser_id, run_train_id, camera_id, position, hfr, best_position, best_hfr, confirmed, samples_used}` per completed sweep in run order |
-| `focus_failed` | error | Auto-focus failed: the provider's tool error, the cancellation reason, or the unreachable-provider error |
+| `focus_started` | train_id, camera_id, focuser_id, position, temperature | Auto-focus begins. rp emits it in the bracket it puts around a provider tool declared in a registration's `focus_tools` map (§ [Tool Provider Registration](#tool-provider-registration)): the train the call names, its terminal camera and focuser, and the focuser's position and temperature read before the call (`null` when a read fails) |
+| `focus_complete` | train_id, camera_id, focuser_id, position, hfr, best_position, best_hfr, confirmed, fit_r_squared, samples_used, attempts, steps | Auto-focus result. `position`/`hfr` are where the focuser ended and the HFR measured there; `best_position`/`best_hfr` are the fit's vertex; `confirmed` says whether the two agree. Every field comes from the result's top-level field of the same name — one the result lacks is `null`, `attempts` and `steps` present only when the result carries them; `steps`, present when the run walked a refocus plan ([`get_refocus_plan`](#get_refocus_plan-contract)), lists one `{focuser_id, run_train_id, camera_id, position, hfr, best_position, best_hfr, confirmed, samples_used}` per completed sweep in run order |
+| `focus_failed` | train_id, camera_id, focuser_id, error | Auto-focus failed: the provider's tool error, the cancellation reason, or the unreachable-provider error. `train_id`, `camera_id` and `focuser_id` are `focus_started`'s |
 | `guide_started` | recalibrate, settle_pixels, settle_time, settle_timeout | Guiding starting; carries the start's deadline (`max_duration_ms` = `calibration_timeout` + settle_timeout + 15 s, since a start calibrates when the guider holds no calibration it can use) when a settle timeout is resolved |
 | `guide_settled` | rms_ra_px, rms_dec_px, total_rms_px, sample_count | Post-start settle complete |
 | `guide_failed` | error | Guiding start or settle failed |
@@ -3873,7 +3873,8 @@ operations**, and which argument carries the train they focus:
 ```
 
 Around a call to a tool named here `rp` emits the `focus_started` /
-`focus_complete` / `focus_failed` triple (§ [Events](#events)), so the
+`focus_complete` / `focus_failed` triple (§ [Events](#events)), each
+carrying the train the argument names as `train_id`, so the
 stream page, the
 [Guide Focus Watch](#guide-focus-watch) and a session document see one
 focus vocabulary whoever ran the sweep. Before forwarding, `rp`
@@ -5624,20 +5625,27 @@ refocus plan. rp never moves a focuser on its own initiative.
 
 Mechanics — the watch polls `GET /api/v1/guiding/metrics` every
 `poll_interval` (default `"5s"`) while the guider reports the state
-`guiding`, and is idle otherwise. Idle, it keeps what it holds — the
-baseline, any open episode and the cooldown — since they describe the
-focus, which a pause or a stop of guiding does not change. A guide
-refocus stops guiding and starts it again whether its sweep focused or
-not, so a sweep that fails leaves the episode open on the old
-baseline, and the watch fires again once the cooldown has passed while
-the focus stays degraded. A new `epoch` in the answer is a guider that
-has restarted and counts its frames anew. What the watch holds was
-measured on the old run's frames, so it re-arms: it forgets the
-highest frame number it has seen, and drops the baseline, any open
-episode and the cooldown, as a `focus_complete` does (below):
+`guiding`, and is idle otherwise. A guider that stops guiding re-arms
+it, as a `focus_complete` does (below): the next run may guide on
+other stars, on another target or another night, so what the watch
+holds is no reference for it. A focus of the guiding train is the
+exception. From a `focus_started` whose `train_id` is the guiding
+train, or whose `focuser_id` is one of its focusers, until the
+`focus_complete` or `focus_failed` of the same `train_id`, a pause or
+a stop of guiding leaves the watch as it is, idle: the walk stops
+guiding for its sweep through the guide camera and starts it again on
+the same target. A `focus_complete` then re-arms it. A `focus_failed`
+leaves the focus where it was, so the watch keeps its baseline and its
+cooldown and closes the episode: a trend still degraded against that
+baseline when the cooldown has passed opens a new episode and fires
+again. A new `epoch` in the answer is a guider that has restarted and
+counts its frames anew. What the watch holds was measured on the old
+run's frames, so it re-arms too: it forgets the highest frame number
+it has seen, and drops the baseline, any open episode and the
+cooldown:
 
 - **Baseline**: the median HFD of the first `window` (default 10)
-  valid frames guided after the watch was armed. The watch subscribes
+  valid frames after guiding becomes active. The watch subscribes
   to rp's own event stream and re-arms after any `focus_complete`
   that involved the guiding train **or moved one of its focusers** —
   the event's own `train_id` / `focuser_id`, or any entry of its
