@@ -92,9 +92,10 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
   list it is not served at all. `zwo-focuser` has no list and serves the
   EAFs the SDK enumerates. A camera that was served, left the bus and came
   back opens again on a plain `Connected = true`, on all three camera
-  drivers (measured). On rig2 the QHY600M does not while its filter wheel
-  stays connected, since the two share one handle that closes only once
-  both disconnect ([#2012](https://github.com/rusty-photon/rusty-photon/issues/2012)). Their check for a departed camera is lazy: `Connected`
+  drivers (measured). A QHY camera with a filter wheel does not while its
+  wheel stays connected, since the two share one handle that closes only
+  once both disconnect: the dev box's QHY178M on 2026-11-06 and rig2's
+  QHY600M on 2026-12-02 ([#2012](https://github.com/rusty-photon/rusty-photon/issues/2012)). Their check for a departed camera is lazy: `Connected`
   and the members served from cache never reach the SDK, so a camera
   switched off while idle reads connected until its next SDK call fails
   (`qhy-camera` C9).
