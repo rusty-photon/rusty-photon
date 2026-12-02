@@ -90,12 +90,13 @@ no longer refused at the lease acquire, as a training run is today
    The start writes the guider's frame settings, as every start from
    `idle` does, selects fresh guide stars and settles. It uses the
    calibration the guider has stored (a focus move
-   does not invalidate it), and calibrates again where it has none
-   that serves: a calibration made more than 60° from the celestial
-   equator serves only its own run and is not stored
-   ([guider.md § Calibration](../services/guider.md#calibration)), so near the
-   pole every guide refocus costs a calibration, and one that fails
-   at `calibration.max_steps` fails the call.
+   does not invalidate it), and calibrates again only while it holds
+   no stored record a run can use. A calibration made more than 60°
+   from the celestial equator serves only its own run and is not
+   stored ([guider.md § Calibration](../services/guider.md#calibration)),
+   so a run near the pole that calibrated in-run, with no stored
+   record, calibrates again after every guide refocus, and one that
+   fails at `calibration.max_steps` fails the call.
 4. A cancelled call does not start guiding: the caller asked the rig to
    stop, and a start is minutes of star selection, perhaps calibration,
    and pulses. It puts back, releases the lease and answers the
@@ -119,13 +120,20 @@ the stop.
 ### D3 — `rp`'s `auto_focus` retires
 
 With no caller left, `rp`'s guide-metric `auto_focus` goes, with the
-guiding train's `auto_focus` config block, the guide-metric variant of
-the fit in `rp-focus-curve`, and the `guide` metric of the refocus
-plan. A guiding train with an `auto_focus` block is refused at load,
+guiding train's `auto_focus` config block and the `guide` metric of the
+refocus plan. `rp-focus-curve` keeps its one fit, with the provider as
+its only consumer. A guiding train with an `auto_focus` block is refused at load,
 naming the train and `focus-model.json`, as an imaging train's block is
 today. `focus_train`, proxied by `rp` and bracketed with the focus
 events, is the one focus tool on `rp`'s catalog. A rig without the
 provider has no focus tool, and says so by its absence.
+
+`rp` refuses to start when a tool a plugin lists in `requires_tools` is
+missing from its catalog, and focus-model's registration lists
+`auto_focus` today. So the registration loses `auto_focus` (and gains
+`stop_guiding` and `start_guiding`) with U2, when the provider stops
+calling it, and every rig's `plugins[]` entry and `bdd-infra`'s
+registration are edited to match before a build with U4 is installed.
 
 The [Guide Focus Watch](../services/rp.md#guide-focus-watch) stays: it
 is a detector, not a sweep. It reads the guider's per-frame HFD and
@@ -156,6 +164,17 @@ What the rules record follows from which camera measured:
   no imaging focuser, and record nothing, as the guide-metric sweep
   records nothing today.
 
+A failed call can leave guiding stopped: the restart failed, or the
+call was cancelled after the stop. The Guide Focus Watch is idle while
+the guider does not guide, so nothing would escalate, and the night
+would image unguided. So both rules' `catch` reads `get_guiding_stats`,
+and when `session.guiding` is true and the guider does not guide, sets
+`session.reacquire`, as `reacquire-on-guider-stop` does for a guider
+that stopped by itself: the next pass acquires the target again from
+the slew, which re-centres the field the unguided minutes moved, and
+its `start_guiding` ends in a settled run or, after its three
+attempts, in a failed session.
+
 ## Open items
 
 - **O1 — What `shared` means.** Today `shared: true` decides two things:
@@ -182,10 +201,10 @@ design first, BDD second, code third.
 
 | Slice | Description | Status |
 |-------|-------------|--------|
-| U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch's answers), focus-model.md (D2's stop and start, a `focus_train` on a guiding train no longer refused while it guides, the in-session guide step as a capture sweep, the walk's top-level fields (D4), the registration's `requires_tools` gaining `stop_guiding` and `start_guiding` and losing `auto_focus`), session-runner.md (D4's calls and what the rules record), and O1–O2 settled | Not started |
-| U2 | `focus-model`: the guide step captures through the guide camera under the train lease, guiding stopped before it and started after it (D1, D2) | Not started |
+| U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch's answers), focus-model.md (D2's stop and start, a `focus_train` on a guiding train no longer refused while it guides, the in-session guide step as a capture sweep, the walk's top-level fields (D4), the registration's `requires_tools` gaining `stop_guiding` and `start_guiding` and losing `auto_focus`), session-runner.md (D4's calls, what the rules record and the re-acquisition after a failed call), [rp-focus-curve.md](../crates/rp-focus-curve.md) (one consumer), and O1–O2 settled | Not started |
+| U2 | `focus-model`: the guide step captures through the guide camera under the train lease, guiding stopped before it and started after it (D1, D2); the registration's `requires_tools` and `bdd-infra`'s registration lose `auto_focus` and gain `stop_guiding` and `start_guiding` (D3) | Not started |
 | U3 | `session-runner`: `deep_sky.json`'s guide-focus rules call `focus_train` (D4) | Not started |
-| U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block and the `guide` metric retire; the refocus plan's guide-train step names the guide camera (D1, D3) | Not started |
+| U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block and the `guide` metric retire; the refocus plan's guide-train step names the guide camera (D1, D3). Each rig's `plugins[]` entry for focus-model drops `auto_focus` before a U4 build is installed on it | Not started |
 | U5 | On sky: a guide refocus on pier1, the EAF through the main camera and the Scops OAG's focuser through the guide camera, guiding stopped and started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |
 
 U2 lands before U3 and U3 before U4, so no build has a night document
