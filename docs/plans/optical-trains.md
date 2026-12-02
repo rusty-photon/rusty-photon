@@ -70,7 +70,7 @@ Backlog (explicitly deferred, see Decisions 4 and 9):
   derived focal length).
 - ~~Per-filter focus offsets~~ — delivered outside this plan by the
   `focus-model` provider, which owns them per train
-  ([focus-model.md](focus-model.md), S5). An independently focused
+  ([focus-model.md](archive/focus-model.md), S5). An independently focused
   *guiding* train's own offset table is not covered by S5; it waits on
   that plan's S10 (its O4, rules 1 and 5 for the table itself, which
   `set_focus_offsets` can fill by hand today; rule 7 for measuring it,
@@ -141,7 +141,7 @@ Backlog (explicitly deferred, see Decisions 4 and 9):
    client's capture through the PHD2 camera facade, which is what a
    training run does (below).
 
-   **Amended 2026-09-13 by [focus-model.md](focus-model.md) O4, and
+   **Amended 2026-09-13 by [focus-model.md](archive/focus-model.md) O4, and
    again 2026-09-27 to defer to
    [device-claims-and-phd2-camera.md](archive/device-claims-and-phd2-camera.md)**
    — for a *training* run only, on a guiding train meeting the

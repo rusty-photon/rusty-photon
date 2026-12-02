@@ -1,5 +1,36 @@
 # Plan: `focus-model` — a tool provider that is the expert at focusing a train
 
+**Status: COMPLETE (archived 2026-12-01).** Every slice merged: S1
+([#1210](https://github.com/rusty-photon/rusty-photon/pull/1210)), S2
+([#1209](https://github.com/rusty-photon/rusty-photon/pull/1209)), S3
+([#1214](https://github.com/rusty-photon/rusty-photon/pull/1214)), S4
+([#1215](https://github.com/rusty-photon/rusty-photon/pull/1215)), S5
+([#1231](https://github.com/rusty-photon/rusty-photon/pull/1231)), S6
+([#1240](https://github.com/rusty-photon/rusty-photon/pull/1240)), S7 in
+three ([#1704](https://github.com/rusty-photon/rusty-photon/pull/1704),
+[#1705](https://github.com/rusty-photon/rusty-photon/pull/1705),
+[#1710](https://github.com/rusty-photon/rusty-photon/pull/1710)), S8
+([#1673](https://github.com/rusty-photon/rusty-photon/pull/1673)), S9
+([#1675](https://github.com/rusty-photon/rusty-photon/pull/1675)), S10 as
+the device-claims plan's C7 (#1509, #1517, #1520, #1528, #1535) and S11
+([#1678](https://github.com/rusty-photon/rusty-photon/pull/1678)). The
+owner closed S7's gate on rig2's validation on 2026-12-01: the derived
+sweep, the predicted start and the hand-entered offset
+([2026-11-04 record](../../validation/2026-11-04-focus-model-rig2-windows/README.md)),
+measured filter offsets
+([2026-11-13 record](../../validation/2026-11-13-focus-model-rig2-windows-offsets/README.md))
+and a temperature coefficient fitted over five nights on #1683. The
+`deep_sky.json` rule `refocus-on-temperature` is covered by
+`session-runner`'s golden-document unit tests; no record under `docs/validation/`
+shows it firing on sky. The `shared: true` walk is parked under the
+native guider's stage G5. O4's rule 7, the training run through the PHD2
+camera facade, is overtaken by the native guider, whose guide camera
+`rp` captures through directly; rule 8, the guide-metric sweep kept for
+in-session guide focus, is superseded by
+[unified-focus.md](../unified-focus.md), which makes every sweep a
+capture sweep of the provider's
+([#1984](https://github.com/rusty-photon/rusty-photon/issues/1984)).
+
 ## Goal
 
 `auto_focus` runs one V sweep around wherever the focuser happens to be
@@ -74,7 +105,7 @@ once and kept.
 | S7c | `rp`: the capture-based `auto_focus` and `refocus_train` retire with the `refocus_*` events; an `auto_focus` block on an imaging train, and an imaging train holding more than one focuser, are refused at load; the Guide Focus Watch stops reading `refocus_complete`; the provider's refusal of such a step stops naming `refocus_train` | Merged | [#1710](https://github.com/rusty-photon/rusty-photon/pull/1710) |
 | S8 | `rp`: `optical_trains[].obstruction_mm` with its load-time bounds, `obstruction_mm` + the derived `obstruction_ratio` on `get_train_info.optics`, and `obstruction_mm` in the capture sidecar's `optics` block; `focus-model`: D9 derives the blur constant from it, and the record identity grows the optical facts (O1, O8) | Merged | [#1673](https://github.com/rusty-photon/rusty-photon/pull/1673) |
 | S9 | `focus-model`: the hyperbolic fit replaces the ported parabola, `min_fit_r_squared` reported and not enforced by default; `rp`: the same model in the guide-metric sweep (gating plan G2), the fit shared through the `rp-focus-curve` crate | Merged | [#1675](https://github.com/rusty-photon/rusty-photon/pull/1675) |
-| S10 | = [device-claims-and-phd2-camera.md](archive/device-claims-and-phd2-camera.md) C7: the guiding train captured through the PHD2 camera facade (its C6) with PHD2 `Stopped`, under that plan's sweep, train and mount-motion leases; `focus-model`: the purpose guard, then `focus_train` and `determine_filter_offsets` accept a guiding train under O4's rules 1–7 (its own focuser, the facade as its camera; the imaging-first order is the provider's only inside a `shared: true` walk on the guiding train, the caller's otherwise — O4 rules 2–3) | Merged — the reconciliation with C7 was settled on 2026-10-13: the guide-train sweep is a training run of `focus_train` ([device-claims-and-phd2-camera.md](archive/device-claims-and-phd2-camera.md) D12, "Settled in C7"), and it does not wait for S7. C7a, the design, C7b, the facade's sweep lease, C7c, rp's train lease and the gate change, and this plan's own part, C7d, the training run on a guiding train ([focus-model.md](../services/focus-model.md) § Training runs on a guiding train), merged; C7e, the shared focuser focused through the imaging camera alone (O4 rules 2, 4 and 8, settled by the owner on 2026-10-15), merged | `feature/device-claims-c7` ([#1509](https://github.com/rusty-photon/rusty-photon/pull/1509)), `feature/device-claims-c7b` ([#1517](https://github.com/rusty-photon/rusty-photon/pull/1517)), `feature/device-claims-c7c` ([#1520](https://github.com/rusty-photon/rusty-photon/pull/1520)), `feature/device-claims-c7d` ([#1528](https://github.com/rusty-photon/rusty-photon/pull/1528)), `feature/device-claims-c7e` ([#1535](https://github.com/rusty-photon/rusty-photon/pull/1535)) |
+| S10 | = [device-claims-and-phd2-camera.md](device-claims-and-phd2-camera.md) C7: the guiding train captured through the PHD2 camera facade (its C6) with PHD2 `Stopped`, under that plan's sweep, train and mount-motion leases; `focus-model`: the purpose guard, then `focus_train` and `determine_filter_offsets` accept a guiding train under O4's rules 1–7 (its own focuser, the facade as its camera; the imaging-first order is the provider's only inside a `shared: true` walk on the guiding train, the caller's otherwise — O4 rules 2–3) | Merged — the reconciliation with C7 was settled on 2026-10-13: the guide-train sweep is a training run of `focus_train` ([device-claims-and-phd2-camera.md](device-claims-and-phd2-camera.md) D12, "Settled in C7"), and it does not wait for S7. C7a, the design, C7b, the facade's sweep lease, C7c, rp's train lease and the gate change, and this plan's own part, C7d, the training run on a guiding train ([focus-model.md](../../services/focus-model.md) § Training runs on a guiding train), merged; C7e, the shared focuser focused through the imaging camera alone (O4 rules 2, 4 and 8, settled by the owner on 2026-10-15), merged | `feature/device-claims-c7` ([#1509](https://github.com/rusty-photon/rusty-photon/pull/1509)), `feature/device-claims-c7b` ([#1517](https://github.com/rusty-photon/rusty-photon/pull/1517)), `feature/device-claims-c7c` ([#1520](https://github.com/rusty-photon/rusty-photon/pull/1520)), `feature/device-claims-c7d` ([#1528](https://github.com/rusty-photon/rusty-photon/pull/1528)), `feature/device-claims-c7e` ([#1535](https://github.com/rusty-photon/rusty-photon/pull/1535)) |
 | S11 | `focus-model`: `trains.<id>.temperature_sensor` names a stand-in focuser probe for a train whose own focuser has none, with the sensor id in the record identity; prediction-only, the refocus trigger is unchanged (O3) | Merged | [#1678](https://github.com/rusty-photon/rusty-photon/pull/1678) |
 
 Every slice is merged, S7 in three
@@ -97,7 +128,7 @@ G3a, landed first, in
 [#1179](https://github.com/rusty-photon/rusty-photon/issues/1179)); S10 reaches furthest,
 since it is device-claims-and-phd2-camera.md's C7 and rides on that
 plan's facade (C6); S11 is provider-only. Each
-slice follows [development-workflow.md](../skills/development-workflow.md):
+slice follows [development-workflow.md](../../skills/development-workflow.md):
 design-doc update first (rp.md, session-runner.md, a new
 `docs/services/focus-model.md` for S4), BDD second, code third.
 
@@ -152,8 +183,8 @@ design-doc update first (rp.md, session-runner.md, a new
   wheel W invalidate?" with "focus offset of trains containing W".
   It said "(per-filter offsets: backlog)" when this plan was written;
   the offsets shipped with S5, and this branch updates that row.
-- `calibrator-flats` ([calibrator-flats.md](../services/calibrator-flats.md),
-  [plan](archive/calibrator-flats-provider.md)): the first first-party
+- `calibrator-flats` ([calibrator-flats.md](../../services/calibrator-flats.md),
+  [plan](calibrator-flats-provider.md)): the first first-party
   tool provider. Its shape — redb store keyed by train and filter,
   staleness that names the field that changed, `rp` dialled lazily per
   tool call, nothing moved by a bad request, everything put back on
@@ -293,7 +324,7 @@ As `calibrator-flats` D2 and D10: `/mcp` and `/health` share the
 `server` block; `rp` registers the provider as a `tool_provider` and
 proxies its tools; the provider answers `tools/list` with no `rp` in
 sight and connects to `rp` per tool call with the observatory
-credential ([ADR-017](../decisions/017-standard-mcp-client-construction.md));
+credential ([ADR-017](../../decisions/017-standard-mcp-client-construction.md));
 `rp`'s packaged unit orders itself after this one. No run surface, no
 UI, no events of its own. Tenet 3: nothing this provider does at
 startup, on config load or on a health probe touches a device.
@@ -301,7 +332,7 @@ startup, on config load or on a health probe touches a device.
 ### D3 — The store: one record per train
 
 One redb file with the `rp-targets` conventions
-([rp-targets.md](../crates/rp-targets.md)): a `meta` table with
+([rp-targets.md](../../crates/rp-targets.md)): a `meta` table with
 `schema_version`, serde-tolerant records, a refusal to open a newer
 build's file. Path: `store_path` when set, else the platform state
 directory (`/var/lib/rusty-photon/focus-model/` on Linux, the packaged
@@ -806,7 +837,7 @@ semantics `rp`'s capture sweep has today:
    focus each extrapolated a vertex within 36 steps of it and failed both
    attempts under the half-width shift, which reaches only about two
    half widths in one retry
-   ([gating plan](archive/auto-focus-sample-gating.md), *Measured on rig2*).
+   ([gating plan](auto-focus-sample-gating.md), *Measured on rig2*).
 6. Guiding: when `get_refocus_plan` says the focuser is guide-coupled
    and `get_guiding_stats` reports active guiding, `pause_guiding`
    before the first move and `resume_guiding` after the confirmation
@@ -1112,7 +1143,7 @@ another focuser whose probe stands in for a focuser that has none
 (O3, S11). Required file (`ConditionPathExists`), `deny_unknown_fields`,
 `--port` and `--bind-address` overrides, a `focus-model doctor` through
 the same load path
-([ADR-016](../decisions/016-service-config-ownership-and-doctor.md)).
+([ADR-016](../../decisions/016-service-config-ownership-and-doctor.md)).
 
 `rp`'s side (D14): `optical_trains[].aperture_mm`,
 `optical_trains[].obstruction_mm`, `filter_wheels[].filters[]` entries
@@ -1241,13 +1272,13 @@ needs, and "we considered it and declined" is not the same answer as
 
   | # | Rule | Holds when | Today |
   |---|------|-----------|-------|
-  | 1 | The guiding train gets a sweep of its own | it has its own motorised focuser (a separate guide scope, an OAG with a motorised helical) | such a rig exists: **pier1** has a motorised focuser on its guide path (operator, 2026-09-27), its Scops OAG. Its guiding train is `[zwo-eaf, scops-oag, guide camera]` beside the imaging train `[zwo-eaf, falcon, main camera]`, so the two share the EAF (rules 2–3), and neither train has a wheel, so rule 5 does not arise there (read from pier1's rp config, 2026-10-13). The config puts the Falcon rotator in the imaging train only, so rp treats the guide camera as not rotator-coupled, and that is right: the Scops OAG sits in front of the Falcon, so the Falcon turns the main camera only (operator, 2026-10-14; the reference rig in [optical-trains.md](optical-trains.md)). The guiding train lists no rotator, so rp's rotate-while-guiding ladder leaves guiding alone when the Falcon turns, and C7's train lease, which holds still only the rotators a train lists, holds none |
+  | 1 | The guiding train gets a sweep of its own | it has its own motorised focuser (a separate guide scope, an OAG with a motorised helical) | such a rig exists: **pier1** has a motorised focuser on its guide path (operator, 2026-09-27), its Scops OAG. Its guiding train is `[zwo-eaf, scops-oag, guide camera]` beside the imaging train `[zwo-eaf, falcon, main camera]`, so the two share the EAF (rules 2–3), and neither train has a wheel, so rule 5 does not arise there (read from pier1's rp config, 2026-10-13). The config puts the Falcon rotator in the imaging train only, so rp treats the guide camera as not rotator-coupled, and that is right: the Scops OAG sits in front of the Falcon, so the Falcon turns the main camera only (operator, 2026-10-14; the reference rig in [optical-trains.md](../optical-trains.md)). The guiding train lists no rotator, so rp's rotate-while-guiding ladder leaves guiding alone when the Falcon turns, and C7's train lease, which holds still only the rotators a train lists, holds none |
   | 2 | The provider orders the walk so the guide step runs after the imaging train's — that guide step being `rp`'s PHD2-metric sweep (rule 8), never the provider's facade capture sweep, which is a direct training run's alone | rule 1 holds (a guiding train whose only focuser is the shared one is rule 4, and gets no sweep) **and** the two trains **share** a focuser **and** the call is `focus_train {shared: true}` addressed to the **guiding** train: `af_sequence` builds the plan for the addressed train, so it is the guiding train's plan that holds the shared imaging capture step and then the guide step, while the imaging train's own plan never contains a guide step (`services/rp/src/equipment/trains.rs`). Two topologies broke that, and the owner settled both on 2026-10-15 under one rule: **a focuser an imaging train holds is focused only through an imaging train's camera**, the guide camera being taken as parfocal with the main camera at that focuser. A shared focuser terminal nowhere (imaging `[shared, own, cam]`, guiding `[shared, guide-own, guide-cam]`) had fallen back to the addressed train, which for the guiding train made it a second `metric: "guide"` step with no imaging capture before it; C7e ran it as a capture step in an imaging train that holds it, before the guide step, which only `refocus_train` could walk. A shared focuser terminal *only* in the guiding train, with a focuser after it in an imaging train (imaging `[shared, own, cam]`, guiding `[shared, guide-cam]`), would leave no camera to focus it for both paths, and no rig is known to have one: `rp` rejects it at load. Both topologies put two focusers in an imaging train, which S7c refuses at load (D16, the owner's rule of 2026-11-04: an imaging train holds at most one focuser) | the plan carries that order and the escalation walks it; both topologies settled (C7e), and from S7c neither loads (D16) |
   | 3 | The caller orders the two trains, imaging first | every other case: the trains share **no** focuser (each plan is per train and cannot sequence the other), **or** the call is a direct training run — `focus_train` without `shared`, or `determine_filter_offsets`, on the guiding train — which reads the plan only for the guiding handshake, never for ordering, whether or not an upstream focuser is shared | session workflow's or the operator's job; S10 states it |
   | 4 | No provider training sweep, no facade capture and no metric sweep: focusing the imaging train focuses the guide path, so the guiding train's plan is the shared focuser's capture step in the imaging train | the guide path sits behind the imaging focuser **with no focuser of its own** | built (C7e): `af_sequence` runs that focuser in the imaging train, and `rp` refuses the metric `auto_focus` on such a guiding train, naming the imaging train (the owner, 2026-10-15, rule 2's rule) |
   | 5 | The guiding train has an offset table of its own | rule 1 **and** the wheel is in its light path | hand-entered through `set_focus_offsets`, which has no purpose guard, works today; **measuring** it with `determine_filter_offsets`, one train lease per sweep, is built (C7d) |
   | 6 | Its focus participates in filter-change invalidation | the wheel is in its light path (upstream of an OAG pick-off, or in front of a shared aperture as on a duo camera) | shipped |
-  | 7 | A training run captures over Alpaca, through the PHD2 camera facade | rule 1 **and** the facade of [device-claims-and-phd2-camera.md](archive/device-claims-and-phd2-camera.md) Part B is configured (its C6), with the vendor driver excluded from the guide camera (its Part A), so the guide camera is an ordinary `rp` camera | built (that plan's C7d): a training run on a guiding train takes `rp`'s train lease, which refuses a camera that is not the facade and a PHD2 that is not `Stopped`, and the provider refuses a guiding train whose terminal focuser an imaging train has (rules 1 and 4) before anything moves ([focus-model.md](../services/focus-model.md) § Training runs on a guiding train). The transport is that plan's C6, and the leases its C7b and C7c |
+  | 7 | A training run captures over Alpaca, through the PHD2 camera facade | rule 1 **and** the facade of [device-claims-and-phd2-camera.md](device-claims-and-phd2-camera.md) Part B is configured (its C6), with the vendor driver excluded from the guide camera (its Part A), so the guide camera is an ordinary `rp` camera | built (that plan's C7d): a training run on a guiding train takes `rp`'s train lease, which refuses a camera that is not the facade and a PHD2 that is not `Stopped`, and the provider refuses a guiding train whose terminal focuser an imaging train has (rules 1 and 4) before anything moves ([focus-model.md](../../services/focus-model.md) § Training runs on a guiding train). The transport is that plan's C6, and the leases its C7b and C7c |
   | 8 | The PHD2-metric sweep is used | in-session guide focus of a focuser only the guiding train holds — `guide_focus_degraded` escalates into it; never of a focuser an imaging train holds (rules 2 and 4) | shipped, and permanent; narrowed to the guiding train's own focuser on 2026-10-15 (C7e) |
 
   Rules 1–4 are the ordering; 5–6 the offsets; 7–8 the transport. A
@@ -1324,7 +1355,7 @@ needs, and "we considered it and declined" is not the same answer as
   - **A training run captures through the guide camera, over
     Alpaca — through the PHD2 camera facade.** How `rp` reaches the
     guide camera is decided in
-    [device-claims-and-phd2-camera.md](archive/device-claims-and-phd2-camera.md),
+    [device-claims-and-phd2-camera.md](device-claims-and-phd2-camera.md),
     which landed while this section was being reviewed and settles the
     question it had been circling: PHD2 keeps the guide camera at the
     SDK level, `phd2-guider` serves it as an ASCOM Alpaca **Camera** on
@@ -1508,7 +1539,7 @@ which an optical change leaves old records fresh and predicting (O8). S9 is prov
 unit tests over generated curves across a spread of focal ratios,
 `microns_per_step` and seeing floors, the rig's two recorded sweeps as
 regression cases; the guide-metric sweep gets the same model in `rp`.
-S10 was [device-claims-and-phd2-camera.md](archive/device-claims-and-phd2-camera.md)'s
+S10 was [device-claims-and-phd2-camera.md](device-claims-and-phd2-camera.md)'s
 C7, and it shipped there as C7's slices, all merged (the S10 row
 above): the facade (its C6) as the guiding train's camera, its three
 leases taken before the first move and released from any point, and
@@ -1518,7 +1549,7 @@ the provider's guiding-train support on top, which reads
 refused by name when the guiding train's terminal focuser belongs to
 another train, whose sweep focuses it, while
 `focus_train {shared: true}` on it keeps serving the escalation with
-its metric guide step (D16; [focus-model.md](../services/focus-model.md) § Training runs on
+its metric guide step (D16; [focus-model.md](../../services/focus-model.md) § Training runs on
 a guiding train). The two plans agreed on the one contract on
 2026-10-13 (that plan's D12, "Settled in C7"). It needs a rig meeting O4's rules 1
 and 7 — a guide path with its own motorised focuser *and* the facade
@@ -1548,7 +1579,7 @@ rig2 ran three of them on 2026-11-04 (A, the derived sweep against the
 hand-tuned block; B, a predicted start inside the sweep's band; C, a
 hand-entered offset on a filter change), all passing once its
 focuser's `microns_per_step` was set to 2.1 µm
-([record](../validation/2026-11-04-focus-model-rig2-windows/README.md)).
+([record](../../validation/2026-11-04-focus-model-rig2-windows/README.md)).
 rig2 has no guider and no `session-runner`, so the `shared: true` walk
 and the temperature rule could not run there. The owner decided on
 2026-11-04 to start S7 on that evidence: the two are validated on
@@ -1556,7 +1587,7 @@ pier1 once S7b reaches it. S7c does not wait for that night, because
 after S7b no session calls what S7c removes.
 
 *Amended 2026-11-22 (owner).* The `shared: true` walk moves to the
-native guider's stage G5 ([native-guider.md](native-guider.md) §
+native guider's stage G5 ([native-guider.md](../native-guider.md) §
 Staging), and this plan no longer validates it. The walk ends in `rp`'s
 guide-metric `auto_focus` on the guiding train, which measures the HFD
 a guider reports while it guides. PHD2 has left the tree, and the
@@ -1584,7 +1615,7 @@ What pier1 needs for the temperature night, read from it on
   `step_size` and `half_width` in `focus-model.json`.
 - A build later than the native guider's G6 also changes pier1's
   guiding configuration, which still names `phd2-guider`
-  ([native-guider.md](native-guider.md) § Staging).
+  ([native-guider.md](../native-guider.md) § Staging).
 
 What the walk needs at G5, besides a guider guiding: the guiding train
 `[zwo-eaf, scops-oag, guide camera]` carries no `auto_focus` block,
