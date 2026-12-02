@@ -177,6 +177,9 @@ pub struct StatePatch {
     /// The controller answers `1` to the site's writes and keeps its own
     /// site, so a read-back after them finds the site unwritten.
     pub ignore_site_writes: Option<bool>,
+    /// Every read after the next sync answers a reply that does not
+    /// decode, as a noisy line gives one; the link stays up.
+    pub garble_reads_after_sync: Option<bool>,
     /// `false` gives the controller a power-up's uninitialized state with
     /// the power left on, its stored park kept; `true` gives an
     /// uninitialized controller back a pointing, the stored park's pose as

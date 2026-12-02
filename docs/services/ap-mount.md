@@ -1290,8 +1290,9 @@ SyncToCoordinates(ra, dec)             SyncToTarget() uses the target
   │    slewing → INVALID_OPERATION (":CMR# ... is ignored if slewing is in
   │      progress", [CMD])
   ├─ :Sr <ra>, :Sd <dec>, :CMR#
-  │    "Coordinates     matched.        #" → success; the pointing reads
-  │      refreshed at once; TargetRightAscension, TargetDeclination ← (ra, dec)
+  │    "Coordinates     matched.        #" → success;
+  │      TargetRightAscension, TargetDeclination ← (ra, dec); the pointing
+  │      reads refreshed at once, a read that fails left to the next tick
   │    anything else → INVALID_OPERATION, naming the reply
 ```
 

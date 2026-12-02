@@ -140,6 +140,8 @@ struct Wire {
     goto_reply_delay: Duration,
     reply_delay: Duration,
     slew_degrees_per_second: f64,
+    garble_reads_after_sync: bool,
+    garbling: bool,
 }
 
 /// What the controller does with `:St` and `:Sg`.
@@ -244,6 +246,8 @@ impl Default for Model {
                 goto_reply_delay: Duration::ZERO,
                 reply_delay: Duration::ZERO,
                 slew_degrees_per_second: 3.75,
+                garble_reads_after_sync: false,
+                garbling: false,
             },
             site_writes: SiteWrites::Applied,
             power: Power::On,
@@ -717,6 +721,10 @@ impl Model {
                 self.wire.slew_degrees_per_second = v;
             }
         }
+        if let Some(v) = patch.garble_reads_after_sync {
+            self.wire.garble_reads_after_sync = v;
+            self.wire.garbling = false;
+        }
         if let Some(v) = patch.ignore_site_writes {
             self.site_writes = if v {
                 SiteWrites::Ignored
@@ -987,7 +995,18 @@ impl Model {
         long: &mut bool,
     ) -> Answer {
         self.advance(now);
-        let mut answer = self.answer(now, frame, long);
+        let answer = self.answer(now, frame, long);
+        let mut answer = if self.wire.garbling && matches!(frame, Ok(Command::Read(_))) {
+            Answer::new(
+                b"?#".to_vec(),
+                Source::Modelled("a garbled read, as a noisy line gives one"),
+            )
+        } else {
+            answer
+        };
+        if self.wire.garble_reads_after_sync && matches!(frame, Ok(Command::Sync(_))) {
+            self.wire.garbling = true;
+        }
         if !answer.reply.is_empty() {
             answer.delay = answer.delay.saturating_add(self.wire.reply_delay);
         }

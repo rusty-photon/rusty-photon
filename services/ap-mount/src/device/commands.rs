@@ -169,9 +169,12 @@ impl MountDevice {
         }
         self.refuse_while_safety_work_stopped()?;
         self.refuse_uninitialized()?;
-        let (ra, dec) = match coordinates {
-            Some(c) => c,
-            None => self.target()?,
+        let (ra, dec) = if let Some(c) = coordinates {
+            c
+        } else {
+            let (ra, dec) = self.target()?;
+            self.check_coordinates(ra, dec)?;
+            (ra, dec)
         };
         self.run(
             move |this| async move { on_session!(this, session => this.slew_on(session, ra, dec)) },
@@ -434,9 +437,12 @@ impl MountDevice {
         }
         self.refuse_while_safety_work_stopped()?;
         self.refuse_uninitialized()?;
-        let (ra, dec) = match coordinates {
-            Some(c) => c,
-            None => self.target()?,
+        let (ra, dec) = if let Some(c) = coordinates {
+            c
+        } else {
+            let (ra, dec) = self.target()?;
+            self.check_coordinates(ra, dec)?;
+            (ra, dec)
         };
         self.run(
             move |this| async move { on_session!(this, session => this.sync_on(session, ra, dec)) },
@@ -478,12 +484,17 @@ impl MountDevice {
                 "the controller answered the sync with {reply:?}, not its match"
             )));
         }
-        for read in POINTING_READS {
-            self.manager.ask(session, Command::Read(read)).await?;
-        }
         self.motion.set_target_right_ascension(ra);
         self.motion.set_target_declination(dec);
         debug!(ra, dec, "synced with :CMR#");
+        // The match has come back, so the sync has taken effect: a read
+        // that fails here leaves the cache to the next tick and does not
+        // undo the sync's answer.
+        for read in POINTING_READS {
+            if let Err(e) = self.manager.ask(session, Command::Read(read)).await {
+                debug!(?read, error = %e, "a pointing read after the sync failed; the poll reads it next");
+            }
+        }
         Ok(())
     }
 
@@ -910,6 +921,34 @@ mod served {
         let err = rig.device.slew_to_target_async().await.unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
         assert!(err.message.contains("no target"), "{err}");
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_sync_matched_stands_when_the_reads_after_it_fail() {
+        let patch = StatePatch {
+            garble_reads_after_sync: Some(true),
+            ..tracking()
+        };
+        let rig = rig(json!({}), &patch).await;
+        rig.device.sync_to_coordinates(5.0, 20.0).await.unwrap();
+        assert!(sent(&rig.sim, ":CMR#"));
+        assert_eq!(rig.device.target_right_ascension().await.unwrap(), 5.0);
+        assert_eq!(rig.device.target_declination().await.unwrap(), 20.0);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_slew_to_a_target_inside_the_pole_margin_is_refused() {
+        let rig = rig(json!({}), &tracking()).await;
+        rig.device.set_target_right_ascension(5.0).await.unwrap();
+        rig.device.set_target_declination(90.0).await.unwrap();
+        let err = rig.device.slew_to_target_async().await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_VALUE, "{err}");
+        assert!(err.message.contains("pole margin"), "{err}");
+        let err = rig.device.sync_to_target().await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_VALUE, "{err}");
+        assert!(!sent(&rig.sim, ":Sr"));
         rig.shutdown().await;
     }
 
