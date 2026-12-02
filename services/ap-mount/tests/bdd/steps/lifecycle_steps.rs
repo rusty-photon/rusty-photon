@@ -66,10 +66,13 @@ async fn client_disconnects(world: &mut ApMountWorld) {
     world.record(result);
 }
 
+/// The link drops, and the step returns once the driver has seen it
+/// (`ApMountWorld::wait_until_outage_seen`).
 #[given("the link drops")]
 #[when("the link drops")]
 async fn link_drops(world: &mut ApMountWorld) {
     world.put_state(&json!({"link": "dropped"})).await;
+    world.wait_until_outage_seen().await;
 }
 
 #[given("the link comes back")]
@@ -224,6 +227,16 @@ async fn service_restarts(world: &mut ApMountWorld) {
 /// (`docs/services/ap-mount.md` § Start), and the poll's first tick after
 /// that is in the log. The window the cell judges then runs to two of the
 /// poll's ticks after the event, counted in the log, not timed.
+///
+/// The start's own stops (`:Q#` for a move, `:RT9#` for an uninitialized
+/// controller's tracking) have changed the state by the note, so a
+/// reconnect and a reload put the matrix state back with a state patch
+/// before the event meets it: a reconnect while the link is down, so that
+/// the new connection's handshake and the poll's first tick on it are the
+/// first to see it, and a reload after the note, so that the old poll's
+/// stop, should it come first, still falls in the window. A connect's cell
+/// is nothing, whatever the start sent before it, so the connect meets the
+/// state the start left.
 #[when(expr = "the event {string} happens")]
 async fn event_happens(world: &mut ApMountWorld, event: String) {
     if event == "start" {
@@ -238,12 +251,23 @@ async fn event_happens(world: &mut ApMountWorld, event: String) {
     let served = world.log_len().await;
     world.wait_for_ticks_after(served, 1).await;
     world.note().await;
+    let matrix_state = Value::Object(world.seed.clone());
     match event.as_str() {
         "connect" => {
             world.mount().set_connected(true).await.expect("connect");
         }
-        "reconnect" => link_drops_and_comes_back(world).await,
-        "reload" => reload(world).await,
+        "reconnect" => {
+            link_drops(world).await;
+            // An outage the driver sees: its conduit closes and a read in
+            // it fails.
+            sleep(Duration::from_secs(1)).await;
+            world.put_state(&matrix_state).await;
+            link_comes_back(world).await;
+        }
+        "reload" => {
+            world.put_state(&matrix_state).await;
+            reload(world).await;
+        }
         other => panic!("no event named {other:?}"),
     }
     let after = world.log_len().await;
