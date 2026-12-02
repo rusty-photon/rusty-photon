@@ -196,6 +196,9 @@ and hands each one to the guider.
    A failed capture fails its exposure, and the build ends there: a
    camera that has stopped exposing will not take the next exposure's
    frames either, and a guider that has started will refuse them all.
+   The result reports it as partial success: `failed` names that
+   exposure with `rp`'s message and each exposure after it as not taken,
+   and `built` holds the masters already sent.
    A dark is taken while conditions are unsafe, and one in flight at the
    unsafe transition runs to its end, so a build goes on through the
    transition.
@@ -263,10 +266,13 @@ nothing of `rp`'s.
   holds no amp glow, gradient or fixed pattern, since each dark holds the
   same; what is left is the noise that averages down in the master, and
   that a frame less its master is left with. The guider maps the
-  master's defects against it.
+  master's defects against it, or against the master's own scatter
+  where the camera's fixed pattern makes that the larger
+  ([guider.md § Darks](guider.md#darks)).
 - **At least three frames.** The master's own noise is the darks' noise
   divided by the square root of `frames`. The guider maps a pixel that
-  stands above the dark around it by three times the darks' noise. With
+  stands above the dark around it by three times the darks' noise or
+  more. With
   three frames, a pixel of the master's noise alone reaches that less
   than once in a master; with one or two, hundreds of pixels would.
 - **What a master holds** is what the guider stores: the camera's
@@ -293,8 +299,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | The guider's camera is not the train's | `the guider's camera is '<id>', and train 'x''s camera 'guide-cam' is '<id>'` / `… reports no unique_id` |
 | An exposure out of range, a duplicate, an empty list | `exposure 0.5ms is below the camera's minimum 1ms` / `exposure 2s is listed twice` / `exposures must name at least one exposure` |
 | `frames` below 3 | `frames must be at least 3` |
-| A dark refused because the guider started during the build | the `rp` message, after cleanup |
-| An `rp` tool failed mid-run (device error, aborted exposure) | the `rp` message, after cleanup |
+| The cover could not be closed or the panel turned off | the `rp` message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
 A JSON-RPC error from the provider (a malformed argument object) is
@@ -455,8 +460,9 @@ scenarios:
 - **Through the unsafe transition.** A build that the roof's monitor
   turns unsafe in the middle of goes on taking its darks, and leaves the
   cover closed when `rp` refuses to reopen it.
-- **A guider started mid-build.** The next dark is refused, the build
-  ends with that error, and the cover is put back.
+- **A guider started mid-build.** The next dark is refused, the result
+  names that exposure and the ones after it in `failed` and keeps the
+  masters already sent in `built`, and the cover is put back.
 - **Cleanup.** A cancelled build reopens a cover that started open, and
   keeps the masters already sent.
 

@@ -755,7 +755,13 @@ is not: suppression takes its spikes in each frame, as it takes any
 single hot pixel.
 
 - **A defect** is a pixel of the master that stands above the dark
-  around it by more than three times the darks' noise. The dark around
+  around it by more than three times the larger of the darks' noise and
+  the master's scatter. The master's scatter is the spread of every
+  pixel's height above the dark around it, estimated as a frame's
+  background is
+  ([Star selection and measurement](#star-selection-and-measurement)):
+  the camera's fixed pattern, which averaging over frames does not take
+  out, with what is left of the darks' noise. The dark around
   a pixel is the median of the master's pixels on the square ring 10 px
   from it along a row or a column, those inside the frame: on a
   monochrome sensor, the ring on which detection reads the sky around a
@@ -775,18 +781,26 @@ single hot pixel.
   the pixels around it that are not hot. It counts towards no star's
   body. It is left out of every measurement of the raw pixels, and out
   of the test for a saturated star.
-- **Three times the darks' noise.** One dark is the darkest frame the
-  guider can take at its settings, so nothing in a frame stands above
-  its background against less noise. Detection admits nothing below 5
+- **Three times the darks' noise** where the camera's fixed pattern is
+  weaker than its noise. One dark is the darkest frame the guider can
+  take at its settings, so nothing in a frame stands above its
+  background against less noise. Detection admits nothing below 5
   standard deviations of a frame's noise, in the frame smoothed by a
   Gaussian of 1 px, which leaves 0.28 of the noise. Once the mapped
   pixels are replaced, what is left of a defect stands less than 3
   standard deviations up. Reaching the threshold after smoothing would
-  then take a fluctuation of 7 of the smoothed frame's standard
+  then take a fluctuation of at least 7 of the smoothed frame's standard
   deviations. A lit frame has more noise, and a higher threshold. A
   master is made of at least three darks, so its own noise is at most
   0.58 of the darks', and a pixel of that noise alone stands three
   times the darks' noise up less than once in a master.
+- **Three times the master's scatter** where the fixed pattern is the
+  stronger. The map then holds the master's outliers and not its
+  ordinary pixels: three times the spread is passed by about one pixel
+  in 700 of a Gaussian population, far below the 1 % at which the guider
+  refuses a master. What an ordinary pixel stands up there is fixed
+  pattern, which is the same in every frame and which subtraction takes
+  out.
 - **A map of more than 1 % of the frame's pixels** is refused with its
   master ([`PUT /api/v1/darks/{exposure}`](#put-apiv1darksexposure)).
   It would leave too little of a star to measure. It comes from frames
