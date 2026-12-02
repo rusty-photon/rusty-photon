@@ -124,6 +124,19 @@ struct MockCamera {
     /// When set, `gain()` fails with a non-`NOT_IMPLEMENTED` error —
     /// a transport blip on a camera that does have the property.
     fail_gain: bool,
+    /// What `set_gain` / `set_offset` last wrote, which `gain()` /
+    /// `offset()` answer from then on. A camera whose `gain` or `offset`
+    /// is `None` refuses the write with `NOT_IMPLEMENTED`, as it does
+    /// the read.
+    written_gain: std::sync::Mutex<Option<i32>>,
+    written_offset: std::sync::Mutex<Option<i32>>,
+    /// When set, `gain()` keeps answering the configured `gain` after a
+    /// write: a driver that clamps the value, or another client writing
+    /// between rp's write and its read-back.
+    gain_ignores_writes: bool,
+    /// When set, `set_gain` refuses every value, as a driver refuses one
+    /// outside its range.
+    refuse_gain: bool,
     /// `Some` ⇒ `readout_mode()` answers it; `None` ⇒ `NOT_IMPLEMENTED`.
     readout_mode: Option<usize>,
     /// `Some` ⇒ `electrons_per_adu()` answers it; `None` ⇒
@@ -424,11 +437,45 @@ impl ascom_alpaca::api::Camera for MockCamera {
         if self.fail_gain {
             return Err(ASCOMError::invalid_operation("device unreachable"));
         }
-        self.gain.ok_or(ASCOMError::NOT_IMPLEMENTED)
+        let configured = self.gain.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
+        if self.gain_ignores_writes {
+            return Ok(configured);
+        }
+        Ok(self.written_gain.lock().unwrap().unwrap_or(configured))
+    }
+
+    async fn set_gain(&self, gain: i32) -> ascom_alpaca::ASCOMResult<()> {
+        if self.gain.is_none() {
+            return Err(ASCOMError::NOT_IMPLEMENTED);
+        }
+        if self.refuse_gain {
+            return Err(ASCOMError::invalid_value(format!(
+                "Gain {gain} is outside 0 to 100"
+            )));
+        }
+        self.geometry_writes
+            .lock()
+            .unwrap()
+            .push(format!("Gain={gain}"));
+        *self.written_gain.lock().unwrap() = Some(gain);
+        Ok(())
     }
 
     async fn offset(&self) -> ascom_alpaca::ASCOMResult<i32> {
-        self.offset.ok_or(ASCOMError::NOT_IMPLEMENTED)
+        let configured = self.offset.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
+        Ok(self.written_offset.lock().unwrap().unwrap_or(configured))
+    }
+
+    async fn set_offset(&self, offset: i32) -> ascom_alpaca::ASCOMResult<()> {
+        if self.offset.is_none() {
+            return Err(ASCOMError::NOT_IMPLEMENTED);
+        }
+        self.geometry_writes
+            .lock()
+            .unwrap()
+            .push(format!("Offset={offset}"));
+        *self.written_offset.lock().unwrap() = Some(offset);
+        Ok(())
     }
 
     async fn readout_mode(&self) -> ascom_alpaca::ASCOMResult<usize> {
@@ -1665,6 +1712,8 @@ async fn test_capture_start_exposure_fails() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1691,6 +1740,8 @@ async fn test_capture_image_ready_error() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1717,6 +1768,8 @@ async fn test_capture_image_array_fails() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1752,6 +1805,8 @@ async fn test_capture_failed_exposure_surfaces_error_not_hang() {
         Duration::from_secs(5),
         handler.capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1787,6 +1842,8 @@ async fn test_capture_times_out_when_camera_never_ready() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1820,6 +1877,8 @@ async fn test_capture_surfaces_an_aborted_exposure_instead_of_waiting_out_the_ba
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1856,6 +1915,8 @@ async fn test_capture_surfaces_a_read_error_on_the_aborted_idle_recheck() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2710,6 +2771,8 @@ async fn test_capture_write_fits_fails() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2757,6 +2820,8 @@ async fn test_capture_caches_i32_when_max_adu_above_u16_max() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2822,6 +2887,8 @@ fn u16_capture_handler(
 
 fn plain_capture_params() -> CaptureParams {
     CaptureParams {
+        gain: None,
+        offset: None,
         binning: None,
         target: None,
         frame_type: None,
@@ -2917,6 +2984,8 @@ async fn test_capture_filename_uses_uuid8_suffix() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3259,6 +3328,8 @@ async fn capture_addressed_by_train_resolves_the_terminal_camera() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3285,6 +3356,8 @@ async fn capture_rejects_both_camera_and_train_addressing() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3310,6 +3383,8 @@ async fn capture_with_neither_address_names_both_alternatives() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3332,6 +3407,8 @@ async fn capture_through_an_unknown_train_is_rejected() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3589,6 +3666,8 @@ async fn capture_into(
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3645,6 +3724,8 @@ async fn test_capture_records_the_light_source_it_was_given() {
         let result = handler
             .capture_inner(
                 CaptureParams {
+                    gain: None,
+                    offset: None,
                     frame_type,
                     light_source,
                     ..plain_capture_params()
@@ -3669,6 +3750,8 @@ async fn test_capture_refuses_a_light_source_on_a_light_dark_or_bias_frame() {
         let result = handler
             .capture_inner(
                 CaptureParams {
+                    gain: None,
+                    offset: None,
                     frame_type: Some(frame_type),
                     light_source: Some(LightSource::Panel),
                     ..plain_capture_params()
@@ -10006,6 +10089,8 @@ async fn do_capture_emits_progress_during_readout_wait() {
     let (_image_path, _document_id) = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(50),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -10039,6 +10124,8 @@ async fn do_capture_refuses_a_target_without_a_store_before_starting_the_exposur
     let err = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_mins(5),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -10112,6 +10199,8 @@ async fn do_capture_emits_exposing_phase_before_readout() {
     handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_mins(1),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -11097,6 +11186,8 @@ async fn capture_with_binning(
     handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: binning.map(|b| b.parse().expect("test binning")),
                 target: None,
                 frame_type: None,
@@ -11166,6 +11257,8 @@ async fn capture_records_the_binning_the_camera_reports() {
     let (_image_path, document_id) = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(10),
                 binning: rp_vocabulary::Binning { x: 2, y: 2 },
@@ -11200,6 +11293,8 @@ async fn a_binning_above_the_cameras_maximum_is_rejected_before_any_write() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("5x5".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11228,6 +11323,207 @@ async fn a_zero_binning_factor_is_rejected() {
     assert_tool_error(result, "at least 1x1");
 }
 
+/// `capture` through `cam` at the `gain` and the `offset` named, with
+/// the handler, so a test can read the document it wrote.
+async fn capture_at_settings(
+    cam: &Arc<MockCamera>,
+    gain: Option<i32>,
+    offset: Option<i32>,
+) -> (McpHandler, Result<CallToolResult, rmcp::ErrorData>) {
+    let handler = test_handler(camera_registry(
+        Arc::clone(cam) as Arc<dyn ascom_alpaca::api::Camera>
+    ));
+    let result = handler
+        .capture_inner(
+            CaptureParams {
+                gain,
+                offset,
+                binning: None,
+                target: None,
+                frame_type: None,
+                light_source: None,
+                camera_id: Some("cam".into()),
+                train_id: None,
+                duration: Duration::from_millis(10),
+                lease_id: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+    (handler, result)
+}
+
+/// The document a successful capture answered with.
+async fn captured_document(
+    handler: &McpHandler,
+    result: Result<CallToolResult, rmcp::ErrorData>,
+) -> persistence::ExposureDocument {
+    let body = success_json(result.unwrap());
+    let document_id = body["document_id"].as_str().unwrap().to_string();
+    handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document
+}
+
+#[tokio::test]
+async fn capture_writes_the_gain_then_the_offset_after_the_geometry() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        offset: Some(0),
+        ..Default::default()
+    });
+    let (handler, result) = capture_at_settings(&cam, Some(30), Some(10)).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert_eq!(
+        cam.geometry_writes(),
+        [
+            "BinX=1".to_string(),
+            "BinY=1".to_string(),
+            "StartX=0".to_string(),
+            "StartY=0".to_string(),
+            format!("NumX={MOCK_CAMERA_SENSOR_PX}"),
+            format!("NumY={MOCK_CAMERA_SENSOR_PX}"),
+            "Gain=30".to_string(),
+            "Offset=10".to_string(),
+        ]
+    );
+    assert_eq!((doc.gain, doc.offset), (Some(30), Some(10)));
+}
+
+#[tokio::test]
+async fn a_capture_that_names_neither_writes_neither_and_records_what_it_reads() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(5),
+        offset: Some(7),
+        ..Default::default()
+    });
+    let (handler, result) = capture_at_settings(&cam, None, None).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|write| write.starts_with("Gain=") || write.starts_with("Offset=")),
+        "a capture that names neither wrote one: {:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!((doc.gain, doc.offset), (Some(5), Some(7)));
+}
+
+#[tokio::test]
+async fn a_gain_on_a_camera_without_one_fails_before_anything_is_exposed() {
+    let cam = Arc::new(MockCamera::default());
+    let handler = test_handler(camera_registry(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>
+    ));
+    let mut rx = handler.event_bus.subscribe();
+    let result = handler
+        .capture_inner(
+            CaptureParams {
+                gain: Some(30),
+                offset: None,
+                binning: None,
+                target: None,
+                frame_type: None,
+                light_source: None,
+                camera_id: Some("cam".into()),
+                train_id: None,
+                duration: Duration::from_millis(10),
+                lease_id: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+
+    assert_tool_error(result, "the camera does not implement Gain");
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_offset_on_a_camera_without_one_fails_naming_the_offset() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, None, Some(10)).await;
+
+    assert_tool_error(result, "the camera does not implement Offset");
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_gain_the_driver_refuses_fails_the_capture_with_the_drivers_error() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        offset: Some(0),
+        refuse_gain: true,
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, Some(300), Some(10)).await;
+
+    assert_tool_error(result, "failed to set gain 300");
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|write| write.starts_with("Offset=")),
+        "the offset was written after the gain failed"
+    );
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_gain_that_reads_back_otherwise_fails_before_anything_is_exposed() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        gain_ignores_writes: true,
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, Some(30), None).await;
+
+    assert_tool_error(result, "camera reads gain 0 after being set to 30");
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_gain_whose_read_back_fails_fails_the_capture() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        fail_gain: true,
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, Some(30), None).await;
+
+    assert_tool_error(result, "failed to read the gain back");
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
 #[tokio::test]
 async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
     let cam = Arc::new(MockCamera::default());
@@ -11241,6 +11537,8 @@ async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x1".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11292,6 +11590,8 @@ async fn an_unreadable_binning_envelope_leaves_the_driver_as_the_backstop() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("5x5".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11330,6 +11630,8 @@ async fn a_sensor_size_missing_from_the_cache_is_re_read_rather_than_skipped() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11367,6 +11669,8 @@ async fn a_sensor_size_neither_cached_nor_readable_fails_the_capture() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -11400,6 +11704,8 @@ async fn a_camera_that_lands_on_a_different_binning_fails_the_capture() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11436,6 +11742,8 @@ async fn only_the_axis_whose_limit_failed_to_read_loses_its_check() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("5x1".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11466,6 +11774,8 @@ async fn a_camera_that_refuses_the_binning_write_fails_the_capture_without_event
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11503,6 +11813,8 @@ async fn a_capture_cancelled_during_the_geometry_writes_never_exposes() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11554,6 +11866,8 @@ async fn a_capture_cancelled_before_the_geometry_writes_never_touches_the_camera
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11618,6 +11932,8 @@ async fn capture_emits_exposure_triple_with_shared_operation_id() {
     let (image_path, document_id) = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(100),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -11663,6 +11979,8 @@ async fn capture_failure_emits_exposure_failed() {
     let err = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(100),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -11975,6 +12293,8 @@ async fn capture_through_an_imaging_train_camera_waits_for_motion() {
             handler
                 .capture_inner(
                     CaptureParams {
+                        gain: None,
+                        offset: None,
                         binning: None,
                         target: None,
                         frame_type: None,
@@ -12014,6 +12334,8 @@ async fn capture_through_an_untrained_camera_ignores_the_gate() {
         Duration::from_secs(30),
         handler.capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -12074,6 +12396,8 @@ async fn with_store_target(
 
 fn capture_request(camera_id: &str, binning: u8) -> CaptureRequest<'_> {
     CaptureRequest {
+        gain: None,
+        offset: None,
         camera_id,
         duration: Duration::from_millis(100),
         binning: rp_vocabulary::Binning {
@@ -12121,6 +12445,8 @@ async fn only_a_frame_that_needs_no_sky_holds_the_indoor_slot_while_it_exposes()
             let handler = handler.clone();
             tokio::spawn(async move {
                 let request = CaptureRequest {
+                    gain: None,
+                    offset: None,
                     target,
                     frame_type,
                     light_source,
@@ -12302,6 +12628,8 @@ async fn capture_cancelled_behind_a_wedged_wheel_leaves_within_the_read_bound() 
     let started = tokio::time::Instant::now();
 
     let request = CaptureRequest {
+        gain: None,
+        offset: None,
         frame_type: Some(rp_vocabulary::FrameType::Flat),
         light_source: None,
         ..capture_request("cam", 1)
@@ -13461,6 +13789,8 @@ async fn do_capture_cancelled_aborts_the_exposure_within_one_tick() {
     let err = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_secs(10),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -14471,6 +14801,8 @@ async fn release_lease(handler: &McpHandler, lease_id: &str) -> serde_json::Valu
 
 fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
     CaptureParams {
+        gain: None,
+        offset: None,
         binning: None,
         target: None,
         frame_type: None,

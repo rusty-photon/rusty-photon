@@ -317,6 +317,8 @@ impl imaging::tools::center_on_target::CaptureOps for CenterOnTargetAdapter<'_> 
                     camera_id: &self.camera_id,
                     duration,
                     binning: self.binning,
+                    gain: None,
+                    offset: None,
                     target: None,
                     frame_type: None,
                     light_source: None,
