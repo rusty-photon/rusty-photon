@@ -23,8 +23,10 @@ and a temperature coefficient fitted over five nights on #1683. The
 `deep_sky.json` rule `refocus-on-temperature` is covered by
 `session-runner`'s golden-document unit tests; no record under `docs/validation/`
 shows it firing on sky. The `shared: true` walk is parked under the
-native guider's stage G5. O4's transport rules 7 and 8, the guide-metric
-sweep kept for in-session guide focus, are superseded by
+native guider's stage G5. O4's rule 7, the training run through the PHD2
+camera facade, is overtaken by the native guider, whose guide camera
+`rp` captures through directly; rule 8, the guide-metric sweep kept for
+in-session guide focus, is superseded by
 [unified-focus.md](../unified-focus.md), which makes every sweep a
 capture sweep of the provider's
 ([#1984](https://github.com/rusty-photon/rusty-photon/issues/1984)).

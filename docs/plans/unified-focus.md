@@ -73,27 +73,41 @@ A sweep through the guide camera needs the guider idle, because `rp`'s
 guide camera guard admits no capture of `rp`'s while the guider exposes.
 A pause does not free the camera: the guider stays `paused`, keeps its
 lock and, on resume, does not write again the frame settings the sweep's
-captures changed. So the provider stops the run and starts a new one:
+captures changed. So the provider stops the run and starts a new one.
+This holds for every `focus_train` that sweeps through the guide camera,
+with `shared` or without: a call on a guiding train while it guides is
+no longer refused at the lease acquire, as a training run is today
+([focus-model.md § Training runs on a guiding train](../services/focus-model.md#training-runs-on-a-guiding-train)).
+`determine_filter_offsets` keeps that refusal (O2).
 
 1. Before the first step that captures through the guide camera, with
    `get_guiding_stats` reporting a run, the provider calls
    `stop_guiding`, which returns once the guider's exposure has ended.
 2. It runs the guiding train's sweep under the train lease, as a
-   training run does today
-   ([focus-model.md § Training runs on a guiding train](../services/focus-model.md#training-runs-on-a-guiding-train)).
-3. After the put-back and the lease's release, on every path that
-   stopped guiding — a focused run, a failed one, a cancelled one —
-   it calls `start_guiding` with no arguments. The start uses the
-   stored calibration (a focus move does not invalidate it), writes the
-   guider's frame settings as every start from `idle` does, selects
-   fresh guide stars and settles.
+   training run does today.
+3. After the put-back and the lease's release, on a run that focused
+   and on one that failed, it calls `start_guiding` with no arguments.
+   The start writes the guider's frame settings, as every start from
+   `idle` does, selects fresh guide stars and settles. It uses the
+   calibration the guider has stored (a focus move
+   does not invalidate it), and calibrates again where it has none
+   that serves: a calibration made more than 60° from the celestial
+   equator serves only its own run and is not stored
+   ([guider.md § Calibration](../services/guider.md#calibration)), so near the
+   pole every guide refocus costs a calibration, and one that fails
+   at `calibration.max_steps` fails the call.
+4. A cancelled call does not start guiding: the caller asked the rig to
+   stop, and a start is minutes of star selection, perhaps calibration,
+   and pulses. It puts back, releases the lease and answers the
+   cancellation, the guider left `idle`; the caller's own cleanup
+   decides what runs next.
 
 The new selection locks on the stars where they are now, so the field
 is off by the drift of the unguided minutes, as after a small dither.
 A start that fails is an error on the call, as a failed resume is today
-(focus-model.md § Guiding): a night must not continue unguided while it
-looks like a success. A run that was not guiding when the call began
-is not started.
+(focus-model.md § Guiding), the sweep's run recorded before it surfaces:
+a night must not continue unguided while it looks like a success. A run
+that was not guiding when the call began is not started.
 
 The pause the provider takes today around a capture step whose focuser
 the guiding train shares (`pause_guiding`, corrections only) stays: the
@@ -128,6 +142,20 @@ focuser of its own is refused by the first, as it is by `auto_focus`
 today, and the escalation focuses its shared focuser through the
 imaging camera.
 
+What the rules record follows from which camera measured:
+
+- A walk's top-level `hfr` and `temperature_c` are those of its step
+  run in an imaging train when it has one, and `steps` lists every
+  sweep with its `run_train_id`. The escalation records `hfr` as
+  `session.last_focus_hfr` and `temperature_c` as
+  `session.last_focus_temperature`, and resets
+  `session.frames_since_focus`, only when `steps` holds a step run in
+  an imaging train: those baselines belong to the main camera and the
+  imaging focuser's probe.
+- A walk with no such step, and `guide-af-on-degraded`'s call, moved
+  no imaging focuser, and record nothing, as the guide-metric sweep
+  records nothing today.
+
 ## Open items
 
 - **O1 — What `shared` means.** Today `shared: true` decides two things:
@@ -154,7 +182,7 @@ design first, BDD second, code third.
 
 | Slice | Description | Status |
 |-------|-------------|--------|
-| U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch's answers), focus-model.md (D2's stop and start, the in-session guide step as a capture sweep, the registration's `requires_tools` gaining `stop_guiding` and `start_guiding` and losing `auto_focus`), session-runner.md (D4), and O1–O2 settled | Not started |
+| U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch's answers), focus-model.md (D2's stop and start, a `focus_train` on a guiding train no longer refused while it guides, the in-session guide step as a capture sweep, the walk's top-level fields (D4), the registration's `requires_tools` gaining `stop_guiding` and `start_guiding` and losing `auto_focus`), session-runner.md (D4's calls and what the rules record), and O1–O2 settled | Not started |
 | U2 | `focus-model`: the guide step captures through the guide camera under the train lease, guiding stopped before it and started after it (D1, D2) | Not started |
 | U3 | `session-runner`: `deep_sky.json`'s guide-focus rules call `focus_train` (D4) | Not started |
 | U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block and the `guide` metric retire; the refocus plan's guide-train step names the guide camera (D1, D3) | Not started |
