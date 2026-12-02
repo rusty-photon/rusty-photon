@@ -1,9 +1,10 @@
 # rig2's GTO controller, read directly: stage A0 of the Astro-Physics mount driver
 
-> **Not yet run.** This folder holds stage A0's tools and its procedure.
-> No command in it has reached rig2's controller. A0 runs at the owner's
-> word; the folder is then renamed `<date>-ap-mount-a0-mach1-gto-rig2/`,
-> and the sections marked *not yet run* hold what it showed.
+> **Partly run, the rest deferred by the owner.** The day-time reads
+> ran on 2026-12-01, and APCC's log of its first start after the firmware
+> upgrade holds the uninitialized controller's replies; both are below.
+> The watchdog's captures, APCC's settings and the night's watch are owed
+> (§ What this leaves). The probe sent only reads.
 
 Stage A0 of [the plan](../../plans/astro-physics-mount.md#staging) reads
 rig2's GTOCP4 controller directly, on the firmware the driver runs
@@ -36,7 +37,7 @@ run, each run's log naming the probe's SHA-256, and their output.
 | Mount | Astro-Physics Mach 1 GTO, GTOCP4 controller on the observatory's Ethernet, firmware `VCP4-P02-22` as APCC's log reads it (`Mount Version received: VCP4-P02-22`); the record keeps the controller's own `:V#` reply over each path |
 | Mount software | APCC Pro 1.9.8.21, connected to the mount over HTTP, and the bridge of the [G7a record](../2026-11-27-mount-bridge-mach1-gto-rig2/README.md), which reaches the mount through APCC |
 | Tools | [ap-gto-probe.ps1](ap-gto-probe.ps1) and [apcc-log-extract.ps1](apcc-log-extract.ps1) at this record's commit |
-| Time | *Not yet run* |
+| Time | The day-time reads at 17:56–17:57 rig time on 2026-12-01; APCC's post-upgrade window at 18:04:59–18:05:10 on 2026-11-29 |
 
 ## What A0 checks, and where the answer is
 
@@ -281,16 +282,31 @@ and a `.replies` file per path.
 
 ### The watchdog's commands
 
-*Not yet run.*
+*Owed.* APCC's log of its start already shows the commands it sends to set the watchdog up (§ The power-up after the firmware upgrade); which of them sets the interval, the action and the countdown is what the owner's toggles in APCC settle.
 
 ### The night
 
-*Not yet run.*
+*Owed.*
 
 ### APCC's settings, before and after
 
-*Not yet run.*
+*Owed.*
 
 ## What this leaves
 
-*Not yet run.*
+A0's gate is met for the reads, the TCP command port and the
+uninitialized controller's replies. Owed, each needing the owner:
+
+- **The watchdog's commands** (the plan's C5): with the mount parked,
+  Safety Park turned off and on and its interval and action changed in
+  APCC, then set back as found, while `apcc-log-extract.ps1` cuts that
+  window from APCC's log.
+- **APCC's settings before and after:** Safety Park's state, interval and
+  action, the servo's Auto-Park, the park position, the meridian and
+  horizon limits, "Clear Meridian Delay on Exit", and the horizon check.
+- **The night's watch:** `ap-gto-probe.ps1 -Mode watch` while the owner
+  tracks across the meridian from APCC, so `:pS#` and `:GOS#` are on
+  record on both sides with the hour angle known.
+
+Until then the driver's watchdog feed stays unbuilt (its commands are
+not captured), and the simulator models no watchdog.
