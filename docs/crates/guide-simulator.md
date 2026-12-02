@@ -260,8 +260,8 @@ star that moves during the exposure trails as it would on a real sensor.
 - **Sky background.** `sky_e_per_pixel_per_s` electrons per pixel per
   second, through the Bayer response as well.
 - **Hot pixels.** `hot_pixels` of them, at random positions fixed for the
-  run. Each gains `hot_pixel_e_per_s` electrons per second, outside the
-  Bayer response.
+  run, which the simulator reports. Each gains `hot_pixel_e_per_s`
+  electrons per second, outside the Bayer response.
 - **A covered sensor.** While the sensor is covered it takes no star
   light and no sky. Its hot pixels, its noise and its bias stay, so its
   frames are darks. A scenario covers and uncovers it, as a cover over
@@ -269,8 +269,8 @@ star that moves during the exposure trails as it would on a real sensor.
   on such frames
   ([guider.md § Testing](../services/guider.md#testing),
   [guide-darks.md § Testing Strategy](../services/guide-darks.md#testing-strategy)).
-  The covered sensor is designed and not yet built: it comes with the
-  native guider's stage G8.
+  The image motion is drawn as it would be uncovered, so the seeing of
+  the frames after a covered one is what it would have been.
 - **Noise.** Each pixel's electrons are drawn from a Poisson distribution
   about the expected count, and Gaussian read noise of `read_noise_e` is
   added. At 20 expected electrons or more, both are drawn together as one
@@ -325,7 +325,9 @@ Unit tests live with the code:
   against the table the rig measured.
 - **The renderer:** the light of a star is conserved, a bright star's
   centroid lies where the truth puts it, the noise of a blank frame has the
-  expected mean and spread, the clip, the Bayer pattern and the hot pixels.
+  expected mean and spread, the clip, the Bayer pattern, the hot pixels
+  where the simulator reports them, and a covered sensor, which keeps its
+  bias, its noise and its hot pixels and takes no light.
 - **The simulator:** the same seed gives the same frames, an exposure moves
   the clock by its length, a pulse during an exposure shifts the field by
   what the truth reports, and a cloud dims the stars.

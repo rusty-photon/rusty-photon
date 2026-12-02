@@ -22,6 +22,11 @@
 //! exposure. A step whose pulse was not sent is asked for again. Guiding
 //! runs in the loop the same way (`guiding`).
 //!
+//! As the loop starts, once the frame settings are written, it reads the
+//! camera's `Gain`, `Offset` and `ReadoutMode` and takes the master dark
+//! that serves those, if the library holds one, from every frame until it
+//! ends (§ Darks).
+//!
 //! The requests the loop hears during a frame are served after it, from
 //! the next frame on, so that a start selects on a frame exposed after it
 //! was taken up. A `dither/abort` is served as it arrives during a frame,
@@ -35,8 +40,8 @@ use ascom_alpaca::api::{Camera, Telescope};
 use ndarray::Axis;
 use parking_lot::Mutex;
 use rp_guiding::{
-    CalibrationParams, Calibrator, CameraGeometry, Frame, GuideStars, Offset, Progress, Setup,
-    StarParams,
+    CalibrationParams, Calibrator, CameraGeometry, Dark, Frame, GuideStars, Offset, Progress,
+    Setup, StarParams,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -46,8 +51,10 @@ use tracing::{debug, info, warn};
 use crate::api::{ApiError, Stop, StopReason};
 use crate::calibration_store::{CalibrationStore, Record};
 use crate::config::Config;
+use crate::darks::{CameraNow, DarkLibrary, SensorName};
 use crate::devices::{
-    call, camera_sensor, CallError, CameraKind, CameraSensor, DeviceClient, DevicesState, Found,
+    call, camera_sensor, member, CallError, CameraKind, CameraSensor, DeviceClient, DevicesState,
+    Found, MemberError,
 };
 use crate::guide_log::{self, GuideLog};
 use crate::guider::{AbortAnswer, FrameSummary, State, Status, Turn};
@@ -72,6 +79,7 @@ pub struct LoopSetup {
     pub status: Arc<Mutex<Status>>,
     pub devices: watch::Receiver<DevicesState>,
     pub store: Arc<CalibrationStore>,
+    pub darks: Arc<DarkLibrary>,
     pub guide_log: Arc<Mutex<GuideLog>>,
     /// Answered with the guide stars of the first measured frame, for a
     /// `loop`.
@@ -270,6 +278,7 @@ pub async fn run(
         status,
         devices,
         store,
+        darks,
         guide_log,
         first,
         calibration,
@@ -291,6 +300,8 @@ pub async fn run(
         devices,
         status,
         store,
+        darks,
+        dark: DarkChoice::Pending,
         guide_log,
         last_summary: None,
         config: Arc::clone(&config),
@@ -371,6 +382,9 @@ struct Cycle {
     devices: watch::Receiver<DevicesState>,
     status: Arc<Mutex<Status>>,
     store: Arc<CalibrationStore>,
+    darks: Arc<DarkLibrary>,
+    /// The master dark the loop takes from its frames.
+    dark: DarkChoice,
     guide_log: Arc<Mutex<GuideLog>>,
     /// What the latest measured frame gave, for the guide log's rows.
     last_summary: Option<FrameSummary>,
@@ -464,6 +478,14 @@ impl Cycle {
                 Err(Rewrite::Changed(message)) => return Err(Stop::camera_error(message)),
                 Err(Rewrite::Failed(message)) => return Ok(Took::Failed(message)),
             }
+            if matches!(self.dark, DarkChoice::Pending) {
+                let serving = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(Stop::requested()),
+                    serving = self.serving() => serving,
+                };
+                self.dark = DarkChoice::Chosen(serving);
+            }
         }
         match self.frame(cancel, commands).await? {
             Err(message) => Ok(Took::Failed(message)),
@@ -518,6 +540,56 @@ impl Cycle {
         Ok(taken)
     }
 
+    /// The master dark that serves the loop, from the camera's `Gain`,
+    /// `Offset` and `ReadoutMode` as they read once the frame settings are
+    /// written: a read the driver does not implement reads none, and one
+    /// that fails leaves the loop with no master.
+    async fn serving(&self) -> Option<Arc<Dark>> {
+        let camera = &self.exposer.camera;
+        let read = async {
+            Ok::<_, String>((
+                optional("Gain", member(camera.gain()).await)?,
+                optional("Offset", member(camera.offset()).await)?,
+                optional("ReadoutMode", member(camera.readout_mode()).await)?,
+            ))
+        };
+        let (gain, offset, readout_mode) = match read.await {
+            Ok(read) => read,
+            Err(message) => {
+                warn!(%message, "the loop cannot tell which master dark its frames match, and takes none");
+                return None;
+            }
+        };
+        let now = CameraNow {
+            exposure: self.exposer.exposure,
+            unique_id: self
+                .devices
+                .borrow()
+                .camera
+                .as_ref()
+                .and_then(|camera| camera.unique_id.clone()),
+            width: self.sensor.width,
+            height: self.sensor.height,
+            sensor_type: match self.reading.sensor {
+                rp_guiding::SensorType::Monochrome => SensorName::Monochrome,
+                rp_guiding::SensorType::Rggb => SensorName::Rggb,
+            },
+            binning: self.reading.bin,
+            gain,
+            offset,
+            readout_mode,
+        };
+        let library = Arc::clone(&self.darks);
+        let serving = tokio::task::spawn_blocking(move || library.serving(&now))
+            .await
+            .ok()
+            .flatten();
+        self.status
+            .lock()
+            .set_dark(serving.as_ref().map(|serving| serving.in_use.clone()));
+        serving.map(|serving| serving.dark)
+    }
+
     /// Measure `image` off the async workers, answer the requests that
     /// waited on it and record it.
     async fn measure(
@@ -531,6 +603,7 @@ impl Cycle {
             params: self.params,
             reading: self.reading.sensor,
             max_adu: self.sensor.max_adu,
+            dark: self.dark.master(),
             reselect: reselecting || self.select_next,
         };
         let measured = tokio::select! {
@@ -1092,6 +1165,33 @@ fn came_back_changed(
     None
 }
 
+/// The master dark a loop takes from its frames: none chosen until the
+/// frame settings are first written, then what the library served.
+#[derive(Debug, Clone)]
+enum DarkChoice {
+    Pending,
+    Chosen(Option<Arc<Dark>>),
+}
+
+impl DarkChoice {
+    fn master(&self) -> Option<Arc<Dark>> {
+        match self {
+            Self::Pending => None,
+            Self::Chosen(master) => master.clone(),
+        }
+    }
+}
+
+/// What a read of a camera member gave: its value, none when the driver
+/// does not implement it, or why it failed.
+fn optional<T>(name: &str, read: Result<T, MemberError>) -> Result<Option<T>, String> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.not_implemented() => Ok(None),
+        Err(error) => Err(format!("reading {name} failed: {error}")),
+    }
+}
+
 /// When the frame settings are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Settings {
@@ -1331,6 +1431,8 @@ struct Job {
     params: StarParams,
     reading: rp_guiding::SensorType,
     max_adu: u32,
+    /// The master dark taken from the frame.
+    dark: Option<Arc<Dark>>,
     reselect: bool,
 }
 
@@ -1351,8 +1453,11 @@ impl Job {
     fn run(self, image: &ImageArray) -> Result<Measured, String> {
         // Alpaca's image is indexed [x][y], the measured frame [[y, x]].
         let view = image.index_axis(Axis(2), 0).reversed_axes();
-        let frame = Frame::new(&view, self.reading, Some(self.max_adu))
-            .map_err(|error| error.to_string())?;
+        let frame = match &self.dark {
+            Some(dark) => Frame::with_dark(&view, Some(self.max_adu), dark),
+            None => Frame::new(&view, self.reading, Some(self.max_adu)),
+        }
+        .map_err(|error| error.to_string())?;
         let Self {
             stars,
             params,
@@ -1447,8 +1552,37 @@ mod tests {
             params: StarParams::default(),
             reading: rp_guiding::SensorType::Monochrome,
             max_adu: 65_535,
+            dark: None,
             reselect,
         }
+    }
+
+    #[test]
+    fn a_member_the_driver_does_not_implement_reads_none_and_a_failed_read_names_it() {
+        let failed = |code| {
+            Err::<i32, _>(MemberError::Device(ascom_alpaca::ASCOMError::new(
+                code, "refused",
+            )))
+        };
+        assert_eq!(optional("Gain", Ok(30)).unwrap(), Some(30));
+        assert_eq!(
+            optional(
+                "Gain",
+                failed(ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED)
+            )
+            .unwrap(),
+            None
+        );
+        let error = optional(
+            "Offset",
+            failed(ascom_alpaca::ASCOMErrorCode::NOT_CONNECTED),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("reading Offset failed: "), "{error}");
+        assert_eq!(
+            optional("ReadoutMode", Err::<usize, _>(MemberError::Deadline)).unwrap_err(),
+            "reading ReadoutMode failed: no answer within 10s"
+        );
     }
 
     #[test]
@@ -1732,6 +1866,8 @@ mod tests {
             devices,
             status: Arc::new(Mutex::new(Status::new())),
             store: Arc::new(CalibrationStore::open(&dir)),
+            darks: Arc::new(DarkLibrary::open(&dir)),
+            dark: DarkChoice::Pending,
             guide_log: Arc::new(Mutex::new(GuideLog::new(
                 &dir,
                 crate::config::GuideLogConfig::default(),

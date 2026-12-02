@@ -1,9 +1,9 @@
 //! The guider's state and its requests.
 //!
 //! `loop`, `calibrate`, `star/reselect`, `guiding/stop` and
-//! `calibration/clear`, and the reads `stats`, `metrics`, `frame/latest`
-//! and `calibration` answer from (docs/services/guider.md § States,
-//! § Concurrency, § HTTP API).
+//! `calibration/clear`, the dark library's writes, and the reads `stats`,
+//! `metrics`, `frame/latest`, `calibration` and `darks` answer from
+//! (docs/services/guider.md § States, § Concurrency, § HTTP API, § Darks).
 //!
 //! Mutating requests take turns behind one mutex, and queue; a calibration
 //! keeps its request's turn until it ends. A `guiding/stop` takes no turn:
@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ascom_alpaca::api::Camera;
 use parking_lot::Mutex;
@@ -32,6 +32,7 @@ use crate::api::{
 use crate::calibration_store::{CalibrationStore, RecordBody, StoreBody};
 use crate::camera_loop::{self, CalibrationRun, Command, DitherRun, GuidingRun, LoopSetup, Return};
 use crate::config::Config;
+use crate::darks::{self, DarkLibrary, Detail, InUse, Listed, Record, StoreError};
 use crate::devices::{
     camera_sensor, CameraKind, CameraSensor, DeviceClient, DevicesState, Found, Kind, MountKind,
     Reach,
@@ -173,6 +174,8 @@ pub struct Status {
     /// corrected.
     rms: VecDeque<(f64, Option<f64>)>,
     totals: Totals,
+    /// The master dark the running loop takes from its frames.
+    dark: Option<InUse>,
 }
 
 impl Status {
@@ -193,6 +196,7 @@ impl Status {
                 star_lost: 0,
                 interruptions: 0,
             },
+            dark: None,
         }
     }
 
@@ -205,6 +209,13 @@ impl Status {
             self.metrics.clear();
         }
         self.latest = None;
+        self.dark = None;
+    }
+
+    /// The master dark the loop takes from its frames, chosen as it
+    /// starts.
+    pub fn set_dark(&mut self, dark: Option<InUse>) {
+        self.dark = dark;
     }
 
     /// The loop goes on in `state`, exposing unless it is a full pause.
@@ -221,10 +232,11 @@ impl Status {
 
     /// The loop ended with no stop, its exposure ended: a run that a
     /// request found in `idle` returned there.
-    pub const fn idle(&mut self) {
+    pub fn idle(&mut self) {
         self.state = State::Idle;
         self.exposing = false;
         self.settling = false;
+        self.dark = None;
     }
 
     /// Whether a request waits for the stars to settle.
@@ -343,6 +355,7 @@ impl Status {
         self.state = State::Idle;
         self.exposing = false;
         self.settling = false;
+        self.dark = None;
         self.last_stop = Some(LastStop {
             stop,
             at: SystemTime::now(),
@@ -444,6 +457,7 @@ pub struct Guider {
     /// The mutating requests' turns.
     turns: Arc<tokio::sync::Mutex<()>>,
     store: Arc<CalibrationStore>,
+    darks: Arc<DarkLibrary>,
     /// The guide log, which outlives each loop: a night's file holds every
     /// run of the night.
     guide_log: Arc<Mutex<GuideLog>>,
@@ -466,6 +480,7 @@ impl Guider {
         mount: Option<Arc<DeviceClient>>,
         devices: watch::Receiver<DevicesState>,
         store: Arc<CalibrationStore>,
+        darks: Arc<DarkLibrary>,
         guide_log: GuideLog,
     ) -> Self {
         Self {
@@ -475,6 +490,7 @@ impl Guider {
             devices,
             turns: Arc::new(tokio::sync::Mutex::new(())),
             store,
+            darks,
             guide_log: Arc::new(Mutex::new(guide_log)),
             stops: watch::Sender::new(0),
             running: Mutex::new(None),
@@ -767,6 +783,124 @@ impl Guider {
         self.store.body()
     }
 
+    /// `PUT /api/v1/darks/{exposure}`: takes no turn.
+    ///
+    /// # Errors
+    ///
+    /// `dark_rejected` for a master of another camera than the one the
+    /// device poll last read, or none, and for one whose map holds more
+    /// than 1 % of the frame's pixels; `internal` when it cannot be
+    /// written.
+    pub async fn store_dark(
+        &self,
+        record: Record,
+        pixels: ndarray::Array2<i32>,
+    ) -> Result<StoredAnswer, ApiError> {
+        let polled = self
+            .devices
+            .borrow()
+            .camera
+            .as_ref()
+            .and_then(|camera| camera.unique_id.clone());
+        if polled.as_deref() != Some(record.camera.unique_id.as_str()) {
+            return Err(ApiError::new(
+                ErrorCode::DarkRejected,
+                format!(
+                    "the master was taken with the camera {:?}, and the guider's camera is {}",
+                    record.camera.unique_id,
+                    polled.map_or_else(|| "not yet known".to_owned(), |id| format!("{id:?}"))
+                ),
+            ));
+        }
+        let library = Arc::clone(&self.darks);
+        let stored = tokio::task::spawn_blocking(move || library.store(record, pixels))
+            .await
+            .map_err(|e| {
+                ApiError::new(
+                    ErrorCode::Internal,
+                    format!("storing the master failed: {e}"),
+                )
+            })?;
+        match stored {
+            Ok(dark) => Ok(StoredAnswer {
+                state: self.status.lock().state,
+                dark,
+            }),
+            Err(error @ StoreError::TooManyDefects { .. }) => {
+                Err(ApiError::new(ErrorCode::DarkRejected, error.to_string()))
+            }
+            Err(StoreError::Write(message)) => Err(ApiError::new(ErrorCode::Internal, message)),
+        }
+    }
+
+    /// `GET /api/v1/darks`.
+    #[must_use]
+    pub fn darks(&self) -> DarksBody {
+        let sensor_type = self
+            .devices
+            .borrow()
+            .camera
+            .as_ref()
+            .and_then(|camera| camera.statics)
+            .map(|statics| statics.sensor_type);
+        let camera = &self.config.camera;
+        DarksBody {
+            frame_settings: FrameSettingsBody {
+                exposure: darks::exposure_text(camera.exposure.get()),
+                binning: sensor_type.and_then(|sensor_type| {
+                    sensor::read_binning(sensor_type, camera.binning.get())
+                }),
+                gain: camera.gain,
+                offset: camera.offset,
+            },
+            in_use: self
+                .status
+                .lock()
+                .dark
+                .as_ref()
+                .map(|dark| dark.exposure.clone()),
+            darks: self.darks.list(),
+        }
+    }
+
+    /// `GET /api/v1/darks/{exposure}`.
+    ///
+    /// # Errors
+    ///
+    /// `no_dark` when the library holds no master of `exposure`.
+    pub fn dark(&self, exposure: Duration) -> Result<Detail, ApiError> {
+        self.darks.detail(exposure).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::NoDark,
+                format!(
+                    "the dark library holds no master of {}",
+                    darks::exposure_text(exposure)
+                ),
+            )
+        })
+    }
+
+    /// `POST /api/v1/darks/clear`: takes no turn.
+    ///
+    /// # Errors
+    ///
+    /// `internal` when a master's file cannot be removed.
+    pub async fn clear_darks(&self) -> Result<StateAnswer, ApiError> {
+        let library = Arc::clone(&self.darks);
+        tokio::task::spawn_blocking(move || library.clear())
+            .await
+            .map_err(|e| {
+                ApiError::new(
+                    ErrorCode::Internal,
+                    format!("clearing the dark library failed: {e}"),
+                )
+            })?
+            .map_err(|message| ApiError::new(ErrorCode::Internal, message))?;
+        Ok(StateAnswer {
+            state: self.status.lock().state,
+        })
+    }
+
     /// `POST /api/v1/star/reselect`.
     ///
     /// # Errors
@@ -852,6 +986,7 @@ impl Guider {
             star_mass: latest.and_then(|latest| latest.star_mass),
             star_count: latest.map(|latest| latest.star_count),
             sample_count: settled.sample_count,
+            dark: status.dark.clone(),
             last_stop: status.last_stop.as_ref().map(|last| LastStopBody {
                 reason: last.stop.reason.as_str(),
                 at: humantime::format_rfc3339_seconds(last.at).to_string(),
@@ -963,6 +1098,7 @@ impl Guider {
             status: Arc::clone(&self.status),
             devices: self.devices.clone(),
             store: Arc::clone(&self.store),
+            darks: Arc::clone(&self.darks),
             guide_log: Arc::clone(&self.guide_log),
             first,
             calibration,
@@ -1214,8 +1350,33 @@ pub struct StatsBody {
     star_mass: Option<f64>,
     star_count: Option<usize>,
     sample_count: usize,
+    dark: Option<InUse>,
     last_stop: Option<LastStopBody>,
     totals: TotalsBody,
+}
+
+/// The answer of `PUT /api/v1/darks/{exposure}`: the master as stored.
+#[derive(Debug, Serialize)]
+pub struct StoredAnswer {
+    state: State,
+    dark: Listed,
+}
+
+/// `GET /api/v1/darks`.
+#[derive(Debug, Serialize)]
+pub struct DarksBody {
+    frame_settings: FrameSettingsBody,
+    in_use: Option<String>,
+    darks: Vec<Listed>,
+}
+
+/// What a master must be taken at to serve the guider's frames.
+#[derive(Debug, Serialize)]
+struct FrameSettingsBody {
+    exposure: String,
+    binning: Option<u8>,
+    gain: Option<i32>,
+    offset: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1261,7 +1422,15 @@ mod tests {
         }))
         .unwrap();
         let (_, devices) = watch::channel(DevicesState::default());
-        Guider::new(Arc::new(config), None, None, devices, store(), guide_log())
+        Guider::new(
+            Arc::new(config),
+            None,
+            None,
+            devices,
+            store(),
+            darks(),
+            guide_log(),
+        )
     }
 
     /// A store in a directory of its own, which the test leaves behind for
@@ -1269,6 +1438,10 @@ mod tests {
     fn store() -> Arc<CalibrationStore> {
         let dir = tempfile::tempdir().unwrap().keep();
         Arc::new(CalibrationStore::open(&dir))
+    }
+
+    fn darks() -> Arc<DarkLibrary> {
+        Arc::new(DarkLibrary::open(&tempfile::tempdir().unwrap().keep()))
     }
 
     fn guide_log() -> GuideLog {
@@ -1647,6 +1820,7 @@ mod tests {
             None,
             devices,
             store(),
+            darks(),
             guide_log(),
         )
     }

@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 use rp_image_analysis::aperture::{
     aperture_snr, measure_in_apertures, measure_listed, Listed, MeasuredStar,
 };
-use rp_image_analysis::stars::{detect, DetectionParams};
+use rp_image_analysis::stars::{detect_with_defects, DetectionParams};
 use tracing::debug;
 
 use crate::frame::Frame;
@@ -190,7 +190,9 @@ impl GuideStars {
     ) -> Result<(Self, FrameMeasurement), SelectError> {
         let view = frame.pixels();
         let background = frame.background();
-        let detection = detect(
+        // The master dark's defects are hot pixels whatever the light
+        // around them, left out of this measurement and of every later one.
+        let detection = detect_with_defects(
             &view,
             background,
             &DetectionParams {
@@ -200,6 +202,7 @@ impl GuideStars {
                 max_area: usize::MAX,
                 saturation_level: None,
             },
+            frame.defects(),
         );
         let measured =
             measure_in_apertures(&view, &detection, background.mean, MAX_HALF_FLUX_AREA, None);
@@ -679,6 +682,7 @@ fn holds_full_scale(frame: &Frame, star: &MeasuredStar, hot: &[(usize, usize)]) 
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use crate::dark::Dark;
     use crate::frame::SensorType;
     use guide_simulator::{
         BayerResponse, CameraConfig, Cloud, GuideDirection, PierSide, Seeing, SimConfig, Simulator,
@@ -886,6 +890,113 @@ mod tests {
         assert_eq!(
             GuideStars::select(&frame, StarParams::default()).unwrap_err(),
             SelectError::NoStars
+        );
+    }
+
+    /// A master of nothing but `defects`, for a frame of `dim`.
+    fn defect_map(dim: (usize, usize), defects: Vec<(usize, usize)>) -> Dark {
+        Dark::with_defects(ndarray::Array2::zeros(dim), SensorType::Monochrome, defects)
+    }
+
+    /// A warm cluster of 3 × 3 pixels holds a body of nine, as a star's
+    /// core does, and a frame alone selects it; the map's pixels are hot
+    /// in every frame, so it is no guide star.
+    #[test]
+    fn a_warm_cluster_the_map_holds_is_not_a_guide_star() {
+        let mut sim = simulator(Vec::new(), |_| {});
+        let mut pixels = sim.expose(EXPOSURE).pixels;
+        let cluster: Vec<(usize, usize)> = (119..122)
+            .flat_map(|row| (159..162).map(move |col| (row, col)))
+            .collect();
+        for &cell in &cluster {
+            pixels[cell] = pixels[cell].saturating_add(400);
+        }
+        let alone = Frame::new(&pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
+        assert_eq!(
+            GuideStars::select(&alone, StarParams::default())
+                .unwrap()
+                .0
+                .references()
+                .len(),
+            1
+        );
+        let map = defect_map(pixels.dim(), cluster);
+        let frame = Frame::with_dark(&pixels.view(), Some(65_535), &map).unwrap();
+        assert_eq!(
+            GuideStars::select(&frame, StarParams::default()).unwrap_err(),
+            SelectError::NoStars
+        );
+    }
+
+    /// A starless frame lit unevenly, as through a cover that is opening:
+    /// a patch lit from 1σ to 30σ above the rest, its edge beside a hot
+    /// pair the map holds. The pair is no guide star at any light.
+    #[test]
+    fn a_hot_pair_the_map_holds_is_no_guide_star_as_a_cover_opens() {
+        let mut sim = simulator(Vec::new(), |_| {});
+        let pair = vec![(120, 140), (121, 140)];
+        for sigmas in [1_u16, 3, 10, 30] {
+            let mut pixels = sim.expose(EXPOSURE).pixels;
+            let noise = Frame::new(&pixels.view(), SensorType::Monochrome, Some(65_535))
+                .unwrap()
+                .background()
+                .stddev;
+            let lift = (f64::from(sigmas) * noise).round().to_u16().unwrap();
+            for ((row, col), value) in pixels.indexed_iter_mut() {
+                if (95..145).contains(&row) && (141..190).contains(&col) {
+                    *value = value.saturating_add(lift);
+                }
+            }
+            for &cell in &pair {
+                pixels[cell] = 30_000;
+            }
+            let map = defect_map(pixels.dim(), pair.clone());
+            let frame = Frame::with_dark(&pixels.view(), Some(65_535), &map).unwrap();
+            assert_eq!(
+                GuideStars::select(&frame, StarParams::default()).unwrap_err(),
+                SelectError::NoStars,
+                "lit {sigmas}σ"
+            );
+        }
+    }
+
+    /// A hot pixel two and a half pixels from a guide star's centre, on
+    /// the edge of its core, joins the star and pulls its centroid; mapped,
+    /// it is left out of the selection and of every later measurement.
+    #[test]
+    fn a_defect_in_a_guide_star_s_aperture_is_left_out_of_its_measurement() {
+        let hot = (120, 162);
+        let with_hot = |sim: &mut Simulator| {
+            let mut shot = sim.expose(EXPOSURE);
+            shot.pixels[hot] = 30_000;
+            shot
+        };
+        let star_x = |stars: &mut GuideStars, frame: &Frame| {
+            let measurement = stars.measure(frame);
+            let StarReading::Usable(usable) = measurement.stars[1] else {
+                panic!("the star is not usable: {measurement:?}");
+            };
+            usable.position.x
+        };
+        let mut sim = simulator(field(), |_| {});
+        let map = defect_map((240, 320), vec![hot]);
+        let first = with_hot(&mut sim);
+        let frame = Frame::with_dark(&first.pixels.view(), Some(65_535), &map).unwrap();
+        let (mut stars, _) = GuideStars::select(&frame, StarParams::default()).unwrap();
+        let second = with_hot(&mut sim);
+        let frame = Frame::with_dark(&second.pixels.view(), Some(65_535), &map).unwrap();
+        close(star_x(&mut stars, &frame), truth_of(&second, 2).0, 0.05);
+
+        let mut sim = simulator(field(), |_| {});
+        let first = with_hot(&mut sim);
+        let frame = Frame::new(&first.pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
+        let (mut stars, _) = GuideStars::select(&frame, StarParams::default()).unwrap();
+        let second = with_hot(&mut sim);
+        let frame =
+            Frame::new(&second.pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
+        assert!(
+            star_x(&mut stars, &frame) - truth_of(&second, 2).0 > 0.1,
+            "a hot pixel the map does not hold pulls the star"
         );
     }
 

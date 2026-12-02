@@ -45,7 +45,6 @@
 //! See `docs/crates/guide-replay.md`.
 
 mod crop;
-mod imagebytes;
 mod presence;
 mod recording;
 mod replay;
@@ -54,7 +53,7 @@ mod report;
 mod test_support;
 
 pub use crop::{crop, CropError, Region};
-pub use imagebytes::{decode, DecodeError};
 pub use recording::{Camera, Recorded, Recording, RecordingError};
 pub use replay::{replay, write_csv, Reading, Replay, ReplayError, StarRow};
 pub use report::{Failure, Report, StarReport, Tolerance};
+pub use rp_guiding::imagebytes::{decode, DecodeError};

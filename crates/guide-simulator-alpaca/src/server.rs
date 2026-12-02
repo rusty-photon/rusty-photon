@@ -171,6 +171,20 @@ impl SimDevices {
             .with(|state| state.camera.pixel_size_um = pixel_size_um);
     }
 
+    /// Covers or uncovers the simulated sensor, as a cover over the guide
+    /// scope closes and opens: an exposure started while it is covered is
+    /// a dark.
+    pub fn set_covered(&self, covered: bool) {
+        self.rig.with(|state| state.sim.set_covered(covered));
+    }
+
+    /// Where the simulated sensor's hot pixels lie, as `(row, column)` of
+    /// the sensor, unbinned.
+    #[must_use]
+    pub fn hot_pixels(&self) -> Vec<(usize, usize)> {
+        self.rig.with(|state| state.sim.hot_pixels().to_vec())
+    }
+
     /// Sets the mount's `CanPulseGuide`.
     pub fn set_can_pulse_guide(&self, can: bool) {
         self.rig.with(|state| state.mount.can_pulse_guide = can);

@@ -150,6 +150,23 @@ pub fn detect<T: Pixel>(
     background: &BackgroundStats,
     params: &DetectionParams,
 ) -> Detection {
+    detect_with_defects(view, background, params, &[])
+}
+
+/// [`detect`], with the camera's known defects as hot pixels.
+///
+/// `defects`, in row-major order, are pixels known to be hot in every
+/// frame, as a defect map made from dark frames holds them. Each is a hot
+/// pixel whatever the light around it, replaced before smoothing, left
+/// out of every measurement and counted toward no star's body
+/// ([`suppress_hot_pixels`]).
+#[must_use]
+pub fn detect_with_defects<T: Pixel>(
+    view: &ArrayView2<T>,
+    background: &BackgroundStats,
+    params: &DetectionParams,
+    defects: &[(usize, usize)],
+) -> Detection {
     let (rows, cols) = view.dim();
     if rows == 0 || cols == 0 {
         return Detection::default();
@@ -160,7 +177,7 @@ pub fn detect<T: Pixel>(
 
     // Clear hot pixels from a f64 copy of the input, then smooth it.
     let mut f64_data: Array2<f64> = view.mapv(super::pixel::Pixel::to_f64);
-    let hot = suppress_hot_pixels(view, &mut f64_data, frame, params.threshold_sigma);
+    let hot = suppress_hot_pixels(view, &mut f64_data, frame, params.threshold_sigma, defects);
     let smoothed = if params.smoothing_sigma > 0.0 && rows > 4 && cols > 4 {
         gaussian_filter(&f64_data, params.smoothing_sigma, 0, BorderMode::Reflect, 4)
     } else {
@@ -271,6 +288,11 @@ impl Sky {
 /// column, which hold only its colour; that sees the star at half the
 /// resolution, so the undersampling limit doubles.
 ///
+/// A pixel of `defects`, the camera's defects in row-major order, is hot
+/// whatever its value and the light around it, and counts toward no
+/// window's body, so a defect beside a faint star leaves the star's
+/// pixels to be judged as if it were not there.
+///
 /// Windows are read from `view`, so a replacement never feeds the next
 /// pixel's test, and they are clipped at the frame's edge. A pixel whose
 /// clipped window is all hot, a 2×2 cluster in a corner, is replaced by
@@ -280,8 +302,9 @@ fn suppress_hot_pixels<T: Pixel>(
     data: &mut Array2<f64>,
     frame: Sky,
     threshold_sigma: f64,
+    defects: &[(usize, usize)],
 ) -> Vec<(usize, usize)> {
-    let hot = find_hot_pixels(view, frame, threshold_sigma);
+    let hot = find_hot_pixels(view, frame, threshold_sigma, defects);
     for &(r, c) in &hot {
         let replacement = median_of_the_rest(view, &hot, r, c).unwrap_or(frame.level);
         if let Some(slot) = data.get_mut((r, c)) {
@@ -304,25 +327,30 @@ pub fn hot_pixels<T: Pixel>(
     background: &BackgroundStats,
     threshold_sigma: f64,
 ) -> Vec<(usize, usize)> {
-    find_hot_pixels(view, Sky::from(background), threshold_sigma)
+    find_hot_pixels(view, Sky::from(background), threshold_sigma, &[])
 }
 
-/// The pixels of `view` above the detection threshold that no window of
-/// [`WINDOWS`] containing them shows to be part of a star's body, against
-/// the frame's background `frame` or against the sky around them, in
-/// row-major order ([`suppress_hot_pixels`] has the rule).
+/// The pixels of `defects`, and the pixels of `view` above the detection
+/// threshold that no window of [`WINDOWS`] containing them shows to be
+/// part of a star's body, against the frame's background `frame` or
+/// against the sky around them, in row-major order
+/// ([`suppress_hot_pixels`] has the rule).
 fn find_hot_pixels<T: Pixel>(
     view: &ArrayView2<T>,
     frame: Sky,
     threshold_sigma: f64,
+    defects: &[(usize, usize)],
 ) -> Vec<(usize, usize)> {
     let (threshold, body_level) = frame.levels(threshold_sigma);
     let dim = view.dim();
+    let is_defect = |cell: &(usize, usize)| defects.binary_search(cell).is_ok();
     let holds_body = |(r, c): (usize, usize), body_level: f64| {
         WINDOWS.iter().any(|&(step, needed)| {
             window(dim, r, c, step).any(|(wr, wc)| {
                 window(dim, wr, wc, step)
-                    .filter(|&cell| view.get(cell).is_some_and(|v| v.to_f64() > body_level))
+                    .filter(|cell| {
+                        !is_defect(cell) && view.get(*cell).is_some_and(|v| v.to_f64() > body_level)
+                    })
                     .count()
                     >= needed
             })
@@ -332,6 +360,9 @@ fn find_hot_pixels<T: Pixel>(
     view.indexed_iter()
         .filter(|&(cell, raw)| {
             let raw = raw.to_f64();
+            if is_defect(&cell) {
+                return true;
+            }
             raw > threshold
                 && (!holds_body(cell, body_level)
                     || sky_around(view, cell, frame.stddev, &mut ring).is_some_and(|sky| {
@@ -967,7 +998,13 @@ mod tests {
     /// the levels detection uses at `threshold_sigma` 5.
     fn suppressed(arr: &Array2<u16>) -> Array2<f64> {
         let mut data = arr.mapv(Pixel::to_f64);
-        suppress_hot_pixels(&arr.view(), &mut data, Sky::from(&flat_background()), 5.0);
+        suppress_hot_pixels(
+            &arr.view(),
+            &mut data,
+            Sky::from(&flat_background()),
+            5.0,
+            &[],
+        );
         data
     }
 
@@ -993,6 +1030,61 @@ mod tests {
             arr[[32, 32]] = value;
         }
         arr
+    }
+
+    /// Detection over `arr` against the pinned background with `defects`,
+    /// at a `min_area` of 1.
+    fn detect_with(arr: &Array2<u16>, defects: &[(usize, usize)]) -> Detection {
+        detect_with_defects(
+            &arr.view(),
+            &flat_background(),
+            &default_params(1, 2000),
+            defects,
+        )
+    }
+
+    /// A 3×3 warm cluster holds a body on the pixel grid, so suppression
+    /// keeps it and detection admits it; mapped as defects, its pixels are
+    /// hot and replaced.
+    #[test]
+    fn a_cluster_of_defects_is_hot_whatever_the_body_it_holds() {
+        let cluster: Vec<(usize, usize)> = (31..34)
+            .flat_map(|r| (31..34).map(move |c| (r, c)))
+            .collect();
+        let arr = flat_with(&cluster, 1100);
+        assert_eq!(detect_with(&arr, &[]).stars.len(), 1);
+        let detection = detect_with(&arr, &cluster);
+        assert!(detection.stars.is_empty(), "{:?}", detection.stars);
+        assert_eq!(detection.hot, cluster);
+    }
+
+    /// A pixel above the threshold with four neighbours above the body
+    /// level holds a body of five only with the defect among them; the
+    /// defect counts toward none, so the pixel is hot.
+    #[test]
+    fn a_defect_counts_toward_no_body() {
+        let mut arr = flat_with(&[(31, 32), (33, 32), (32, 31), (32, 33)], 1015);
+        arr[[32, 32]] = 1100;
+        assert_eq!(detect_with(&arr, &[]).hot, Vec::<(usize, usize)>::new());
+        let detection = detect_with(&arr, &[(32, 33)]);
+        assert_eq!(detection.hot, [(32, 32), (32, 33)]);
+    }
+
+    /// A defect below the threshold is hot all the same: its dark current
+    /// may have moved since the map was made.
+    #[test]
+    fn a_defect_below_the_threshold_is_hot_and_replaced() {
+        let mut data = flat_with(&[(32, 32)], 1003).mapv(Pixel::to_f64);
+        let arr = flat_with(&[(32, 32)], 1003);
+        let hot = suppress_hot_pixels(
+            &arr.view(),
+            &mut data,
+            Sky::from(&flat_background()),
+            5.0,
+            &[(32, 32)],
+        );
+        assert_eq!(hot, [(32, 32)]);
+        assert_eq!(data[[32, 32]], 1000.0);
     }
 
     #[test]
@@ -1530,7 +1622,7 @@ mod tests {
         let arr = Array2::from_shape_vec((height, width), pixels).unwrap();
         let bg = super::super::background::estimate_background(&arr.view()).unwrap();
         let mut data = arr.mapv(Pixel::to_f64);
-        let hot = suppress_hot_pixels(&arr.view(), &mut data, Sky::from(&bg), 5.0);
+        let hot = suppress_hot_pixels(&arr.view(), &mut data, Sky::from(&bg), 5.0, &[]);
         let kept: Vec<_> = CROP_HOT_PIXELS
             .iter()
             .filter(|cell| hot.binary_search(cell).is_err())

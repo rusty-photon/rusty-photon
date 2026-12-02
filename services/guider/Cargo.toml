@@ -15,7 +15,8 @@ workspace = true
 # The guider is a client of one Camera and one Telescope, never a server of
 # Alpaca devices (docs/services/guider.md § Overview).
 ascom-alpaca = { workspace = true, features = ["client", "camera", "telescope"] }
-axum = { workspace = true }
+# `PUT /api/v1/darks/{exposure}` takes a master dark as a multipart body.
+axum = { workspace = true, features = ["multipart"] }
 base64 = { workspace = true }
 # The guide log's local times: its files' names, its lines and the noon that
 # turns a night.

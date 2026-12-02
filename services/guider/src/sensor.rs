@@ -37,6 +37,18 @@ pub const fn effective_binning(sensor_type: SensorType, binning: u8) -> Option<u
     }
 }
 
+/// The binning the guider reads the camera at: `camera.binning` for a
+/// `Monochrome` camera, 1 for an `RGGB` one, which is read unbinned, and
+/// none for a sensor the guider cannot measure.
+#[must_use]
+pub const fn read_binning(sensor_type: SensorType, binning: u8) -> Option<u8> {
+    match sensor_type {
+        SensorType::Monochrome => Some(binning),
+        SensorType::RGGB => Some(1),
+        SensorType::Color | SensorType::CMYG | SensorType::CMYG2 | SensorType::LRGB => None,
+    }
+}
+
 /// The pixel scale of the measured frame, in arcseconds a pixel: `None`
 /// until the pixel size has been read, for a sensor the guider cannot
 /// measure, and with no focal length configured.
@@ -215,6 +227,13 @@ mod tests {
     #[test]
     fn an_rggb_camera_is_summed_two_by_two() {
         assert_eq!(effective_binning(SensorType::RGGB, 1), Some(2));
+    }
+
+    #[test]
+    fn a_camera_is_read_at_its_binning_and_an_rggb_one_unbinned() {
+        assert_eq!(read_binning(SensorType::Monochrome, 2), Some(2));
+        assert_eq!(read_binning(SensorType::RGGB, 1), Some(1));
+        assert_eq!(read_binning(SensorType::Color, 1), None);
     }
 
     #[test]

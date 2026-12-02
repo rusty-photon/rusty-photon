@@ -49,7 +49,9 @@
 mod background;
 mod calibration;
 mod control;
+mod dark;
 mod frame;
+pub mod imagebytes;
 mod settle;
 mod stars;
 #[cfg(test)]
@@ -64,6 +66,7 @@ pub use calibration::{
 pub use control::{
     AxisOffset, ControlError, ControlParams, Controller, DecMode, GuideAxis, GuideStep,
 };
+pub use dark::Dark;
 pub use frame::{Frame, FrameError, SensorType};
 pub use settle::{Settle, SettleParams, Settling};
 pub use stars::{

@@ -371,6 +371,47 @@ async fn a_camera_that_cannot_abort_refuses_and_the_attempt_is_counted() {
 }
 
 #[tokio::test]
+async fn a_covered_camera_exposes_darks_with_light_true_until_it_is_uncovered() {
+    let mut config = config();
+    config.sim.camera.hot_pixels = 4;
+    let (devices, camera, _mount) = connected_with(config).await;
+    let hot = devices.hot_pixels();
+    // Alpaca's image is indexed [x][y]; the brightest pixel that is not
+    // hot is a star's, or the sky's.
+    let brightest = |image: &ascom_alpaca::api::camera::ImageArray| {
+        image
+            .indexed_iter()
+            .filter(|((x, y, _), _)| !hot.contains(&(*y, *x)))
+            .map(|(_, value)| *value)
+            .max()
+            .unwrap()
+    };
+    let lit = frame(&*camera, Duration::from_millis(200)).await;
+    devices.set_covered(true);
+    let dark = frame(&*camera, Duration::from_millis(200)).await;
+    devices.set_covered(false);
+    let lit_again = frame(&*camera, Duration::from_millis(200)).await;
+    for &(row, col) in &hot {
+        assert!(dark[[col, row, 0]] > 1_000, "hot pixel ({row}, {col})");
+    }
+    assert!(
+        brightest(&dark) < 600,
+        "a covered frame holds {} ADU",
+        brightest(&dark)
+    );
+    assert!(
+        brightest(&lit) > 1_000,
+        "a lit frame holds {} ADU",
+        brightest(&lit)
+    );
+    assert!(
+        brightest(&lit_again) > 1_000,
+        "an uncovered frame holds {} ADU",
+        brightest(&lit_again)
+    );
+}
+
+#[tokio::test]
 async fn a_dark_frame_and_an_exposure_out_of_range_are_refused() {
     let (_devices, camera, _mount) = connected().await;
     assert_eq!(

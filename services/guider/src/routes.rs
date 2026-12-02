@@ -1,16 +1,18 @@
 //! HTTP routes (docs/services/guider.md § HTTP API).
 //!
-//! The camera loop's requests and reads, `GET /api/v1/devices` and
-//! `GET /health`. The devices answer and `/health` answer from the
-//! configuration and the device poll, so neither costs a device call.
+//! The camera loop's requests and reads, the dark library's,
+//! `GET /api/v1/devices` and `GET /health`. The devices answer and
+//! `/health` answer from the configuration and the device poll, so
+//! neither costs a device call.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::multipart::{Multipart, MultipartRejection};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use tokio::sync::watch;
@@ -18,10 +20,11 @@ use tokio::sync::watch;
 use crate::api::{read_body, ApiError, DitherBody, ErrorCode, NoFields, PauseBody, StartBody};
 use crate::calibration_store::StoreBody;
 use crate::config::Config;
+use crate::darks::{self, Detail, Record, RecordBody};
 use crate::devices::{CameraState, DevicesState, MountState, Reach};
 use crate::guider::{
-    AbortAnswer, CalibrateAnswer, Guider, MetricsBody, SelectionAnswer, SettledAnswer, StateAnswer,
-    StatsBody,
+    AbortAnswer, CalibrateAnswer, DarksBody, Guider, MetricsBody, SelectionAnswer, SettledAnswer,
+    StateAnswer, StatsBody, StoredAnswer,
 };
 use crate::preview;
 use crate::sensor::{effective_binning, sensor_type_name};
@@ -63,6 +66,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/dither", post(dither))
         .route("/api/v1/dither/abort", post(abort_dither))
         .route("/api/v1/guiding/stop", post(stop))
+        .route(
+            "/api/v1/darks/{exposure}",
+            put(store_dark)
+                .layer(DefaultBodyLimit::max(darks::MAX_BODY_BYTES))
+                .get(dark),
+        )
+        .route("/api/v1/darks", get(darks_list))
+        .route("/api/v1/darks/clear", post(clear_darks))
         .route("/api/v1/guiding/stats", get(stats))
         .route("/api/v1/guiding/metrics", get(metrics))
         .route("/api/v1/frame/latest", get(frame_latest))
@@ -155,6 +166,107 @@ async fn abort_dither(
 async fn stop(State(state): State<AppState>, body: Bytes) -> Result<Json<StateAnswer>, ApiError> {
     read_body::<NoFields>(&body)?;
     state.guider.stop().await.map(Json)
+}
+
+/// `PUT /api/v1/darks/{exposure}`: a `record` part, the master's record
+/// as JSON, and a `pixels` part, its pixels as Alpaca `ImageBytes`.
+async fn store_dark(
+    State(state): State<AppState>,
+    Path(exposure): Path<String>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<Json<StoredAnswer>, ApiError> {
+    let exposure = parse_exposure(&exposure)?;
+    let (record, pixels) = read_master(multipart.map_err(|e| invalid(e.body_text()))?).await?;
+    let record = Record::from_body(record).map_err(invalid)?;
+    if record.exposure != exposure {
+        return Err(invalid(format!(
+            "the record's exposure is {}, and the path's {}",
+            darks::exposure_text(record.exposure),
+            darks::exposure_text(exposure)
+        )));
+    }
+    let pixels = rp_guiding::imagebytes::decode(&pixels)
+        .map_err(|e| invalid(format!("the pixels are no frame: {e}")))?;
+    let (rows, cols) = pixels.dim();
+    let binning = u32::from(record.camera.binning);
+    let (width, height) = (
+        record.camera.width.checked_div(binning).unwrap_or(0),
+        record.camera.height.checked_div(binning).unwrap_or(0),
+    );
+    if (u32::try_from(cols).ok(), u32::try_from(rows).ok()) != (Some(width), Some(height)) {
+        return Err(invalid(format!(
+            "the pixels are {cols} × {rows}, and the camera's {} × {} at binning {binning} is {width} × {height}",
+            record.camera.width, record.camera.height
+        )));
+    }
+    state.guider.store_dark(record, pixels).await.map(Json)
+}
+
+/// The `record` and the `pixels` of a master's body, each once and
+/// nothing else.
+async fn read_master(mut multipart: Multipart) -> Result<(RecordBody, Bytes), ApiError> {
+    let (mut record, mut pixels) = (None, None);
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| invalid(format!("the body could not be read: {}", e.body_text())))?
+    {
+        let name = field.name().unwrap_or_default().to_owned();
+        let bytes = field.bytes().await.map_err(|e| {
+            invalid(format!(
+                "the part {name:?} could not be read: {}",
+                e.body_text()
+            ))
+        })?;
+        let slot = match name.as_str() {
+            "record" => &mut record,
+            "pixels" => &mut pixels,
+            other => {
+                return Err(invalid(format!(
+                    "the body has a part {other:?}, and takes only record and pixels"
+                )))
+            }
+        };
+        if slot.replace(bytes).is_some() {
+            return Err(invalid(format!("the body has the part {name:?} twice")));
+        }
+    }
+    let record = record.ok_or_else(|| invalid("the body has no record part"))?;
+    let pixels = pixels.ok_or_else(|| invalid("the body has no pixels part"))?;
+    let record = serde_json::from_slice::<RecordBody>(&record)
+        .map_err(|e| invalid(format!("the record: {e}")))?;
+    Ok((record, pixels))
+}
+
+/// `GET /api/v1/darks`.
+async fn darks_list(State(state): State<AppState>) -> Json<DarksBody> {
+    Json(state.guider.darks())
+}
+
+/// `GET /api/v1/darks/{exposure}`.
+async fn dark(
+    State(state): State<AppState>,
+    Path(exposure): Path<String>,
+) -> Result<Json<Detail>, ApiError> {
+    state.guider.dark(parse_exposure(&exposure)?).map(Json)
+}
+
+/// `POST /api/v1/darks/clear`.
+async fn clear_darks(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<StateAnswer>, ApiError> {
+    read_body::<NoFields>(&body)?;
+    state.guider.clear_darks().await.map(Json)
+}
+
+/// An exposure in a path, as a humantime duration.
+fn parse_exposure(text: &str) -> Result<std::time::Duration, ApiError> {
+    humantime::parse_duration(text).map_err(|e| invalid(format!("the exposure {text:?}: {e}")))
+}
+
+fn invalid(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::InvalidRequest, message)
 }
 
 /// `GET /api/v1/guiding/stats`.
