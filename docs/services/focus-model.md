@@ -53,7 +53,8 @@ anything except through `rp`'s tools.
    moved back to where it was before the call — the position read at
    the start, never the predicted one. Guiding paused for the sweep is
    resumed on every exit, and guiding stopped for a sweep through the
-   guide camera is started again on every exit but a cancellation.
+   guide camera is started again on every exit but a cancellation and
+   a failed re-centre, which leave it stopped ([Guiding](#guiding)).
 5. **Every run is recorded, the failed ones most of all.** A run carries
    its outcome, its prediction, its fit and every curve point as the
    sweep measured it — every attempt's, and the ones a device error or
@@ -225,7 +226,7 @@ Each step's sweep runs this body against the step's run train:
    travel `rp` reports: the sweep's grid would clamp into range and
    the put-back could not climb back out.
    On a step through the guide camera it then stops guiding, when the
-   guider guides, and takes `rp`'s train lease, sized from the sweep
+   guider is in a run, and takes `rp`'s train lease, sized from the sweep
    ([Sweeps through the guide
    camera](#sweeps-through-the-guide-camera)).
 5. Pauses guide corrections when the step moves a focuser the guiding
@@ -362,7 +363,9 @@ it) plus the reference frame and the confirmation frame, message
 naming the position and the measured HFR, or for the reference frame
 the stars it listed.
 A retry pushes `progress` past `total`, which is what a caller sees
-when a sweep is repeated.
+when a sweep is repeated. A walk of several steps counts on across
+them: `progress` never restarts, and each step's first tick raises
+`total` by that step's positions, reference and confirmation.
 
 ### `determine_filter_offsets {train_id, filters?, reference?, rounds?, center?}`
 
@@ -968,7 +971,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | A `temperature_sensor` that names a focuser `rp` does not know (the same calls) | `train 'main' names temperature_sensor 'oag-focusr', which rp does not know (focuser not found: oag-focusr); name a focuser in rp's config, or remove trains.main.temperature_sensor from focus-model.json` |
 | `determine_filter_offsets` on a guiding train whose terminal focuser an imaging train has | `guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it` |
 | A sweep through the guide camera that cannot finish inside a train lease | `a sweep through the guide camera of train 'guide' needs about 11m 19s under rp's train lease, longer than the 10m a lease may last: …` |
-| `stop_guiding` fails | `rp`'s error, relayed, before anything moves |
+| `stop_guiding` fails | `rp`'s error, relayed, before the step's sweep moves anything; a pause the walk holds for its imaging steps is resumed on the way out |
 | `rp` refuses the train lease (the guider is not idle or its state cannot be read, a start of guiding holds the guide camera guard, another lease overlaps) | `rp`'s refusal, relayed, after the run is recorded |
 | The re-centre after a sweep through the guide camera failed | `the target could not be re-centred after the sweep through the guide camera: <rp's error>; guiding was left stopped`, after the walk's own error and `; ` when the walk failed |
 | The start of guiding after a sweep through the guide camera failed | `guiding was stopped for the sweep through the guide camera and did not start again: <rp's error>`, after the walk's own error and `; ` when the walk failed |
@@ -1044,13 +1047,18 @@ whether the handshake ran.
 **A stop and a new start around a step through the guide camera.**
 
 1. Before the first step that captures through the guide camera, after
-   that step's refusals, with `get_guiding_stats` reporting
-   `guiding: true`, the provider calls `stop_guiding`, which returns
-   once the guider's exposure has ended and no pulse is in flight. A
-   walk that paused for its imaging steps releases the pause by the
-   stop, and resumes nothing. A stats read that fails, or reports not
-   guiding, skips the stop: `rp`'s lease acquire is then the check, and
-   it refuses a guider that is not idle.
+   that step's refusals, with `get_guiding_stats` reporting a run —
+   `state` `guiding`, `paused`, `star_lost` or `calibrating`
+   ([guider.md § States](guider.md#states)) — the provider calls
+   `stop_guiding`, which returns once the guider's exposure has ended
+   and no pulse is in flight. The state is the test, not the `guiding`
+   flag, which is true in `guiding` alone: a walk that paused for its
+   imaging steps finds the guider `paused`, and a degrading guide focus
+   is when a guider is likeliest to be `star_lost`. A walk that paused
+   releases the pause by the stop, and resumes nothing. A stats read
+   that fails, or reports `idle` or `looping`, skips the stop: `rp`'s
+   lease acquire is then the check, and it refuses a guider that is
+   not idle.
 2. The step's sweep runs under the train lease ([Sweeps through the
    guide camera](#sweeps-through-the-guide-camera)).
 3. After the put-back and the lease's release, on a walk that focused
@@ -1087,7 +1095,7 @@ recorded: a night must not continue unguided, or off its target, while
 it looks like a success. A re-centre that fails leaves guiding
 stopped rather than starting it off the target, so a caller that
 answers a stopped guider by acquiring the target again finds it
-stopped. A guider that was not guiding when the call began is neither
+stopped. A guider that was in no run when the call stopped it is neither
 re-centred nor started. The re-centre and the start run on the
 caller's client, so a cancellation that lands during either cancels
 it: `rp` stops a half-started guider. `guiding_stopped` on the result
@@ -1336,8 +1344,7 @@ camera, follows these rules:
    side of focus — the slope [Sweep sizing](#sweep-sizing) predicts —
    rounded off near focus at `a`, the HFR that seeing and the optics
    leave. The fit is
-   [`rp-focus-curve`](../crates/rp-focus-curve.md)'s, the same one
-   `rp`'s guide-train sweep fits. `best_position` is `x₀` rounded to a
+   [`rp-focus-curve`](../crates/rp-focus-curve.md)'s. `best_position` is `x₀` rounded to a
    step, and `best_hfr` is `a`, the fitted HFR there. That is 0 when the
    fit is the nearest V (below), whose samples never showed the floor;
    the measured `hfr` is the one to read.
@@ -1930,8 +1937,8 @@ credential — and that `tools/list` answers with no `rp` running.
   sweep would refuse, the record left as it was. A sweep through the
   guide camera: `determine_filter_offsets`'s refusal naming every train
   that has its focuser, and none for an imaging train; the stop before
-  the lease, and none for a guider not guiding or a stats read that
-  fails; a walk's pause released by the stop and not resumed; the one
+  the lease for each run state, `paused` and `star_lost` included, and
+  none for an idle or looping guider or a stats read that fails; a walk's pause released by the stop and not resumed; the one
   lease taken before the first move, every move and capture under it,
   the put-back too, and its release; after it the re-centre with the
   call's `center` and the start with no arguments, on success and
