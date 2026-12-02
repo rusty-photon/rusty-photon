@@ -539,12 +539,15 @@ async fn run_poll(context: &Context, poll: &WhileOpen<GtoCodec>) {
 }
 
 /// One tick: the reads, the judgement and the safety work. Says whether it
-/// completed, which a wire failure does not.
+/// completed, which takes its status read decoded: a wire failure ends a
+/// tick uncompleted, and a status that did not decode leaves the safety
+/// work judging the last one, which is no heartbeat.
 async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMemory) -> bool {
     let reads = TICK_READS.iter().chain(SLOW_READS.iter().filter(|_| slow));
+    let mut status_read = false;
     for read in reads {
         match context.read(wire, *read).await {
-            Ok(_) => {}
+            Ok(_) => status_read |= *read == Read::Status,
             // A wire failure wakes the supervisor, which cancels the poll.
             Err(SessionError::Transport(e)) => {
                 debug!(
@@ -558,6 +561,10 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
                 Command::Read(*read).mnemonic()
             ),
         }
+    }
+    if !status_read {
+        debug!("the poll's status did not decode; the tick does not complete");
+        return false;
     }
     let verdict = context.controller.judge();
     let Some(status) = context.cached_status() else {

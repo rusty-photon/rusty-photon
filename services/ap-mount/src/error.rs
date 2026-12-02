@@ -34,6 +34,11 @@ rusty_photon_driver::driver_error! {
         /// A request refused because the mount is parked.
         #[error("{0}")]
         Parked(String),
+
+        /// A command the controller may have carried out, whose outcome no
+        /// read confirmed: the message says what the driver does about it.
+        #[error("{0}")]
+        Unconfirmed(String),
     }
     ascom {
         Self::Parked(_) => INVALID_WHILE_PARKED,

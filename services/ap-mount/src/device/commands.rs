@@ -40,6 +40,32 @@ const POINTING_READS: [Read; 5] = [
     Read::PierSide,
 ];
 
+/// How many times a confirming read is made when the controller's reply to
+/// it does not decode.
+const CONFIRM_READ_ATTEMPTS: usize = 3;
+
+/// What a silent goto's confirmation found.
+#[derive(Debug)]
+enum Confirmation {
+    /// The goto was accepted; a status read showed the slew at this instant,
+    /// where one did.
+    Accepted(Option<Instant>),
+    /// No decoded read settles it either way: the reason is the last reply
+    /// that did not decode.
+    Unknown(String),
+}
+
+/// Whether an error is the controller's answer that does not read as the
+/// command's: an unknown outcome to a confirmation, unlike a wire failure.
+const fn unreadable(e: &ApMountError) -> bool {
+    matches!(
+        e,
+        ApMountError::Controller(
+            GtoError::Decode(_) | GtoError::Mismatch { .. } | GtoError::Exhausted(_)
+        )
+    )
+}
+
 /// A goto the controller accepted, and the claim that watches it.
 #[derive(Debug)]
 pub struct Accepted {
@@ -228,7 +254,18 @@ impl MountDevice {
             ),
             Ok(Some(Reply::Slew(SlewReply::RefusedSilently)) | None) => {
                 debug!("the goto's reply was silence or unreadable; confirming it");
-                self.confirm_goto(session).await
+                match self.confirm_goto(session).await {
+                    Ok(Confirmation::Accepted(seen)) => Ok(seen),
+                    Ok(Confirmation::Unknown(why)) => {
+                        self.watch_unconfirmed(claim.id(), accepted_at);
+                        return Err(ApMountError::Unconfirmed(format!(
+                            "the goto's outcome is unknown: the reads that confirm it did not \
+                             decode ({why}); it is watched as a slew the controller accepted, \
+                             and Slewing reports it"
+                        )));
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Ok(Some(other)) => {
                 debug!(?other, ":MS# answered a reply of another command");
@@ -240,15 +277,7 @@ impl MountDevice {
         };
         match outcome {
             Ok(seen) => {
-                if self.motion.slot.holds(claim.id()) {
-                    let watch = Watch {
-                        motion: Arc::clone(&self.motion),
-                        manager: Arc::clone(&self.manager),
-                        status_lag: self.config.slew.status_lag,
-                        settle: self.settle(),
-                    };
-                    tokio::spawn(watch.run(claim.id(), accepted_at, seen));
-                }
+                self.watch(claim.id(), accepted_at, seen);
                 Ok(Accepted { claim, status })
             }
             Err(e) => {
@@ -257,6 +286,31 @@ impl MountDevice {
                 Err(e)
             }
         }
+    }
+
+    /// Starts the watch of claim `id`'s goto, accepted at `accepted_at`,
+    /// while the claim is still held.
+    fn watch(&self, id: u64, accepted_at: Instant, seen: Option<Instant>) {
+        if self.motion.slot.holds(id) {
+            let watch = Watch {
+                motion: Arc::clone(&self.motion),
+                manager: Arc::clone(&self.manager),
+                status_lag: self.config.slew.status_lag,
+                settle: self.settle(),
+            };
+            tokio::spawn(watch.run(id, accepted_at, seen));
+        }
+    }
+
+    /// A goto whose confirmation found no outcome keeps its claim, which
+    /// the watch ends from the poll's status reads: the mount may be
+    /// slewing, so the claim is never released on an unknown outcome.
+    fn watch_unconfirmed(&self, id: u64, accepted_at: Instant) {
+        debug!(
+            claim = id,
+            "the goto's outcome is unknown; its claim is kept and watched"
+        );
+        self.watch(id, accepted_at, None);
     }
 
     /// `:Sr`, `:Sd` and `:MS#`, the setters each answering `1`. `:MS#`'s
@@ -320,25 +374,70 @@ impl MountDevice {
     /// position read at once and again `transport.goto_silence` later.
     /// Either read showing a slew or an axis moving, or the position having
     /// moved between them by more than tracking moves it, makes the goto
-    /// accepted, and says when a status showed it.
+    /// accepted, and says when a status showed it. Both reads decoded and
+    /// neither shows it, and the goto was refused. A read whose reply does
+    /// not decode is made again, up to [`CONFIRM_READ_ATTEMPTS`] times; one
+    /// that never decodes leaves the outcome unknown, never a refusal.
     async fn confirm_goto(
         &self,
         session: &Session<GtoCodec>,
-    ) -> Result<Option<Instant>, ApMountError> {
-        let first = self.position(session).await?;
-        if first.shows_motion() {
-            debug!("the first confirming read shows the goto");
-            return Ok(first.status.is_slewing().then_some(first.at));
+    ) -> Result<Confirmation, ApMountError> {
+        let started = Instant::now();
+        let first = self.confirming_position(session).await?;
+        if let Ok(p) = &first {
+            if p.shows_motion() {
+                debug!("the first confirming read shows the goto");
+                return Ok(Confirmation::Accepted(
+                    p.status.is_slewing().then_some(p.at),
+                ));
+            }
         }
-        sleep(self.manager.goto_silence()).await;
-        let second = self.position(session).await?;
-        if second.shows_motion() || first.moved_to(&second) {
-            debug!("the second confirming read shows the goto");
-            return Ok(second.status.is_slewing().then_some(second.at));
+        sleep(
+            self.manager
+                .goto_silence()
+                .saturating_sub(started.elapsed()),
+        )
+        .await;
+        let second = self.confirming_position(session).await?;
+        match (first, second) {
+            (_, Ok(s)) if s.shows_motion() => {
+                debug!("the second confirming read shows the goto");
+                Ok(Confirmation::Accepted(
+                    s.status.is_slewing().then_some(s.at),
+                ))
+            }
+            (Ok(f), Ok(s)) if f.moved_to(&s) => {
+                debug!("the position moved between the confirming reads");
+                Ok(Confirmation::Accepted(
+                    s.status.is_slewing().then_some(s.at),
+                ))
+            }
+            (Ok(_), Ok(_)) => Err(ApMountError::Refused(
+                "the controller refused the goto without a reason".to_owned(),
+            )),
+            (Err(why), _) | (_, Err(why)) => Ok(Confirmation::Unknown(why)),
         }
-        Err(ApMountError::Refused(
-            "the controller refused the goto without a reason".to_owned(),
-        ))
+    }
+
+    /// A confirming position read, made again while the controller's reply
+    /// does not decode: `Ok(Err(why))` once every attempt failed so. A wire
+    /// failure ends it at once.
+    async fn confirming_position(
+        &self,
+        session: &Session<GtoCodec>,
+    ) -> Result<Result<Position, String>, ApMountError> {
+        let mut why = String::new();
+        for attempt in 1..=CONFIRM_READ_ATTEMPTS {
+            match self.position(session).await {
+                Ok(p) => return Ok(Ok(p)),
+                Err(e) if unreadable(&e) => {
+                    debug!(attempt, "a confirming read did not decode: {e}");
+                    why = e.to_string();
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Err(why))
     }
 
     async fn position(&self, session: &Session<GtoCodec>) -> Result<Position, ApMountError> {
@@ -935,6 +1034,68 @@ mod served {
         assert!(sent(&rig.sim, ":CMR#"));
         assert_eq!(rig.device.target_right_ascension().await.unwrap(), 5.0);
         assert_eq!(rig.device.target_declination().await.unwrap(), 20.0);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_silent_goto_whose_confirming_status_garbles_is_read_again() {
+        let patch = StatePatch {
+            garble_after_goto: Some(2),
+            ..tracking()
+        };
+        let rig = rig(json!({}), &patch).await;
+        let (ra, dec) = target_at(&rig.device, 20.0).await;
+        rig.device.slew_to_coordinates_async(ra, dec).await.unwrap();
+        assert!(rig.device.slewing().await.unwrap());
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_silent_goto_whose_confirming_reads_never_decode_keeps_its_claim() {
+        let patch = StatePatch {
+            garble_after_goto: Some(u32::MAX),
+            ..tracking()
+        };
+        let rig = rig(json!({}), &patch).await;
+        let (ra, dec) = target_at(&rig.device, 20.0).await;
+        let err = rig
+            .device
+            .slew_to_coordinates_async(ra, dec)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION, "{err}");
+        assert!(err.message.contains("outcome is unknown"), "{err}");
+        assert!(
+            rig.sim.view().motion.slewing,
+            "the controller took the goto"
+        );
+        assert!(
+            rig.device.motion.slot.is_claimed(),
+            "the claim of a goto of unknown outcome is kept"
+        );
+        assert!(rig.device.slewing().await.unwrap());
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_safety_work_stops_while_every_status_fails_to_decode() {
+        let patch = StatePatch {
+            garble_reads_after_sync: Some(true),
+            ..tracking()
+        };
+        let rig = rig(json!({}), &patch).await;
+        rig.device.sync_to_coordinates(5.0, 20.0).await.unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while !rig.manager.safety_work_stopped() {
+            assert!(Instant::now() < until, "the safety work did not stall");
+            sleep(Duration::from_millis(100)).await;
+        }
+        let err = rig
+            .device
+            .slew_to_coordinates_async(5.0, 20.0)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("safety work"), "{err}");
         rig.shutdown().await;
     }
 

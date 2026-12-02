@@ -142,6 +142,8 @@ struct Wire {
     slew_degrees_per_second: f64,
     garble_reads_after_sync: bool,
     garbling: bool,
+    garble_after_goto: u32,
+    garbled_statuses_left: u32,
 }
 
 /// What the controller does with `:St` and `:Sg`.
@@ -248,6 +250,8 @@ impl Default for Model {
                 slew_degrees_per_second: 3.75,
                 garble_reads_after_sync: false,
                 garbling: false,
+                garble_after_goto: 0,
+                garbled_statuses_left: 0,
             },
             site_writes: SiteWrites::Applied,
             power: Power::On,
@@ -725,6 +729,10 @@ impl Model {
             self.wire.garble_reads_after_sync = v;
             self.wire.garbling = false;
         }
+        if let Some(n) = patch.garble_after_goto {
+            self.wire.garble_after_goto = n;
+            self.wire.garbled_statuses_left = 0;
+        }
         if let Some(v) = patch.ignore_site_writes {
             self.site_writes = if v {
                 SiteWrites::Ignored
@@ -996,14 +1004,26 @@ impl Model {
     ) -> Answer {
         self.advance(now);
         let answer = self.answer(now, frame, long);
-        let mut answer = if self.wire.garbling && matches!(frame, Ok(Command::Read(_))) {
+        let is_read = matches!(frame, Ok(Command::Read(_)));
+        let counted =
+            matches!(frame, Ok(Command::Read(Read::Status))) && self.wire.garbled_statuses_left > 0;
+        if counted {
+            self.wire.garbled_statuses_left = self.wire.garbled_statuses_left.saturating_sub(1);
+        }
+        let goto_garbled = self.wire.garble_after_goto > 0
+            && matches!(frame, Ok(Command::Motion(Motion::Slew)))
+            && answer.reply.first() == Some(&b'0');
+        let mut answer = if (self.wire.garbling && is_read) || counted || goto_garbled {
             Answer::new(
                 b"?#".to_vec(),
-                Source::Modelled("a garbled read, as a noisy line gives one"),
+                Source::Modelled("a garbled reply, as a noisy line gives one"),
             )
         } else {
             answer
         };
+        if goto_garbled {
+            self.wire.garbled_statuses_left = self.wire.garble_after_goto;
+        }
         if self.wire.garble_reads_after_sync && matches!(frame, Ok(Command::Sync(_))) {
             self.wire.garbling = true;
         }

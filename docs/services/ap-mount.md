@@ -267,7 +267,10 @@ Each stop is confirmed by the next tick's status read.
    at an arm the action set to In Place before it
    ([§ The servo's watchdog](#the-servos-watchdog)).
 
-A tick that completes stamps the safety work's heartbeat. With no
+A tick that completes stamps the safety work's heartbeat, and a tick
+completes only when its `:GOS#` decoded: a tick whose status read failed,
+on the wire or with a reply that does not decode, leaves the safety work
+judging an old status, so it stamps nothing and decides nothing. With no
 completed tick for `mount.safety_work_stall` (10 s by default, and never
 less than three polling intervals) while the transport is serving, the
 safety work counts as stopped: the
@@ -1173,11 +1176,19 @@ true meanwhile, and outside the motion lock it reads the status and the
 position at once and again `goto_silence` later. Either read showing a
 slew or an axis moving, or the position having moved between them by
 more than tracking moves it, makes the goto accepted, and the slew goes
-on as one. Neither, and the goto was refused: the claim is released and
-the request answers `INVALID_OPERATION`, "the controller refused the
-goto without a reason". The status reads expect a reply, so on a link
-that died without a close they fail as a wire failure rather than
-confirm a refusal that never happened. A refusal in silence has no
+on as one. Both reads decoded and neither shows it, and the goto was
+refused: the claim is released and the request answers
+`INVALID_OPERATION`, "the controller refused the goto without a reason".
+A confirming read whose reply does not decode (a late `0` landing inside
+the status reply gives `00290…#`) is made again at once, up to three
+times. One that never decodes leaves the goto's outcome unknown, and an
+unknown outcome is never a refusal, since the mount may be slewing: the
+claim is kept, the watch ends it from the poll's status reads
+([§ When a goto has ended](#when-a-goto-has-ended)), `Slewing` reads
+true meanwhile, and the request answers `INVALID_OPERATION` saying the
+outcome is unknown and the slew is watched. The status reads expect a
+reply, so on a link that died without a close they fail as a wire
+failure rather than confirm a refusal that never happened. A refusal in silence has no
 reason on the wire; the controller's fixed limits ([FW], P01-06) are
 one likely cause.
 
@@ -2301,6 +2312,7 @@ of imaging logs its slews and parks at `debug!`.
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
+| A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
 | A stop not confirmed | Sent again at each tick, logged at `warn!` each time |
 | A fault in the status (stall, low supply, servo fault, a fixed limit, the kill function) | Shown on the controller page and logged at `warn!` when it appears; the driver gates nothing on it, since the controller refuses what it cannot do and a slew away from a fixed limit must stay possible |
@@ -2394,6 +2406,9 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   then is not on record;
 - the trailing line feed the controller adds over TCP, and a delay on
   every reply long enough to stall the safety work, as knobs;
+- replies that do not decode, as a noisy line gives them, as knobs:
+  every read after the next sync, or a goto's `:MS#` reply and a given
+  number of the `:GOS#` reads after it, the goto carried out;
 - another commander: a goto or a target set on another port, a keypad
   move held, a park made elsewhere;
 - the link dropped, with the controller powered or cut: a drop closes
