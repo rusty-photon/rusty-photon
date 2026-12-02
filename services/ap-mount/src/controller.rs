@@ -160,12 +160,6 @@ impl ControllerCell {
         self.record.set_verdict(verdict);
         verdict
     }
-
-    /// The state record, for the poll's retry of a failed write.
-    #[must_use]
-    pub fn record(&self) -> &StateRecord {
-        &self.record
-    }
 }
 
 #[cfg(test)]
@@ -268,7 +262,18 @@ mod tests {
         let c = cell(&dir);
         c.lock().readings = readings(b"+45*00:00.0#", b"11/29/26#");
         assert_eq!(c.judge(), Verdict::Initialized);
-        let text = std::fs::read_to_string(dir.path().join("r.json")).unwrap();
+        let path = dir.path().join("r.json");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let text = loop {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the verdict was never written"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         assert!(text.contains("\"initialized\""), "{text}");
     }
 
