@@ -1226,6 +1226,11 @@ pub(crate) struct CaptureRequest<'a> {
     /// own default; the tools all resolve an omitted parameter to
     /// `1x1` (rp.md § Capture Tool Details, "Binning").
     pub(crate) binning: Binning,
+    /// The `Gain` and `Offset` to write after the geometry and read back;
+    /// `None` leaves the camera's own (rp.md § Capture Tool Details,
+    /// "Gain and offset").
+    pub(crate) gain: Option<i32>,
+    pub(crate) offset: Option<i32>,
     pub(crate) target: Option<&'a str>,
     pub(crate) frame_type: Option<FrameType>,
     /// What lights the frame, recorded on the document verbatim (rp.md
@@ -1312,6 +1317,118 @@ async fn apply_frame_geometry(
 
     debug!(%applied, "applied frame geometry");
     Ok(applied)
+}
+
+/// Write the frame geometry, then the gain and the offset `req` names,
+/// and return the binning the camera reports (rp.md § Capture Tool
+/// Details, "Binning" and "Gain and offset"). These are up to nine
+/// device round-trips, thirteen with a gain and an offset. Abandoning
+/// them half-done is safe: nothing has been exposed, and the next capture
+/// writes all four geometry properties again from scratch; a gain or an
+/// offset written before the abandon stays on the camera, as another
+/// client's would.
+async fn apply_capture_settings(
+    cam: &Arc<dyn Camera>,
+    req: &CaptureRequest<'_>,
+    invariants: &CameraInvariants,
+) -> std::result::Result<Binning, String> {
+    let binning = apply_frame_geometry(cam, req.binning, invariants).await?;
+    apply_exposure_settings(cam, req.gain, req.offset).await?;
+    Ok(binning)
+}
+
+/// One of the two exposure settings a capture may name.
+#[derive(Debug, Clone, Copy)]
+enum ExposureSetting {
+    Gain,
+    Offset,
+}
+
+impl ExposureSetting {
+    /// The ASCOM property's name, as an error names it.
+    const fn property(self) -> &'static str {
+        match self {
+            Self::Gain => "Gain",
+            Self::Offset => "Offset",
+        }
+    }
+
+    /// The parameter's name, as an error names it.
+    const fn parameter(self) -> &'static str {
+        match self {
+            Self::Gain => "gain",
+            Self::Offset => "offset",
+        }
+    }
+
+    async fn write(self, cam: &Arc<dyn Camera>, value: i32) -> ascom_alpaca::ASCOMResult<()> {
+        match self {
+            Self::Gain => cam.set_gain(value).await,
+            Self::Offset => cam.set_offset(value).await,
+        }
+    }
+
+    async fn read(self, cam: &Arc<dyn Camera>) -> ascom_alpaca::ASCOMResult<i32> {
+        match self {
+            Self::Gain => cam.gain().await,
+            Self::Offset => cam.offset().await,
+        }
+    }
+}
+
+/// Write the gain and the offset a capture names, the gain first, then
+/// read each back (rp.md § Capture Tool Details, "Gain and offset"). A
+/// driver without the property, a value it refuses, a read that fails
+/// and a read-back that differs each fail the capture: a frame at a gain
+/// nobody asked for would be recorded as the one asked for. A setting
+/// the capture does not name is neither written nor read here.
+async fn apply_exposure_settings(
+    cam: &Arc<dyn Camera>,
+    gain: Option<i32>,
+    offset: Option<i32>,
+) -> std::result::Result<(), String> {
+    let named: Vec<(ExposureSetting, i32)> = [
+        gain.map(|value| (ExposureSetting::Gain, value)),
+        offset.map(|value| (ExposureSetting::Offset, value)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for &(setting, value) in &named {
+        setting.write(cam, value).await.map_err(|e| {
+            if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED {
+                format!(
+                    "the camera does not implement {}; a capture that names {} needs one",
+                    setting.property(),
+                    setting.parameter()
+                )
+            } else {
+                format!("failed to set {} {value}: {e}", setting.parameter())
+            }
+        })?;
+    }
+    for &(setting, value) in &named {
+        let read_back = setting
+            .read(cam)
+            .await
+            .map_err(|e| format!("failed to read the {} back: {e}", setting.parameter()))?;
+        if read_back != value {
+            return Err(format!(
+                "camera reads {} {read_back} after being set to {value}; refusing to expose a \
+                 frame at a {} that was not asked for",
+                setting.parameter(),
+                setting.parameter()
+            ));
+        }
+    }
+    if !named.is_empty() {
+        debug!(
+            ?gain,
+            ?offset,
+            "applied the exposure settings the capture names"
+        );
+    }
+    Ok(())
 }
 
 /// The unbinned sensor size the full-frame subframe is derived from:
@@ -2006,16 +2123,14 @@ impl McpHandler {
         // a phantom operation.
         //
         // Raced against cancellation the same way the motion permit is:
-        // these are up to nine device round-trips, and a camera slow to
-        // answer them would otherwise let a cancelled call go on to
-        // start a real exposure and only notice at the first readout
-        // poll. Abandoning the writes half-done is safe — nothing has
-        // been exposed, and the next capture writes all four properties
-        // again from scratch.
+        // up to thirteen device round-trips ([`apply_capture_settings`]),
+        // and a camera slow to answer them would otherwise let a cancelled
+        // call go on to start a real exposure and only notice at the
+        // first readout poll.
         let binning = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(cancel.error()),
-            applied = apply_frame_geometry(&cam, req.binning, &invariants) => applied?,
+            applied = apply_capture_settings(&cam, &req, &invariants) => applied?,
         };
 
         let (document_id, uuid8) = new_document_ids();

@@ -9299,6 +9299,13 @@ Behavioral specifications for `rp`'s responsibilities:
   values. The stub stays for what the service cannot be made to give
   on demand: a refusal of each code, a guider that stops answering or
   times out, the requests it received, and the figures it settles with
+- Capture's gain and offset (`capture_gain_offset.feature`), against
+  `guide-simulator-alpaca`'s camera, which keeps a gain and an offset,
+  in `rp`'s roster as a plain camera: a capture at a named gain and
+  offset exposes at them and records them, one that names neither keeps
+  what the last capture left, and a value the driver refuses exposes
+  nothing. Against OmniSim's camera, which has neither, a capture that
+  names one fails, naming the property
 - Power failure recovery (`startup_recovery.feature`: derived
   progress survives an rp restart on disk — see § What Survives an rp
   Restart; the end-to-end restart of a run against a real engine lives

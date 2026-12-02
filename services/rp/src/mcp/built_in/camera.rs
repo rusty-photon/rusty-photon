@@ -41,6 +41,19 @@ pub struct CaptureParams {
     /// docs/services/rp.md § Capture Tool Details, Concurrency.
     #[serde(default)]
     pub binning: Option<rp_vocabulary::Binning>,
+    /// The camera's `Gain` to expose at, as its driver takes it: the
+    /// value, or, for a driver in ASCOM's gain-index mode, the index
+    /// into its `Gains` list. Written after the binning and read back; a
+    /// driver without the property, a value it refuses, or a read-back
+    /// that differs fails the capture before anything is exposed.
+    /// Omitted, the camera keeps what the last client left on it — see
+    /// docs/services/rp.md § Capture Tool Details, "Gain and offset".
+    #[serde(default)]
+    pub gain: Option<i32>,
+    /// The camera's `Offset` to expose at, as `gain` is written and
+    /// read back.
+    #[serde(default)]
+    pub offset: Option<i32>,
     /// Sky-target slug this capture belongs to. Required
     /// when `frame_type` is `Light`; optional for `Dark`/`Flat`/`Bias`
     /// (falls back to a reserved slug when omitted); ignored when
@@ -169,7 +182,10 @@ impl McpHandler {
         description = "Capture an image, download image_array, save FITS file. Optional \
                         binning (\"AxB\", default \"1x1\") is written to the camera along with \
                         a full-frame subframe before every exposure, so a binning or crop \
-                        another client left on it beforehand never reaches the frame. A \
+                        another client left on it beforehand never reaches the frame. \
+                        Optional gain and offset (integers, as the driver takes them) are \
+                        written after it and read back; omitted, the camera keeps what the \
+                        last client left on it. A \
                         capture through a camera rp is already capturing on waits for that \
                         capture to finish instead of failing; a camera another client \
                         (outside rp) is exposing on is not queued. Optional \
@@ -226,6 +242,8 @@ impl McpHandler {
                     camera_id: &camera_id,
                     duration: params.duration,
                     binning: params.binning.unwrap_or(DEFAULT_BINNING),
+                    gain: params.gain,
+                    offset: params.offset,
                     target: params.target.as_deref(),
                     frame_type: params.frame_type,
                     light_source: params.light_source,
