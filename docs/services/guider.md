@@ -21,7 +21,7 @@ calibration, the control, dither and settling.
 records why rusty-photon guides with a guider of its own and why that
 guider is a standalone service.
 [`docs/plans/native-guider.md`](../plans/native-guider.md) holds the
-evidence and orders the work in stages G0 to G7. `rp`'s side of the
+evidence and orders the work in stages G0 to G8. `rp`'s side of the
 contract below is built, and tested against a double of this API
 and against the service itself
 ([rp.md § Guider Service](rp.md#guider-service)). The dark library
@@ -95,7 +95,7 @@ guider serves nothing for it, and refuses no request on its account.
 | Camera | `Connected` | Read |
 | Camera | `CameraXSize`, `CameraYSize`, `PixelSizeX`, `SensorType`, `MaxADU`, `MaxBinX`, `CanAbortExposure` | Read once per connection, and again after a failed frame |
 | Camera | `BinX`, `BinY`, `StartX`, `StartY`, `NumX`, `NumY`, `Gain`, `Offset` | Written when the guider starts to expose, and again after a failed frame |
-| Camera | `Gain`, `Offset` | Read when the guider starts to expose, after the frame settings are written, to choose the master dark ([Darks](#darks)) |
+| Camera | `Gain`, `Offset`, `ReadoutMode` | Read when the guider starts to expose, after the frame settings are written, to choose the master dark ([Darks](#darks)) |
 | Camera | `StartExposure`, `ImageReady`, `ImageArray` (as ImageBytes), `AbortExposure` | The frame cycle |
 | Telescope | `Connected` | Read |
 | Telescope | `CanPulseGuide` | Read once per connection |
@@ -214,7 +214,9 @@ list gives for each of its devices, as `unique_id` in
 [`GET /api/v1/devices`](#get-apiv1devices), and `rp` compares it with
 the identity of its own device before it asks for a run
 ([rp.md § Guider Service](rp.md#guider-service)). The
-guider itself pins no identity and refuses nothing over one.
+guider itself pins no identity and refuses no request over one. It
+compares the `UniqueID` with a master dark's, to tell whether the master
+is of its camera ([Darks](#darks)).
 
 **The guider never writes `Connected`.** `rp` owns device connections.
 A device that is not connected is reported and never connected by the
@@ -691,19 +693,23 @@ pixels at the binning the guider reads the camera at, unsummed on an
 - `made_at`, when it was made;
 - `camera`, what it was taken with: the camera's `UniqueID`, its sensor
   size (`CameraXSize`, `CameraYSize`), its sensor type, the binning, and
-  the gain and the offset as `rp` recorded them for its frames, `null`
-  for a driver that has neither;
+  the gain, the offset and the readout mode (the index into
+  `ReadoutModes`) as `rp` recorded them for its frames, each `null` for
+  a driver that does not implement it;
 - `documents`, `rp`'s exposure documents of its frames.
 
 The library holds one master for each exposure, and a new master of an
 exposure replaces the old one.
 
 **Which master serves.** When the guider leaves `idle` it writes its
-frame settings ([The camera loop](#the-camera-loop)) and reads `Gain`
-and `Offset` back. A read the driver does not implement reads none. A
-master serves the loop when its exposure is `camera.exposure`, and its
-`UniqueID`, sensor size, sensor type, binning, gain and offset are the
-camera's as the guider found them then.
+frame settings ([The camera loop](#the-camera-loop)) and reads `Gain`,
+`Offset` and `ReadoutMode` back. A read the driver does not implement
+reads none. A master serves the loop when its exposure is
+`camera.exposure`, and its `UniqueID`, sensor size, sensor type,
+binning, gain, offset and readout mode are the camera's as the guider
+found them then. A read that fails, rather than reading none, leaves the
+loop with no master: the guider cannot tell which one the frames match,
+and logs the failure at `warn!`.
 
 - **Only the exposure's own.** A dark of another exposure holds another
   dark current, and the guider does not scale one.
@@ -739,22 +745,29 @@ left.
   the master, and the difference measures nothing;
 - a hot pixel whose dark current has moved with the sensor's
   temperature since the master was made;
-- a hot pixel whose own noise, the shot noise of its dark current or a
-  flicker, is far above the sky's.
+- a hot pixel whose own noise, the shot noise of its dark current, is
+  far above the sky's.
 
 So the guider maps each master's defects when it receives the master,
-and keeps them out of every frame the master serves.
+and keeps them out of every frame the master serves. A pixel is mapped
+by its mean, so one that flickers, with a mean that does not stand out,
+is not: suppression takes its spikes in each frame, as it takes any
+single hot pixel.
 
 - **A defect** is a pixel of the master that stands above the dark
   around it by more than three times the darks' noise. The dark around
   a pixel is the median of the master's pixels on the square ring 10 px
-  from it along a row or a column, those inside the frame: the ring on
-  which detection reads the sky around a pixel
+  from it along a row or a column, those inside the frame: on a
+  monochrome sensor, the ring on which detection reads the sky around a
+  pixel
   ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
   step 3). Amp glow and a gradient across the sensor are smooth on that
   scale, so they are subtracted and not mapped.
-- **On an `RGGB` sensor** the pixel of the summed frame that a defect's
-  cell sums into is mapped.
+- **On an `RGGB` sensor** the master, the darks' noise and the ring are
+  in the camera's pixels, unsummed, so the ring lies 10 camera pixels
+  from the pixel, 5 of the summed frame. The pixel of the summed frame
+  that a defect's cell sums into is mapped, and the 1 % below counts the
+  summed frame's pixels.
 - **What a mapped pixel is.** In every frame the master serves, a mapped
   pixel is a hot pixel, as one that suppression finds is
   ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
@@ -1379,7 +1392,8 @@ master of its exposure. `{exposure}` is a humantime duration, as
       "sensor_type": "monochrome",
       "binning": 2,
       "gain": 30,
-      "offset": 10
+      "offset": 10,
+      "readout_mode": 0
     },
     "documents": ["0b1c2d3e-…", "…"]
   }
@@ -1422,7 +1436,8 @@ master's defects and answers with the record as stored:
   "darks": [
     { "exposure": "1s", "made_at": "2026-12-02T01:01:40Z", "frames": 5, "noise_adu": 3.1,
       "camera": { "unique_id": "5b0f6c1e-…", "width": 3856, "height": 2180,
-                  "sensor_type": "monochrome", "binning": 2, "gain": 30, "offset": 10 },
+                  "sensor_type": "monochrome", "binning": 2, "gain": 30, "offset": 10,
+                  "readout_mode": 0 },
       "documents": ["…"], "defects": 188 }
   ]
 }
@@ -1439,13 +1454,14 @@ master's defects and answers with the record as stored:
 - `in_use` is the exposure of the master the running loop takes from its
   frames, and `null` when the guider is `idle` or no master serves.
 - `darks` lists every master's record, shortest exposure first, without
-  its pixels and its defects.
+  its pixels and without the list of its defects: `defects` is their
+  number, as everywhere but in `GET /api/v1/darks/{exposure}`.
 
 #### `GET /api/v1/darks/{exposure}`
 
-A master's record, as `darks` lists it, with its map: `defects` holds
-each defect as `[x, y]`, in pixels of the measured frame, in row-major
-order. `no_dark` when the library holds no master of that exposure.
+A master's record, as `darks` lists it, with its map: `defect_pixels`
+holds each defect as `[x, y]`, in pixels of the measured frame, in
+row-major order, and `defects` their number. `no_dark` when the library holds no master of that exposure.
 
 #### `POST /api/v1/darks/clear`
 

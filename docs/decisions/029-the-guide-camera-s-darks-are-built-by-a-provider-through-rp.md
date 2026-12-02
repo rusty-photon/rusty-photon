@@ -75,8 +75,9 @@ and `rp` gains no tool of its own for it. Three shapes were weighed on
      cover is moved by the composition `calibrator-flats` already uses:
      closed, the panel off, reopened only if it started open, cleanup on
      every exit. The darks are `rp`'s records, filed as darks like any
-     other. `rp`'s guide camera guard and its train lease keep the
-     guider idle while they are taken.
+     other. `rp`'s guide camera guard takes each of them only with the
+     guider idle, and keeps `rp`'s own starts of guiding off while one is
+     in flight.
    - Against it: a new process, with its packages, its units and its
      place in every hand-kept list. The darks are not the guider's
      frames: `rp`'s `capture` wrote the binning and the full frame but
@@ -107,10 +108,11 @@ when the guider starts to expose.
   ([rp.md § Capture Tool Details](../services/rp.md#capture-tool-details)).
   `rp` gains no tool for darks, and knows nothing of the library.
 - **The guider:** a dark library in its state directory, four endpoints
-  to store, list, read and clear it, the reads of `Gain` and `Offset`
-  when it starts to expose, and the subtraction and the map in every
-  frame a master serves. Its authority over devices is as ADR-024
-  decides: it reads two properties more and commands nothing more.
+  to store, list, read and clear it, the reads of `Gain`, `Offset` and
+  `ReadoutMode` when it starts to expose, and the subtraction and the map
+  in every frame a master serves. Its authority over devices is as
+  ADR-024 decides: it reads three properties more and commands nothing
+  more.
 - **`guide-darks`:** a tool provider on port 11174, an MCP client of
   `rp` and an HTTP client of `rp`'s image and equipment API and of the
   guider. It keeps no state of its own.
@@ -121,7 +123,8 @@ when the guider starts to expose.
   cover. PHD2 judges nothing either; it asks its user to cover the
   scope.
 - **Each master is of one exposure, at one set of settings.** A change
-  of `camera.exposure`, the binning, the gain or the offset leaves the
+  of `camera.exposure`, the binning, the gain, the offset or the
+  camera's readout mode leaves the
   library without a master that serves until it is built again. The
   provider builds a master for the guider's own exposure in every
   build.

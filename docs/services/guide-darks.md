@@ -44,9 +44,8 @@ The service has no run surface of its own. MCP is the only way in, and
 4. **Put things back.** A cover that was open when the build started is
    reopened at the end. One that was closed, or read as `Moving`,
    `Unknown` or `Error`, stays closed, because covered is the state that
-   protects the optics. The panel stays off and the train lease is
-   released. Cleanup runs on every exit: success, error and cancellation
-   alike.
+   protects the optics. The panel stays off. Cleanup runs on every exit:
+   success, error and cancellation alike.
 5. **Partial success is a normal result.** Each exposure's master goes
    to the guider as soon as its frames are combined. A later failure
    leaves the masters already sent in the library.
@@ -69,8 +68,8 @@ equipment API and of the guider's API.
   │ {train_id}        │◄──────────┤ progress + result      │◄───────┤                           │
   └───────────────────┘           │                        │        └──┬──────────────┬─────────┘
                                   │ MCP: get_train_info, get_camera_info,              │
-                                  │  acquire/release_train_lease, get_cover_state,     │
-                                  │  close_cover, calibrator_off, capture, open_cover ◄┘
+                                  │  get_cover_state, close_cover, calibrator_off,     │
+                                  │  capture, open_cover                              ◄┘
                                   │ HTTP: GET /api/equipment,                          │
                                   │  GET /api/images/{id}/pixels                       │
                                   └────────────────────────┘                           │
@@ -83,12 +82,23 @@ exposure document filed as a dark, so the frames a master was made from
 stay on record, and `rp`'s
 [guide camera guard](rp.md#the-guide-camera-guard) keeps its captures
 and the guider's exposures apart, as for every other capture through the
-guide camera.
+guide camera: each dark is taken only with the guider read `idle`, and
+`rp` refuses to start guiding while one is in flight.
+
+A build takes no [train lease](rp.md#train-lease), as `calibrator-flats`
+takes none for flats. A lease is refused on a train without a focuser,
+which a guide scope of fixed focus is; it ends at the safety transition,
+across which darks are taken; and it lasts ten minutes at most. Without
+one, a start of guiding can land between two darks. The guider then
+exposes behind the closed cover, `rp` refuses the next dark because the
+guider is no longer `idle`, and the build ends there and puts the cover
+back.
 
 There is no cycle at startup. `rp` dials the provider once to discover
 its tools, and the provider needs neither `rp` nor the guider to answer
-`tools/list`. `rp`'s packaged unit orders itself `After=` this one, so a
-cold boot finds the provider up before `rp` dials it.
+`tools/list`. `rp`'s packaged unit orders itself `After=` this one, as
+it does `calibrator-flats` and `focus-model`, so a cold boot finds the
+provider up before `rp` dials it.
 
 ### Port
 
@@ -153,31 +163,29 @@ and hands each one to the guider.
      guider's.
    - `get_camera_info` gives the camera's exposure range, against which
      every exposure is checked.
-   - The frames must fit in one train lease: the exposures, each times
-     `frames`, may add up to at most 5 minutes. That is half the longest
-     lease `rp` grants (10 minutes), and the other half is for the
-     readouts. A longer build is refused with the total, and a client
-     builds it in parts.
-2. **Takes the train.** `acquire_train_lease` on the train, for 10
-   minutes. A guiding train's lease is granted only with the guider
-   `idle`, and keeps `rp` from starting it until the lease ends
-   ([rp.md § Train Lease](rp.md#train-lease)).
-3. **Shuts out the light.** On a train with a cover calibrator:
+2. **Shuts out the light.** On a train with a cover calibrator:
    `get_cover_state`, then `close_cover {train_id}` and `calibrator_off`.
-   A failed read of the cover's state ends the build with nothing moved,
-   and the lease is released. On a train without one nothing moves: the
-   operator has covered the guide scope.
-4. **Per exposure, shortest first:**
+   A failed read of the cover's state ends the build with nothing moved.
+   On a train without one nothing moves: the operator has covered the
+   guide scope.
+   - The cover darkens every train it is first in, and `close_cover`
+     names them in its `trains`. On a rig whose flat panel covers the
+     main telescope as well as the off-axis guider, a client builds the
+     guide darks while nothing exposes through the main camera, as it
+     takes flats: the provider checks no other camera behind the cover.
+3. **Per exposure, shortest first:**
    1. `frames` captures, each
-      `capture {train_id, duration, binning: "<b>x<b>", frame_type: "Dark", lease_id}`,
+      `capture {train_id, duration, binning: "<b>x<b>", frame_type: "Dark"}`,
       with the `gain` and the `offset` when the guider's configuration
       sets them. Each frame's pixels are read through
       `GET /api/images/{document_id}/pixels`.
    2. The frames must agree with one another and with the settings asked
       for. Their size is the camera's at the binning, and the binning,
       gain and offset their documents record are the ones asked for,
-      or, where the guider sets none, the same in every frame. A frame
-      that does not agree fails the exposure.
+      or, where the guider sets none, the same in every frame, as is
+      the readout mode. A frame that does not agree fails the exposure,
+      and so does one whose document lacks a value the others record,
+      as after a read of `rp`'s that got no answer.
    3. The master is made ([The master](#the-master)) and sent to the
       guider with `PUT /api/v1/darks/{exposure}`
       ([guider.md § `PUT /api/v1/darks/{exposure}`](guider.md#put-apiv1darksexposure)).
@@ -187,8 +195,11 @@ and hands each one to the guider.
 
    A failed capture fails its exposure, and the build ends there: a
    camera that has stopped exposing will not take the next exposure's
-   frames either.
-5. **Puts things back,** on every exit
+   frames either, and a guider that has started will refuse them all.
+   A dark is taken while conditions are unsafe, and one in flight at the
+   unsafe transition runs to its end, so a build goes on through the
+   transition.
+4. **Puts things back,** on every exit
    ([Cleanup and cancellation](#cleanup-and-cancellation)).
 
 Result:
@@ -197,7 +208,7 @@ Result:
 {
   "train_id": "guide",
   "camera_id": "guide-cam",
-  "settings": { "binning": 2, "gain": 30, "offset": 10 },
+  "settings": { "binning": 2, "gain": 30, "offset": 10, "readout_mode": 0 },
   "built": [
     { "exposure": "1s", "frames": 5, "noise_adu": 3.1, "defects": 188,
       "documents": ["0b1c…", "…"] },
@@ -210,9 +221,9 @@ Result:
 }
 ```
 
-- `settings` are the binning, gain and offset the darks were taken at,
-  as their documents record them. `gain` and `offset` are `null` for a
-  driver that has neither.
+- `settings` are the binning, gain, offset and readout mode the darks
+  were taken at, as their documents record them. Each of the last three
+  is `null` for a driver that does not implement it.
 - `noise_adu` is the darks' noise ([The master](#the-master)), and
   `documents` are `rp`'s exposure documents of the frames, in the order
   they were taken.
@@ -232,7 +243,7 @@ counting frames across exposures and `total` the exposures times
 The guider's library as `GET /api/v1/darks` answers it: the frame
 settings a master must be taken at, the exposure of the master the
 guider's loop uses, and each master's record. It moves nothing, reads
-nothing of `rp`'s and takes no lease.
+nothing of `rp`'s.
 
 ### The master
 
@@ -244,12 +255,15 @@ nothing of `rp`'s and takes no lease.
   which the defect map then marks
   ([guider.md § Darks](guider.md#darks)). At guide exposures such a hit
   is rare, and it costs one mapped pixel.
-- **The darks' noise** is the median, over the frames, of each frame's
-  noise: the standard deviation of its background, estimated as the
-  guider estimates a frame's
-  ([guider.md § Star selection and measurement](guider.md#star-selection-and-measurement)).
-  It is the noise of one dark, against which the guider maps the
-  master's defects.
+- **The darks' noise** is the noise of one dark from frame to frame:
+  for each pair of consecutive frames, the standard deviation of their
+  difference, estimated as the guider estimates a frame's background
+  ([guider.md § Star selection and measurement](guider.md#star-selection-and-measurement)),
+  divided by √2; and the median of those over the pairs. A difference
+  holds no amp glow, gradient or fixed pattern, since each dark holds the
+  same; what is left is the noise that averages down in the master, and
+  that a frame less its master is left with. The guider maps the
+  master's defects against it.
 - **At least three frames.** The master's own noise is the darks' noise
   divided by the square root of `frames`. The guider maps a pixel that
   stands above the dark around it by three times the darks' noise. With
@@ -263,7 +277,7 @@ nothing of `rp`'s and takes no lease.
   ([guider.md § `PUT /api/v1/darks/{exposure}`](guider.md#put-apiv1darksexposure)):
   the `UniqueID` that `rp` and the guider both report, the sensor size
   and type the guider's `GET /api/v1/devices` reports, and the binning,
-  gain and offset the frames' documents record.
+  gain, offset and readout mode the frames' documents record.
 
 ### Errors
 
@@ -279,8 +293,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | The guider's camera is not the train's | `the guider's camera is '<id>', and train 'x''s camera 'guide-cam' is '<id>'` / `… reports no unique_id` |
 | An exposure out of range, a duplicate, an empty list | `exposure 0.5ms is below the camera's minimum 1ms` / `exposure 2s is listed twice` / `exposures must name at least one exposure` |
 | `frames` below 3 | `frames must be at least 3` |
-| The frames do not fit in a lease | `the build exposes for 6m 40s, above 5m; build it in parts` |
-| The lease refused (the guider started, a lease held elsewhere) | the `rp` message |
+| A dark refused because the guider started during the build | the `rp` message, after cleanup |
 | An `rp` tool failed mid-run (device error, aborted exposure) | the `rp` message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
@@ -292,15 +305,13 @@ relayed by `rp` as that JSON-RPC error.
 The build wraps its body in the guard `calibrator-flats` uses
 ([calibrator-flats.md § Cleanup and
 cancellation](calibrator-flats.md#cleanup-and-cancellation)). On every
-exit, only if the cover started `Open`, it calls `open_cover`, and then
-`release_train_lease`. The panel was turned off before the first frame,
-and nothing turns it on.
+exit, only if the cover started `Open`, it calls `open_cover`. The panel
+was turned off before the first frame, and nothing turns it on.
 
-Cleanup never masks the body's outcome. An `open_cover` failure, an
+Cleanup never masks the body's outcome. An `open_cover` failure, and an
 `open_cover` refused by `rp`'s safety gate (JSON-RPC error `-32010`,
-the cover correctly staying closed) and a failed release are warnings,
-never a failure of the build. A lease whose release fails ends by itself
-when its 10 minutes are up.
+the cover correctly staying closed), are warnings, never a failure of
+the build.
 
 A client cancellation reaches the provider as `notifications/cancelled`
 through `rp`'s proxy. The in-flight `rp` call is cancelled with its own
@@ -377,9 +388,8 @@ without the `gate` map the two tools come up gated:
   "auth": { "username": "observatory", "password": "secret" },
   "gate": { "build_guide_darks": "none", "get_guide_darks": "none" },
   "requires_tools": [
-    "get_train_info", "get_camera_info", "acquire_train_lease",
-    "release_train_lease", "get_cover_state", "close_cover",
-    "open_cover", "calibrator_off", "capture"
+    "get_train_info", "get_camera_info", "get_cover_state",
+    "close_cover", "open_cover", "calibrator_off", "capture"
   ]
 }
 ```
@@ -400,7 +410,7 @@ services/guide-darks/src/
   mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls; the DarksRig impl
   guider_client.rs   The guider's darks, devices and stats endpoints, and the upload
   master.rs          The mean of the frames and the darks' noise
-  workflow.rs        DarksRig trait; the checks; the build body; the cover and lease guard
+  workflow.rs        DarksRig trait; the checks; the build body; the cover guard
   tools.rs           rmcp ServerHandler: the two #[tool]s, progress relay, cancellation
   routes.rs          Axum router: GET /health, /mcp
 ```
@@ -441,12 +451,14 @@ scenarios:
   so.
 - **Refusals before anything moves.** A train that is not the guiding
   train, a guider that is not idle, a guider on another camera, an
-  exposure outside the camera's range and a build longer than a lease
-  each refuse the build, and the cover and the camera are untouched.
-- **Cleanup.** A cancelled build reopens a cover that started open and
-  releases the lease, and keeps the masters already sent. A reopen
-  refused after an unsafe transition is a warning, and the darks
-  themselves are taken while unsafe.
+  exposure outside the camera's range each refuse the build, and the cover and the camera are untouched.
+- **Through the unsafe transition.** A build that the roof's monitor
+  turns unsafe in the middle of goes on taking its darks, and leaves the
+  cover closed when `rp` refuses to reopen it.
+- **A guider started mid-build.** The next dark is refused, the build
+  ends with that error, and the cover is put back.
+- **Cleanup.** A cancelled build reopens a cover that started open, and
+  keeps the masters already sent.
 
 `auth.feature` spawns only the provider with `server.tls` and
 `server.auth`, and proves that `/health` and `/mcp` both require the
@@ -460,8 +472,8 @@ guider running. `doctor.feature` is the shared doctor smoke.
 - The master: the mean and its rounding, the noise as the median of the
   frames' noises, frames that do not agree.
 - Workflow, against a `mockall` rig and guider: every refusal before
-  anything moves, the guider's exposure added to the list, the lease's
-  limit, the order of exposures, a refused upload that fails one
+  anything moves, the guider's exposure added to the list, the order of
+  exposures, a refused upload that fails one
   exposure and goes on, a failed capture that ends the build, the
   cleanup guard on success, error and cancellation, and the refused
   reopen as a warning.
@@ -477,8 +489,9 @@ wherever the workspace lists its services by hand: the workspace
 and port table of `tools/rusty-photon-ci`, a `pkg/` directory with its
 unit, its package scripts and its `doctor.toml`, the doctor catalog,
 sentinel's list of services that are not Alpaca devices, and a fragment
-of the Windows installer. Its Homebrew formula is made from its `pkg/`
-directory and its `Cargo.toml`.
+of the Windows installer. `rp`'s packaged unit gains it in its
+`After=` line. Its Homebrew formula is made from its `pkg/` directory
+and its `Cargo.toml`.
 
 ## Future Considerations
 

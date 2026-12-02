@@ -1818,11 +1818,13 @@ filename token record.
 
 The phase is raced against cancellation the same way the motion-gate
 acquire is ([In-Flight Tool Calls](#in-flight-tool-calls)). These are
-up to nine device round-trips, and a camera slow to answer them would
-otherwise let a cancelled call go on to start a real exposure and
-notice only at its first readout poll. Abandoning the writes half-done
-is safe: nothing has been exposed, and the next capture writes all four
-properties again from scratch.
+up to nine device round-trips, thirteen with a gain and an offset, and a
+camera slow to answer them would otherwise let a cancelled call go on to
+start a real exposure and notice only at its first readout poll.
+Abandoning the writes half-done is safe: nothing has been exposed, and
+the next capture writes all four geometry properties again from scratch.
+A gain or an offset written before the cancel stays on the camera, as
+another client's would, and the next capture records what it reads.
 
 **Gain and offset.** `capture` takes an optional `gain` and an optional
 `offset`, integers written to the camera's `Gain` and `Offset` as the
