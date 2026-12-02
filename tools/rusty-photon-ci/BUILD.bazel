@@ -64,6 +64,7 @@ _SERVICES = [
 # filegroup the bare-reference guard reads (src/bare_refs.rs). The guard takes
 # the members from Cargo.toml, so a member missing here fails it.
 _MEMBERS = [
+    "crates/ap-gto-protocol",
     "crates/bdd-infra",
     "crates/guide-replay",
     "crates/guide-simulator",
@@ -101,6 +102,7 @@ _MEMBERS = [
     "crates/transport-doubles",
     "crates/zwo-rs",
     "crates/zwo-rs/libzwo-sys",
+    "services/ap-mount",
     "services/calibrator-flats",
     "services/doctor",
     "services/dsd-fp2",
@@ -162,6 +164,7 @@ rust_test(
         "//:workflows",
         "//crates/qhyccd-rs/libqhyccd-sys:build.rs",
         "//crates/zwo-rs/libzwo-sys:sdk/include/license.txt",
+        "//services/ap-mount:Cargo.toml",
         "//services/doctor:Cargo.toml",
         "//services/qhy-camera:src/preflight.rs",
     ] + ["//services/%s:Cargo.toml" % service for service in _SERVICES] + [

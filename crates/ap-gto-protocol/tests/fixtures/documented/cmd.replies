@@ -1,0 +1,21 @@
+# controller: GTOCP3 and GTOCP4, as [CMD] documents the command language
+# path: document
+# state: tracking
+# source: [CMD], Astro-Physics, "RS-232 Command Language, GTOCP3 and GTOCP4 Servo Control Boxes", text modified 2019-04-26
+# note: [CMD] gives each reply without a controller's state; these are an initialized, unparked mount's, which tracks. The arguments are examples; the replies are [CMD]'s
+@ [CMD] :CM# and :CMR#: 32 characters, five spaces after Coordinates and eight before the #
+:CM#	Coordinates     matched.        #
+:CMR#	Coordinates     matched.        #
+@ [CMD] :MS#: accepted; refused with the horizon check on, 32 characters; refused with no reply
+:MS#	0
+:MS#	1Object is below horizon        #
+:MS#	
+@ [CMD] :SC: 32 spaces and #, twice
+:SC11/27/26#	                                #                                #
+@ [CMD] the one-character setters
+:Sr07:31:35.64#	1
+:Sd+89*59:58.9#	1
+:SL21:40:51#	1
+:SG+06:00:00#	1
+:St+31*32:51#	1
+:Sg099*23:00#	1

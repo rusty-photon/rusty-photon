@@ -29,6 +29,11 @@ const MAX_HALF_FLUX_AREA: usize = 1_000;
 /// starts again from them.
 const REFERENCE_FRAMES: usize = 10;
 
+/// The fraction of a star's brightest reference under which its flux
+/// fails the flux test, whatever `stars.mass_change`: behind thick cloud
+/// an aperture settles on light that is not the star's.
+const FLUX_FLOOR: f64 = 0.1;
+
 /// How close to where the other guide stars place it a star must be found
 /// to count as that star, whatever its flux, in pixels of the measured
 /// frame.
@@ -130,7 +135,8 @@ pub enum StarReading {
         /// Its signal-to-noise ratio.
         snr: f64,
     },
-    /// The star was found with its flux too far from its reference.
+    /// The star was found with its flux too far from its reference, or
+    /// under the flux floor.
     FluxChanged {
         /// Its flux.
         flux: f64,
@@ -360,6 +366,9 @@ struct GuideStar {
     fluxes: VecDeque<f64>,
     /// Its flux in the frames in a row that failed only the flux test.
     flux_failures: Vec<f64>,
+    /// The highest its reference has been since it was selected, which
+    /// the flux floor is a fraction of.
+    brightest: f64,
 }
 
 impl GuideStar {
@@ -376,6 +385,7 @@ impl GuideStar {
             },
             fluxes: VecDeque::from([star.flux]),
             flux_failures: Vec::new(),
+            brightest: star.flux,
         }
     }
 
@@ -400,6 +410,16 @@ impl GuideStar {
             return StarReading::Faint { snr };
         }
         let reference = self.reference_flux();
+        if !placed && star.flux < FLUX_FLOOR * self.brightest {
+            // Too little of the star's light to tell from the sky's: the
+            // frame ends the row, so the reference keeps its level from
+            // before.
+            self.flux_failures.clear();
+            return StarReading::FluxChanged {
+                flux: star.flux,
+                reference,
+            };
+        }
         if within(star.flux, reference, params.mass_change) {
             self.flux_failures.clear();
             self.join_reference(star.flux);
@@ -413,6 +433,7 @@ impl GuideStar {
             // frames that showed it, this one among them.
             self.fluxes = self.flux_failures.drain(..).collect();
             let restarted = self.reference_flux();
+            self.brightest = self.brightest.max(restarted);
             if within(star.flux, restarted, params.mass_change) {
                 return self.usable(&star, snr);
             }
@@ -457,6 +478,7 @@ impl GuideStar {
         if self.fluxes.len() > REFERENCE_FRAMES {
             self.fluxes.pop_front();
         }
+        self.brightest = self.brightest.max(self.reference_flux());
     }
 
     /// Whether `star` lies within the search region around where this star
@@ -838,6 +860,29 @@ mod tests {
             config.camera.hot_pixel_e_per_s = 20_000.0;
         });
         let (frame, _) = expose(&mut sim);
+        assert_eq!(
+            GuideStars::select(&frame, StarParams::default()).unwrap_err(),
+            SelectError::NoStars
+        );
+    }
+
+    /// A starless frame, as through a cover that is opening, with a patch
+    /// of it lit 3σ above the rest and a hot pixel pair inside the patch:
+    /// the pair is no guide star, whatever the light around it.
+    #[test]
+    fn a_hot_pixel_pair_on_a_frame_lit_unevenly_is_not_a_guide_star() {
+        let mut sim = simulator(Vec::new(), |_| {});
+        let mut pixels = sim.expose(EXPOSURE).pixels;
+        let dark = Frame::new(&pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
+        let lift = (3.0 * dark.background().stddev).round().to_u16().unwrap();
+        for ((row, col), value) in pixels.indexed_iter_mut() {
+            if (95..145).contains(&row) && (140..190).contains(&col) {
+                *value = value.saturating_add(lift);
+            }
+        }
+        pixels[[120, 164]] = 30_000;
+        pixels[[121, 164]] = 30_000;
+        let frame = Frame::new(&pixels.view(), SensorType::Monochrome, Some(65_535)).unwrap();
         assert_eq!(
             GuideStars::select(&frame, StarParams::default()).unwrap_err(),
             SelectError::NoStars
@@ -1463,7 +1508,7 @@ mod tests {
         let readings: Vec<bool> = (1..=10)
             .map(|frame| {
                 matches!(
-                    star.read(Some(measured(50.0, 100.0)), frame % 3 == 0, 1.0, &params),
+                    star.read(Some(measured(50.0, 300.0)), frame % 3 == 0, 1.0, &params),
                     StarReading::Usable(_)
                 )
             })
@@ -1473,8 +1518,152 @@ mod tests {
             [false, false, true, false, false, true, false, false, true, true]
         );
         assert!(matches!(
-            star.read(Some(measured(50.0, 100.0)), false, 1.0, &params),
+            star.read(Some(measured(50.0, 300.0)), false, 1.0, &params),
             StarReading::Usable(_)
         ));
+    }
+
+    #[test]
+    fn a_star_under_a_tenth_of_its_brightest_reference_never_starts_its_reference_again() {
+        let params = StarParams::default();
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        for frame in 1..=30 {
+            assert_eq!(
+                star.read(Some(measured(50.0, 99.0)), false, 1.0, &params),
+                StarReading::FluxChanged {
+                    flux: 99.0,
+                    reference: 1_000.0
+                },
+                "frame {frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_star_back_from_under_the_floor_is_usable_in_its_first_frame_there() {
+        let params = StarParams::default();
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        for _ in 0..30 {
+            star.read(Some(measured(50.0, 50.0)), false, 1.0, &params);
+        }
+        assert!(matches!(
+            star.read(Some(measured(50.0, 900.0)), false, 1.0, &params),
+            StarReading::Usable(_)
+        ));
+    }
+
+    #[test]
+    fn a_frame_under_the_floor_ends_the_row() {
+        // 300 is outside the band of 1,000 and above its floor; 50 is
+        // under the floor.
+        let params = StarParams::default();
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        let mut read = |flux: f64| star.read(Some(measured(50.0, flux)), false, 1.0, &params);
+        for _ in 0..9 {
+            assert!(matches!(read(300.0), StarReading::FluxChanged { .. }));
+        }
+        assert!(matches!(read(50.0), StarReading::FluxChanged { .. }));
+        for _ in 0..9 {
+            assert!(matches!(read(300.0), StarReading::FluxChanged { .. }));
+        }
+        assert!(matches!(read(300.0), StarReading::Usable(_)));
+    }
+
+    #[test]
+    fn the_floor_stays_with_the_brightest_reference_when_the_reference_follows_a_dimming_down() {
+        let params = StarParams::default();
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        // Each level is within the band of the one before it.
+        for flux in [600.0, 350.0, 200.0, 150.0] {
+            for _ in 0..REFERENCE_FRAMES {
+                assert!(
+                    matches!(
+                        star.read(Some(measured(50.0, flux)), false, 1.0, &params),
+                        StarReading::Usable(_)
+                    ),
+                    "{flux}"
+                );
+            }
+        }
+        assert_eq!(star.reference_flux(), 150.0);
+        // 90 is within the band of 150, and under a tenth of 1,000.
+        assert_eq!(
+            star.read(Some(measured(50.0, 90.0)), false, 1.0, &params),
+            StarReading::FluxChanged {
+                flux: 90.0,
+                reference: 150.0
+            }
+        );
+        assert!(matches!(
+            star.read(Some(measured(50.0, 110.0)), false, 1.0, &params),
+            StarReading::Usable(_)
+        ));
+    }
+
+    #[test]
+    fn a_star_that_brightens_takes_its_floor_up_with_it() {
+        let params = StarParams::default();
+        let mut star = GuideStar::new(&measured(50.0, 100.0));
+        let restarted: Vec<bool> = (0..REFERENCE_FRAMES)
+            .map(|_| {
+                matches!(
+                    star.read(Some(measured(50.0, 1_000.0)), false, 1.0, &params),
+                    StarReading::Usable(_)
+                )
+            })
+            .collect();
+        assert_eq!(restarted[..9], [false; 9]);
+        assert!(restarted[9]);
+        // 80 is within the band of the flux the star was selected with,
+        // and under a tenth of 1,000.
+        for frame in 1..=30 {
+            assert!(
+                matches!(
+                    star.read(Some(measured(50.0, 80.0)), false, 1.0, &params),
+                    StarReading::FluxChanged { .. }
+                ),
+                "frame {frame}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_star_the_others_place_is_usable_under_the_floor() {
+        let params = StarParams::default();
+        let mut star = GuideStar::new(&measured(50.0, 1_000.0));
+        assert!(matches!(
+            star.read(Some(measured(50.0, 50.0)), true, 1.0, &params),
+            StarReading::Usable(_)
+        ));
+    }
+
+    #[test]
+    fn with_too_few_stars_to_place_a_thick_cloud_keeps_the_stars_lost_until_it_clears() {
+        // A twentieth of the light for 30 s, longer than the frames in a
+        // row that start a reference again.
+        let mut sim = simulator(pair(), |config| {
+            config.sky.clouds = vec![Cloud {
+                start: Duration::from_secs(2),
+                duration: Duration::from_secs(30),
+                ramp: Duration::ZERO,
+                transmission: 0.05,
+            }];
+        });
+        let (frame, _) = expose(&mut sim);
+        let (mut stars, _) = GuideStars::select(&frame, StarParams::default()).unwrap();
+        let measured: Vec<FrameMeasurement> = (0..17)
+            .map(|_| stars.measure(&expose(&mut sim).0))
+            .collect();
+        for (index, frame) in measured.iter().enumerate() {
+            let clouded = index < 15;
+            assert_eq!(frame.star_lost, clouded, "frame {index}: {:?}", frame.stars);
+            if clouded {
+                assert!(
+                    matches!(frame.stars[0], StarReading::FluxChanged { .. }),
+                    "frame {index}: {:?}",
+                    frame.stars[0]
+                );
+            }
+        }
     }
 }

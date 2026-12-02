@@ -7,6 +7,7 @@
 //! handle to the `MockState` simulator.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,11 @@ use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
 use cucumber::World;
 use tempfile::TempDir;
+
+/// The variable naming the mock binary's power file (`dsd_fp2::mock`'s
+/// `POWER_FILE_ENV`). The suite links the library without its `mock`
+/// feature, so the name is spelled here.
+const POWER_FILE_ENV: &str = "DSD_FP2_MOCK_POWER_FILE";
 
 #[derive(Debug, Default, World)]
 pub struct Fp2World {
@@ -36,6 +42,9 @@ pub struct Fp2World {
     pub service_restart: bdd_infra::service_restart::ServiceRestartState,
     /// Doctor-subcommand smoke state (staged config file + run output).
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
+    /// The simulated panel's power file, for a service started on a
+    /// switched panel output: the panel is powered while the file exists.
+    pub power_file: Option<PathBuf>,
 }
 
 impl TlsAuthSmokeWorld for Fp2World {
@@ -146,6 +155,49 @@ impl Fp2World {
         self.adopt(handle, config_path).await;
     }
 
+    /// Spawn the binary with its simulated panel on a switched output:
+    /// powered, or not, until [`Self::power_panel`] and
+    /// [`Self::cut_panel_power`] switch it. While it is unpowered its opens
+    /// fail as an absent port's do, and its frames as a port that has gone.
+    pub async fn start_switched(&mut self, powered: bool) {
+        let config_path = self.write_config();
+        let power_file = self
+            .temp_dir
+            .as_ref()
+            .expect("write_config made the temp dir")
+            .path()
+            .join("panel-power");
+        if powered {
+            std::fs::write(&power_file, b"").expect("failed to write the power file");
+        }
+        let handle = ServiceHandle::start_with_env(
+            env!("CARGO_PKG_NAME"),
+            &["--config", &config_path],
+            &[(POWER_FILE_ENV, power_file.to_str().unwrap())],
+        )
+        .await;
+        self.power_file = Some(power_file);
+        self.adopt(handle, config_path).await;
+    }
+
+    /// Cut the power of a service's switched panel.
+    pub fn cut_panel_power(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started on a switched panel output");
+        std::fs::remove_file(power_file).expect("failed to remove the power file");
+    }
+
+    /// Power a service's switched panel.
+    pub fn power_panel(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started on a switched panel output");
+        std::fs::write(power_file, b"").expect("failed to write the power file");
+    }
+
     /// Spawn the binary with `serial.port` pinned by a `--port` override,
     /// so the server page shows the field pinned and never persists it.
     pub async fn start_with_serial_override(&mut self, serial_port: &str) {
@@ -192,6 +244,19 @@ impl Fp2World {
 
     pub fn device(&self) -> &Arc<dyn CoverCalibrator> {
         self.device.as_ref().expect("device not acquired")
+    }
+
+    /// Poll the device until `Connected` reads `expected`, panicking after
+    /// 15 s: a link the supervisor recovers comes back at its next attempt,
+    /// up to 5 s after the panel answers.
+    pub async fn wait_for_connected(&self, expected: bool) {
+        for _ in 0..150 {
+            if self.device().connected().await.unwrap() == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("Connected did not read {expected} within 15s");
     }
 
     /// Poll the device until `cover_state` matches `expected`, panicking

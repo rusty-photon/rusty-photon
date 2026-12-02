@@ -10026,6 +10026,35 @@ async fn do_capture_emits_progress_during_readout_wait() {
     );
 }
 
+/// A typed capture's target is resolved before its exposure starts: with
+/// no target store, the capture is refused over the store, not over the
+/// camera's failing `start_exposure`, which it never reaches.
+#[tokio::test]
+async fn do_capture_refuses_a_target_without_a_store_before_starting_the_exposure() {
+    let cam = MockCamera {
+        fail_start_exposure: true,
+        ..Default::default()
+    };
+    let handler = test_handler(camera_registry(Arc::new(cam)));
+    let err = handler
+        .do_capture(
+            CaptureRequest {
+                camera_id: "cam",
+                duration: Duration::from_mins(5),
+                binning: rp_vocabulary::Binning { x: 1, y: 1 },
+                target: Some("m33"),
+                frame_type: Some(rp_vocabulary::FrameType::Light),
+                light_source: None,
+                lease_id: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, "capture: target store not configured");
+}
+
 /// `None` for the progress emitter is the default for unit tests and
 /// for MCP clients that didn't send a `progressToken`. The helpers
 /// must remain functionally identical — pin that the slew still
@@ -12024,6 +12053,25 @@ fn capture_handler(cam: Arc<MockCamera>) -> (McpHandler, tempfile::TempDir) {
     (handler, tmp)
 }
 
+/// [`capture_handler`] with a target store holding `target`, for a
+/// capture that names a target: the store is read before the camera is
+/// claimed. The `TempDir` holds the store.
+async fn with_store_target(
+    handler: McpHandler,
+    target: rp_targets::Target,
+) -> (McpHandler, tempfile::TempDir) {
+    use rp_targets::TargetStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = rp_targets::RedbTargetStore::open(dir.path().join("targets.redb"))
+        .await
+        .unwrap();
+    store.upsert_target(target).await.unwrap();
+    let store: Arc<dyn rp_targets::TargetStore> = Arc::new(store);
+    let handler =
+        handler.with_target_store(Some(store), crate::config::TargetStoreConfig::default());
+    (handler, dir)
+}
+
 fn capture_request(camera_id: &str, binning: u8) -> CaptureRequest<'_> {
     CaptureRequest {
         camera_id,
@@ -12047,25 +12095,33 @@ fn capture_request(camera_id: &str, binning: u8) -> CaptureRequest<'_> {
 async fn only_a_frame_that_needs_no_sky_holds_the_indoor_slot_while_it_exposes() {
     use persistence::LightSource;
     use rp_vocabulary::FrameType;
+    // A Light frame names a target the store knows, as it must to reach
+    // its exposure.
     let frames = [
-        (Some(FrameType::Dark), None, true),
-        (Some(FrameType::Bias), None, true),
-        (Some(FrameType::Flat), Some(LightSource::Panel), true),
-        (None, Some(LightSource::Panel), true),
-        (Some(FrameType::Flat), Some(LightSource::Sky), false),
-        (Some(FrameType::Light), None, false),
-        (None, None, false),
+        (Some(FrameType::Dark), None, None, true),
+        (Some(FrameType::Bias), None, None, true),
+        (Some(FrameType::Flat), Some(LightSource::Panel), None, true),
+        (None, Some(LightSource::Panel), None, true),
+        (Some(FrameType::Flat), Some(LightSource::Sky), None, false),
+        (Some(FrameType::Light), None, Some("test-field"), false),
+        (None, None, None, false),
     ];
-    for (frame_type, light_source, holds) in frames {
+    for (frame_type, light_source, target, holds) in frames {
         let cam = Arc::new(MockCamera {
             never_ready: true,
             ..Default::default()
         });
         let (handler, _tmp) = capture_handler(cam.clone());
+        let (handler, _store_dir) = with_store_target(
+            handler,
+            test_store_target("Test Field", 0.0, 0.0, None, vec![]),
+        )
+        .await;
         let capture = {
             let handler = handler.clone();
             tokio::spawn(async move {
                 let request = CaptureRequest {
+                    target,
                     frame_type,
                     light_source,
                     ..capture_request("cam", 1)

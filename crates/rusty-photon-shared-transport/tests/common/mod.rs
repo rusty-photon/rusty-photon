@@ -445,6 +445,7 @@ impl CountingHooks {
                     StateAssertion::Asserted
                 })
             }),
+            on_cold_start: None,
             shutdown: Box::new(move |_conn| {
                 let sd = sd.clone();
                 Box::pin(async move {
@@ -470,6 +471,7 @@ pub fn failing_handshake_hooks() -> Hooks<EchoCodec> {
             Box::pin(async { Err(EchoCodecError("handshake refused".into())) })
         }),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: None,
     }
@@ -481,6 +483,7 @@ pub fn panicking_handshake_hooks() -> Hooks<EchoCodec> {
     Hooks {
         handshake: Box::new(|_conn| Box::pin(async { panic!("handshake panic for test") })),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: None,
     }
@@ -493,6 +496,7 @@ pub fn panicking_while_open_constructor_hooks() -> Hooks<EchoCodec> {
     Hooks {
         handshake: Box::new(|_| Box::pin(async { Ok(()) })),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: Some(Box::new(|_ctx| panic!("while_open closure panic for test"))),
     }
@@ -542,6 +546,7 @@ impl WhileOpenHooks {
         Hooks {
             handshake: Box::new(|_| Box::pin(async { Ok(()) })),
             on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: Some(Box::new(move |ctx: WhileOpen<EchoCodec>| {
                 let started = started.clone();
@@ -571,6 +576,7 @@ impl WhileOpenHooks {
         Hooks {
             handshake: Box::new(|_| Box::pin(async { Ok(()) })),
             on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: Some(Box::new(move |_ctx: WhileOpen<EchoCodec>| {
                 let started = started.clone();
@@ -596,6 +602,7 @@ impl WhileOpenHooks {
         Hooks {
             handshake: Box::new(|_| Box::pin(async { Ok(()) })),
             on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: Some(Box::new(move |_ctx: WhileOpen<EchoCodec>| {
                 let started = started.clone();
@@ -624,6 +631,7 @@ impl WhileOpenHooks {
         Hooks {
             handshake: Box::new(|_| Box::pin(async { Ok(()) })),
             on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: Some(Box::new(move |_ctx: WhileOpen<EchoCodec>| {
                 let started = started.clone();
@@ -666,6 +674,7 @@ impl CountingWhileOpenHooks {
         Hooks {
             handshake: Box::new(|_| Box::pin(async { Ok(()) })),
             on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: Some(Box::new(move |ctx: WhileOpen<EchoCodec>| {
                 let spawns = spawns.clone();
@@ -881,6 +890,7 @@ impl SafetyStopHooks {
                     }
                 })
             }),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: None,
         }
@@ -907,6 +917,7 @@ pub fn last_disconnect_panicking_on(nth_call: u32) -> (Hooks<EchoCodec>, Arc<Ato
                 StateAssertion::Asserted
             })
         }),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: None,
     };
@@ -1003,6 +1014,7 @@ impl ParkingHandshake {
                     StateAssertion::Asserted
                 })
             }),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: None,
         }
@@ -1016,6 +1028,7 @@ pub fn shutdown_panicking() -> Hooks<EchoCodec> {
     Hooks {
         handshake: Box::new(|_| Box::pin(async { Ok(()) })),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async { panic!("shutdown panic for test") })),
         while_open: None,
     }
@@ -1039,6 +1052,7 @@ pub fn shutdown_failing_on_the_wire(
     let hooks = Hooks {
         handshake: Box::new(|_| Box::pin(async { Ok(()) })),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(move |conn| {
             let fail_recvs = fail_recvs.clone();
             let reached = reached.clone();
@@ -1073,6 +1087,7 @@ pub fn handshake_tolerating_a_wire_failure(fail_recvs: Arc<AtomicBool>) -> Hooks
             })
         }),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: None,
     }
@@ -1094,6 +1109,7 @@ pub fn handshake_panicking_on(nth_call: u32) -> Hooks<EchoCodec> {
             })
         }),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: None,
     }
@@ -1120,6 +1136,7 @@ pub fn shutdown_parking_with_a_handshake_panicking_on(nth_call: u32) -> Hooks<Ec
             })
         }),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(std::future::pending::<()>())),
         while_open: None,
     }
@@ -1137,6 +1154,7 @@ pub fn while_open_constructor_panicking_on(nth_call: u32) -> Hooks<EchoCodec> {
     Hooks {
         handshake: Box::new(|_| Box::pin(async { Ok(()) })),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: Some(Box::new(move |_ctx: WhileOpen<EchoCodec>| {
             let nth = calls.fetch_add(1, Ordering::SeqCst).saturating_add(1);
@@ -1146,6 +1164,127 @@ pub fn while_open_constructor_panicking_on(nth_call: u32) -> Hooks<EchoCodec> {
             );
             Box::pin(async {})
         })),
+    }
+}
+
+/// Hooks with a cold-start hook, journalling the order in which the
+/// no-client assertion, the cold-start hook and the poll task run.
+///
+/// The cold-start hook puts a command on the connection it is handed,
+/// so a test can tell whether it reached a live conduit, and can be
+/// made to fail on the wire, to refuse or to panic. The poll task
+/// journals `poll` when it starts, which is after the publish, so the
+/// journal also says whether the hook ran before it.
+pub struct ColdStartHooks {
+    pub journal: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    pub cold_starts: Arc<AtomicU32>,
+    pub last_disconnects: Arc<AtomicU32>,
+    /// Cold-start requests that came back `Ok`.
+    pub reached_the_wire: Arc<AtomicU32>,
+    fail_recvs: Option<Arc<AtomicBool>>,
+    refuses: bool,
+    panics: bool,
+}
+
+impl Default for ColdStartHooks {
+    fn default() -> Self {
+        Self {
+            journal: Arc::default(),
+            cold_starts: Arc::new(AtomicU32::new(0)),
+            last_disconnects: Arc::new(AtomicU32::new(0)),
+            reached_the_wire: Arc::new(AtomicU32::new(0)),
+            fail_recvs: None,
+            refuses: false,
+            panics: false,
+        }
+    }
+}
+
+impl ColdStartHooks {
+    /// The cold-start hook's request fails on the wire, by arming the
+    /// factory's shared recv-failure flag just before it.
+    pub fn failing_on_the_wire(fail_recvs: Arc<AtomicBool>) -> Self {
+        Self {
+            fail_recvs: Some(fail_recvs),
+            ..Self::default()
+        }
+    }
+
+    /// The cold-start hook's request succeeds and its verdict is
+    /// `NotAsserted`: a device that answered and refused.
+    pub const fn refusing(mut self) -> Self {
+        self.refuses = true;
+        self
+    }
+
+    /// The cold-start hook panics before issuing anything.
+    pub const fn panicking(mut self) -> Self {
+        self.panics = true;
+        self
+    }
+
+    /// What has run, in order.
+    pub fn journal(&self) -> Vec<&'static str> {
+        self.journal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn hooks(&self) -> Hooks<EchoCodec> {
+        let record = |journal: &Arc<std::sync::Mutex<Vec<&'static str>>>, entry| {
+            journal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(entry);
+        };
+        let ld_journal = self.journal.clone();
+        let ld_calls = self.last_disconnects.clone();
+        let cs_journal = self.journal.clone();
+        let cs_calls = self.cold_starts.clone();
+        let reached = self.reached_the_wire.clone();
+        let fail_recvs = self.fail_recvs.clone();
+        let refuses = self.refuses;
+        let panics = self.panics;
+        let poll_journal = self.journal.clone();
+        Hooks {
+            handshake: Box::new(|_| Box::pin(async { Ok(()) })),
+            on_last_disconnect: Box::new(move |_conn| {
+                record(&ld_journal, "last-disconnect");
+                ld_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { StateAssertion::Asserted })
+            }),
+            on_cold_start: Some(Box::new(move |conn| {
+                record(&cs_journal, "cold-start");
+                cs_calls.fetch_add(1, Ordering::SeqCst);
+                let reached = reached.clone();
+                let fail_recvs = fail_recvs.clone();
+                Box::pin(async move {
+                    assert!(!panics, "cold-start panic for test");
+                    if let Some(flag) = fail_recvs.as_ref() {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    if conn.request(b"COLD".to_vec()).await.is_ok() {
+                        reached.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if refuses {
+                        StateAssertion::NotAsserted
+                    } else {
+                        StateAssertion::Asserted
+                    }
+                })
+            })),
+            shutdown: Box::new(|_| Box::pin(async {})),
+            // Journalled from inside the task, which is spawned after the
+            // publish; the future itself is built before it.
+            while_open: Some(Box::new(move |ctx| {
+                let journal = poll_journal.clone();
+                Box::pin(async move {
+                    record(&journal, "poll");
+                    ctx.cancelled().await;
+                })
+            })),
+        }
     }
 }
 

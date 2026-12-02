@@ -160,15 +160,15 @@ impl ServerBuilder {
 
     /// Build the bound server: eager hardware validation (open, handshake,
     /// reconnect supervisor), then device registration and the listener
-    /// binds.
+    /// binds. A panel that does not open and identify is served as not
+    /// connected, and a client's connect runs the start again
+    /// ([`FlatPanelManager::start`]).
     ///
     /// # Errors
     ///
-    /// Fails when the startup handshake cannot open and identify the
-    /// panel, or when binding the HTTP listener, reading back its local
-    /// address, or binding the optional discovery responder fails. On a
-    /// post-handshake failure the transport is shut down again before the
-    /// error propagates.
+    /// Fails when binding the HTTP listener, reading back its local
+    /// address, or binding the optional discovery responder fails. The
+    /// transport is shut down again before the error propagates.
     pub async fn build(
         self,
     ) -> std::result::Result<BoundServer, Box<dyn std::error::Error + Send + Sync>> {
@@ -176,12 +176,12 @@ impl ServerBuilder {
 
         // Eager hardware validation at startup: opens the port, runs the
         // handshake (identity probe), and spawns the reconnect supervisor before
-        // binding the HTTP listener. On handshake failure the error bubbles up to
-        // `main` for a non-zero exit, so systemd / orchestration treats startup
-        // as failed rather than the service advertising a broken device on the
-        // network.
+        // binding the HTTP listener. A start that fails is logged and the
+        // service binds anyway, serving the panel as not connected: the panel
+        // is unpowered whenever its rig is idle, and exiting would only have
+        // the service manager restart the service until it had power.
         info!("validating hardware via eager startup handshake");
-        manager.transport().start().await?;
+        manager.start().await;
 
         // Setup-page wiring (persist path + CLI overrides + reload trigger),
         // cloned out here so the borrowing build block below can consume them.

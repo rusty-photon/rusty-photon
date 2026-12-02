@@ -221,6 +221,7 @@ fn build_hooks(
             // client is attached, so the answer is trivially yes.
             Box::pin(async { StateAssertion::Asserted })
         }),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: Some(Box::new(move |ctx| {
             let cs = Arc::clone(&cs_poll);

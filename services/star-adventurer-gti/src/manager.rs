@@ -947,6 +947,7 @@ fn build_hooks(
         // Clear the parameter cache as part of final teardown so a
         // future `start()` on the same manager (cold restart) does
         // not see stale handshake data.
+        on_cold_start: None,
         shutdown: Box::new(move |conn| {
             let parameters = Arc::clone(&p_sd);
             Box::pin(shutdown_teardown(conn, parameters))

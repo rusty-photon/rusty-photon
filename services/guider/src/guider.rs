@@ -311,6 +311,18 @@ impl Status {
             star_count: summary.star_count,
             star_lost: summary.star_lost,
         };
+        // The metrics window keeps the last 50 frames; the log keeps every
+        // frame's, for a night looked at afterwards.
+        debug!(
+            frame = metrics.frame,
+            state = ?self.state,
+            hfd = metrics.hfd,
+            snr = metrics.snr,
+            star_mass = metrics.star_mass,
+            star_count = metrics.star_count,
+            star_lost = metrics.star_lost,
+            "frame measured"
+        );
         if self.metrics.len() >= METRICS_WINDOW {
             self.metrics.pop_front();
         }

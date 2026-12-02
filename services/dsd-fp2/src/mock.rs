@@ -11,6 +11,7 @@
 // never-shipped mock lines would produce false coverage figures.
 #![cfg_attr(coverage_nightly, coverage(off))]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -99,16 +100,49 @@ impl MockState {
     }
 }
 
+/// The environment variable naming the mock binary's power file
+/// ([`MockTransportFactory::from_env`]).
+pub const POWER_FILE_ENV: &str = "DSD_FP2_MOCK_POWER_FILE";
+
 /// Factory producing in-process `FrameTransport`s backed by a shared [`MockState`].
+///
+/// With a power file, the simulated panel is powered only while that file
+/// exists. While it is absent every `open` fails as an absent port's does,
+/// and every frame sent on a transport already open fails as a port that
+/// has gone does, which is how a test cuts the panel's power before or
+/// during a session. Without one the panel is always powered.
 #[derive(Debug, Clone, Default)]
 pub struct MockTransportFactory {
     state: MockState,
+    power_file: Option<PathBuf>,
 }
 
 impl MockTransportFactory {
     #[must_use]
     pub const fn with_state(state: MockState) -> Self {
-        Self { state }
+        Self {
+            state,
+            power_file: None,
+        }
+    }
+
+    /// The mock binary's factory: powered by the file [`POWER_FILE_ENV`]
+    /// names, or always powered when the variable is unset. A test of the
+    /// spawned binary has no in-process handle, so the variable is how it
+    /// reaches the panel's power.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            state: MockState::default(),
+            power_file: std::env::var_os(POWER_FILE_ENV).map(PathBuf::from),
+        }
+    }
+
+    /// Power the simulated panel by `file`: opens fail until it exists.
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
     }
 
     #[must_use]
@@ -120,8 +154,28 @@ impl MockTransportFactory {
 #[async_trait]
 impl TransportFactory for MockTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
-        Ok(Box::new(MockFrameTransport::new(self.state.clone())))
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
+        Ok(Box::new(MockFrameTransport::new(
+            self.state.clone(),
+            self.power_file.clone(),
+        )))
     }
+}
+
+/// The error an unpowered panel's port gives, or `None` while the panel is
+/// powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated panel is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 /// Parses a setter argument and applies it, answering with the panel's
@@ -144,13 +198,16 @@ fn set_parsed<T: std::str::FromStr>(arg: &str, apply: impl FnOnce(T)) -> String 
 pub struct MockFrameTransport {
     state: MockState,
     pending: Option<Vec<u8>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 impl MockFrameTransport {
-    const fn new(state: MockState) -> Self {
+    const fn new(state: MockState, power_file: Option<PathBuf>) -> Self {
         Self {
             state,
             pending: None,
+            power_file,
         }
     }
 
@@ -233,6 +290,9 @@ impl MockFrameTransport {
 #[async_trait]
 impl FrameTransport for MockFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         let cmd = std::str::from_utf8(bytes)
             .map_err(|e| TransportError::Framing(format!("non-UTF8 frame in mock: {e}")))?;
         let response = self.handle(cmd).await;

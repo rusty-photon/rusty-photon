@@ -159,6 +159,7 @@ async fn alternating_failure_and_success_does_not_leak_count() {
             })
         }),
         on_last_disconnect: Box::new(|_| Box::pin(async { StateAssertion::Asserted })),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: None,
     };

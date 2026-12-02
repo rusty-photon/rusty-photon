@@ -8,9 +8,13 @@ measures how far a set of guide stars has moved, and corrects the mount
 with `PulseGuide` on one ASCOM Alpaca Telescope. `rp` commands it over
 an HTTP API.
 
-**The service is built and has not yet guided on sky.** This document
-is the design the implementation is written against. The service, its
-setup page and its packages are built, and so is the guiding core,
+**The service is built and guides on sky on rig2.** It calibrates and
+guides the Mach 1 there under `rp`, with every control value at its
+default
+([its first light](../validation/2026-11-29-guider-first-light-rig2/README.md)).
+This document is the design the implementation is written against. The
+service, its setup page and its packages are built, and so is the
+guiding core,
 `crates/rp-guiding`: the star selection, the measurement, the
 calibration, the control, dither and settling.
 [ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)
@@ -423,7 +427,10 @@ held to the call deadline: a slow read is not a stuck pulse.
   rate, the last count of a pulse of 100 ms or less often arriving up
   to 1.9 s after the pulse. From 100 ms East and Dec deliver their
   travel within a count, once that last count is in, and West about
-  1.5 ticks (0.5″) more, its edge steps there being above the trim. The plan's stage G5 settles `mount.min_pulse` on sky.
+  1.5 ticks (0.5″) more, its edge steps there being above the trim. The plan's stage G5 settles `mount.min_pulse` on sky for the GTi.
+  rig2's Mach 1, which its driver passes each pulse to as a length in
+  milliseconds, guides on the default, 20 ms
+  ([its record](../validation/2026-11-29-guider-first-light-rig2/README.md#the-values-for-the-mach-1)).
 - No pulse is sent in `looping`, `paused` or `star_lost`, or after a
   frame that failed.
 
@@ -497,9 +504,10 @@ within `stars.search_region_px` of its position in the last frame in
 which it was usable. A star is **usable** in a frame when its
 signal-to-noise ratio is at least `stars.min_snr`, it is not too sharp
 to be a star, and either it lies where the other guide stars place it
-or its flux is within `stars.mass_change` of its reference. Its
-reference is the median of its flux over its last ten usable frames,
-or over all of them while it has fewer. The frame a star was selected in
+or it passes the flux test: its flux is within `stars.mass_change` of
+its reference and not under the flux floor below. Its reference is the
+median of its flux over its last ten usable frames, or over all of them
+while it has fewer. The frame a star was selected in
 is its first usable frame. The frame's offset is the median, on each
 sensor axis, of the usable stars' offsets from their reference
 positions.
@@ -566,15 +574,43 @@ fewer than three stars found.
   ten. They take the place of its last ten usable frames, so the frames
   from before the change no longer count, and each usable frame after
   them takes its place among the ten.
-- **The row.** A frame in which the star is not found, too faint, or
-  within `stars.mass_change` of its reference ends the row. The tenth
-  frame is judged against the new reference.
+- **The row.** A frame in which the star is not found, too faint,
+  within `stars.mass_change` of its reference, or under the flux floor
+  and not placed by the others ends the row. The tenth frame is judged
+  against the new reference.
 - **Noise.** The sharpness test keeps a hot pixel from becoming the
   reference while the star is behind cloud. For a star the others do not
   place, ten frames in a row keep out noise that reaches
-  `stars.min_snr` in a frame now and then.
+  `stars.min_snr` in a frame now and then, and the flux floor keeps out
+  light far fainter than the star's, however long it lasts.
 - **Ten** is a starting value of this design, for the frames the
   reference is taken over and for the frames in a row alike.
+
+**The flux floor.** A star's flux under a tenth of its brightest
+reference fails the flux test, whatever `stars.mass_change`. Behind
+thick cloud too little of a star's light is left to tell from the
+sky's. An aperture that looks for the star settles instead on what the
+cloud lights on the sensor, or on a cluster of warm pixels. Either stays
+where it is, so the pulses that answer it never move it, and each frame
+sends the same correction as the last.
+- **The brightest reference** is the highest the star's reference has
+  been since it was selected. It starts at the star's flux in the frame
+  it was selected in, rises with the reference, and never falls, so a
+  reference that follows a slow dimming down does not take the floor
+  down with it. A new selection starts it again.
+- **A frame under the floor that the others do not place ends the
+  row.** It adds nothing to the reference and does not count towards a
+  new one. The reference keeps the level it had before the cloud, and
+  the star is usable again in the first frame whose flux is back within
+  `stars.mass_change` of it. A star that comes back above the floor but
+  outside that band starts its reference again after ten frames in a
+  row.
+- **A star the others place** is usable under the floor, as it is
+  outside the band: its position says that it is the star.
+- **A tenth** is a starting value of this design. It keeps a star
+  usable through the dimming of haze and thin cloud, and refuses the
+  light a lost star's aperture settles on behind thick cloud, which has
+  measured a few hundredths of the star's flux.
 
 **A star-lost frame** is one with fewer than `stars.min` usable stars.
 It gives no offset and is followed by no pulse. In `guiding` it moves
@@ -596,6 +632,10 @@ half-flux diameter, signal-to-noise ratio and flux of its usable stars,
 their count, and whether it was a star-lost frame. A frame of `looping`
 on which selection found too few stars has no usable star, and is a
 star-lost frame. `GET /api/v1/guiding/metrics` returns the window.
+The service also logs each entry at debug level, as `frame measured`
+with the state the frame was measured in, so that every frame's
+half-flux diameter stays in its log once it has left the window. The
+guide log has no column for it: PHD2's has none.
 
 No dark frame and no defect map is applied.
 
@@ -1724,7 +1764,12 @@ G1 found"). The stars': the star defaults keep all 8 guide stars usable
 in all 1,441 frames of an hour recorded on rig2, each scattering at most
 0.11 px
 ([its record](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)).
-The plan's stage G5 settles the control values and the rest on sky.
+On sky, rig2's Mach 1 guides with every `mount`, `control`, `stars`,
+`calibration` and `settling` value at these defaults: an hour at 0.47″
+total RMS, and its first night at 0.45″ to 0.61″
+([its record](../validation/2026-11-29-guider-first-light-rig2/README.md#the-values-for-the-mach-1)).
+The plan's stage G5 settles the control values and the rest for pier1's
+GTi.
 
 `guider doctor [--config <file>] [--json]` checks the configuration
 without starting the service, as every service's doctor does
@@ -1822,6 +1867,25 @@ verifiers take that `503` as proof that the service serves
   the login, and a save from another site.
 - **Not ConformU.** The guider is no Alpaca device, so there is nothing
   for ConformU to check.
+
+## Real-hardware validation
+
+The evidence trail is [`docs/validation/`](../validation/README.md). This
+service's records:
+
+- [2026-11-22 — an hour of guide frames recorded on rig2 and replayed](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)
+  (the QHY5III678M binned 2 × 2, Windows 11 x64): the star selection and
+  measurement over 1,441 frames, with the default star values.
+- [2026-11-28 — the service brought up on rig2 under `rp`](../validation/2026-11-28-guider-bring-up-rig2/README.md)
+  (the QHY5III678M binned 2 × 2, and the Mach 1 GTO through an ASCOM
+  Remote Server bridge, Windows 11 x64): `guider doctor` and `rp`'s check
+  of the guider's devices pass, 8 guide stars are selected on sky, and a
+  calibration's West leg is measured.
+- [2026-11-29 to 2026-12-01 — first light on rig2 under `rp`](../validation/2026-11-29-guider-first-light-rig2/README.md)
+  (the same devices): a calibration on the east pier side, guiding at
+  0.45″ to 0.61″ total RMS on the defaults, an hour at 0.47″ with no
+  star lost, and the flux floor holding a star lost through a test
+  dimming.
 
 ## MVP Scope
 

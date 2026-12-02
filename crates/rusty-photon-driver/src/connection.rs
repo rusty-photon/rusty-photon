@@ -1,4 +1,4 @@
-//! The rule for an ASCOM `Connected` write on a device that may have left the
+//! The rules for an ASCOM `Connected` write on a device that may have left the
 //! bus.
 //!
 //! A driver whose device can disappear under an open session (a USB camera or
@@ -7,6 +7,12 @@
 //! the driver. What a `Connected` write then does with the answer is one rule
 //! for every such driver, and it lives here: [`connected_transition`] takes the
 //! facts as booleans and picks a [`ConnectedTransition`].
+//!
+//! A serial driver's transport recovers a lost link by itself, and
+//! [`refuse_connect_while_reconnecting`] is the rule for a `Connected = true`
+//! that arrives while it does.
+
+use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult};
 
 /// What an ASCOM `Connected` write has to do, given the session the device holds.
 ///
@@ -84,10 +90,63 @@ pub const fn connected_transition(requested: bool, held: bool, lost: bool) -> Co
     }
 }
 
+/// Refuse a `Connected = true` while the driver's transport reconnects to the
+/// device `device` names.
+///
+/// A serial driver's transport (`rusty-photon-shared-transport`) hands out a
+/// session during a reconnect, whose requests answer that the link is
+/// reconnecting, and a device built on it reads `Connected` as `false` until
+/// the link recovers. A connect that took that session would succeed while
+/// `Connected` read back `false`. Refused instead, a connect that succeeds is
+/// one that reads back as connected, and the client connects again once the
+/// link is back. A device that already holds a session keeps it: the session
+/// follows the recovered link, and the device reads connected again with no
+/// second connect.
+///
+/// `reconnecting` is the transport's `is_reconnecting()`, the flag its
+/// request gate refuses a session's requests on.
+///
+/// ```
+/// use ascom_alpaca::ASCOMErrorCode;
+/// use rusty_photon_driver::refuse_connect_while_reconnecting;
+///
+/// assert!(refuse_connect_while_reconnecting("Focuser", false).is_ok());
+/// let refused = refuse_connect_while_reconnecting("Focuser", true).unwrap_err();
+/// assert_eq!(refused.code, ASCOMErrorCode::NOT_CONNECTED);
+/// ```
+///
+/// # Errors
+///
+/// `NOT_CONNECTED`, naming `device`, while `reconnecting`.
+pub fn refuse_connect_while_reconnecting(device: &str, reconnecting: bool) -> ASCOMResult<()> {
+    if reconnecting {
+        return Err(ASCOMError::new(
+            ASCOMErrorCode::NOT_CONNECTED,
+            format!("{device} is not connected: its link is down and reconnecting"),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connect_while_the_link_reconnects_is_refused_as_not_connected_naming_the_device() {
+        let refused = refuse_connect_while_reconnecting("Pocket Powerbox", true).unwrap_err();
+        assert_eq!(refused.code, ASCOMErrorCode::NOT_CONNECTED);
+        assert_eq!(
+            refused.message,
+            "Pocket Powerbox is not connected: its link is down and reconnecting"
+        );
+    }
+
+    #[test]
+    fn a_connect_while_the_link_is_up_goes_ahead() {
+        refuse_connect_while_reconnecting("Pocket Powerbox", false).unwrap();
+    }
 
     #[test]
     fn connecting_with_no_session_held_opens_one() {

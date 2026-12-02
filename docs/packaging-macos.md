@@ -98,13 +98,15 @@ but noisy.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`,
 `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-`pa-scops-oag`, `dsd-fp2`, `star-adventurer-gti`)
+`pa-scops-oag`, `star-adventurer-gti`)
 validate their hardware eagerly at startup and exit if the device is
 missing — by design, so a broken device is never advertised on the
 network. Until the device is attached (and its path matches the config —
 serial devices appear as `/dev/tty.usbserial-*` / `/dev/cu.*` on macOS),
 launchd respawns the service every ~10 s; it comes up by itself once the
-hardware appears. The cameras and the network-only services serve with no
+hardware appears. `dsd-fp2` validates its flat panel at startup too, but
+serves the panel as not connected when that fails, and opens it at a
+client's connect. The cameras and the network-only services serve with no
 hardware attached.
 
 Because brew-installed binaries are downloaded by Homebrew's curl (no

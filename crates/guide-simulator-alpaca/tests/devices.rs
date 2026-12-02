@@ -277,13 +277,9 @@ async fn an_image_arrives_once_the_readout_is_over() {
         .start_exposure(Duration::from_millis(20), true)
         .await
         .unwrap();
-    for _ in 0..500 {
-        if camera.camera_state().await.unwrap() == CameraState::Reading {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(camera.camera_state().await.unwrap(), CameraState::Reading);
+    // The readout is proven by the time the image took, not by catching
+    // `Reading` in progress: a stalled poll can miss a transient state.
+    // The tests below hold `Reading` for 10 s, against a 5 s poll.
     wait_ready(&*camera).await;
     assert!(asked.elapsed() >= Duration::from_millis(20) + readout);
     assert_eq!(camera.camera_state().await.unwrap(), CameraState::Idle);
