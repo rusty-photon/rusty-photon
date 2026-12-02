@@ -17,8 +17,7 @@ Two methods focus a train today:
   provider's capture sweep (`focus_train`).
 - **A guiding train in session**, by `rp`'s guide-metric `auto_focus`:
   it moves the guiding train's own focuser while the guider guides and
-  reads the median HFD of the guider's frames from its metrics window
-  ([rp.md § `auto_focus` Contract](../services/rp.md#auto_focus-contract)).
+  reads the median HFD of the guider's frames from its metrics window.
   The provider's `shared: true` walk calls it for a refocus plan's
   `guide` step, and `deep_sky.json` calls it on `guide_focus_degraded`.
 
@@ -105,8 +104,7 @@ lock and, on resume, does not write again the frame settings the sweep's
 captures changed. So the provider stops the run, and afterwards puts
 the field back and starts a new one. A call on a guiding train while it
 guides is no longer refused at the lease acquire, as a training run is
-today
-([focus-model.md § Training runs on a guiding train](../services/focus-model.md#training-runs-on-a-guiding-train)).
+today.
 
 `focus_train` takes an optional `center` argument, `{train_id, ra, dec,
 duration, tolerance_arcsec, max_attempts}`: the arguments of `rp`'s
@@ -214,6 +212,12 @@ the centering parameters it passes `center_on_target`, when
 `params.centering` is true; the provider uses it only when it stopped
 guiding.
 
+The document builds `center` from expressions, so the DSL accepts a
+`$expr` as a member value of an object written directly as a tool
+argument, one level deep; deeper nesting and arrays stay load errors.
+Expressions have no object literals, so each call site holds one call
+with `center` and one without, under `if params.centering`.
+
 What the rule records follows from which camera measured: when `steps`
 holds a step run in an imaging train, it records the result's `hfr` as
 `session.last_focus_hfr` and `temperature_c` as
@@ -240,7 +244,7 @@ design first, BDD second, code third.
 |-------|-------------|--------|
 | U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch without its escalation), focus-model.md (`shared` gone and every call a walk, a guiding train without a focuser of its own no longer refused (D2); the stop, re-centre and restart with the `center` argument, `focus_train` gated (D3); `determine_filter_offsets` likewise (D4); the walk's top-level fields; the registration's `requires_tools` and gate map (D5)), session-runner.md (D6), and [rp-focus-curve.md](../crates/rp-focus-curve.md) (one consumer) | Not started |
 | U2 | `focus-model`: every call walks the plan; the guide step captures through the guide camera under the train lease, guiding stopped before it, the field re-centred and guiding started after it (D1–D4); the registration's `requires_tools` and gate map, and `bdd-infra`'s registration, lose `auto_focus` and gain `stop_guiding`, `start_guiding` and `center_on_target` (D5) | Not started |
-| U3 | `session-runner`: `deep_sky.json`'s `guide-af-on-degraded` calls `focus_train`, every `focus_train` passes `center`, `refocus-on-escalation` retires (D6) | Not started |
+| U3 | `session-runner`: the DSL accepts a `$expr` one level inside an object argument; `deep_sky.json`'s `guide-af-on-degraded` calls `focus_train`, every `focus_train` passes `center`, `refocus-on-escalation` retires (D6) | Not started |
 | U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block, the `guide` metric and the watch's escalation retire; the refocus plan's guide-train step names the guide camera (D1, D5). Each rig's `plugins[]` entry for focus-model drops `auto_focus` before a U4 build is installed on it | Not started |
 | U5 | On sky: a guide refocus on pier1, the EAF through the main camera and the Scops OAG's focuser through the guide camera, guiding stopped, the field re-centred and guiding started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |
 
