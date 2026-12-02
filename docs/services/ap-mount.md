@@ -350,7 +350,9 @@ releases a session on it.
    has just read:
    - **A move with no end of its own is stopped.** On a controller that
      does not read parked, an axis that reads moving with no goto in
-     flight is a keypad button held, or another program's `:Mn#`: the
+     flight is a keypad button held, another program's `:Mn#`, or a
+     guide pulse in flight, the driver's own from before a reload or one
+     on the ST-4 port, which the quit merely cuts short: the
      hook reads the status once more, sends `:Q#` only if that read
      still shows the mount unparked and moving, and reads the status
      until no axis moves, for up to `mount.start_stop_wait` (3 s by
@@ -1694,8 +1696,9 @@ Every write is atomic, a temporary file in the same directory synced
 and renamed, and one lock orders every read and write, as
 `star-adventurer-gti`'s mount state record is kept
 ([star-adventurer-gti.md § The mount state record](star-adventurer-gti.md#the-mount-state-record)).
-It is written only when something in it changes. A write that fails is
-retried at every tick, logged once at `warn!`; the driver acts on what
+It is written only when something in it changes, by a writer thread of
+its own, so a slow or stalled disk never holds the poll or the safety
+work. A write that fails is retried at every tick, logged once at `warn!`; the driver acts on what
 it holds in memory meanwhile, so a void it could not write still
 refuses a resume in this process.
 

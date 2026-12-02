@@ -3,14 +3,17 @@
 //!
 //! It holds the uninitialized verdict. Every write is atomic, and one lock
 //! orders every read and write. It is written only when what it holds
-//! changes; a write that fails is retried at every tick and logged once at
-//! `warn!`, and the driver acts on what it holds in memory meanwhile. A
+//! changes, by a writer thread of its own, so a slow or stalled disk never
+//! holds the poll; a write that fails is retried at every tick and logged
+//! once at `warn!`, and the driver acts on what it holds in memory
+//! meanwhile. A
 //! record that exists and does not parse reads as the closed side: the
 //! controller uninitialized. See `docs/services/ap-mount.md` § The state
 //! record.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -50,11 +53,20 @@ struct Held {
     warned: bool,
 }
 
-/// The record and the lock that orders its reads and writes.
+/// What the record and its writer thread share.
 #[derive(Debug)]
-pub struct StateRecord {
+struct Shared {
     path: PathBuf,
     held: Mutex<Held>,
+}
+
+/// The record, the lock that orders its reads and writes, and the writer
+/// thread that writes the file.
+#[derive(Debug)]
+pub struct StateRecord {
+    shared: Arc<Shared>,
+    /// Wakes the writer thread; dropping it ends the thread.
+    nudge: Sender<()>,
 }
 
 /// The record's path for the configuration at `config_path`.
@@ -91,56 +103,73 @@ impl StateRecord {
             written,
             warned: false,
         };
-        (
-            Self {
-                path,
-                held: Mutex::new(held),
-            },
-            loaded,
-        )
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+        let shared = Arc::new(Shared {
+            path,
+            held: Mutex::new(held),
+        });
+        let (nudge, woken) = mpsc::channel::<()>();
+        let writer = Arc::clone(&shared);
+        let spawned = std::thread::Builder::new()
+            .name("ap-mount-state-record".to_owned())
+            .spawn(move || {
+                for () in woken {
+                    writer.flush();
+                }
+            });
+        if let Err(e) = spawned {
+            warn!("the state record's writer thread could not start ({e}); it is not written");
+        }
+        (Self { shared, nudge }, loaded)
     }
 
     /// The verdict the record holds.
     #[must_use]
     pub fn verdict(&self) -> Option<Verdict> {
-        self.lock().record.verdict
+        self.shared.lock().record.verdict
     }
 
-    /// Records `verdict`, writing the file when it changes what the file
-    /// holds.
+    /// Records `verdict`. The writer thread writes the file when it does
+    /// not hold what the record holds, so a call while an earlier write
+    /// failed retries it.
     pub fn set_verdict(&self, verdict: Verdict) {
-        let mut held = self.lock();
+        let mut held = self.shared.lock();
         if held.record.verdict != Some(verdict) {
             held.record.verdict = Some(verdict);
             held.written = false;
         }
-        self.flush(&mut held);
+        let unwritten = !held.written;
         drop(held);
-    }
-
-    /// Writes what the file does not yet hold; the poll calls it at every
-    /// tick, so a failed write is retried.
-    pub fn retry(&self) {
-        let mut held = self.lock();
-        self.flush(&mut held);
-        drop(held);
-    }
-
-    fn flush(&self, held: &mut Held) {
-        if held.written {
-            return;
+        if unwritten {
+            // The thread ends only when this sender drops.
+            let _ = self.nudge.send(());
         }
-        let result = serde_json::to_value(&held.record)
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes what the file does not yet hold, the lock released while the
+    /// disk works; a record changed meanwhile stays unwritten for the next
+    /// nudge.
+    fn flush(&self) {
+        let record = {
+            let held = self.lock();
+            if held.written {
+                return;
+            }
+            held.record.clone()
+        };
+        let result = serde_json::to_value(&record)
             .map_err(std::io::Error::other)
             .and_then(|value| rusty_photon_config::save(&self.path, &value));
+        let mut held = self.lock();
         match result {
             Ok(()) => {
-                debug!(path = %self.path.display(), record = ?held.record, "state record written");
-                held.written = true;
+                debug!(path = %self.path.display(), ?record, "state record written");
+                held.written = held.record == record;
                 held.warned = false;
             }
             Err(e) => {
@@ -155,12 +184,31 @@ impl StateRecord {
                 }
             }
         }
+        drop(held);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    /// Waits for the writer thread to leave `path` holding a record.
+    fn written(path: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                return text;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} was never written",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn test_state_record_path_sits_beside_the_configuration() {
@@ -193,6 +241,7 @@ mod tests {
         let path = dir.path().join("r.json");
         let (record, _) = StateRecord::open(path.clone());
         record.set_verdict(Verdict::Uninitialized);
+        written(&path);
         let (reopened, loaded) = StateRecord::open(path);
         assert_eq!(
             loaded,
@@ -211,6 +260,7 @@ mod tests {
         let (record, _) = StateRecord::open(path.clone());
         std::fs::remove_file(&path).unwrap();
         record.set_verdict(Verdict::Initialized);
+        std::thread::sleep(Duration::from_millis(200));
         assert!(!path.exists());
     }
 
@@ -222,9 +272,10 @@ mod tests {
         let path = blocker.join("r.json");
         let (record, _) = StateRecord::open(path.clone());
         record.set_verdict(Verdict::Uninitialized);
+        std::thread::sleep(Duration::from_millis(200));
         assert!(!path.exists());
         std::fs::remove_file(&blocker).unwrap();
-        record.retry();
-        assert!(path.exists());
+        record.set_verdict(Verdict::Uninitialized);
+        assert!(written(&path).contains("uninitialized"));
     }
 }
