@@ -262,6 +262,15 @@ star that moves during the exposure trails as it would on a real sensor.
 - **Hot pixels.** `hot_pixels` of them, at random positions fixed for the
   run. Each gains `hot_pixel_e_per_s` electrons per second, outside the
   Bayer response.
+- **A covered sensor.** While the sensor is covered it takes no star
+  light and no sky. Its hot pixels, its noise and its bias stay, so its
+  frames are darks. A scenario covers and uncovers it, as a cover over
+  the guide scope closes and opens. The guider's dark library is tested
+  on such frames
+  ([guider.md § Testing](../services/guider.md#testing),
+  [guide-darks.md § Testing Strategy](../services/guide-darks.md#testing-strategy)).
+  The covered sensor is designed and not yet built: it comes with the
+  native guider's stage G8.
 - **Noise.** Each pixel's electrons are drawn from a Poisson distribution
   about the expected count, and Gaussian read noise of `read_noise_e` is
   added. At 20 expected electrons or more, both are drawn together as one

@@ -1,0 +1,98 @@
+2026-12-01T17:56:49.323-06:00 ap-gto-probe.ps1 sha256 03b5a4fe2b9658e09dff582a69f52ac774ad5de184e6077feb99dd6e4b8a56fa
+2026-12-01T17:56:49.327-06:00 PowerShell 5.1.26100.9818 on Microsoft Windows NT 10.0.26300.0
+2026-12-01T17:56:49.339-06:00 parameter ControllerNote = VCP4-P02-22 (rig2 Mach 1 GTO, GTOCP4)
+2026-12-01T17:56:49.339-06:00 parameter HttpHost = <mount>
+2026-12-01T17:56:49.341-06:00 parameter Note = A0 day-time reads, APCC running
+2026-12-01T17:56:49.341-06:00 parameter OutDir = .\day-reads
+2026-12-01T17:56:49.343-06:00 parameter TcpHost = <mount>
+2026-12-01T17:56:49.343-06:00 parameter UdpHost = <mount>
+2026-12-01T17:56:49.345-06:00 mode snapshot; idle 400 ms, total 3000 ms, gap 250 ms, connect timeout 3000 ms; state from :GOS#
+2026-12-01T17:56:49.356-06:00 plan tcp snapshot: :V# :GR# :GD# :GOS# :G_E# :GA# :GZ# :GS# :GL# :GC# :Gt# :Gg# :GG# :pS# :Rr# :Rd# :ITP# :IUP# :GH# :Gh# :GM# :HRG# :HDG# :GP#
+2026-12-01T17:56:49.356-06:00 plan udp snapshot: :V# :GR# :GD# :GOS# :G_E# :GA# :GZ# :GS# :GL# :GC# :Gt# :Gg# :GG# :pS# :Rr# :Rd# :ITP# :IUP# :GH# :Gh# :GM# :HRG# :HDG# :GP#
+2026-12-01T17:56:49.358-06:00 plan http snapshot: :V# :GR# :GD# :GOS# :G_E# :GA# :GZ# :GS# :GL# :GC# :Gt# :Gg# :GG# :pS# :Rr# :Rd# :ITP# :IUP# :GH# :Gh# :GM# :HRG# :HDG# :GP#
+2026-12-01T17:56:49.804-06:00 tcp: open
+2026-12-01T17:56:50.573-06:00 tcp #1.1 :V# -> reply first 11 ms last 11 ms reply VCP4-P02-22#\x0a
+2026-12-01T17:56:51.237-06:00 tcp #1.2 :GR# -> reply first 1 ms last 1 ms reply 04:02:42.57#\x0a
+2026-12-01T17:56:51.911-06:00 tcp #1.3 :GD# -> reply first 1 ms last 1 ms reply +89*59:59.1#\x0a
+2026-12-01T17:56:52.583-06:00 tcp #1.4 :GOS# -> reply first 0 ms last 0 ms reply P99000271P000039#\x0a
+2026-12-01T17:56:53.256-06:00 tcp #1.5 :G_E# -> reply first 1 ms last 1 ms reply 0#\x0a
+2026-12-01T17:56:53.928-06:00 tcp #1.6 :GA# -> reply first 1 ms last 1 ms reply +31*32:50.9#\x0a
+2026-12-01T17:56:54.602-06:00 tcp #1.7 :GZ# -> reply first 1 ms last 1 ms reply +00*02:39.1#\x0a
+2026-12-01T17:56:55.271-06:00 tcp #1.8 :GS# -> reply first 1 ms last 1 ms reply 22:02:46.46#\x0a
+2026-12-01T17:56:55.945-06:00 tcp #1.9 :GL# -> reply first 1 ms last 1 ms reply 17:56:54.67#\x0a
+2026-12-01T17:56:56.618-06:00 tcp #1.10 :GC# -> reply first 1 ms last 1 ms reply 12/1/26#\x0a
+2026-12-01T17:56:57.291-06:00 tcp #1.11 :Gt# -> reply first 1 ms last 1 ms reply +31*32:51.0#\x0a
+2026-12-01T17:56:57.965-06:00 tcp #1.12 :Gg# -> reply first 1 ms last 1 ms reply +99*22:55.0#\x0a
+2026-12-01T17:56:58.632-06:00 tcp #1.13 :GG# -> reply first 1 ms last 1 ms reply 06:00:00.00#\x0a
+2026-12-01T17:56:59.308-06:00 tcp #1.14 :pS# -> reply first 0 ms last 0 ms reply West#\x0a
+2026-12-01T17:56:59.980-06:00 tcp #1.15 :Rr# -> reply first 1 ms last 1 ms reply -54148#\x0a
+2026-12-01T17:57:00.652-06:00 tcp #1.16 :Rd# -> reply first 1 ms last 1 ms reply 0#\x0a
+2026-12-01T17:57:01.326-06:00 tcp #1.17 :ITP# -> reply first 0 ms last 0 ms reply 23#\x0a
+2026-12-01T17:57:02.000-06:00 tcp #1.18 :IUP# -> reply first 0 ms last 0 ms reply 23#\x0a
+2026-12-01T17:57:02.671-06:00 tcp #1.19 :GH# -> reply first 1 ms last 1 ms reply -06:00:00.15#\x0a
+2026-12-01T17:57:03.346-06:00 tcp #1.20 :Gh# -> reply first 1 ms last 1 ms reply -06:00:00.15#\x0a
+2026-12-01T17:57:04.017-06:00 tcp #1.21 :GM# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a
+2026-12-01T17:57:04.689-06:00 tcp #1.22 :HRG# -> reply first 1 ms last 1 ms reply -69*31:32.9#\x0a
+2026-12-01T17:57:05.363-06:00 tcp #1.23 :HDG# -> reply first 1 ms last 1 ms reply +239*21:18.5#\x0a
+2026-12-01T17:57:06.036-06:00 tcp #1.24 :GP# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a
+2026-12-01T17:57:06.193-06:00 tcp: closed
+2026-12-01T17:57:06.193-06:00 udp: open
+2026-12-01T17:57:06.882-06:00 udp #1.1 :V# -> reply first 11 ms last 11 ms reply VCP4-P02-22#\x0a
+2026-12-01T17:57:07.556-06:00 udp #1.2 :GR# -> reply first 1 ms last 1 ms reply 04:02:58.93#\x0a
+2026-12-01T17:57:08.232-06:00 udp #1.3 :GD# -> reply first 1 ms last 1 ms reply +89*59:59.1#\x0a
+2026-12-01T17:57:08.905-06:00 udp #1.4 :GOS# -> reply first 1 ms last 1 ms reply P99000271P000039#\x0a
+2026-12-01T17:57:09.576-06:00 udp #1.5 :G_E# -> reply first 1 ms last 1 ms reply 0#\x0a
+2026-12-01T17:57:10.248-06:00 udp #1.6 :GA# -> reply first 3 ms last 3 ms reply +31*32:50.9#\x0a
+2026-12-01T17:57:10.920-06:00 udp #1.7 :GZ# -> reply first 1 ms last 1 ms reply +00*02:39.1#\x0a
+2026-12-01T17:57:11.592-06:00 udp #1.8 :GS# -> reply first 1 ms last 1 ms reply 22:03:02.83#\x0a
+2026-12-01T17:57:12.263-06:00 udp #1.9 :GL# -> reply first 1 ms last 1 ms reply 17:57:10.99#\x0a
+2026-12-01T17:57:12.933-06:00 udp #1.10 :GC# -> reply first 1 ms last 1 ms reply 12/1/26#\x0a
+2026-12-01T17:57:13.608-06:00 udp #1.11 :Gt# -> reply first 0 ms last 0 ms reply +31*32:51.0#\x0a
+2026-12-01T17:57:14.279-06:00 udp #1.12 :Gg# -> reply first 1 ms last 1 ms reply +99*22:55.0#\x0a
+2026-12-01T17:57:14.953-06:00 udp #1.13 :GG# -> reply first 1 ms last 1 ms reply 06:00:00.00#\x0a
+2026-12-01T17:57:15.625-06:00 udp #1.14 :pS# -> reply first 0 ms last 0 ms reply West#\x0a
+2026-12-01T17:57:16.297-06:00 udp #1.15 :Rr# -> reply first 1 ms last 1 ms reply -54148#\x0a
+2026-12-01T17:57:16.969-06:00 udp #1.16 :Rd# -> reply first 1 ms last 1 ms reply 0#\x0a
+2026-12-01T17:57:17.641-06:00 udp #1.17 :ITP# -> reply first 0 ms last 0 ms reply 23#\x0a
+2026-12-01T17:57:18.312-06:00 udp #1.18 :IUP# -> reply first 1 ms last 1 ms reply 23#\x0a
+2026-12-01T17:57:18.982-06:00 udp #1.19 :GH# -> reply first 1 ms last 1 ms reply -06:00:00.15#\x0a
+2026-12-01T17:57:19.654-06:00 udp #1.20 :Gh# -> reply first 1 ms last 1 ms reply -06:00:00.15#\x0a
+2026-12-01T17:57:20.325-06:00 udp #1.21 :GM# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a
+2026-12-01T17:57:20.997-06:00 udp #1.22 :HRG# -> reply first 1 ms last 1 ms reply -69*31:32.9#\x0a
+2026-12-01T17:57:21.669-06:00 udp #1.23 :HDG# -> reply first 1 ms last 1 ms reply +239*21:18.5#\x0a
+2026-12-01T17:57:22.342-06:00 udp #1.24 :GP# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a
+2026-12-01T17:57:22.373-06:00 udp: closed
+2026-12-01T17:57:22.373-06:00 http: open
+2026-12-01T17:57:22.452-06:00 http: first response: HTTP/1.0 200; Pragma: no-cache; Content-Type: text/html; Expires: Fri, 10 Apr 2008 14:00:00 GMT; Server: lwIP/1.3.1 (http://savannah.nongnu.org/projects/lwip)
+2026-12-01T17:57:22.469-06:00 http #1.1 :V# -> reply first 8 ms last 49 ms reply VCP4-P02-22#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.469-06:00 http #1.2 :GR# -> reply first 1 ms last 2 ms reply 04:03:14.56#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.469-06:00 http #1.3 :GD# -> reply first 1 ms last 1 ms reply +89*59:59.1#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.484-06:00 http #1.4 :GOS# -> reply first 1 ms last 1 ms reply P99000271P000039#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.484-06:00 http #1.5 :G_E# -> reply first 1 ms last 1 ms reply 0#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.484-06:00 http #1.6 :GA# -> reply first 1 ms last 1 ms reply +31*32:50.9#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.484-06:00 http #1.7 :GZ# -> reply first 1 ms last 1 ms reply +00*02:39.1#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.484-06:00 http #1.8 :GS# -> reply first 1 ms last 1 ms reply 22:03:14.43#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.500-06:00 http #1.9 :GL# -> reply first 1 ms last 1 ms reply 17:57:21.89#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.500-06:00 http #1.10 :GC# -> reply first 1 ms last 1 ms reply 12/1/26#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.500-06:00 http #1.11 :Gt# -> reply first 1 ms last 1 ms reply +31*32:51.0#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.516-06:00 http #1.12 :Gg# -> reply first 4 ms last 5 ms reply +99*22:55.0#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.516-06:00 http #1.13 :GG# -> reply first 4 ms last 4 ms reply 06:00:00.00#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.516-06:00 http #1.14 :pS# -> reply first 1 ms last 1 ms reply West#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.516-06:00 http #1.15 :Rr# -> reply first 1 ms last 1 ms reply -54148#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.532-06:00 http #1.16 :Rd# -> reply first 1 ms last 1 ms reply 0#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.532-06:00 http #1.17 :ITP# -> reply first 1 ms last 1 ms reply 23#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.532-06:00 http #1.18 :IUP# -> reply first 1 ms last 1 ms reply 23#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.532-06:00 http #1.19 :GH# -> reply first 1 ms last 1 ms reply -06:00:00.15#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.548-06:00 http #1.20 :Gh# -> reply first 1 ms last 1 ms reply -06:00:00.15#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.548-06:00 http #1.21 :GM# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.548-06:00 http #1.22 :HRG# -> reply first 1 ms last 1 ms reply -69*31:32.9#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.548-06:00 http #1.23 :HDG# -> reply first 1 ms last 1 ms reply +239*21:18.5#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.548-06:00 http #1.24 :GP# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a\x0d\x0a http 200
+2026-12-01T17:57:22.612-06:00 http: closed
+2026-12-01T17:57:22.628-06:00 summary http, reply: 24
+2026-12-01T17:57:22.628-06:00 summary tcp, reply: 24
+2026-12-01T17:57:22.628-06:00 summary udp, reply: 24
+2026-12-01T17:57:22.644-06:00 wrote 2026-12-01-rig2-parked-http.replies (1 snapshots)
+2026-12-01T17:57:22.660-06:00 wrote 2026-12-01-rig2-parked-tcp.replies (1 snapshots)
+2026-12-01T17:57:22.660-06:00 wrote 2026-12-01-rig2-parked-udp.replies (1 snapshots)
+2026-12-01T17:57:22.660-06:00 done at 2026-12-01T17:57:22.660-06:00

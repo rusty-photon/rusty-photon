@@ -116,6 +116,12 @@ what they were asked:
 - **A camera that comes back changed.** `set_pixel_size` changes the
   pixel size the camera reports, as a camera that comes back from its
   driver with another sensor does.
+- **A covered camera.** `set_covered` covers or uncovers the simulated
+  sensor ([guide-simulator.md § The image](guide-simulator.md#the-image)):
+  a frame started while it is covered is a dark. The camera still takes
+  only exposures with `Light` true, as a camera with no shutter takes
+  its darks. Designed and not yet built, with the native guider's stage
+  G8.
 - **The mount.** `slew` moves the pointing over a duration and ends on a
   pier side; `park`, `set_tracking` and `set_can_pulse_guide` change
   what the mount check reads; `set_rate_factors` makes pulses move the
