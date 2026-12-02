@@ -1,8 +1,11 @@
-//! The Telescope members: the reads, the capability flags, and
-//! `DestinationSideOfPier`. Every member that moves or stops the mount, and
-//! every write, answers `NOT_IMPLEMENTED` with its `Can*` flag false, the
-//! trait's default, until the driver serves it; the site, clock, rate, guide
-//! rate, pier-side and refraction writes answer `NOT_IMPLEMENTED` for good
+//! The Telescope members: the reads, the capability flags,
+//! `DestinationSideOfPier`, and the slews, the abort, the sync, the tracking
+//! writes and the target and settle writes over [`super::commands`]. Park,
+//! Unpark, the pulses, the Actions and `CommandString` answer
+//! `NOT_IMPLEMENTED` with their `Can*` flags false, the trait's default,
+//! until the driver serves them. The alt/az members, `MoveAxis`,
+//! `FindHome`, `SetPark` and the site, clock, rate, guide rate, pier-side
+//! and refraction writes answer `NOT_IMPLEMENTED`, their `Can*` flags false
 //! (`docs/services/ap-mount.md` § ASCOM Telescope Mapping).
 
 use std::ops::RangeInclusive;
@@ -17,9 +20,33 @@ use ascom_alpaca::{ASCOMError, ASCOMResult};
 use async_trait::async_trait;
 use chrono::{NaiveDate, TimeDelta};
 
+use tracing::debug;
+
+use super::commands::MAX_SETTLE;
 use super::MountDevice;
 use crate::controller::Controller;
 use crate::error::ApMountError;
+use crate::motion::Rate;
+
+/// The ASCOM rate of a rate a client may select.
+const fn drive_rate(rate: Rate) -> DriveRate {
+    match rate {
+        Rate::Sidereal => DriveRate::Sidereal,
+        Rate::Lunar => DriveRate::Lunar,
+        Rate::Solar => DriveRate::Solar,
+        Rate::King => DriveRate::King,
+    }
+}
+
+/// The rate a client may select for an ASCOM rate.
+const fn rate_of(rate: DriveRate) -> Rate {
+    match rate {
+        DriveRate::Sidereal => Rate::Sidereal,
+        DriveRate::Lunar => Rate::Lunar,
+        DriveRate::Solar => Rate::Solar,
+        DriveRate::King => Rate::King,
+    }
+}
 
 /// One sidereal rate in degrees per SI second, 15.0410686″/s.
 const SIDEREAL_DEGREES_PER_SECOND: f64 = 15.041_068_6 / 3_600.0;
@@ -259,34 +286,85 @@ impl Telescope for MountDevice {
         .await
     }
 
+    /// A slew of the driver's, its settle included, or the status showing a
+    /// goto, or an abort's quit that no status read since has shown still.
     async fn slewing(&self) -> ASCOMResult<bool> {
-        self.read(|c| Ok(status(c)?.is_slewing())).await
+        let claimed = self.motion.slot.is_claimed();
+        self.read(|c| {
+            let s = status(c)?;
+            Ok(claimed
+                || s.is_slewing()
+                || self
+                    .motion
+                    .slot
+                    .quit_unconfirmed(s, c.readings.status.read_at()))
+        })
+        .await
     }
 
     async fn slew_settle_time(&self) -> ASCOMResult<Duration> {
         self.ready().await?;
-        Ok(self.config.settle_after_slew)
+        Ok(self.settle())
+    }
+
+    /// Kept in memory, winning over `mount.settle_after_slew`; nothing is
+    /// sent.
+    async fn set_slew_settle_time(&self, slew_settle_time: Duration) -> ASCOMResult<()> {
+        self.ready().await?;
+        if slew_settle_time > MAX_SETTLE {
+            return Err(ASCOMError::invalid_value(format!(
+                "SlewSettleTime {} s is above {} s",
+                slew_settle_time.as_secs(),
+                MAX_SETTLE.as_secs()
+            )));
+        }
+        self.motion.set_settle(slew_settle_time);
+        debug!(?slew_settle_time, "SlewSettleTime kept");
+        Ok(())
     }
 
     async fn tracking(&self) -> ASCOMResult<bool> {
         self.read(|c| Ok(status(c)?.is_tracking())).await
     }
 
-    /// The rate the status names; a custom rate left in the servo reads as
-    /// sidereal, and so does a mount whose tracking is stopped.
+    async fn set_tracking(&self, tracking: bool) -> ASCOMResult<()> {
+        self.ready().await?;
+        if tracking {
+            self.start_tracking().await?;
+        } else {
+            self.stop_tracking().await?;
+        }
+        Ok(())
+    }
+
+    /// The rate the status names while the mount tracks, a custom rate left
+    /// in the servo reading as sidereal; the rate a client selected while it
+    /// does not, sidereal until one is selected.
     async fn tracking_rate(&self) -> ASCOMResult<DriveRate> {
+        let kept = drive_rate(self.motion.choices().rate.unwrap_or_default());
         self.read(|c| {
             Ok(match status(c)?.ra_tracking {
+                RaTracking::Stopped => kept,
                 RaTracking::Lunar => DriveRate::Lunar,
                 RaTracking::Solar => DriveRate::Solar,
                 RaTracking::King => DriveRate::King,
-                RaTracking::Sidereal
-                | RaTracking::Custom
-                | RaTracking::Stopped
-                | RaTracking::Unrecognised(_) => DriveRate::Sidereal,
+                RaTracking::Sidereal | RaTracking::Custom | RaTracking::Unrecognised(_) => {
+                    DriveRate::Sidereal
+                }
             })
         })
         .await
+    }
+
+    async fn set_tracking_rate(&self, tracking_rate: DriveRate) -> ASCOMResult<()> {
+        let offered = self.tracking_rates().await?;
+        if !offered.contains(&tracking_rate) {
+            return Err(ASCOMError::invalid_value(format!(
+                "the tracking rate {tracking_rate:?} is not among {offered:?}"
+            )));
+        }
+        self.select_rate(rate_of(tracking_rate)).await?;
+        Ok(())
     }
 
     async fn tracking_rates(&self) -> ASCOMResult<Vec<DriveRate>> {
@@ -301,6 +379,109 @@ impl Telescope for MountDevice {
             Ok(rates)
         })
         .await
+    }
+
+    async fn can_set_tracking(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    async fn can_slew(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    async fn can_slew_async(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    async fn can_sync(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    async fn target_right_ascension(&self) -> ASCOMResult<f64> {
+        self.ready().await?;
+        self.motion
+            .targets()
+            .0
+            .ok_or_else(|| ASCOMError::invalid_operation("TargetRightAscension has not been set"))
+    }
+
+    async fn set_target_right_ascension(&self, target_right_ascension: f64) -> ASCOMResult<()> {
+        self.ready().await?;
+        if !(0.0..24.0).contains(&target_right_ascension) {
+            return Err(ASCOMError::invalid_value(format!(
+                "TargetRightAscension {target_right_ascension} h is outside [0, 24) h"
+            )));
+        }
+        self.motion
+            .set_target_right_ascension(target_right_ascension);
+        Ok(())
+    }
+
+    async fn target_declination(&self) -> ASCOMResult<f64> {
+        self.ready().await?;
+        self.motion
+            .targets()
+            .1
+            .ok_or_else(|| ASCOMError::invalid_operation("TargetDeclination has not been set"))
+    }
+
+    async fn set_target_declination(&self, target_declination: f64) -> ASCOMResult<()> {
+        self.ready().await?;
+        if !(-90.0..=90.0).contains(&target_declination) {
+            return Err(ASCOMError::invalid_value(format!(
+                "TargetDeclination {target_declination}° is outside [-90, 90]°"
+            )));
+        }
+        self.motion.set_target_declination(target_declination);
+        Ok(())
+    }
+
+    async fn abort_slew(&self) -> ASCOMResult<()> {
+        self.ready().await?;
+        self.abort().await?;
+        Ok(())
+    }
+
+    async fn slew_to_coordinates(&self, right_ascension: f64, declination: f64) -> ASCOMResult<()> {
+        self.ready().await?;
+        let accepted = self.slew(Some((right_ascension, declination))).await?;
+        self.wait_for_slew(accepted).await?;
+        Ok(())
+    }
+
+    async fn slew_to_coordinates_async(
+        &self,
+        right_ascension: f64,
+        declination: f64,
+    ) -> ASCOMResult<()> {
+        self.ready().await?;
+        self.slew(Some((right_ascension, declination))).await?;
+        Ok(())
+    }
+
+    async fn slew_to_target(&self) -> ASCOMResult<()> {
+        self.ready().await?;
+        let accepted = self.slew(None).await?;
+        self.wait_for_slew(accepted).await?;
+        Ok(())
+    }
+
+    async fn slew_to_target_async(&self) -> ASCOMResult<()> {
+        self.ready().await?;
+        self.slew(None).await?;
+        Ok(())
+    }
+
+    async fn sync_to_coordinates(&self, right_ascension: f64, declination: f64) -> ASCOMResult<()> {
+        self.ready().await?;
+        self.sync(Some((right_ascension, declination))).await?;
+        Ok(())
+    }
+
+    async fn sync_to_target(&self) -> ASCOMResult<()> {
+        self.ready().await?;
+        self.sync(None).await?;
+        Ok(())
     }
 
     async fn utc_date(&self) -> ASCOMResult<SystemTime> {

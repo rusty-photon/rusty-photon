@@ -25,6 +25,18 @@ rusty_photon_driver::driver_error! {
         /// The controller holds no value the read can be made from.
         #[error("{0}")]
         Unavailable(String),
+
+        /// A request a gate refuses, or one the controller refused: the
+        /// message names the gate or the reply.
+        #[error("{0}")]
+        Refused(String),
+
+        /// A request refused because the mount is parked.
+        #[error("{0}")]
+        Parked(String),
+    }
+    ascom {
+        Self::Parked(_) => INVALID_WHILE_PARKED,
     }
 }
 

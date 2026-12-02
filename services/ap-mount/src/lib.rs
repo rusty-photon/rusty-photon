@@ -51,6 +51,7 @@ pub mod controller;
 pub mod device;
 pub mod error;
 pub mod manager;
+pub mod motion;
 #[cfg(feature = "mock")]
 pub mod simulator;
 pub mod state_record;
@@ -72,6 +73,7 @@ use crate::config::Config;
 use crate::controller::ControllerCell;
 use crate::device::MountDevice;
 use crate::manager::MountManager;
+use crate::motion::{Carried, Choices, Motion};
 use crate::state_record::{Loaded, StateRecord};
 use crate::transport::LinkFactory;
 
@@ -88,6 +90,7 @@ pub struct ServerBuilder {
     factory: Option<Arc<dyn TransportFactory>>,
     restart: Option<Restart>,
     extra_routes: Option<axum::Router>,
+    carried: Option<Arc<Carried>>,
 }
 
 impl ServerBuilder {
@@ -101,7 +104,17 @@ impl ServerBuilder {
             factory: None,
             restart: None,
             extra_routes: None,
+            carried: None,
         }
+    }
+
+    /// What a client chose that a reload keeps for the same mount: the
+    /// process's reload loop holds it across its servers. Without it each
+    /// server starts with no choices.
+    #[must_use]
+    pub fn with_carried(mut self, carried: Arc<Carried>) -> Self {
+        self.carried = Some(carried);
+        self
     }
 
     /// Opens the link through `factory` instead of the configured one: the
@@ -164,10 +177,20 @@ impl ServerBuilder {
     async fn bind(self, manager: &Arc<MountManager>) -> Result<BoundServer, BoxError> {
         let mut server = Server::new(CargoServerInfo!());
         server.listen_addr = self.config.server.socket_addr();
+        let mount_key = format!(
+            "{}|{}",
+            self.config.transport.link, self.config.mount.unique_id
+        );
+        let choices = self.carried.as_ref().map_or_else(
+            || Arc::new(std::sync::Mutex::new(Choices::default())),
+            |carried| carried.choices_for(&mount_key),
+        );
+        let motion = Arc::new(Motion::new(choices));
         if self.config.mount.enabled {
             server.devices.register(MountDevice::new(
                 self.config.mount.clone(),
                 Arc::clone(manager),
+                Arc::clone(&motion),
             ));
             debug!(name = %self.config.mount.name, "registered Telescope 0");
         }
@@ -208,6 +231,7 @@ impl ServerBuilder {
             tls: self.config.server.tls.clone(),
             discovery,
             manager: Arc::clone(manager),
+            motion,
         })
     }
 }
@@ -258,6 +282,7 @@ pub struct BoundServer {
     tls: Option<TlsConfig>,
     discovery: Option<ascom_alpaca::discovery::BoundDiscoveryServer>,
     manager: Arc<MountManager>,
+    motion: Arc<Motion>,
 }
 
 impl BoundServer {
@@ -267,7 +292,10 @@ impl BoundServer {
     }
 
     /// Serves until `shutdown` resolves, then shuts the transport down,
-    /// sending the controller nothing.
+    /// sending the controller nothing. When `shutdown` resolves the motion
+    /// is retired first, so a blocking slew's wait ends at once and never
+    /// holds the server's drain, and no watcher acts after. While it serves,
+    /// the safety work's stop is watched and logged.
     ///
     /// # Errors
     ///
@@ -283,7 +311,22 @@ impl BoundServer {
             tls,
             discovery,
             manager,
+            motion,
         } = self;
+        let shutdown = async move {
+            shutdown.await;
+            debug!("retiring the device's motion");
+            motion.retire();
+        };
+        let stall_watch = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move {
+                loop {
+                    tokio::time::sleep(manager.polling_interval()).await;
+                    let _ = manager.safety_work_stopped();
+                }
+            }
+        });
         let serve = async {
             if let Some(tls_config) = &tls {
                 info!("ap-mount serves on {local_addr} (TLS)");
@@ -294,6 +337,7 @@ impl BoundServer {
             }
         };
         let served = rusty_photon_driver::discovery::serve_with(discovery, serve).await;
+        stall_watch.abort();
         if let Err(e) = manager.transport().shutdown().await {
             warn!("transport shutdown returned an error: {e}");
         }

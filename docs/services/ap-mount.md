@@ -1246,9 +1246,11 @@ SlewToCoordinates(ra, dec)             SlewToTarget() uses the target
   goes on. The wait watches the slew's claim and its end, nothing on
   the wire.
 - **The held request and the server.** The service bounds a held
-  request by the deadline alone, and the server is not to cut it
-  sooner; A3 checks that the pinned `ascom-alpaca` server and its TLS
-  layer hold a request that long. A
+  request by the deadline alone, and the server does not cut it
+  sooner: neither the pinned `ascom-alpaca` server nor the workspace's
+  TLS layer (`rusty-photon-tls`, plain or TLS) bounds a request, whose
+  drain at a shutdown waits for as long as the handler takes. The
+  slew's wire sequence and its watch run in tasks of their own, so a
   client whose own HTTP timeout is shorter sees that timeout while the
   slew goes on, and a client that hangs up ends nothing: the goto runs
   to its end, watched as an asynchronous slew. A shutdown or a reload
@@ -1991,6 +1993,8 @@ A request that fails more than one gate answers the first of:
 `NOT_CONNECTED`; `INVALID_VALUE` for its arguments (range, the pole
 margin); `INVALID_OPERATION` for the safety work stopped;
 `INVALID_OPERATION` for an uninitialized controller;
+`INVALID_OPERATION` for a target not set (`SlewToTargetAsync`,
+`SlewToTarget`, `SyncToTarget` before both target properties are written);
 `INVALID_WHILE_PARKED`; `INVALID_OPERATION` for the state (slewing, not
 tracking, a park in flight, a pulse in flight); `INVALID_VALUE` for a
 limit (the floor). Each message names the gate, and for the
@@ -2366,7 +2370,8 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   hour angle selects against the meridian a meridian delay moves; a goto
   refused in silence, a goto refused below the horizon with the horizon
   check on, a goto into the fixed limit refused in silence, a `0` that
-  comes late;
+  comes late, the controller answering the frames that follow it, the
+  confirming status reads included, while the `0` waits;
 - timed pulses at the guide rate that a quit does not end, `000` as a
   move with no end of its own, a ceiling of 999 ms; a pulse across a pole
   carries the mount over it, the declination folding back and the hour
@@ -2597,12 +2602,15 @@ services/ap-mount/
     units.rs                 the service's pointing frames (MechHa, HourAngle)
     codec.rs                 ap-gto-protocol's shapes onto the transport's reply specs
     transport.rs             the TCP and serial factories
-    manager.rs               the handshake, on_cold_start, the poll and the safety work
+    manager.rs               the handshake, on_cold_start, the poll and the safety
+                             work, its heartbeat, the motion lock, a client's exchanges
     controller.rs            the controller's state, the verdict, the fresh read
     state_record.rs          the state record and its lock
+    motion.rs                the slew slot and its watch, the target, the choices
+                             a reload keeps, the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
-      motion.rs              slews, syncs, abort, the slot and the motion lock
+      commands.rs            slews, syncs, abort and the tracking writes
       park.rs                the poses, the park, the unpark, the pose check
       init.rs                the initialization and the resume
       pulse.rs               pulses and their chain

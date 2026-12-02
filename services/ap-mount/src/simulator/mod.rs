@@ -171,7 +171,7 @@ impl Simulator {
     }
 
     /// Answers one frame on connection `id`, logging it.
-    fn exchange(&self, id: u64, frame: &[u8], long: &mut bool) -> (Vec<u8>, Duration) {
+    fn exchange(&self, id: u64, frame: &[u8], long: &mut bool) -> Reply {
         let now = self.now();
         let parsed = Command::from_wire(frame);
         let (answer, line_feed) = {
@@ -193,13 +193,24 @@ impl Simulator {
             entry.frame, entry.reply, entry.reply_source
         );
         lock(&self.inner.log).push(entry);
-        let mut reply = answer.reply;
-        if line_feed && !reply.is_empty() {
-            reply.push(b'\n');
+        let mut bytes = answer.reply;
+        if line_feed && !bytes.is_empty() {
+            bytes.push(b'\n');
         }
-        (reply, answer.delay)
+        Reply {
+            bytes,
+            delay: answer.delay,
+            late: answer.late,
+        }
     }
 
+    /// Serves connection `id` until the link drops or the near end closes.
+    ///
+    /// A reply with a delay holds the line, as a slow controller does. A
+    /// late reply does not: it waits beside the loop, which goes on
+    /// answering the frames that follow, and is written once its time has
+    /// come, between two exchanges. A frame already received is answered
+    /// before a late reply whose time comes with it.
     async fn serve(
         &self,
         id: u64,
@@ -209,31 +220,67 @@ impl Simulator {
     ) {
         let mut pending: Vec<u8> = Vec::new();
         let mut chunk = [0_u8; 256];
+        let mut late: Option<(Instant, Vec<u8>)> = None;
         loop {
+            let due = late.as_ref().map(|(at, _)| *at);
             let read = tokio::select! {
-                read = stream.read(&mut chunk) => read,
+                biased;
                 _ = epoch.changed() => break,
+                read = stream.read(&mut chunk) => Some(read),
+                () = sleep_until_due(due) => None,
             };
             let n = match read {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
+                None => {
+                    if let Some((_, bytes)) = late.take() {
+                        if stream.write_all(&bytes).await.is_err() {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                Some(Ok(0) | Err(_)) => break,
+                Some(Ok(n)) => n,
             };
             pending.extend(chunk.iter().take(n));
             while let Some(end) = pending.iter().position(|b| *b == b'#') {
                 let frame: Vec<u8> = pending.drain(..=end).collect();
-                let (reply, delay) = self.exchange(id, &frame, &mut long);
-                if !delay.is_zero() {
+                let reply = self.exchange(id, &frame, &mut long);
+                if !reply.late.is_zero() {
+                    let at = Instant::now()
+                        .checked_add(reply.late)
+                        .unwrap_or_else(Instant::now);
+                    late = Some((at, reply.bytes));
+                    continue;
+                }
+                if !reply.delay.is_zero() {
                     tokio::select! {
-                        () = tokio::time::sleep(delay) => {}
+                        () = tokio::time::sleep(reply.delay) => {}
                         _ = epoch.changed() => return,
                     }
                 }
-                if !reply.is_empty() && stream.write_all(&reply).await.is_err() {
+                if !reply.bytes.is_empty() && stream.write_all(&reply.bytes).await.is_err() {
                     return;
                 }
             }
         }
         debug!("simulator: connection {id} closes");
+    }
+}
+
+/// One frame's reply as it reaches the wire.
+struct Reply {
+    bytes: Vec<u8>,
+    /// How long the reply holds the line before it is written.
+    delay: Duration,
+    /// How long after the frame the reply is written, the line left free.
+    late: Duration,
+}
+
+/// Resolves at `due`, or never when there is nothing due.
+async fn sleep_until_due(due: Option<Instant>) {
+    match due {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -400,6 +447,29 @@ mod tests {
         s.read_exact(&mut zero).await.unwrap();
         assert_eq!(&zero, b"0");
         assert!(started.elapsed() >= Duration::from_millis(1_500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_frames_during_a_late_zero_are_answered_before_it() {
+        let sim = Simulator::with_state(&StatePatch {
+            mount: Some(MountSeed::Tracking),
+            goto_reply_delay_ms: Some(3_000),
+            ..StatePatch::default()
+        });
+        let mut s = sim.connect().unwrap();
+        write(&mut s, b":Sh-01:00:00.00#:Sd+45*00:00.0#").await;
+        let mut ones = [0_u8; 2];
+        s.read_exact(&mut ones).await.unwrap();
+        write(&mut s, b":MS#").await;
+        tokio::time::sleep(Duration::from_millis(1_250)).await;
+        write(&mut s, b":GOS#").await;
+        let status = read_until_hash(&mut s).await;
+        assert_eq!(status.get(3), Some(&b'S'), "{status:?}");
+        let started = Instant::now();
+        let mut zero = [0_u8; 1];
+        s.read_exact(&mut zero).await.unwrap();
+        assert_eq!(&zero, b"0");
+        assert!(started.elapsed() >= Duration::from_millis(1_700));
     }
 
     fn spec(command: &[u8]) -> rusty_photon_shared_transport::ReplySpec {

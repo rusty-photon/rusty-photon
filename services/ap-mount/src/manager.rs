@@ -15,12 +15,18 @@
 //!   the clock every `transport.slow_read_interval`, judges the controller
 //!   again, and runs the safety work: on a controller judged
 //!   uninitialized that is not parked and tracks, `:RT9#` under the motion
-//!   lock after a fresh status read, confirmed by the next tick.
+//!   lock after a fresh status read, confirmed by the next tick. A tick
+//!   that completes stamps the safety work's heartbeat; with none for
+//!   `mount.safety_work_stall` while the transport serves, the safety work
+//!   counts as stopped, which the device gates motion on.
+//! - **A client's exchanges** go through the manager too, so that what a
+//!   request reads is stored as the poll's reads are.
 //!
 //! Nothing here writes the site, the time, a rate or anything that ends a
 //! park (`docs/services/ap-mount.md` § The tenet-3 contract).
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ap_gto_protocol::status::MountCondition;
@@ -29,8 +35,8 @@ use ap_gto_protocol::{
     SupportedController,
 };
 use rusty_photon_shared_transport::{
-    Connection, Hooks, SessionError, SharedTransport, StateAssertion, TransportFactory, WhileOpen,
-    WireTiming,
+    Connection, Hooks, Session, SessionError, SharedTransport, StateAssertion, TransportFactory,
+    WhileOpen, WireTiming,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, Instant};
@@ -39,6 +45,7 @@ use tracing::{debug, warn};
 use crate::codec::{GtoCodec, GtoError};
 use crate::config::Config;
 use crate::controller::{ControllerCell, Identity};
+use crate::error::ApMountError;
 use crate::state_record::Verdict;
 
 /// What every tick reads.
@@ -86,6 +93,7 @@ const CONFIRM_GAP: Duration = Duration::from_millis(200);
 enum Wire<'a> {
     Hook(&'a Connection<GtoCodec>),
     Poll(&'a WhileOpen<GtoCodec>),
+    Client(&'a Session<GtoCodec>),
 }
 
 impl Wire<'_> {
@@ -93,6 +101,7 @@ impl Wire<'_> {
         match self {
             Self::Hook(c) => c.request_timed(cmd).await,
             Self::Poll(p) => p.request_timed(cmd).await,
+            Self::Client(s) => s.request_timed(cmd).await,
         }
     }
 }
@@ -105,9 +114,31 @@ struct Context {
     polling_interval: Duration,
     slow_read_interval: Duration,
     start_stop_wait: Duration,
+    safety_work_stall: Duration,
+    /// When the last tick completed, or the last handshake ended.
+    heartbeat: Mutex<Instant>,
+    /// Whether the safety work's stop has been logged since it last ran.
+    stall_logged: AtomicBool,
 }
 
 impl Context {
+    fn beat(&self) {
+        *self
+            .heartbeat
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        if self.stall_logged.swap(false, Ordering::SeqCst) {
+            debug!("the safety work runs again: motion is served");
+        }
+    }
+
+    fn since_beat(&self) -> Duration {
+        self.heartbeat
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed()
+    }
+
     /// Asks `read` and stores the reply with the instant it arrived.
     async fn read(&self, wire: Wire<'_>, read: Read) -> Result<Reply, SessionError<GtoError>> {
         let (reply, timing) = wire.ask(Command::Read(read)).await?;
@@ -154,6 +185,8 @@ pub struct MountManager {
     transport: Arc<SharedTransport<GtoCodec>>,
     controller: ControllerCell,
     motion: Arc<AsyncMutex<()>>,
+    context: Arc<Context>,
+    goto_silence: Duration,
 }
 
 impl MountManager {
@@ -172,6 +205,9 @@ impl MountManager {
             polling_interval: config.transport.polling_interval,
             slow_read_interval: config.transport.slow_read_interval,
             start_stop_wait: config.mount.start_stop_wait,
+            safety_work_stall: config.mount.safety_work_stall,
+            heartbeat: Mutex::new(Instant::now()),
+            stall_logged: AtomicBool::new(false),
         });
         let codec = GtoCodec::new(config.transport.goto_silence, config.transport.goto_settle);
         let transport = SharedTransport::new(factory, codec, hooks(&context));
@@ -179,7 +215,107 @@ impl MountManager {
             transport,
             controller,
             motion,
+            context,
+            goto_silence: config.transport.goto_silence,
         })
+    }
+
+    /// `transport.polling_interval`.
+    #[must_use]
+    pub fn polling_interval(&self) -> Duration {
+        self.context.polling_interval
+    }
+
+    /// `transport.goto_silence`, which also spaces a silent goto's two
+    /// confirming reads.
+    #[must_use]
+    pub const fn goto_silence(&self) -> Duration {
+        self.goto_silence
+    }
+
+    /// Whether the safety work counts as stopped: no completed tick for
+    /// `mount.safety_work_stall` while the transport serves. The stop is
+    /// logged once at `warn!`, until the next completed tick.
+    #[must_use]
+    pub fn safety_work_stopped(&self) -> bool {
+        let serving = self.transport.is_available() && !self.transport.is_reconnecting();
+        let stopped = serving && self.context.since_beat() >= self.context.safety_work_stall;
+        if stopped && !self.context.stall_logged.swap(true, Ordering::SeqCst) {
+            warn!(
+                "the safety work has stopped: no poll completed within {:?}; no motion but Park \
+                 and AbortSlew is served until it runs again",
+                self.context.safety_work_stall
+            );
+        }
+        stopped
+    }
+
+    /// Sends `cmd` on a client's session, storing a read's reply.
+    ///
+    /// # Errors
+    ///
+    /// The exchange's failure: the transport's, or a reply that does not
+    /// decode.
+    pub async fn ask(
+        &self,
+        session: &Session<GtoCodec>,
+        cmd: Command,
+    ) -> Result<(Reply, WireTiming), ApMountError> {
+        let (reply, timing) = Wire::Client(session).ask(cmd).await?;
+        if let Command::Read(read) = cmd {
+            if self
+                .controller
+                .lock()
+                .readings
+                .store(&reply, timing.received_at)
+            {
+                debug!(
+                    read = Command::Read(read).mnemonic(),
+                    "a reply older than the value held is not stored"
+                );
+            }
+        }
+        Ok((reply, timing))
+    }
+
+    /// A status read of its own on a client's session, stored.
+    ///
+    /// # Errors
+    ///
+    /// The exchange's failure.
+    pub async fn fresh_status(
+        &self,
+        session: &Session<GtoCodec>,
+    ) -> Result<StatusString, ApMountError> {
+        match self.ask(session, Command::Read(Read::Status)).await?.0 {
+            Reply::Status(s) => Ok(s),
+            _ => Err(ApMountError::Controller(GtoError::Mismatch {
+                command: ":GOS#",
+            })),
+        }
+    }
+
+    /// Reads the status on a client's session until `shown` holds, within
+    /// `mount.start_stop_wait`, and says whether it did.
+    ///
+    /// # Errors
+    ///
+    /// A status read's failure.
+    pub async fn confirm(
+        &self,
+        session: &Session<GtoCodec>,
+        shown: impl Fn(&StatusString) -> bool + Send + Sync,
+    ) -> Result<bool, ApMountError> {
+        let deadline = Instant::now().checked_add(self.context.start_stop_wait);
+        loop {
+            if shown(&self.fresh_status(session).await?) {
+                return Ok(true);
+            }
+            if deadline.is_none_or(|d| Instant::now() >= d) {
+                return Ok(false);
+            }
+            sleep(CONFIRM_GAP).await;
+        }
     }
 
     /// The shared transport.
@@ -270,6 +406,7 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
         features,
     });
     let verdict = context.controller.judge();
+    context.beat();
     debug!(%version, ?verdict, "handshake read the controller");
     Ok(())
 }
@@ -391,7 +528,9 @@ async fn run_poll(context: &Context, poll: &WhileOpen<GtoCodec>) {
         if slow {
             last_slow = Instant::now();
         }
-        tick(context, wire, slow, &mut memory).await;
+        if tick(context, wire, slow, &mut memory).await {
+            context.beat();
+        }
         tokio::select! {
             () = poll.cancelled() => return,
             () = sleep(context.polling_interval) => {}
@@ -399,7 +538,9 @@ async fn run_poll(context: &Context, poll: &WhileOpen<GtoCodec>) {
     }
 }
 
-async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMemory) {
+/// One tick: the reads, the judgement and the safety work. Says whether it
+/// completed, which a wire failure does not.
+async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMemory) -> bool {
     let reads = TICK_READS.iter().chain(SLOW_READS.iter().filter(|_| slow));
     for read in reads {
         match context.read(wire, *read).await {
@@ -410,7 +551,7 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
                     "the poll's {} failed on the wire: {e}",
                     Command::Read(*read).mnemonic()
                 );
-                return;
+                return false;
             }
             Err(e) => debug!(
                 "the poll's {} failed; the last good value is kept: {e}",
@@ -420,7 +561,7 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
     }
     let verdict = context.controller.judge();
     let Some(status) = context.cached_status() else {
-        return;
+        return true;
     };
     let fault = status.fault();
     if fault.is_some() && fault != memory.fault {
@@ -432,6 +573,7 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
     } else {
         memory.stop_sent = false;
     }
+    true
 }
 
 /// The uninitialized watch: `:RT9#` under the motion lock, after a fresh

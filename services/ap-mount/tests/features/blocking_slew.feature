@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Blocking slews
   SlewToCoordinates and SlewToTarget run the asynchronous slew, its gates
   and refusals in their order up to the goto's acceptance, and then wait,
@@ -28,6 +28,7 @@ Feature: Blocking slews
     When a client slews and waits to right ascension 5.0 h and declination 20.0 degrees
     Then the request fails with INVALID_OPERATION
 
+  @wip
   Scenario: The deadline's error leaves the goto going on
     Given the configuration sets "mount.slew.blocking_deadline_floor" to "10s"
     And the configuration sets "mount.slew.blocking_deadline_factor" to "1.0"
@@ -50,6 +51,7 @@ Feature: Blocking slews
     And the error names "the slew was aborted"
     And the controller received ":Q#" since the note
 
+  @wip
   Scenario: A Park during the wait supersedes the slew and ends the wait
     Given the controller changes with:
       | field                   | value |
@@ -66,6 +68,7 @@ Feature: Blocking slews
     Then Slewing reads "true"
     And the controller did not receive ":Q#" since the note
 
+  @wip
   Scenario: A reload ends the wait at once, the goto going on on the controller
     Given the controller changes with:
       | field                   | value |
