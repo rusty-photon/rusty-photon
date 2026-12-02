@@ -1,0 +1,495 @@
+# guide-darks — Guide-Camera Dark Library Provider
+
+## Overview
+
+`guide-darks` is a tool provider ([rp.md § Plugin-Provided
+Tools](rp.md#plugin-provided-tools)) that builds the
+[guider](guider.md)'s dark library: for each exposure time, a **master
+dark** of the guide camera, the mean of several dark frames. The guider
+subtracts the master from every frame it takes at that exposure, and
+leaves the defects it maps from it out of star detection and
+measurement ([guider.md § Darks](guider.md#darks)).
+
+It serves two tools through `rp`'s catalog, `build_guide_darks` and
+`get_guide_darks`, and drives the rig by calling `rp`'s own primitive
+tools as an MCP client. A build closes the guiding train's cover, takes
+the darks with `rp`'s `capture`, reads their pixels from `rp`, combines
+them and hands each master to the guider. The provider keeps nothing
+of its own: the library is the guider's.
+
+**The service is designed and not yet built.** It is stage G8 of
+[`docs/plans/native-guider.md`](../plans/native-guider.md).
+[ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)
+records why a provider builds the library, and not the guider.
+
+The service has no run surface of its own. MCP is the only way in, and
+`/health` serves systemd, sentinel and `doctor`.
+
+### Tenets
+
+1. **A dark is the guider's frame with the light shut out.** Every dark
+   is taken at the binning, the gain, the offset and an exposure the
+   guider's frames are taken at, read from the guider before anything
+   moves. A frame that comes back at other settings fails its exposure.
+   A master taken at other settings would never serve the guider's
+   frames.
+2. **The provider closes the cover it can, and judges no frame.** On a
+   train with a cover calibrator it closes the cover and turns the panel
+   off. On a train without one, the operator has covered the guide
+   scope, and the result says that no cover was closed. Neither the
+   provider nor the guider judges whether a frame was dark.
+3. **A bad request actuates nothing.** Every check runs before the cover
+   moves: the train, the guider, the camera's identity, the exposures.
+   A refused call moves nothing.
+4. **Put things back.** A cover that was open when the build started is
+   reopened at the end. One that was closed, or read as `Moving`,
+   `Unknown` or `Error`, stays closed, because covered is the state that
+   protects the optics. The panel stays off and the train lease is
+   released. Cleanup runs on every exit: success, error and cancellation
+   alike.
+5. **Partial success is a normal result.** Each exposure's master goes
+   to the guider as soon as its frames are combined. A later failure
+   leaves the masters already sent in the library.
+6. **No actuation at startup.** The provider answers `tools/list` with
+   no `rp` and no guider in sight, and connects to both lazily, per tool
+   call. Nothing moves until a client asks for darks.
+
+## Architecture
+
+`guide-darks` is an MCP **server** (`/mcp`, registered in `rp` as a
+`type: "tool_provider"` plugin), an MCP **client** of `rp` (the
+standard `rp-mcp-client`), and an HTTP client of `rp`'s image and
+equipment API and of the guider's API.
+
+```
+  operator / MCP client           rp (equipment gateway)            guide-darks (tool provider)
+  ┌───────────────────┐           ┌────────────────────────┐        ┌───────────────────────────┐
+  │ tools/call        ├──────────►│ proxy: build_guide_darks├──────►│ /mcp  build_guide_darks   │
+  │ build_guide_darks │           │  (gate: none)          │        │  └─ combine, upload       │
+  │ {train_id}        │◄──────────┤ progress + result      │◄───────┤                           │
+  └───────────────────┘           │                        │        └──┬──────────────┬─────────┘
+                                  │ MCP: get_train_info, get_camera_info,              │
+                                  │  acquire/release_train_lease, get_cover_state,     │
+                                  │  close_cover, calibrator_off, capture, open_cover ◄┘
+                                  │ HTTP: GET /api/equipment,                          │
+                                  │  GET /api/images/{id}/pixels                       │
+                                  └────────────────────────┘                           │
+                                  guider: GET /api/v1/darks, /api/v1/devices,          │
+                                   /api/v1/guiding/stats, PUT /api/v1/darks/{exposure} ◄┘
+```
+
+The darks are ordinary captures of `rp`'s. Each is a FITS file and an
+exposure document filed as a dark, so the frames a master was made from
+stay on record, and `rp`'s
+[guide camera guard](rp.md#the-guide-camera-guard) keeps its captures
+and the guider's exposures apart, as for every other capture through the
+guide camera.
+
+There is no cycle at startup. `rp` dials the provider once to discover
+its tools, and the provider needs neither `rp` nor the guider to answer
+`tools/list`. `rp`'s packaged unit orders itself `After=` this one, so a
+cold boot finds the provider up before `rp` dials it.
+
+### Port
+
+11174 (configurable). `/mcp` and `/health` share the `server` block:
+the same `server.tls` and `server.auth` guard both, so `rp`'s
+registration `auth` is the same observatory credential every other
+first-party client presents.
+
+### Transport
+
+Stateless streamable HTTP with JSON responses (`legacy_session_mode =
+false`, `json_response = true`), the stack `rp` itself serves. The
+`Host` allowlist is the one `calibrator-flats` derives
+([calibrator-flats.md § Transport](calibrator-flats.md#transport)), so
+`rp` can dial the provider by hostname or LAN address, not only through
+`localhost`.
+
+## Tools
+
+Both tools are registered ungated (`"gate": "none"`) in `rp`'s config.
+Darks are what an unsafe hour is for. `rp` takes a `Dark` capture while
+conditions are unsafe and lets one in flight run on through the unsafe
+transition (rp.md § Safety → [In-Flight Tool
+Calls](rp.md#in-flight-tool-calls)). The optics are exposed only through
+`open_cover`, which `rp` gates on its own, so the safety property holds
+by composition. Nothing in the provider reads safety state.
+
+### `build_guide_darks {train_id, exposures?, frames?}`
+
+Builds a master dark of the guiding train's camera for each exposure,
+and hands each one to the guider.
+
+- `train_id`: the guiding train. A train whose `purpose` is not
+  `guiding` is a tool error naming it.
+- `exposures`: a list of humantime durations, default the configured
+  `exposures`. The exposure the guider takes its frames at is added when
+  the list lacks it, so a build always serves the guider as it is
+  configured. Each must lie within the camera's `exposure_min` and
+  `exposure_max`. A duplicate, or an empty list, is an error.
+- `frames`: how many darks make a master, default the configured
+  `frames`, at least 3 (see [The master](#the-master)).
+
+1. **Checks everything before anything moves.**
+   - `get_train_info` gives the train's `purpose`, its camera and its
+     cover calibrator.
+   - The guider's `GET /api/v1/darks` gives the frame settings a master
+     must be taken at: the exposure, the binning, and the gain and the
+     offset when the guider's configuration sets them
+     ([guider.md § `GET /api/v1/darks`](guider.md#get-apiv1darks)). A
+     binning of `null`, from a guider that has not yet read its
+     camera's sensor type, refuses the build.
+   - The guider's `GET /api/v1/guiding/stats` must read `idle`. A guider
+     in any other state refuses the build:
+     `the guider is looping; darks are taken while it is idle`.
+   - The guider's camera must be the train's camera. The `unique_id` the
+     guider reports in `GET /api/v1/devices` is compared with the one
+     `rp`'s session bound for the train's camera (`GET /api/equipment`),
+     as `rp` compares them before it starts guiding
+     ([rp.md § Guider Service](rp.md#guider-service)). A difference
+     refuses the build, naming both ids. So does an id that is missing
+     or blank: a master of another camera would be uploaded for the
+     guider's.
+   - `get_camera_info` gives the camera's exposure range, against which
+     every exposure is checked.
+   - The frames must fit in one train lease: the exposures, each times
+     `frames`, may add up to at most 5 minutes. That is half the longest
+     lease `rp` grants (10 minutes), and the other half is for the
+     readouts. A longer build is refused with the total, and a client
+     builds it in parts.
+2. **Takes the train.** `acquire_train_lease` on the train, for 10
+   minutes. A guiding train's lease is granted only with the guider
+   `idle`, and keeps `rp` from starting it until the lease ends
+   ([rp.md § Train Lease](rp.md#train-lease)).
+3. **Shuts out the light.** On a train with a cover calibrator:
+   `get_cover_state`, then `close_cover {train_id}` and `calibrator_off`.
+   A failed read of the cover's state ends the build with nothing moved,
+   and the lease is released. On a train without one nothing moves: the
+   operator has covered the guide scope.
+4. **Per exposure, shortest first:**
+   1. `frames` captures, each
+      `capture {train_id, duration, binning: "<b>x<b>", frame_type: "Dark", lease_id}`,
+      with the `gain` and the `offset` when the guider's configuration
+      sets them. Each frame's pixels are read through
+      `GET /api/images/{document_id}/pixels`.
+   2. The frames must agree with one another and with the settings asked
+      for. Their size is the camera's at the binning, and the binning,
+      gain and offset their documents record are the ones asked for,
+      or, where the guider sets none, the same in every frame. A frame
+      that does not agree fails the exposure.
+   3. The master is made ([The master](#the-master)) and sent to the
+      guider with `PUT /api/v1/darks/{exposure}`
+      ([guider.md § `PUT /api/v1/darks/{exposure}`](guider.md#put-apiv1darksexposure)).
+      The guider's answer goes into the result: the defects it mapped.
+      A refusal of the guider's (`dark_rejected`) fails that exposure,
+      and the build goes on to the next.
+
+   A failed capture fails its exposure, and the build ends there: a
+   camera that has stopped exposing will not take the next exposure's
+   frames either.
+5. **Puts things back,** on every exit
+   ([Cleanup and cancellation](#cleanup-and-cancellation)).
+
+Result:
+
+```jsonc
+{
+  "train_id": "guide",
+  "camera_id": "guide-cam",
+  "settings": { "binning": 2, "gain": 30, "offset": 10 },
+  "built": [
+    { "exposure": "1s", "frames": 5, "noise_adu": 3.1, "defects": 188,
+      "documents": ["0b1c…", "…"] },
+    { "exposure": "2s", "frames": 5, "noise_adu": 3.3, "defects": 212,
+      "documents": ["…"] }
+  ],
+  "failed": [ { "exposure": "6s", "error": "the guider refused the master: it maps 2.3 % of the frame's pixels, above 1 %" } ],
+  "cover": "reopened",
+  "warnings": []
+}
+```
+
+- `settings` are the binning, gain and offset the darks were taken at,
+  as their documents record them. `gain` and `offset` are `null` for a
+  driver that has neither.
+- `noise_adu` is the darks' noise ([The master](#the-master)), and
+  `documents` are `rp`'s exposure documents of the frames, in the order
+  they were taken.
+- `cover` is `reopened` when the cover started open and was reopened,
+  `closed` when it stays closed (it started closed, or the reopen
+  failed, which `warnings` says), and `none` on a train with no cover
+  calibrator.
+- **Partial success is a normal result**, not a tool error: a caller
+  reads `failed`.
+
+Progress: one `notifications/progress` tick per frame, `progress`
+counting frames across exposures and `total` the exposures times
+`frames`, the message naming the exposure and the frame.
+
+### `get_guide_darks {}`
+
+The guider's library as `GET /api/v1/darks` answers it: the frame
+settings a master must be taken at, the exposure of the master the
+guider's loop uses, and each master's record. It moves nothing, reads
+nothing of `rp`'s and takes no lease.
+
+### The master
+
+- **The mean of the darks.** Each pixel of the master is the mean of
+  that pixel over the frames, rounded to a whole ADU, as the `Int32`
+  pixels the guider is sent hold. The rounding adds a noise of 0.29 ADU,
+  in quadrature with the master's own. A plain mean
+  lets a cosmic-ray hit into one pixel at a fraction of its height,
+  which the defect map then marks
+  ([guider.md § Darks](guider.md#darks)). At guide exposures such a hit
+  is rare, and it costs one mapped pixel.
+- **The darks' noise** is the median, over the frames, of each frame's
+  noise: the standard deviation of its background, estimated as the
+  guider estimates a frame's
+  ([guider.md § Star selection and measurement](guider.md#star-selection-and-measurement)).
+  It is the noise of one dark, against which the guider maps the
+  master's defects.
+- **At least three frames.** The master's own noise is the darks' noise
+  divided by the square root of `frames`. The guider maps a pixel that
+  stands above the dark around it by three times the darks' noise. With
+  three frames, a pixel of the master's noise alone reaches that less
+  than once in a master; with one or two, hundreds of pixels would.
+- **What a master holds** is what the guider stores: the camera's
+  pixels at the binning, unsummed on a colour sensor. The guider reads
+  the master as it reads the camera
+  ([guider.md § Sensor handling](guider.md#sensor-handling)).
+- **What its record says of the camera**
+  ([guider.md § `PUT /api/v1/darks/{exposure}`](guider.md#put-apiv1darksexposure)):
+  the `UniqueID` that `rp` and the guider both report, the sensor size
+  and type the guider's `GET /api/v1/devices` reports, and the binning,
+  gain and offset the frames' documents record.
+
+### Errors
+
+Tool errors (`isError: true`, one text block) name the cause:
+
+| Condition | Message shape |
+|-----------|---------------|
+| `rp` cannot be reached at `mcp_server_url` | `rp at <url> is unreachable: …` |
+| The guider cannot be reached at `guider.url` | `the guider at <url> is unreachable: …` |
+| Unknown train, or a train that is not the guiding train | `train not found: x` (rp's) / `train 'x' is not a guiding train` |
+| The guider not idle | `the guider is <state>; darks are taken while it is idle` |
+| The guider has not read its camera | `the guider has not read its camera's sensor type yet` |
+| The guider's camera is not the train's | `the guider's camera is '<id>', and train 'x''s camera 'guide-cam' is '<id>'` / `… reports no unique_id` |
+| An exposure out of range, a duplicate, an empty list | `exposure 0.5ms is below the camera's minimum 1ms` / `exposure 2s is listed twice` / `exposures must name at least one exposure` |
+| `frames` below 3 | `frames must be at least 3` |
+| The frames do not fit in a lease | `the build exposes for 6m 40s, above 5m; build it in parts` |
+| The lease refused (the guider started, a lease held elsewhere) | the `rp` message |
+| An `rp` tool failed mid-run (device error, aborted exposure) | the `rp` message, after cleanup |
+| The caller cancelled | `cancelled: <reason>`, after cleanup |
+
+A JSON-RPC error from the provider (a malformed argument object) is
+relayed by `rp` as that JSON-RPC error.
+
+### Cleanup and cancellation
+
+The build wraps its body in the guard `calibrator-flats` uses
+([calibrator-flats.md § Cleanup and
+cancellation](calibrator-flats.md#cleanup-and-cancellation)). On every
+exit, only if the cover started `Open`, it calls `open_cover`, and then
+`release_train_lease`. The panel was turned off before the first frame,
+and nothing turns it on.
+
+Cleanup never masks the body's outcome. An `open_cover` failure, an
+`open_cover` refused by `rp`'s safety gate (JSON-RPC error `-32010`,
+the cover correctly staying closed) and a failed release are warnings,
+never a failure of the build. A lease whose release fails ends by itself
+when its 10 minutes are up.
+
+A client cancellation reaches the provider as `notifications/cancelled`
+through `rp`'s proxy. The in-flight `rp` call is cancelled with its own
+`notifications/cancelled`, so that `rp` aborts the exposure instead of
+finishing it into the void. The body returns `cancelled: <reason>`, and
+cleanup runs on a client the cancellation cannot reach. The masters
+already sent stay in the guider's library. The body runs on its own
+task, so cleanup completes even if the transport has stopped waiting for
+the answer.
+
+## Configuration
+
+The config file is required (`ConditionPathExists` on the packaged
+unit): `mcp_server_url` and `guider.url` have no sensible default. Run
+by the Windows SCM without the file, the service stops at once with exit
+code 0, which the failure actions leave alone
+([ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)).
+Run standalone, `--config` names it; when omitted the path resolves to
+the platform default (`~/.config/rusty-photon/guide-darks.json` on
+Linux, `%PROGRAMDATA%\rusty-photon\guide-darks.json` on Windows)
+through `rusty-photon-config`.
+
+```json
+{
+  "server": { "port": 11174, "bind_address": "0.0.0.0" },
+  "mcp_server_url": "https://localhost:11115/mcp",
+  "service_auth": { "username": "observatory", "password": "secret" },
+  "ca_cert": "/etc/rusty-photon/pki/ca.pem",
+  "guider": {
+    "url": "https://localhost:11129",
+    "auth": { "username": "observatory", "password": "secret" }
+  },
+  "exposures": ["1s", "2s", "3s", "4s", "5s", "6s"],
+  "frames": 5
+}
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `server` | object | `{ "port": 11174 }` | The shared `ServerConfig` (`rusty-photon-server-config`): `port`, `bind_address`, optional `tls` / `auth`. Guards `/mcp` and `/health` alike |
+| `mcp_server_url` | string | required | `rp`'s MCP endpoint, dialed per tool call. `rp`'s image and equipment API is read on the same server |
+| `service_auth` | object or null | null | HTTP Basic credential presented to `rp`, the observatory credential; sent only over verified HTTPS |
+| `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled `rp` and guider |
+| `guider.url` | string | required | The guider's server, an `http://` or `https://` URL |
+| `guider.auth` | object or null | null | HTTP Basic credential presented to the guider; sent only over verified HTTPS |
+| `exposures` | array of humantime | `["1s", "2s", "3s", "4s", "5s", "6s"]` | The exposures a build makes masters for when the call names none. 1 s to 6 s is the range PHD2's dark library defaults to ([`darks_dialog.cpp`](https://github.com/OpenPHDGuiding/phd2/blob/264a64d21710967bd37fcfab3004747cf1cae0a0/src/darks_dialog.cpp)) |
+| `frames` | int | `5` | The darks a master is made of, at least 3. PHD2's dark library takes 5 for each exposure by default (the same file) |
+
+`--port` and `--bind-address` override `server.port` and
+`server.bind_address` from the command line. Unknown keys fail the load
+(`deny_unknown_fields`), and so does an `exposures` list that is empty,
+holds a duplicate or a duration that is not positive, and a `frames`
+below 3.
+
+`guide-darks doctor [--config <file>] [--json]` diagnoses the config
+read-only through the same load path ([doctor.md § Per-service
+doctors](doctor.md#per-service-doctors-and-aggregation-d5)). Doctor's
+client-target joins cover both of its clients: `--fix` wires
+`service_auth`, `guider.auth` and `ca_cert`, and moves `mcp_server_url`
+and `guider.url` to `https://` once `rp` and the guider serve TLS.
+
+### Registration in `rp`
+
+`rp` learns about the provider from a `plugins[]` entry
+([rp.md § Tool Provider Registration](rp.md#tool-provider-registration)).
+The registration carries the gate opt-out and the dependency list;
+without the `gate` map the two tools come up gated:
+
+```json
+{
+  "name": "guide-darks",
+  "type": "tool_provider",
+  "mcp_server_url": "https://localhost:11174/mcp",
+  "auth": { "username": "observatory", "password": "secret" },
+  "gate": { "build_guide_darks": "none", "get_guide_darks": "none" },
+  "requires_tools": [
+    "get_train_info", "get_camera_info", "acquire_train_lease",
+    "release_train_lease", "get_cover_state", "close_cover",
+    "open_cover", "calibrator_off", "capture"
+  ]
+}
+```
+
+The `rp` tools the provider calls are exactly the `requires_tools` list.
+A guiding train whose cover the build is to close lists its cover
+calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
+
+## Module Structure
+
+```
+services/guide-darks/src/
+  main.rs            CLI entry point (clap + ServiceRunner)
+  lib.rs             ServerBuilder / BoundServer; the MCP Host allowlist
+  config.rs          Config (server, rp client, guider client, exposures, frames)
+  doctor.rs          `doctor` subcommand
+  error.rs           GuideDarksError (thiserror)
+  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls; the DarksRig impl
+  guider_client.rs   The guider's darks, devices and stats endpoints, and the upload
+  master.rs          The mean of the frames and the darks' noise
+  workflow.rs        DarksRig trait; the checks; the build body; the cover and lease guard
+  tools.rs           rmcp ServerHandler: the two #[tool]s, progress relay, cancellation
+  routes.rs          Axum router: GET /health, /mcp
+```
+
+## Testing Strategy
+
+Testing follows the conventions in `docs/skills/testing.md`.
+
+### BDD Tests (Cucumber)
+
+`services/guide-darks/tests/features/build_guide_darks.feature` runs
+the whole path. Its processes:
+
+- `guide-simulator-alpaca`'s camera and mount;
+- OmniSim's cover calibrator;
+- the `guider` binary, a client of the simulated camera and mount;
+- `rp`, with the simulated camera as its guiding train's camera, the
+  cover calibrator first in that train and the provider registered;
+- the provider.
+
+The scenarios call the tools through `rp`'s proxy with the harness MCP
+client, as an operator's client would. The simulated camera is covered
+for them ([guide-simulator.md § The image](../crates/guide-simulator.md#the-image)):
+it renders no stars and no sky, only its bias, its noise and its hot
+pixels. Its hot pixels are the defects the scenarios find. The
+scenarios:
+
+- **The catalog.** Both tools appear in `rp`'s catalog, ungated.
+- **A build.** It closes the cover and turns the panel off. It takes
+  `frames` darks for each exposure at the guider's binning, gain and
+  offset, with the guider's exposure among them. It reopens a cover that
+  started open, and leaves closed one that started closed.
+- **The masters serve.** The guider's library then holds a master for
+  each exposure, whose defects include every hot pixel of the simulated
+  camera, and a loop started on the uncovered camera reports the master
+  of its exposure in use.
+- **No cover.** A train with no cover calibrator moves no cover and says
+  so.
+- **Refusals before anything moves.** A train that is not the guiding
+  train, a guider that is not idle, a guider on another camera, an
+  exposure outside the camera's range and a build longer than a lease
+  each refuse the build, and the cover and the camera are untouched.
+- **Cleanup.** A cancelled build reopens a cover that started open and
+  releases the lease, and keeps the masters already sent. A reopen
+  refused after an unsafe transition is a warning, and the darks
+  themselves are taken while unsafe.
+
+`auth.feature` spawns only the provider with `server.tls` and
+`server.auth`, and proves that `/health` and `/mcp` both require the
+credential, and that `tools/list` answers with neither `rp` nor the
+guider running. `doctor.feature` is the shared doctor smoke.
+
+### Unit Tests
+
+- Config: defaults, the `server` block, CLI overrides, unknown keys
+  rejected, the refusals of `exposures` and `frames`.
+- The master: the mean and its rounding, the noise as the median of the
+  frames' noises, frames that do not agree.
+- Workflow, against a `mockall` rig and guider: every refusal before
+  anything moves, the guider's exposure added to the list, the lease's
+  limit, the order of exposures, a refused upload that fails one
+  exposure and goes on, a failed capture that ends the build, the
+  cleanup guard on success, error and cancellation, and the refused
+  reopen as a warning.
+- Tools: the result shapes and the error text for the argument-level
+  refusals.
+
+## Joining the workspace
+
+`guide-darks` is one more first-party service, and it is entered
+wherever the workspace lists its services by hand: the workspace
+`Cargo.toml` and its Bazel targets, the service table of the root
+`README.md` and of [workspace.md](../workspace.md), the packaging lists
+and port table of `tools/rusty-photon-ci`, a `pkg/` directory with its
+unit, its package scripts and its `doctor.toml`, the doctor catalog,
+sentinel's list of services that are not Alpaca devices, and a fragment
+of the Windows installer. Its Homebrew formula is made from its `pkg/`
+directory and its `Cargo.toml`.
+
+## Future Considerations
+
+- **The main camera's darks.** `rp` files a dark like any capture, and
+  stacking software builds a light frame's masters from those files. A
+  build of darks for each rung of an imaging plan, on a cloudy night, is
+  a different workflow ([rp.md § Future
+  Considerations](rp.md#future-considerations)).
+- **A rebuild when the sensor's temperature has moved.** The guide
+  cameras on the rigs are uncooled, and a dark current changes with the
+  temperature. The defect map takes what subtraction then leaves
+  ([guider.md § Darks](guider.md#darks)), and a client that knows the
+  night is far warmer or colder than when the library was built builds
+  it again.

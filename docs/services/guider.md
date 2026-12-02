@@ -24,7 +24,9 @@ guider is a standalone service.
 evidence and orders the work in stages G0 to G7. `rp`'s side of the
 contract below is built, and tested against a double of this API
 and against the service itself
-([rp.md § Guider Service](rp.md#guider-service)).
+([rp.md § Guider Service](rp.md#guider-service)). The dark library
+([Darks](#darks)) is designed and not yet built: it is the plan's stage
+G8.
 
 Four properties shape the design:
 
@@ -36,8 +38,8 @@ Four properties shape the design:
   rusty-photon driver and in `rp`'s roster.
 - **It holds the guide loop itself.** A guiding run lives in the
   service's memory, so a restart of the service ends the run and the
-  service starts idle. On disk it keeps the calibration and the guide
-  logs, nothing else.
+  service starts idle. On disk it keeps the calibration, the dark
+  library and the guide logs, nothing else.
 - **Its authority over the devices is fixed.** It sends `PulseGuide`
   and no other command to the mount, it uses the camera's exposure
   members and writes only the frame settings they need, and it never
@@ -56,7 +58,14 @@ graph LR
     rp -->|"Alpaca<br/>Connected, captures while the guider is idle"| cam
     rp -->|"Alpaca<br/>Connected, slews, park"| mount
     sentinel[sentinel] -.->|"GET /health"| guider
+    darks[guide-darks] -->|"MCP<br/>close_cover, capture"| rp
+    darks -->|"HTTP PUT /api/v1/darks/…"| guider
 ```
+
+The guider's dark library is built by the
+[`guide-darks`](guide-darks.md) tool provider, which closes the guiding
+train's cover and takes darks through `rp`, and sends each master dark
+to the guider ([Darks](#darks)).
 
 `rp` and the guider are both clients of the guide camera and of the
 mount. The division is fixed: `rp` connects and disconnects the
@@ -86,6 +95,7 @@ guider serves nothing for it, and refuses no request on its account.
 | Camera | `Connected` | Read |
 | Camera | `CameraXSize`, `CameraYSize`, `PixelSizeX`, `SensorType`, `MaxADU`, `MaxBinX`, `CanAbortExposure` | Read once per connection, and again after a failed frame |
 | Camera | `BinX`, `BinY`, `StartX`, `StartY`, `NumX`, `NumY`, `Gain`, `Offset` | Written when the guider starts to expose, and again after a failed frame |
+| Camera | `Gain`, `Offset` | Read when the guider starts to expose, after the frame settings are written, to choose the master dark ([Darks](#darks)) |
 | Camera | `StartExposure`, `ImageReady`, `ImageArray` (as ImageBytes), `AbortExposure` | The frame cycle |
 | Telescope | `Connected` | Read |
 | Telescope | `CanPulseGuide` | Read once per connection |
@@ -355,6 +365,10 @@ camera's frame depends on `SensorType`:
   it is at or above that level, which the guider judges on the camera's
   frame before it sums: a star whose green pixels clip is saturated
   although its sums stay below four times the level.
+- **A dark.** When the dark library holds a master that serves the
+  frame, each pixel of the camera's frame has the master's pixel taken
+  from it, after saturation is judged and before an `RGGB` frame is
+  summed ([Darks](#darks)).
 
 ### The mount: checks and pulses
 
@@ -442,6 +456,9 @@ After `mount.max_failures` consecutive such cycles the run stops with
 
 ### Star selection and measurement
 
+The frame measured is the camera's frame as [Sensor handling](#sensor-handling)
+reads it, less its dark when a master serves it ([Darks](#darks)).
+
 **The frame's background.** Selection and measurement both measure
 against the frame's background, estimated from a sample of its pixels:
 every *s*-th pixel of every *s*-th row, *s* the whole square root of the
@@ -470,7 +487,9 @@ again on each frame of `looping` until one has enough stars.
 **How selection detects.** The guider detects stars as `rp`'s measuring
 tools do ([rp.md § `measure_stars` Contract](rp.md#measure_stars-contract)):
 in the frame smoothed by a Gaussian of 1 px, at 5 standard deviations
-above the background, in components of at least 5 pixels. It then
+above the background, in components of at least 5 pixels. The pixels of
+the [defect map](#darks) are hot pixels in every frame, whatever the
+light around them. It then
 measures each detection in an aperture that follows it, one star per
 aperture; a star whose half-flux disc is larger than 1,000 px² is no
 star. A star's signal-to-noise ratio is its aperture's flux against the
@@ -551,9 +570,10 @@ where it started, and not inside the aperture of a brighter guide star
 found in the frame. Each star is measured on its own and only then held
 against the others, so that a lost star's aperture, growing as it looks
 for its star, never takes another star out.
-Nothing is detected after selection: the hot pixels selection found are
-left out of every measurement until the next selection. A star that is
-found is usable or not by the tests above.
+Nothing is detected after selection: the hot pixels selection found,
+the defect map's among them, are left out of every measurement until
+the next selection. A star that is found is usable or not by the tests
+above.
 
 - A usable star's reference position is its position in the frame it
   was selected in, and its offset is its position less that one.
@@ -637,7 +657,137 @@ with the state the frame was measured in, so that every frame's
 half-flux diameter stays in its log once it has left the window. The
 guide log has no column for it: PHD2's has none.
 
-No dark frame and no defect map is applied.
+A frame is measured less its dark, and with the defect map's pixels
+left out, when the dark library holds a master that serves it
+([Darks](#darks)).
+
+### Darks
+
+The guider takes a dark from every frame it measures, and leaves the
+guide camera's defects out of detection and measurement, when its dark
+library holds a master dark that serves the frame. It takes no darks
+itself. The guider never covers its camera, and the guide cameras on the
+rigs have no shutter: `qhy-camera` refuses an exposure with `Light`
+false, since its SDK cannot close one. The
+[`guide-darks`](guide-darks.md) provider closes the guiding train's
+cover through `rp`, takes the darks with `rp`'s `capture`, and sends
+each master here
+([ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)).
+
+PHD2 applies either its dark library or its bad-pixel map to a frame,
+never both (`GuideCamera::SubtractDark` in
+[`camera.cpp`](https://github.com/OpenPHDGuiding/phd2/blob/264a64d21710967bd37fcfab3004747cf1cae0a0/src/camera.cpp)).
+The guider applies both. A map alone leaves the fixed pattern and the
+glow in the frame, and subtraction alone leaves the defects listed
+under the defect map below.
+
+**A master** is the dark of one exposure: the mean of several dark
+frames, pixel by pixel, rounded to a whole ADU. It is in the camera's
+pixels at the binning the guider reads the camera at, unsummed on an
+`RGGB` sensor. Its record holds:
+
+- `exposure`, `frames`, and `noise_adu`, the noise of one of its darks
+  ([guide-darks.md § The master](guide-darks.md#the-master));
+- `made_at`, when it was made;
+- `camera`, what it was taken with: the camera's `UniqueID`, its sensor
+  size (`CameraXSize`, `CameraYSize`), its sensor type, the binning, and
+  the gain and the offset as `rp` recorded them for its frames, `null`
+  for a driver that has neither;
+- `documents`, `rp`'s exposure documents of its frames.
+
+The library holds one master for each exposure, and a new master of an
+exposure replaces the old one.
+
+**Which master serves.** When the guider leaves `idle` it writes its
+frame settings ([The camera loop](#the-camera-loop)) and reads `Gain`
+and `Offset` back. A read the driver does not implement reads none. A
+master serves the loop when its exposure is `camera.exposure`, and its
+`UniqueID`, sensor size, sensor type, binning, gain and offset are the
+camera's as the guider found them then.
+
+- **Only the exposure's own.** A dark of another exposure holds another
+  dark current, and the guider does not scale one.
+- **For the whole loop.** The loop keeps the master it started with
+  until it ends. A master sent, or a library cleared, while the loop
+  runs serves from the next time the guider leaves `idle`.
+- **With no master serving,** the guider measures the frame as it is,
+  with no subtraction and no map. When the library holds a master of
+  `camera.exposure` that does not serve, the guider logs at `info!`,
+  once each time it leaves `idle`, the first value in which the master
+  differs from the camera, so that an operator learns why the darks are
+  not used; a library with no master of that exposure is logged at
+  `debug!`. `stats` reports the master in use as `dark`.
+- **What the guider cannot see,** it does not check: the sensor's
+  temperature, the master's age, and whether the frames were dark. An
+  uncooled camera's dark current grows with its temperature. The
+  defect map takes what that leaves (below), and a client that knows
+  the night is far warmer or colder than when the library was built
+  builds it again.
+
+**Subtraction.** Each pixel of the camera's frame has the master's pixel
+at the same place taken from it, as a signed value, before an `RGGB`
+frame is summed. Saturation is judged on the camera's frame before the
+subtraction ([Sensor handling](#sensor-handling)), so a star that clips
+is saturated whatever its dark. What is subtracted is the camera's fixed
+pattern: its bias, its amp glow and the dark current of each pixel. The
+frame's background, selection and measurement then work on what is
+left.
+
+**The defect map.** Subtraction cannot take out everything:
+
+- a hot pixel that saturates. It reads full scale in the frame and in
+  the master, and the difference measures nothing;
+- a hot pixel whose dark current has moved with the sensor's
+  temperature since the master was made;
+- a hot pixel whose own noise, the shot noise of its dark current or a
+  flicker, is far above the sky's.
+
+So the guider maps each master's defects when it receives the master,
+and keeps them out of every frame the master serves.
+
+- **A defect** is a pixel of the master that stands above the dark
+  around it by more than three times the darks' noise. The dark around
+  a pixel is the median of the master's pixels on the square ring 10 px
+  from it along a row or a column, those inside the frame: the ring on
+  which detection reads the sky around a pixel
+  ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
+  step 3). Amp glow and a gradient across the sensor are smooth on that
+  scale, so they are subtracted and not mapped.
+- **On an `RGGB` sensor** the pixel of the summed frame that a defect's
+  cell sums into is mapped.
+- **What a mapped pixel is.** In every frame the master serves, a mapped
+  pixel is a hot pixel, as one that suppression finds is
+  ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
+  step 3). Before the frame is smoothed it is replaced by the median of
+  the pixels around it that are not hot. It counts towards no star's
+  body. It is left out of every measurement of the raw pixels, and out
+  of the test for a saturated star.
+- **Three times the darks' noise.** One dark is the darkest frame the
+  guider can take at its settings, so nothing in a frame stands above
+  its background against less noise. Detection admits nothing below 5
+  standard deviations of a frame's noise, in the frame smoothed by a
+  Gaussian of 1 px, which leaves 0.28 of the noise. Once the mapped
+  pixels are replaced, what is left of a defect stands less than 3
+  standard deviations up. Reaching the threshold after smoothing would
+  then take a fluctuation of 7 of the smoothed frame's standard
+  deviations. A lit frame has more noise, and a higher threshold. A
+  master is made of at least three darks, so its own noise is at most
+  0.58 of the darks', and a pixel of that noise alone stands three
+  times the darks' noise up less than once in a master.
+- **A map of more than 1 % of the frame's pixels** is refused with its
+  master ([`PUT /api/v1/darks/{exposure}`](#put-apiv1darksexposure)).
+  It would leave too little of a star to measure. It comes from frames
+  that were not dark, or from a camera too warm to guide on. 1 % is a
+  starting value of this design, which the plan's stage G8 measures on
+  the rigs.
+
+**The library on disk.** In `darks/` in the
+[state directory](#state-directory), a file for each master, which
+holds its record, its pixels and its map. Each is written whole, to a
+temporary file beside it that then takes its name, as
+`calibration.json` is. A file the guider cannot read when it starts is
+set aside as `<file>.unreadable-<UTC time>`, as an unreadable
+`calibration.json` is, and the library goes on without that master.
 
 ### Calibration
 
@@ -964,6 +1114,10 @@ the request.
 | `POST /api/v1/star/reselect` | Choose the guide stars anew | The next frame |
 | `GET /api/v1/calibration` | The stored calibrations | — |
 | `POST /api/v1/calibration/clear` | Empty the calibration store | — |
+| `PUT /api/v1/darks/{exposure}` | Store a master dark | — |
+| `GET /api/v1/darks` | The dark library, and what a master must be taken at | — |
+| `GET /api/v1/darks/{exposure}` | A master's record and its defects | — |
+| `POST /api/v1/darks/clear` | Empty the dark library | — |
 | `GET /api/v1/guiding/stats` | State, RMS, running totals | — |
 | `GET /api/v1/guiding/metrics` | The per-frame window | — |
 | `GET /api/v1/devices` | What the guider knows of its devices | — |
@@ -1204,6 +1358,106 @@ record of the run's own pier side: it leaves the other slot as it was,
 and its own too when the calibration is made more than 60° from the
 celestial equator ([Calibration](#calibration)).
 
+#### `PUT /api/v1/darks/{exposure}`
+
+Stores a master dark in the library ([Darks](#darks)), replacing the
+master of its exposure. `{exposure}` is a humantime duration, as
+`2s`. The body is `multipart/form-data` in two parts:
+
+- `record`, JSON:
+
+  ```json
+  {
+    "exposure": "2s",
+    "made_at": "2026-12-02T01:02:03Z",
+    "frames": 5,
+    "noise_adu": 3.3,
+    "camera": {
+      "unique_id": "5b0f6c1e-93a4-4f7d-8a2e-1c7d40e9b6f3",
+      "width": 3856,
+      "height": 2180,
+      "sensor_type": "monochrome",
+      "binning": 2,
+      "gain": 30,
+      "offset": 10
+    },
+    "documents": ["0b1c2d3e-…", "…"]
+  }
+  ```
+
+- `pixels`, the master as Alpaca ImageBytes: rank 2, `Int32` elements,
+  in the width-major order a camera's `ImageArray` has.
+
+`width` and `height` are the camera's `CameraXSize` and `CameraYSize`,
+and `sensor_type` is `monochrome` or `rggb`. The guider maps the
+master's defects and answers with the record as stored:
+
+```json
+{
+  "state": "idle",
+  "dark": { "exposure": "2s", "made_at": "2026-12-02T01:02:03Z", "…": "…", "defects": 212 }
+}
+```
+
+- Accepted in every state. It takes no turn, and a loop that runs keeps
+  the master it started with ([Darks](#darks), "Which master serves").
+- `invalid_request` for a body that does not have this shape: an
+  `exposure` other than the path's, `frames` below 3, a `noise_adu` that
+  is not a positive number, or pixels whose dimensions are not the
+  camera's `width` and `height` divided by `binning`, rounded down. A
+  body larger than 128 MiB is refused unread.
+- `dark_rejected` for a master of another camera than the guider's (a
+  `unique_id` other than the one the [device poll](#devices-and-connections)
+  last read), and for one whose map holds more than 1 % of the frame's
+  pixels. The library keeps the master it held.
+- A master that cannot be written is not stored: the answer is
+  `internal`, and the library keeps what it held.
+
+#### `GET /api/v1/darks`
+
+```json
+{
+  "frame_settings": { "exposure": "2s", "binning": 2, "gain": 30, "offset": null },
+  "in_use": "2s",
+  "darks": [
+    { "exposure": "1s", "made_at": "2026-12-02T01:01:40Z", "frames": 5, "noise_adu": 3.1,
+      "camera": { "unique_id": "5b0f6c1e-…", "width": 3856, "height": 2180,
+                  "sensor_type": "monochrome", "binning": 2, "gain": 30, "offset": 10 },
+      "documents": ["…"], "defects": 188 }
+  ]
+}
+```
+
+- `frame_settings` is what a master must be taken at to serve the
+  guider's frames: `camera.exposure`; the binning the guider reads the
+  camera at, which is `camera.binning`, or 1 for an `RGGB` camera, and
+  `null` while the sensor type has not been read; and `camera.gain` and
+  `camera.offset`, each `null` when the configuration leaves it unset. A
+  setting left unset is the camera's own, and a master taken at the
+  camera's value of the moment serves for as long as no client changes
+  it.
+- `in_use` is the exposure of the master the running loop takes from its
+  frames, and `null` when the guider is `idle` or no master serves.
+- `darks` lists every master's record, shortest exposure first, without
+  its pixels and its defects.
+
+#### `GET /api/v1/darks/{exposure}`
+
+A master's record, as `darks` lists it, with its map: `defects` holds
+each defect as `[x, y]`, in pixels of the measured frame, in row-major
+order. `no_dark` when the library holds no master of that exposure.
+
+#### `POST /api/v1/darks/clear`
+
+Empties the dark library. Takes no fields.
+
+```json
+{ "state": "idle" }
+```
+
+Accepted in every state. It takes no turn, and a loop that runs keeps
+the master it started with until it ends.
+
 #### `GET /api/v1/guiding/stats`
 
 ```json
@@ -1222,6 +1476,7 @@ celestial equator ([Calibration](#calibration)).
   "star_mass": 5120.0,
   "star_count": 5,
   "sample_count": 50,
+  "dark": { "exposure": "2s", "made_at": "2026-12-02T01:02:03Z", "defects": 212 },
   "last_stop": null,
   "totals": {
     "epoch": "0b9f6a0e-3c1d-4f6e-9a57-5d1c2e8f7a10",
@@ -1239,6 +1494,9 @@ celestial equator ([Calibration](#calibration)).
 - `guiding` is `true` only in the state `guiding`.
 - `snr`, `star_mass` and `star_count` are the latest measured frame's,
   and `null` when no frame has been measured since the loop started.
+- `dark` is the master the running loop takes from its frames, with the
+  number of its defects, and `null` when the guider is `idle` or no
+  master serves ([Darks](#darks)).
 - `last_stop` is `null` until something has stopped since the service
   started, and then
   `{ "reason": "mount_slewing", "at": "2026-11-12T03:20:01Z", "message": "…" }`
@@ -1405,7 +1663,11 @@ Each axis's count and sum is a `SquareSums` from
   whatever is waiting. `guiding/stop` answers every waiting and queued
   mutating request with `stopped`.
 - **Reads take no turn.** `stats`, `metrics`, `devices`, `calibration`,
-  `frame/latest` and `health` answer while a mutating request waits.
+  `darks`, `frame/latest` and `health` answer while a mutating request
+  waits.
+- **The dark library's writes take no turn.** `PUT /api/v1/darks/{exposure}`
+  and `darks/clear` change the library, which a loop reads only when it
+  starts, so they never wait behind a run.
 
 ### Error envelope
 
@@ -1420,6 +1682,7 @@ left out when there is nothing to attach):
 |------|-------------|---------|
 | `invalid_request` | 400 | A body that does not match its schema, an unparseable duration, a non-positive or non-finite amount or tolerance, both or neither of a pixel and an arcsecond field. Refused before anything else happens |
 | `no_frame` | 404 | `frame/latest` with no measured frame |
+| `no_dark` | 404 | `GET /api/v1/darks/{exposure}` for an exposure the library holds no master of |
 | `not_configured` | 409 | `loop`, `calibrate` or `guiding/start` while `devices.camera.alpaca_url`, `devices.mount.alpaca_url` or `optics.focal_length_mm` is not set |
 | `not_guiding` | 409 | `dither` outside `guiding`; `pause` or `resume` outside a run that guides |
 | `not_idle` | 409 | `loop`, `calibrate` or `calibration/clear` in a run state |
@@ -1430,6 +1693,7 @@ left out when there is nothing to attach):
 | `dither_aborted` | 409 | A `dither/abort` arrived while the `dither` waited to settle |
 | `camera_unsupported` | 422 | A sensor type the guider cannot measure, or a `camera.binning` the camera cannot do |
 | `no_stars` | 422 | Star selection found fewer guide stars than `stars.min` |
+| `dark_rejected` | 422 | A master dark of another camera than the guider's, or one whose defect map holds more than 1 % of the frame's pixels |
 | `calibration_failed` | 422 | A calibration leg ran out of steps or time, or a cross-check failed |
 | `guide_failed` | 422 | The run or the loop stopped by itself while the request waited. `details.stop_reason` holds the reason |
 | `device_unreachable` | 502 | A device does not answer when a request starts the loop or a run |
@@ -1546,8 +1810,8 @@ change.
 
 ### State directory
 
-The guider keeps `calibration.json` and `guide-logs/` in `state_dir`
-when it is set; otherwise in the platform state directory —
+The guider keeps `calibration.json`, `darks/` and `guide-logs/` in
+`state_dir` when it is set; otherwise in the platform state directory —
 `/var/lib/rusty-photon/guider/` on Linux (the packaged unit's
 `StateDirectory=`), `%PROGRAMDATA%\rusty-photon\guider\` on Windows,
 `~/Library/Application Support/rusty-photon/guider/` on macOS —
@@ -1795,7 +2059,8 @@ its own exposure. A pulse in flight ends on the mount by itself.
 | `rp` | The OS service manager; sentinel | — | None in the guider: a run continues, and the mount check ends it if the mount slews or parks |
 
 **What a restart costs.** A restart of the guider ends a guiding run.
-The calibration store and the guide logs survive it; the RMS window,
+The calibration store, the dark library and the guide logs survive it;
+the RMS window,
 the metrics window and the running totals (under a new `epoch`) do
 not. An exposure of `rp`'s that spans the restart
 records that guiding did not run throughout.
@@ -1858,6 +2123,16 @@ verifiers take that `503` as proof that the service serves
   meet a run of the service's own
   ([rp.md § BDD Tests](rp.md#bdd-tests-cucumber)). `rp`'s other guiding
   features run against `bdd-infra`'s double of the API.
+- **The darks.** `darks.feature` sends the service masters made in the
+  scenario from frames of the simulator's covered camera
+  ([guide-simulator.md § The image](../crates/guide-simulator.md#the-image)),
+  and holds the library to [Darks](#darks): a master stored and listed,
+  its defects holding every hot pixel of the simulated camera, which
+  master serves and why one does not, and each refusal. The subtraction
+  and what a mapped pixel does to detection and measurement are held by
+  `rp-guiding`'s unit tests, on frames whose dark and defects they
+  know, a hot pair on a frame lit unevenly among them. `guide-darks`' own scenarios run the whole path through
+  `rp` ([guide-darks.md § Testing Strategy](guide-darks.md#testing-strategy)).
 - **The guide log.** Fixture tests, as [Guide log](#guide-log) says.
 - **The setup page.** `setup_pages.feature` holds the page to
   [Setup page](#setup-page) through the shared steps every service's
@@ -1902,6 +2177,8 @@ service's records:
 - Dither with settling and abort.
 - The mount check and the stop reasons.
 - Arcseconds beside pixels.
+- The dark library: subtraction, and a defect map from each master,
+  built by the `guide-darks` provider (stage G8).
 - The guide log in PHD2's format.
 - The setup page, `guider doctor`, packaging and sentinel supervision
   on Linux, macOS and Windows.
@@ -1914,7 +2191,11 @@ service's records:
   of its exposure's end
   ([native-guider.md § Staging](../plans/native-guider.md#staging),
   "What G1 found").
-- **Dark frames and a defect map.**
+- **Cold and dead pixels in the defect map.** The map holds the pixels
+  that stand above the dark around them. A dead pixel makes no star; it
+  pulls a centroid it falls in a little.
+- **A dark scaled to another exposure.** A master serves only frames of
+  its own exposure.
 - **Hardware-binned colour frames** and sensor types other than
   `Monochrome` and `RGGB`.
 - **Pulses through the camera's ST4 port**, and pulses on both axes at
@@ -1937,6 +2218,9 @@ service's records:
   — the decision this service implements.
 - [`docs/plans/native-guider.md`](../plans/native-guider.md) — the
   options study and the staging.
+- [ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)
+  and [guide-darks.md](guide-darks.md) — who builds the dark library,
+  and how.
 - [rp.md § Component Categories](rp.md#component-categories),
   [§ Guider Service](rp.md#guider-service),
   [§ The guide camera guard](rp.md#the-guide-camera-guard),
