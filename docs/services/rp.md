@@ -5635,9 +5635,10 @@ train, or whose `focuser_id` is one of its focusers, until the
 a stop of guiding leaves the watch as it is, idle: the walk stops
 guiding for its sweep through the guide camera and starts it again on
 the same target. A `focus_complete` then re-arms it. A `focus_failed`
-leaves the focus where it was, so the watch keeps its baseline and its
-cooldown and closes the episode: a trend still degraded against that
-baseline when the cooldown has passed opens a new episode and fires
+keeps the baseline, the reference from before the degradation, and
+the cooldown, whichever of the walk's steps moved before it failed,
+and closes the episode: a trend still degraded against that baseline
+when the cooldown has passed opens a new episode and fires
 again. A new `epoch` in the answer is a guider that has restarted and
 counts its frames anew. What the watch holds was measured on the old
 run's frames, so it re-arms too: it forgets the highest frame number
