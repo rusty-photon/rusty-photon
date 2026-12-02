@@ -61,9 +61,10 @@ device's USB interface draws its power, not on which port can be switched:
 | QHY178M (dev box) | Stays on the bus, answers every call, reports its cooler as present. Its filter wheel, fed from the camera's 12 V, homes for about 20 s when the 12 V returns | [Linux](../validation/2026-10-05-qhy-camera-qhy178m-cfw-linux-departure/README.md) and [Windows](../validation/2026-10-06-qhy-camera-qhy178m-cfw-windows-departure/README.md) departure records |
 | ZWO ASI1600MM-Cool (dev box) | Stays on the bus and exposes normally. Its cooler stops with no sign of it: `CoolerOn` stays true and `CoolerPower` climbs while the sensor warms, and it cools again as soon as the 12 V returns | Validation |
 | ZWO ASI178MM and ASI120MC-S (dev box) | Have no 12 V input. Only their switched USB ports power them off, and then they leave the bus | Validation |
-| QHY600M (rig2) | Leaves the bus, and comes back through its firmware loader about 1 s after its 12 V returns | the Windows departure record above; Validation |
-| Optec FocusLynx hub (rig2) | Leaves: its COM port appears only once the hub has power | the tracking issue's 2026-09-06 measurement |
-| DSD FP2 (rig2) | Its COM port was gone with the power box off; whether its USB was on a switched port is not recorded | the tracking issue's 2026-09-06 comment |
+| QHY600M (rig2) | Leaves the bus, and comes back through its firmware loader about 1 s after its 12 V returns. Its filter wheel, fed from the camera's 12 V, homes for about 19 s and ends on its first slot | the Windows departure record above; Validation |
+| QHY5III678M (rig2) | Has no 12 V input. Its switched USB port takes it off the bus within about 0.2 s, and it is back through its firmware loader about 1.1 s after the port returns | Validation |
+| Optec FocusLynx hub (rig2) | Stays on the bus with its function dead: its USB serial chip runs off USB, and the hub's 12 V powers the rest. Optec's driver reads disconnected through the cut. The hub's switched USB port takes it off the bus. Its position survives a cut, a day without power and a reboot of the host | Validation |
+| DSD FP2 (rig2) | Leaves the bus within about 0.3 to 0.5 s and is back about 0.6 to 0.7 s after its 12 V returns. Its USB interface, an RP2040 on one of the host's own ports, runs off the 12 V | Validation |
 | DSD FP2 (pier1) | Leaves the bus. It shares the PPBA's quad 12 V output with the mount, and is back about 0.25 s after the mount when the output returns | Validation |
 | Star Adventurer GTi (pier1) | Leaves the bus within about 0.2 s and is back about 0.55 s after its 12 V returns, its controller restarted with its encoders at 0 | `star-adventurer-gti`'s [§Power cut while serving](../services/star-adventurer-gti.md#power-cut-while-serving) |
 | QHY5III715C (pier1) | Has no 12 V input and sits on a host USB port, so no output the rig switches reaches it | Validation |
@@ -91,7 +92,9 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
   list it is not served at all. `zwo-focuser` has no list and serves the
   EAFs the SDK enumerates. A camera that was served, left the bus and came
   back opens again on a plain `Connected = true`, on all three camera
-  drivers (measured). Their check for a departed camera is lazy: `Connected`
+  drivers (measured). On rig2 the QHY600M does not while its filter wheel
+  stays connected, since the two share one handle that closes only once
+  both disconnect ([#2012](https://github.com/rusty-photon/rusty-photon/issues/2012)). Their check for a departed camera is lazy: `Connected`
   and the members served from cache never reach the SDK, so a camera
   switched off while idle reads connected until its next SDK call fails
   (`qhy-camera` C9).
@@ -556,7 +559,7 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
 
 | Phase | Description | Status | Branch / PR |
 |-------|-------------|--------|-------------|
-| P0 | Power-cut survey: for each device on the dev box, pier1 and rig2, disconnect it, cut its power the way the rig does (its 12 V, or its switched USB port), restore it, and connect it again, recording whether it stays on the bus, what stops working, how long it takes to settle, and whether the fresh connect leaves it working. Fills the table above, records whether each camera's first exposure after a power cycle wedges under a live SDK, and runs the dusk sequence itself (power up, settle, restart the service, expose soon after) to check that the restart prevents it | In progress. Measured (Validation): the QHY178M probed on Linux and in a Windows guest, rig2's QHY600M on bare-metal Windows, the dev box's ZWO cameras and QHY178M through dawn and dusk, and every pier1 device, with `dsd-fp2`, `pa-scops-oag` and `star-adventurer-gti` across a cut. Owed (Validation §Owed): rig2's other devices with their drivers across a cut | |
+| P0 | Power-cut survey: for each device on the dev box, pier1 and rig2, disconnect it, cut its power the way the rig does (its 12 V, or its switched USB port), restore it, and connect it again, recording whether it stays on the bus, what stops working, how long it takes to settle, and whether the fresh connect leaves it working. Fills the table above, records whether each camera's first exposure after a power cycle wedges under a live SDK, and runs the dusk sequence itself (power up, settle, restart the service, expose soon after) to check that the restart prevents it | Measured (Validation): the QHY178M probed on Linux and in a Windows guest, rig2's QHY600M on bare-metal Windows, the dev box's ZWO cameras and QHY178M through dawn and dusk, and every pier1 device, with `dsd-fp2`, `pa-scops-oag` and `star-adventurer-gti` across a cut, and rig2's other devices with their drivers on 2026-12-02: the DSD FP2, the FocusLynx, the QHY5III678M and the QHY600M's wheel. Done | |
 | P1 | rp and the shared transport log a powered-off device once, not every pass or retry (decision 6) | Merged | [#1723](https://github.com/rusty-photon/rusty-photon/pull/1723) |
 | P2 | Services restart on request (decision 5): every driver service takes the request on its own API, closes its devices within a fixed deadline (decision 11) and exits with a code the service managers restart on; rp's `restart_service` sends the requests | Merged. PHD2's restart, its Linux units and rp's `restart_guider` were built with it. `restart_guider` left `rp` with stage G6's code on 2026-11-16, and PHD2's restart and its units left the tree with PHD2 on 2026-11-17 (decision 10) | [#1734](https://github.com/rusty-photon/rusty-photon/pull/1734) |
 | P3 | rp tools: `disconnect_device` and `connect_device`, where a device disconnected through rp is held out of the reconnect supervisor until it is connected through rp (decision 3), and a disconnect holds the device out once its deadline passes even if the driver's close has not returned (decision 11); `get_switch` and `set_switch`, addressing a power-box output by its name or label, `get_switch` answering with the devices the power map puts on the output, and `set_switch` refusing to switch one off while a device on it is still connected through rp, or ever when the power map marks it protected: an output that feeds the rig's own links (the power box's serial bridge, the hub to the host, the host's network gear), the host itself (pier1's Pi runs off its PPBA's Adjustable Output: Validation), or a safety monitor. The power map lives in rp's `switches[]` entries (decision 8) | Merged | [#1730](https://github.com/rusty-photon/rusty-photon/pull/1730) |
@@ -764,18 +767,55 @@ and 30 s later both devices were disconnected and connected again.
 | `CCDTemperature` with `DC3` alone cut, the camera on USB | 25.1 °C, with both devices still connected and nothing marked lost |
 | The reconnect after the power returned | Both devices connected every time, and `CCDTemperature` read 21.8–25.1 °C with the cooler off: a cooler the cut stopped stays off until a client turns it on |
 
+### rig2: the other devices (2026-12-02)
+
+rig2 is an Intel NUC on Windows 11 Pro 26H2 (build 26300), with the nightly
+`g62c1fa5` installed and a Pegasus UPBv2 switching the rig. Each cut went
+through `upbv2-driver`'s Alpaca API, with `rp` and every driver serving.
+Arrivals and departures were timed by polling Windows' COM ports and USB
+devices every 0.2 s or so. The UPBv2's hub is a USB 2 hub and a USB 3 hub on
+two of the host's ports, with the box's own serial link on its port 7, which
+no switch reaches. Its 12 V output 3 (no load read, 0.0 A) and its USB ports
+1, 2 and 6 were not cut: ports 2 and 6 carry nothing, and port 1 is the
+QHY600M's. The ASI662 on its USB port 4 has no driver on rig2. Windows Update
+had restarted the host at 14:30 UTC the day before, to install 26H2, with
+every device off. The owner's desktop session, and with it the mount's
+bridge, was down, so the guider could not loop. The cameras were exposed
+through `qhy-camera`'s Alpaca API instead: 2 s exposures binned 2 × 2, each
+held to `ImageReady` within 30 s, and its pixels read back to catch an
+all-zero frame.
+
+| Question | Result |
+|---|---|
+| A boot of the host with every device off | Each service started. `dsd-fp2`, before [#1992](https://github.com/rusty-photon/rusty-photon/pull/1992), failed and restarted every 5 s: 6,277 starts by midnight, and more until its panel was powered at 02:37 UTC. Its first start after COM4 came up, 3.1 s later, handshook and served. `qhy-camera` served both cameras and the wheel as placeholders |
+| What powering the DSD FP2 looks like | COM4 appears 0.57 s after its 12 V: an RP2040 (`2e8a:000a`) on one of the host's own USB ports, so the cut takes it off the bus wherever its USB sits |
+| The FP2's 12 V cut for 10 s, connected | It left 0.31 s after the cut and was back 0.69 s after power-on. `dsd-fp2` logged one failed poll 0.24 s into the cut and one warning, and its link came back on its own 0.7 s after the port. The light then went on and off through `rp` |
+| The FP2's 12 V cut for 30 s, after `rp`'s `disconnect_device` | It left within 0.5 s and was back 0.55 s after power-on. With no client connected, `dsd-fp2`'s link came back on its own 2.2 s after the port. `connect_device` connected it at once, and the light went on and off |
+| What powering the FocusLynx looks like | Its 12 V alone brings no COM port. Its USB port brings COM3, an FTDI chip (`0403:6001`), 0.56 s later. Optec's driver, `FocusLynx.Alpaca`, a service of its own, does not connect by itself: `rp`'s reconnect supervisor connected it 28 s after the port. It read position 29353, where a focus run had left it 16 h before, with the host rebooted between |
+| The FocusLynx's 12 V cut for 10 s, its USB on, connected | COM3 stayed. Optec's driver read `Connected == false` through the cut and refused every read. `rp`'s supervisor connected it 6.6 s after the 12 V returned, on its third attempt. The position was kept, and it moved 20 steps out and back in 0.5 s each way |
+| The FocusLynx's USB port cut for 10 s, its 12 V on | COM3 left 0.24 s after the cut and was back 0.43 s after the port. `rp`'s supervisor connected the driver 20.9 s after the port. The position was kept, and it moved |
+| Both cut for 30 s, after `disconnect_device` | `connect_device` connected it in 0.97 s. The position was kept, and it moved |
+| What powering the QHY5III678M looks like | Its firmware loader (`1618:0678`) appears 0.48 s after its USB port, and the camera (`1618:0679`) at 1.23 s. A `qhy-camera` that started with it off serves a placeholder, which the guider's loop refuses as not connected. After a restart of the service, the dusk step, `connect_device` connected it and its first three exposures were good, ready 2.6 to 2.8 s after each start |
+| The 678M's USB port cut for 10 s, the camera connected and idle, five times | It left 0.21 s after the cut and was back 1.06 s after the port, through its loader. It read `Connected == true` from cache, and an exposure on the old handle was refused at once with `NOT_CONNECTED` (C9). `Connected = false` then `true` reopened it in 2.6 s. All 15 exposures were good, the first after each reopen ready in 2.8 to 3.0 s and the rest in 2.7 s |
+| The same, after `disconnect_device`, three times | `connect_device` reopened it in 2.6 s, and all 9 exposures were good |
+| The 678M's first exposure after a cut, under a live SDK | Good in 8 of 8, started 8 to 15 s after the camera came back. The QHY600M's wedged in 6 of 30 ([2026-11-05](#qhy-windows-bare-metal-a-reload-and-the-first-exposure-2026-11-05)) |
+| What powering the QHY600M looks like, with its wheel | The loader at 0.50 s and the camera at 1.20 s. After the dusk restart `qhy-camera` served the camera and the wheel, and `connect_device` connected both. The wheel read slot 0, though it had been on slot 4 when its 12 V was last cut |
+| The QHY600M's 12 V cut for 10 s, camera and wheel connected, the wheel on slot 4 | Read from the last second of the cut, the wheel answered `Connected == true` and slot 4 for 50 s, from cache, and `rp`'s `get_filter` answered H. Its real slot was 0 ([#2012](https://github.com/rusty-photon/rusty-photon/issues/2012)) |
+| Reopening the camera after such a cut | `Connected = false` then `true` on the camera alone failed (`camera does not advertise single-frame mode`) after three cuts, with attempts from 1.5 s, 10 s and 80 s after power-on, until the service restarted. The camera and its wheel share one handle, which closes only once both disconnect. Disconnecting the wheel, then the camera, then connecting the camera and then the wheel worked at once: the camera 6.8 s after power-on, on its first attempt ([#2012](https://github.com/rusty-photon/rusty-photon/issues/2012)) |
+| The wheel after its 12 V returns | It homes: in that order the wheel connected 7.1 s after power-on and read moving (`Position == -1`) until 18.8 s, then slot 0. The dev box's QHY178M wheel homes for about 20 s |
+| Dawn's order and dusk's | On the FP2, the FocusLynx and the 678M, `disconnect_device`, the cut, the power back and `connect_device` worked. On the QHY600M a restart of `qhy-camera` and `connect_device` worked after every cut, and disconnecting the wheel and then the camera, both of which dawn's `power_down` holds out, let them reopen without one |
+
 ### Owed
 
-- rig2's other devices.
 - A first configured night of `session-runner`'s night schedule on each
   rig: dusk's power-up and camera check, the covers, the cooldown and the
   runs, then dawn's warm-up, park, covers and cuts, and the after-dawn
   checks, with a doctor run the next day reading the devices dawn cut as
   powered off. Only rig2 cuts a camera, so only its night shows a cooled
   camera cut after dawn's wait for its cooler, and dusk's camera check,
-  with its wedge retry, on a camera that was cut. It comes after rig2's
-  survey above: until then its dawn would cut devices nobody has taken
-  across a cut. pier1's night cuts its mount, its flat panel and its
+  with its wedge retry, on a camera that was cut. rig2's survey, which it
+  waited on so that dawn cut no device nobody had taken across a cut, is
+  done (2026-12-02). pier1's night cuts its mount, its flat panel and its
   rotator's motor, and shows the mount's park kept across the cut
   (`star-adventurer-gti`'s `ParkMatchesPowerUpPose`).
 - An output that may feed the host or the power box's own serial bridge is
