@@ -1026,17 +1026,21 @@ Under either lease:
   trains five minutes after its last call. A renewal refused as not
   held stops the renewals until the lease is taken again.
 - **Losing it.** The unsafe transition ends the lease, a restart of
-  `rp` forgets it, and an operator can release it by its handle. The run
+  `rp` forgets it, renewals that cannot reach `rp` for the whole window
+  let it end idle, and an operator can release it by its handle. The run
   learns of it from the refusal of its next call
-  (`lease '<lease_id>' is not held: <why>`), which pauses it or ends it
-  as [Safety Behavior](#safety-behavior) tabulates, and the lease's
-  taker takes it again with a fresh id before the run re-executes
-  ([Re-entrancy Contract](#re-entrancy-contract)): the night takes the
-  night's lease again, and a run outside a night takes its own, writing
-  the new id into its manifest. A lease `rp` reads `released`, or a re-acquire `rp` refuses
-  because another workflow took a train in between, ends the run as
-  `failed` with the refusal as its error, and a run of the night's ends
-  the night with it.
+  (`lease '<lease_id>' is not held: <why>`), as
+  [Safety Behavior](#safety-behavior) tabulates. After any end but a
+  release, the lease's taker takes it again with a fresh id and the
+  refused call is sent again under it: the night takes the night's
+  lease again, and a run outside a night takes its own, writing the new
+  id into its manifest. The call sent again goes on when it is
+  ungated, a dark or a panel flat, and meets the safety gate, which
+  pauses the run, when it is gated and conditions are unsafe. A lease
+  `rp` reads `released`, or a re-acquire `rp` refuses because another
+  workflow took a train in between, ends the run as `failed` with the
+  refusal as its error, and a run of the night's ends the night with
+  it.
 - **The id stays the holder's.** It is kept in the run's manifest and
   in `night.json` alone. `GET /runs` and `GET /night` never show it,
   since whoever presents the id acts as the lease's holder.
@@ -2260,7 +2264,7 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Poll-trigger tool call fails | `debug!` log, skip cycle. |
 | `rp` cancelled or refused the run's call for safety | Safety pause: no `finally`, blackboard kept, wait for safe conditions in-process, then re-execute from the root with `_recovery.reason = "safety_interruption"` (§ Safety Behavior). |
 | `rp` unreachable (request-level failure) | Outage pause: reconnect with backoff up to `rp_outage_grace`, confirm safe conditions, re-execute from the root with `_recovery.reason = "rp_outage"`; grace spent → the run fails. |
-| `rp` refused the run's call because its lease is not held | By the refusal's why: a safety pause after the unsafe transition, an outage pause already over after an `rp` restart or an idle end; the lease is taken again with a fresh id before the run re-executes. A release, or a re-acquire `rp` refuses, ends the run `failed`, and a run of the night's ends the night (§ The run's lease). |
+| `rp` refused the run's call because its lease is not held | After the unsafe transition, an `rp` restart or an idle end, the lease is taken again with a fresh id and the call is sent again under it: an ungated call goes on, and a gated one meets the safety gate, a safety pause while conditions stay unsafe. A release, or a re-acquire `rp` refuses, ends the run `failed`, and a run of the night's ends the night (§ The run's lease). |
 | `POST /runs/{id}/stop` | Next safe point (in-flight call completes), `finally` best-effort, run ends `stopped`; a paused run ends at once. |
 | Engine crash / power failure | Blackboard reflects every completed `set`; on restart the run manifest is resumed by itself (`_recovery.reason = "engine_restart"`) per the re-entrancy contract. |
 | Blackboard write fails | Workflow error (fail loud — continuing with unpersistable state would silently break resume). |

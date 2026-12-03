@@ -326,9 +326,11 @@ Result:
   they were taken.
 - A `failed` entry's `error` is the cause: `rp`'s message for a failed
   capture, the guider's for a refused master, a disagreement among the
-  darks naming the dark. A dark refused because the build's lease is no
-  longer held carries `rp`'s `lease '<lease_id>' is not held: <why>`,
-  or `rp`'s refusal of the re-acquire
+  darks naming the dark. A dark refused because the build's own lease
+  is no longer held carries `rp`'s `lease '<lease_id>' is not held:
+  <why>` after an operator's release, or `rp`'s refusal of the
+  re-acquire. Under its caller's lease the build answers a tool error
+  instead, with no result
   ([The train lease](#the-train-lease)). An exposure after a failed
   capture reads
   `not taken: the build ended when a dark of <exposure> failed`.
@@ -590,8 +592,9 @@ scenarios:
   the cover and the camera are untouched.
 - **Under its caller's lease.** A build given a `lease_id` takes no
   lease of its own. When that lease ends mid-build, the build ends at
-  its next dark, names the refusal in `failed`, keeps the masters
-  already sent and puts the cover back.
+  its next dark, puts the cover back and answers a tool error that
+  carries `rp`'s refusal; the masters already sent stay in the
+  guider's library.
 - **Cleanup.** A cancelled build reopens a cover that started open, and
   keeps the masters already sent.
 
