@@ -4972,11 +4972,11 @@ so the AF sequence runs such a focuser in an imaging train; only a
 focuser no imaging train holds is swept through the guide camera. A
 client's capture through a guiding train's camera holds the
 [guide camera guard](#the-guide-camera-guard) and goes ahead only with
-the guider `idle`, under a [train lease](#train-lease) or not: a focus
-provider's sweep through the guide camera samples it under a train
-lease, which holds the guard for the whole sweep, so the provider stops
-a guiding run before that sweep and, after the lease's release,
-re-centres the target and starts guiding again. See the
+the guider `idle`, under a [train lease](#train-lease) or not. A focus
+provider's sweep through the guide camera stops a guiding run before
+it, and re-centres the target and starts guiding again after it, all
+under the run's lease
+([train-leases.md](../plans/train-leases.md) D11). See the
 rotate-while-guiding ladder under
 [Rotator Tool Details](#rotator-tool-details), and the
 [Guide Focus Watch](#guide-focus-watch).
@@ -5172,8 +5172,7 @@ the first as far as `rp` can: a guiding train's lease is granted only
 with the guider `idle`, and keeps `rp` from starting it
 ([the guide camera guard](#the-guide-camera-guard)). The caller takes
 it before the first move, passes its id on every call of the run, and
-releases it after the put-back. A slew the caller makes after the run,
-such as a focus provider's re-centre before it starts guiding again,
+releases it after the put-back. A slew the caller makes after the run
 comes after the release: slews wait for the lease to end (below). rp
 takes no lease on its own: it cannot tell a run's calls from a client's
 others, so the client that runs a sweep takes it.
@@ -6214,7 +6213,7 @@ The train model's AF sequence, as a read: which focusers a refocus of
 a train touches, in what order, and through which camera each one is
 measured. A focus provider walks the plan without learning the train
 model — the focus-model provider's `focus_train` does
-([focus-model.md § `focus_train`](focus-model.md#focus_train-train_id-filter-center))
+([focus-model.md § `focus_train`](focus-model.md#focus_train-train_id-filter-center-lease_id))
 — and `rp` moves nothing in answering.
 
 **Input**: `train_id` — required, an `equipment.optical_trains[]` id.

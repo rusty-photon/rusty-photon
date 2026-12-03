@@ -97,13 +97,14 @@ emits `focus_complete` from it (or `focus_failed` from the error).
   │  focus_train      │            │ proxy: focus_train        ├───────►│  ├─ FocusStore (redb)      │
   │  {train_id,       │◄───────────┤ progress + result         │◄───────┤  ├─ sizing, prediction     │
   │   filter?,        │            │ focus_complete / _failed  │        │  └─ McpClient ─┐           │
-  │   center?}        │            │                           │        └───────────────┼────────────┘
+  │   center?,        │            │                           │        └───────────────┼────────────┘
+  │   lease_id?}      │            │                           │                        │
   └───────────────────┘            │                           │                        │
                                    │ get_train_info, get_refocus_plan, get_focuser_position, get_focuser_temperature,
                                    │ get_filter, set_filter, move_focuser, capture, measure_stars,
                                    │ get_guiding_stats, pause_guiding, resume_guiding,
                                    │ stop_guiding, acquire_train_lease, release_train_lease, center_on_target,
-                                   │ start_guiding (a sweep through the guide camera)
+                                   │ start_guiding — every actuating call under the run's lease
                                    └───────────────────────────┘
 ```
 
@@ -146,8 +147,10 @@ camera](#sweeps-through-the-guide-camera)), which slews the mount, so
 `rp` refuses them while conditions are unsafe and cancels one in
 flight on the unsafe transition ([rp.md § In-Flight Tool
 Calls](rp.md#in-flight-tool-calls)), and the other six move
-nothing. `focus_train` is declared in the registration's
-`focus_tools` map, so `rp` brackets every call with the focus event
+nothing. The two that sweep take an optional `lease_id`, the caller's
+train lease, and run every call under it; without one they take a
+lease of their own ([The run's lease](#the-runs-lease)). `focus_train`
+is declared in the registration's `focus_tools` map, so `rp` brackets every call with the focus event
 triple ([rp.md § Tool Provider
 Registration](rp.md#tool-provider-registration)).
 
@@ -173,7 +176,7 @@ block — and never carries a per-train device list of its own. A train
 without a terminal focuser or without a camera is a tool error naming
 the train before anything moves.
 
-### `focus_train {train_id, filter?, center?}`
+### `focus_train {train_id, filter?, center?, lease_id?}`
 
 Focuses a train: walks the train's refocus plan, and for each step
 predicts the start, sizes and walks the sweep, confirms, records.
@@ -202,8 +205,12 @@ asks for focus without knowing it:
 - **A guiding train that shares nothing** (a separate guide scope with
   its own focuser) gets its own focuser swept through the guide camera.
 
-A step through the guide camera runs with guiding stopped, and after
-the walk the provider re-centres the target and starts guiding again
+The whole walk runs under one train lease
+([The run's lease](#the-runs-lease)): the caller's, when the call
+carries `lease_id`, or one the provider takes for the walk's trains
+and the mount. A step through the guide camera runs with guiding
+stopped, and after the walk the provider re-centres the target and
+starts guiding again, under the same lease
 ([Sweeps through the guide camera](#sweeps-through-the-guide-camera)).
 
 Each step's sweep runs this body against the step's run train:
@@ -226,8 +233,7 @@ Each step's sweep runs this body against the step's run train:
    travel `rp` reports: the sweep's grid would clamp into range and
    the put-back could not climb back out.
    On a step through the guide camera it then stops guiding, when the
-   guider is in a run, and takes `rp`'s train lease, sized from the sweep
-   ([Sweeps through the guide
+   guider is not idle ([Sweeps through the guide
    camera](#sweeps-through-the-guide-camera)).
 5. Pauses guide corrections when the step moves a focuser the guiding
    train shares and guiding is active ([Guiding](#guiding)) — before
@@ -238,13 +244,13 @@ Each step's sweep runs this body against the step's run train:
    switches the wheel when the sweep's filter is other than the
    current one.
 7. Runs the [sweep](#the-sweep): attempts, gate, fit, confirmation.
-8. Appends the run to the record, updates the filter's last good
-   focus on a confirmed result, and releases the train lease if it
-   took one.
+8. Appends the run to the record and updates the filter's last good
+   focus on a confirmed result.
 
 After the last step the provider resumes guiding if the walk paused
 it, or, if it stopped guiding, re-centres the target and starts guiding
-again ([Guiding](#guiding)), and answers.
+again ([Guiding](#guiding)), releases the lease if it took one, and
+answers.
 
 All steps are checked before anything moves: the walk reads each run
 train's `get_train_info` and refuses a plan with a step whose focuser
@@ -367,7 +373,7 @@ when a sweep is repeated. A walk of several steps counts on across
 them: `progress` never restarts, and each step's first tick raises
 `total` by that step's positions, reference and confirmation.
 
-### `determine_filter_offsets {train_id, filters?, reference?, rounds?, center?}`
+### `determine_filter_offsets {train_id, filters?, reference?, rounds?, center?, lease_id?}`
 
 Measures what the prediction's `offset` term is made of: how far each
 filter focuses from a reference filter, as the median of repeated
@@ -408,11 +414,12 @@ differences.
    through the train's camera; it walks no refocus plan. On a guiding
    train every sweep is a sweep through the guide camera: the procedure
    stops guiding once, before its first sweep, keeps it stopped across
-   every sweep, each of which takes and releases its own train lease,
-   and re-centres the target and starts guiding again at the end
-   ([Sweeps through the guide
-   camera](#sweeps-through-the-guide-camera)). It sizes every filter's
-   lease before its first sweep, as it sizes the sweeps.
+   every sweep, and re-centres the target and starts guiding again at
+   the end ([Sweeps through the guide
+   camera](#sweeps-through-the-guide-camera)). The whole procedure, its
+   final put-back, re-centre and start included, runs under one lease
+   ([The run's lease](#the-runs-lease)), so no other workflow can take
+   the train, the mount or the guider between two of its sweeps.
 3. Differences: each confirmed sweep of a filter contributes its
    position minus where the reference stood at the moment it was
    measured. That is the reference interpolated linearly in time
@@ -796,21 +803,77 @@ naming it, and so is a
 reset while a focus run is in flight: the sweep would append its run
 to the record the reset had just emptied.
 
+### The run's lease
+
+Every run, on any train, runs under one `rp` train lease
+([train-leases.md](../plans/train-leases.md), [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)): a workflow's claim on
+its trains, which holds their devices, and the mount when it claims
+it, against every other caller. An actuating call on a held device
+without the lease is refused at once, naming the lease's handle, so
+nothing another workflow does lands between two of the run's calls.
+
+- **The caller's lease.** A call that carries `lease_id` runs under
+  it: every `capture`, `move_focuser` and `set_filter` of the run,
+  the put-back's included, the `resume_guiding`, `center_on_target`
+  and `start_guiding` around it, all carry the id. The caller holds
+  the lease's trains and the mount; a night document passes its
+  night's lease ([session-runner.md](session-runner.md)), so a
+  refocus runs inside the night's claim.
+- **A lease of its own.** A call without `lease_id` takes one lease
+  before anything moves: `acquire_train_lease {lease_id, train_ids,
+  claim_mount: true, holder: "focus-model"}`, `train_ids` naming
+  every run train of the walk at once — the imaging train and the
+  guiding train for a walk of both — or the procedure's one train. A
+  focus run claims the mount: it re-centres the target, and its
+  sweeps must not have the field slewed away under them. The id is
+  fresh each time, `focus-model-` and 32 hex digits, and the lease
+  takes `rp`'s default idle window: a call in flight keeps a lease
+  alive, and the walk's gaps between calls are seconds. `rp` grants
+  the lease whole or refuses it at once when another workflow's lease
+  holds a device of those trains or the mount, and the call fails
+  with `rp`'s refusal, naming that lease's holder, before anything
+  moves. The acquire follows the reads and the refusals that need no
+  device, so a call refused for a bad argument takes no lease.
+- **The release.** A lease of its own is released when the run has
+  ended: after the put-back, the resume, the re-centre and the start,
+  on every path — a run that focused, one that failed, one that was
+  cancelled, and an acquire that was refused or cancelled, so that a
+  lease `rp` granted after the caller stopped waiting goes too. The
+  release runs on the client a cancellation cannot reach. One that
+  fails is logged, not raised, because the lease ends on its own one
+  idle window after its last call. A caller's lease is the caller's
+  to release.
+- **A lease that ends mid-run.** A release by its holder, an
+  operator's force release, the idle window, `rp`'s unsafe transition
+  or `rp`'s restart ends a lease, and the run's next call is refused
+  with `rp`'s `lease '<id>' is not held: <why>`. The run stops there,
+  puts back what it can and answers with that refusal. An ended lease
+  holds nothing, so the put-back is sent again without the id and
+  runs while no other workflow has taken the train; a put-back that
+  another workflow's lease refuses is named in the error with the
+  lease that holds the focuser. The provider never takes again a
+  lease that ended: under its caller's lease the caller decides what
+  runs next, and its own lease ends at the unsafe transition together
+  with the call, since both sweeping tools are gated and the
+  transition cancels them ([Guiding](#guiding)).
+
 ### Sweeps through the guide camera
 
 A **sweep through the guide camera** is a `focus_train` step whose run
 train is the guiding train, or a sweep of `determine_filter_offsets`
 addressed to the guiding train. It captures through the guide camera
-under `rp`'s train lease ([rp.md § Train Lease](rp.md#train-lease)),
-which holds `rp`'s guide camera guard
-([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)): the
-lease is granted only with the guider idle, and `rp` starts no guiding
-while it lasts. A pause does not free the camera — a paused guider
-keeps its lock, and on resume does not write again the frame settings
-the sweep's captures changed — so the provider stops the guider's run
-first, and afterwards re-centres the target and starts a new run
-([Guiding](#guiding)). A sweep through an imaging camera takes no
-lease.
+under the run's lease, which also carries the guiding of the train
+and holds it against every other caller: a `start_guiding`, a
+`dither` or a slew from elsewhere is refused while the run holds the
+guiding train and the mount. `rp` reads the guider's state before no
+capture, and keeping `rp`'s captures and the guider's run apart is the
+lease holder's job ([train-leases.md](../plans/train-leases.md) D11). Alpaca gives a
+camera one exposure, one image slot and one set of settings for all
+its clients, so the provider stops whatever the guider runs on the
+camera first, and afterwards re-centres the target and starts a new
+run ([Guiding](#guiding)). A pause does not free the camera: a paused
+guider keeps exposing, or keeps its lock with `full`, and on resume
+does not write again the frame settings the sweep's captures changed.
 
 Where the guide path's focuser sits decides how it is focused:
 
@@ -833,10 +896,10 @@ Where the guide path's focuser sits decides how it is focused:
 
 A sweep through the guide camera keeps these rules:
 
-- **The guard.** `determine_filter_offsets` on a guiding train is
-  refused, before anything moves and with nothing recorded, when the
-  guiding train's terminal focuser is a member of another train.
-  `get_train_info` names those trains in
+- **The refusal of a borrowed focuser.** `determine_filter_offsets` on
+  a guiding train is refused, before anything moves and with nothing
+  recorded, when the guiding train's terminal focuser is a member of
+  another train. `get_train_info` names those trains in
   `terminal_focuser_shared_with`, and any other train is an imaging
   train, since `rp` allows one guiding train. Such a guide path has no
   focuser of its own and no offsets of its own; the imaging train's
@@ -845,79 +908,18 @@ A sweep through the guide camera keeps these rules:
   focuser 'main-focuser' is in train 'main', whose sweep focuses it"*.
   An upstream focuser the two trains share is no reason to refuse.
   `pier1`'s guiding train sweeps its Scops OAG, and its lease holds the
-  shared EAF still. `focus_train` needs no such guard: its plan runs a
-  focuser the imaging train holds in the imaging train.
-- **The guider.** That the guider is idle is `rp`'s to check when it
-  grants the lease, and every capture of the sweep reads it again. A
-  guider the provider found in a run — guiding, paused, star-lost or
-  calibrating — it has stopped by then ([Guiding](#guiding)). A guider
-  looping, one with a start of guiding through `rp` under way, or one
-  whose state cannot be read is refused at the acquire; the provider relays `rp`'s refusal. A guider
-  that a client other than the provider starts mid-sweep fails the
-  sweep's next capture with `rp`'s refusal, and the sweep puts back and
-  records like any failed run. Where `rp` has no guider configured, it
-  grants the lease with no guard and reads no guider.
-- **One lease per sweep.** A `focus_train` step takes one lease for the
-  whole sweep, its retried attempts included, so neither guiding nor
-  mount motion can slip in between two attempts.
-  `determine_filter_offsets` takes one for each sweep, so no lease
-  outlives a sweep. A client other than the provider may start guiding
-  between two sweeps, and then the next acquire is refused, naming the
-  guider's state, before that sweep moves anything. The refusal ends
-  the procedure as a failed device does, with the rig put back. The
-  lease guarantees each sweep, not the procedure: that the procedure
-  does not run while an imaging session is using that wheel stays an
-  operator precondition across sweeps.
-- **When.** The stop and the acquire follow the reads, the sizing, and
-  the refusals of a focuser outside its travel and of a grid that
-  cannot be walked, so a call refused for any of those leaves guiding
-  as it found it. The acquire comes before the first move. Each lease
-  has a fresh id, `focus-model-` and 32 hex digits.
-- **The size.** The lease asks for the time the sweep needs:
-
-  ```
-  frames       = attempts × (points × frames_per_step + 2)
-  moves        = attempts × (points + 2) + 2
-  estimate     = frames × (duration + 2 s) + moves × 2 s
-  max_duration = min(1.5 × estimate, 10 min), rounded up to a whole second
-  ```
-
-  `attempts` is `max_attempts`, and `points` is the grid the sweep
-  plan holds before the focuser's bounds clamp it. Each attempt adds a
-  reference frame and a confirmation frame, and a move to its centre,
-  to each sample and to the vertex; the
-  sweep adds the move to the predicted start and the put-back. A frame
-  costs 2 s beyond its exposure and a move 2 s; the hardware check
-  below measures the move's. The half again on top covers what
-  the estimate leaves out: a filter change, the fallback frame of a
-  rejected confirmation, a slower sample. An estimate over 10 minutes,
-  the longest lease `rp` grants, is refused before anything stops or
-  moves and is recorded, naming the numbers, so a configuration that
-  cannot finish inside a lease fails at once and says why: *"a sweep
-  through the guide camera of train 'guide' needs about 11m 19s under
-  rp's train lease, longer than the 10m a lease may last: 3 attempts
-  of 9 points × 3 frames + 2 at 5s + 2s a frame, and 35 moves at 2s;
-  lower max_attempts, frames_per_step or duration in trains.guide"*.
-  A walk sizes the lease of its guide-camera step before its first
-  step moves anything, so a walk that cannot finish its last step
-  refuses before it sweeps the first.
-- **Calls under the lease.** Every `capture`, `move_focuser` and
-  `set_filter` of the sweep carries the lease's id, the put-back's
-  move included. A put-back refused because the lease is no longer
-  held (`rp`'s `lease '<id>' is not held: …`) is sent again without
-  the id, as an ordinary call that waits its turn. A lease that ends
-  mid-sweep, at its `max_duration` or on the safety transition, fails
-  the sweep's next call with `rp`'s reason, and the sweep puts back
-  and records like any failed run.
-- **The release.** The lease is released after the put-back on every
-  path: a sweep that focused, one that failed, one that was cancelled,
-  and an acquire that was refused or cancelled, so that a lease `rp`
-  granted after the caller stopped waiting goes too. The release runs
-  on the client a cancellation cannot reach. One that fails is logged,
-  not raised, because the lease ends on its own 60 s after its last
-  call. The re-centre and the start come after the release: the
-  re-centre's slews take `rp`'s mount motion gate exclusively, with no
-  lease holding it shared.
+  shared EAF with the rest of both trains. `focus_train` needs no such
+  refusal: its plan runs a focuser the imaging train holds in the
+  imaging train.
+- **The guider.** The provider stops a guider in any state but `idle`
+  before the first sweep through the guide camera, and starts guiding
+  again afterwards only when it stopped a run ([Guiding](#guiding)).
+  Where `rp` has no guider configured, `get_guiding_stats` says so and
+  the sweep stops nothing and starts nothing.
+- **When.** The stop follows the reads, the sizing, and the refusals
+  of a focuser outside its travel and of a grid that cannot be walked,
+  so a call refused for any of those leaves guiding as it found it.
+  It comes before the sweep's first move.
 - **Ordering.** A walk carries the order of the focusers of one
   train's plan: shared focusers upstream first, the guiding train's
   own focuser last. Focusing the imaging train before the guiding
@@ -926,12 +928,10 @@ A sweep through the guide camera keeps these rules:
 
 **Real-hardware validation.** On the field rig (a Raspberry Pi 5; the
 guiding train `[zwo-eaf, scops-oag, guide camera]`), a 10-step move of
-the Scops OAG costs 0.17 s on average and 0.41 s at most, so the move's
-2 s constant holds
+the Scops OAG costs 0.17 s on average and 0.41 s at most
 ([the run of 2026-10-15](../plans/archive/focus-model-guiding-train-field-rig-run-2026-10.md)).
-The frame's 2 s constant is an allowance and not a measurement: no
-sweep through the guide camera is validated on hardware with the guide
-camera as a roster camera of `rp`'s and the guider beside it.
+No sweep through the guide camera is validated on hardware with the
+guide camera as a roster camera of `rp`'s and the guider beside it.
 
 ### Errors
 
@@ -970,12 +970,11 @@ Tool errors (`isError: true`, one text block) name the cause:
 | A `temperature_sensor` on a train whose own focuser reports a temperature (`focus_train`, each sweep of `determine_filter_offsets`, and `set_focus_offsets` and `reset_focus_model` before they write) | `train 'main' names temperature_sensor 'oag-focuser', but its own focuser 'main-focuser' reports a temperature (11.5 °C): a session refocuses on that focuser's readings, so a stand-in would put its baseline on another sensor; remove trains.main.temperature_sensor from focus-model.json` |
 | A `temperature_sensor` that names a focuser `rp` does not know (the same calls) | `train 'main' names temperature_sensor 'oag-focusr', which rp does not know (focuser not found: oag-focusr); name a focuser in rp's config, or remove trains.main.temperature_sensor from focus-model.json` |
 | `determine_filter_offsets` on a guiding train whose terminal focuser an imaging train has | `guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it` |
-| A sweep through the guide camera that cannot finish inside a train lease | `a sweep through the guide camera of train 'guide' needs about 11m 19s under rp's train lease, longer than the 10m a lease may last: …` |
 | `stop_guiding` fails | `rp`'s error, relayed, before the step's sweep moves anything; a pause the walk holds for its imaging steps is resumed on the way out |
-| `rp` refuses the train lease (the guider is not idle or its state cannot be read, a start of guiding holds the guide camera guard, another lease overlaps) | `rp`'s refusal, relayed, after the run is recorded |
+| `rp` refuses the run's own lease: another workflow's lease holds a device of the walk's trains or the mount | `rp`'s refusal, relayed, naming that lease's holder, before anything moves |
 | The re-centre after a sweep through the guide camera failed | `the target could not be re-centred after the sweep through the guide camera: <rp's error>; guiding was left stopped`, after the walk's own error and `; ` when the walk failed |
 | The start of guiding after a sweep through the guide camera failed | `guiding was stopped for the sweep through the guide camera and did not start again: <rp's error>`, after the walk's own error and `; ` when the walk failed |
-| The train lease ended mid-run | the refused call's error, which carries `lease '<id>' is not held: <why>`, after the put-back |
+| The run's lease ended mid-run (a release, an operator's force release, the idle window, the unsafe transition, an `rp` restart) | the refused call's error, which carries `lease '<id>' is not held: <why>`, after the put-back the train still allows; a put-back another workflow's lease refuses is named with that lease's holder |
 | `reset_focus_model` on a train without a record | `train 'x' has no focus model` |
 | `get_focus_runs` with `limit` 0 | `limit must be at least 1` |
 
@@ -1002,8 +1001,8 @@ puts back only the failed step's focuser. The guiding resume runs on
 the same uncancellable client as the put-back, after a successful
 sweep as well as a failed one, so a cancellation arriving after the
 last frame cannot leave corrections paused. So does the release of a
-sweep's train lease, after the put-back ([Sweeps through the guide
-camera](#sweeps-through-the-guide-camera)). The re-centre and the
+lease the run took, after the rest ([The run's
+lease](#the-runs-lease)). The re-centre and the
 start of guiding after a sweep through the guide camera do not: a
 cancellation is a request to stop the rig, and they run only on a call
 that was not cancelled ([Guiding](#guiding)).
@@ -1030,7 +1029,8 @@ measures through.
 an imaging train moves a focuser the guiding train shares — and
 `get_guiding_stats` reports `guiding: true`, the body calls
 `pause_guiding` (corrections only, `full: false`) before the first move
-and `resume_guiding` after the confirmation frame, on the failure path
+and `resume_guiding`, under the run's lease, after the confirmation
+frame, on the failure path
 and on cancellation too. The guide camera keeps exposing; only the
 corrections must not chase the moving focuser. A stats read that
 fails, or reports not guiding, skips the handshake rather than
@@ -1047,21 +1047,24 @@ whether the handshake ran.
 **A stop and a new start around a step through the guide camera.**
 
 1. Before the first step that captures through the guide camera, after
-   that step's refusals, with `get_guiding_stats` reporting a run —
-   `state` `guiding`, `paused`, `star_lost` or `calibrating`
-   ([guider.md § States](guider.md#states)) — the provider calls
-   `stop_guiding`, which returns once the guider's exposure has ended
-   and no pulse is in flight. The state is the test, not the `guiding`
-   flag, which is true in `guiding` alone: a walk that paused for its
-   imaging steps finds the guider `paused`, and a degrading guide focus
-   is when a guider is likeliest to be `star_lost`. A walk that paused
-   releases the pause by the stop, and resumes nothing. A stats read
-   that fails, or reports `idle` or `looping`, skips the stop: `rp`'s
-   lease acquire is then the check, and it refuses a guider that is
-   not idle.
-2. The step's sweep runs under the train lease ([Sweeps through the
-   guide camera](#sweeps-through-the-guide-camera)).
-3. After the put-back and the lease's release, on a walk that focused
+   that step's refusals, with `get_guiding_stats` reporting any state
+   but `idle` ([guider.md § States](guider.md#states)), the provider
+   calls `stop_guiding`, which stops the loop, a calibration or
+   guiding, whichever runs, and returns once the guider's exposure has
+   ended and no pulse is in flight. A loop exposes on the camera as a
+   run does, so it is stopped too; only a run — `guiding`, `paused`,
+   `star_lost` or `calibrating` — is started again afterwards. The
+   state is the test, not the `guiding` flag, which is true in
+   `guiding` alone: a walk that paused for its imaging steps finds the
+   guider `paused`, and a degrading guide focus is when a guider is
+   likeliest to be `star_lost`. A walk that paused releases the pause
+   by the stop, and resumes nothing. A stats read that fails stops the
+   call before the step moves anything, since `rp` reads the guider
+   before no capture and nothing else would keep the sweep's frames
+   off a camera the guider may be exposing on.
+2. The step's sweep runs under the run's lease, guiding stopped
+   ([Sweeps through the guide camera](#sweeps-through-the-guide-camera)).
+3. After the put-back, under the same lease, on a walk that focused
    and on one that failed:
    - with `center`, the provider calls `rp`'s `center_on_target` with
      its fields, `{train_id, ra, dec, duration, tolerance_arcsec,
@@ -1081,7 +1084,7 @@ whether the handshake ran.
      fails the call.
 4. A cancelled call neither re-centres nor starts guiding: the caller
    asked the rig to stop, and both are minutes of slews, frames and
-   pulses. It puts back, releases the lease and answers the
+   pulses. It puts back, releases a lease it took and answers the
    cancellation, the guider left `idle`; the caller's own cleanup
    decides what runs next. `rp`'s unsafe transition cancels a call in
    flight, since both sweeping tools are gated, and so ends the same
@@ -1095,8 +1098,8 @@ recorded: a night must not continue unguided, or off its target, while
 it looks like a success. A re-centre that fails leaves guiding
 stopped rather than starting it off the target, so a caller that
 answers a stopped guider by acquiring the target again finds it
-stopped. A guider the call did not stop is neither
-re-centred nor started. The re-centre and the start run on the
+stopped. A guider the call did not stop, or stopped only from a loop,
+is neither re-centred nor started. The re-centre and the start run on the
 caller's client, so a cancellation that lands during either cancels
 it: `rp` stops a half-started guider. `guiding_stopped` on the result
 says the call stopped guiding and started it again, and `recentred`
@@ -1777,14 +1780,14 @@ services/focus-model/src/
   store.rs           FocusStore (redb), FocusRecord, FocusRun, LastGood, staleness, the cap
   mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls; FocusRig impl
   sizing.rs          The sweep derivation from the optics and the sweep plan
-  lease.rs           The train lease of a sweep through the guide camera: its id, its size, the not-held refusal
+  lease.rs           The run's train lease: its id, the caller's or one taken for the run's trains and the mount, the not-held refusal
   prediction.rs      The predicted start
   sweep.rs           Grid, star list, gate, the fit's bound and threshold, confirmation, retry — the V-curve;
                      the hyperbola itself is rp-focus-curve's
   offsets.rs         The offsets procedure: rounds, differences, medians
   calibration.rs     The temperature fit: the candidate runs, the least squares, the write
   workflow.rs        FocusRig trait; train resolution; the focus_train walk; the stop, re-centre and
-                     start around a sweep through the guide camera; the guard, the record update;
+                     start around a sweep through the guide camera; the lease around the run; the guard, the record update;
                      the read and write tool bodies
   tools.rs           rmcp ServerHandler: the eight #[tool]s, progress relay, cancellation
   routes.rs          Axum router: GET /health, /mcp
@@ -1860,17 +1863,20 @@ on a guiding train whose focuser the imaging train has is refused
 before anything moves. A `focus_train` sweep through both its attempts
 with the guider idle puts the focuser back and sends the guider
 nothing but reads, and a `start_guiding` after it goes through: the
-sweep's lease is released before the call answers. With the guider
-reported guiding, the call stops it before the lease, sweeps, and
-after the put-back sends `center_on_target` when the call carries
-`center` and then a `start_guiding` with no arguments, in that order,
-on the failure path too; a cancelled call sends neither, and a start
-the stub refuses fails the call with the run recorded. A sweep too
-long for one lease is refused naming the numbers before anything
-stops or the lease is asked for, so the guider is sent nothing but
-reads. The offsets procedure stops a guiding guider once, gives each
-sweep's lease back before the next sweep, which `rp` would otherwise
-refuse, puts the wheel back, and starts guiding once at the end.
+run's own lease is released before the call answers. With the guider
+reported guiding, the call stops it before the sweep's first move,
+sweeps, and after the put-back sends `center_on_target` when the call
+carries `center` and then a `start_guiding` with no arguments, in that
+order and under the run's lease, on the failure path too; a cancelled
+call sends neither, and a start the stub refuses fails the call with
+the run recorded. A looping guider is stopped and not started again. A
+call that carries `lease_id` sends it on every actuating call and
+takes and releases no lease of its own; one without it takes one
+lease for the walk's trains and the mount before anything moves, and
+a lease another workflow holds refuses the call before anything moves.
+The offsets procedure stops a guiding guider once, holds one lease
+across every sweep, puts the wheel back, and starts guiding once at
+the end.
 
 `auth.feature` spawns only focus-model with `server.tls` and
 `server.auth` and proves `/health` and `/mcp` both require the
@@ -1936,21 +1942,23 @@ credential — and that `tools/list` answers with no `rp` running.
   offsets kept; a reset or hand-entered offsets refusing a sensor a
   sweep would refuse, the record left as it was. A sweep through the
   guide camera: `determine_filter_offsets`'s refusal naming every train
-  that has its focuser, and none for an imaging train; the stop before
-  the lease for each run state, `paused` and `star_lost` included, and
-  none for an idle or looping guider or a stats read that fails; a walk's pause released by the stop and not resumed; the one
-  lease taken before the first move, every move and capture under it,
-  the put-back too, and its release; after it the re-centre with the
-  call's `center` and the start with no arguments, on success and
-  failure, neither on a cancellation, the start skipped after a failed
-  re-centre, and either failure an error after the run is recorded; a
-  refused lease that moves nothing, is released and is recorded; a
-  put-back the ended lease refuses, sent again without it; a sweep too
-  long for a lease, refused before the stop.
-- Lease: the size of a lease from its frames and moves, the ceiling on
-  its headroom, the refusal of a run longer than a lease naming the
-  numbers, a fresh id each time, and only `rp`'s refusal of this lease
-  read as not held.
+  that has its focuser, and none for an imaging train; the stop
+  before the first move for every state but `idle`, `paused`,
+  `star_lost` and `looping` included, the start again only after a
+  run, and a stats read that fails stopping the call before anything
+  moves; a walk's pause released by the stop and not resumed; the
+  re-centre with the call's `center` and the start with no arguments,
+  under the run's lease, on success and failure, neither on a
+  cancellation, the start skipped after a failed re-centre, and either
+  failure an error after the run is recorded.
+- Lease: a caller's `lease_id` on every actuating call of the run and
+  no lease taken; without one, one lease for every run train of the
+  walk and the mount, taken before the first move with a fresh id and
+  released on every path, after the re-centre and the start; a refused
+  acquire that moves nothing; a lease that ends mid-run stopping the
+  run with its put-back sent again without the id, and a put-back
+  another lease refuses named with that lease's holder; only `rp`'s
+  refusal of this lease read as not held.
 - Offsets, against the same rig — the only place a sweep can be made
   to confirm: the median over rounds and its even-split rounding, the
   closing sweep in the walk and in the progress, a focus drifting on
@@ -1962,9 +1970,8 @@ credential — and that `tools/list` answers with no `rp` running.
   call that keeps what it did not measure, a changed reference that drops what
   it invalidates, and the procedure ending on a device error or a
   put-back that did not land rather than carrying on. On a guiding
-  train, one lease for each sweep, released before the next, with the
-  procedure's own put-back under none, and the guard and an oversize
-  lease refused before the first sweep; guiding stopped once before
+  train, one lease across every sweep and the restore, the borrowed
+  focuser refused before the first sweep; guiding stopped once before
   the first sweep and started once after the restore.
 - Calibration, over a seeded record: the slope and the residual of a
   known line, the runs a fit leaves out and why, two filters put on

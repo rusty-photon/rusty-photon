@@ -1605,7 +1605,11 @@ it starts guiding again, removing the drift of the unguided minutes
 (focus-model.md § Tools). An imaging train's plan holds no such sweep,
 so on its calls `center` goes unused. Each call sits under an
 `if params.centering`, with and without the argument, since an
-expression builds no object.
+expression builds no object. Every `focus_train` also carries the
+`lease_id` of the lease the night or the run holds, so the provider
+runs the walk under it — its stop, re-centre and start of guiding
+included — rather than taking a lease of its own
+([train-leases.md](../plans/train-leases.md) D3, D12).
 The full document lives in `workflows/deep_sky.json`; the shape:
 
 ```jsonc
@@ -1795,8 +1799,8 @@ catch-log:
   since a trigger lands between instructions. So the rule first reads
   `get_meridian_status`, inside the rule's `try`, and walks only when `time_to_flip_seconds` is
   `null` or above `meridian_margin + focus_flip_clearance` (a parameter,
-  default `1800` s: an imaging sweep, a sweep through the guide camera
-  under a train lease of at most ten minutes, and the re-centre). A
+  default `1800` s: an imaging sweep, a sweep through the guide camera,
+  and the re-centre and the start of guiding). A
   firing it skips sets `session.guide_refocus_due` to the event's
   `train_id`. The next start of guiding re-arms the watch on the
   degraded focus, so the watch alone would not fire again; whichever
