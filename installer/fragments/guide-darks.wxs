@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rusty-photon-guide-darks — Windows service fragment (suite MSI).
+  Port 11174/tcp; gated: no defaultable config. The fragment contract (service name, exe rename,
+  failure actions + failure-actions flag, firewall port, start and stop) is
+  checked by tools/rusty-photon-ci/src/pkg_assets.rs.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+  <Fragment>
+    <ComponentGroup Id="GuideDarksComponents" Directory="INSTALLFOLDER">
+      <Component Id="GuideDarksExe">
+        <File Id="GuideDarksExeFile" Name="rusty-photon-guide-darks.exe" Source="!(bindpath.bin)\guide-darks.exe" KeyPath="yes" />
+        <ServiceInstall Id="GuideDarksService"
+                        Name="rusty-photon-guide-darks"
+                        DisplayName="rusty-photon-guide-darks"
+                        Description="Guide-camera dark library provider: build_guide_darks / get_guide_darks served through rp."
+                        Start="auto"
+                        Type="ownProcess"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Arguments="--service"
+                        Vital="yes">
+          <!-- systemd Restart=on-failure / RestartSec=5 translation: restart
+               after 5 s on every failure, indefinitely (failure count resets
+               daily). -->
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5"
+                              ResetPeriodInDays="1" />
+          <!-- SERVICE_CONFIG_FAILURE_ACTIONS_FLAG: the SCM wrapper reports a
+               failed run closure as SERVICE_STOPPED + ServiceSpecific(1) (see
+               rusty-photon-service-lifecycle runner/scm.rs), which only counts as
+               a failure — and triggers the restart actions above — with this
+               flag set. Without it the serial drivers' eager-validation exits
+               would stop the service permanently. -->
+          <ServiceConfig FailureActionsWhen="failedToStopOrReturnedError"
+                         OnInstall="yes"
+                         OnReinstall="yes" />
+        </ServiceInstall>
+        <!-- Started on install and at boot like every other service, which
+             does itself what the Linux unit's ConditionPathExists= does.
+             Without %ProgramData%\rusty-photon\guide-darks.json it stops at
+             once with exit code 0, which the failure actions leave alone:
+             the operator writes the file, then starts the service (sc start /
+             Services.msc) or reboots. The start does not wait for the service
+             to run, which without its config it never does; the stop waits,
+             so the exe is not replaced or removed while it runs. -->
+        <ServiceControl Id="GuideDarksServiceControl"
+                        Name="rusty-photon-guide-darks"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+        <ServiceControl Id="GuideDarksServiceStart"
+                        Name="rusty-photon-guide-darks"
+                        Start="install"
+                        Wait="no" />
+        <!-- Alpaca/HTTP over the LAN is the service's whole point; Windows
+             Firewall blocks inbound by default. Scope=any, not localSubnet:
+             multi-subnet observatory networks are the norm here (Linux ships
+             no firewall config at all — parity is "reachable"). -->
+        <fw:FirewallException Id="GuideDarksFirewall"
+                              Name="rusty-photon-guide-darks"
+                              Description="Inbound TCP for the rusty-photon-guide-darks service (port 11174)"
+                              Port="11174"
+                              Protocol="tcp"
+                              Scope="any" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

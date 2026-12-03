@@ -3853,8 +3853,8 @@ optics", and none of them does — plus the `focus_tools` declaration
 ```
 
 The packaged `rusty-photon-rp.service` orders itself `After=` the units
-of the two shipped providers, `calibrator-flats` and `focus-model`, so a
-cold boot finds them up before `rp` dials them. It is ordering only,
+of the three shipped providers, `calibrator-flats`, `focus-model` and
+`guide-darks`, so a cold boot finds them up before `rp` dials them. It is ordering only,
 not a requirement: a config that registers no provider starts either
 way.
 

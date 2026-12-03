@@ -487,7 +487,8 @@ pub fn mint_credential(config_dir: &Path) -> Result<String, String> {
 /// `service_auth` / `ca_cert` field pair, and where in its config that
 /// pair lives. `prefix` is a JSON-pointer prefix — empty for the
 /// top-level shape (sentinel's probe client, the session-runner /
-/// calibrator-flats / focus-model / polar-align MCP clients),
+/// calibrator-flats / focus-model / guide-darks / polar-align MCP
+/// clients),
 /// `"/rp"` for planetarium-bridge, whose client block nests under its `rp` key
 /// (planetarium-bridge.md § Configuration (bridge)).
 struct ClientWiring {
@@ -530,6 +531,12 @@ const CLIENT_WIRING: &[ClientWiring] = &[
     },
     ClientWiring {
         service: "focus-model",
+        wire_auth: true,
+        prefix: "",
+        rp_urls: &["mcp_server_url"],
+    },
+    ClientWiring {
+        service: "guide-darks",
         wire_auth: true,
         prefix: "",
         rp_urls: &["mcp_server_url"],
@@ -904,6 +911,7 @@ mod tests {
                 top_level("session-runner", "events_url"),
                 top_level("calibrator-flats", "mcp_server_url"),
                 top_level("focus-model", "mcp_server_url"),
+                top_level("guide-darks", "mcp_server_url"),
                 top_level("polar-align", "mcp_server_url"),
                 (
                     "planetarium-bridge",

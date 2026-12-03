@@ -641,6 +641,30 @@ pub struct GuiderDeviceView {
     pub auth: Option<ClientAuthView>,
 }
 
+/// guide-darks: its client of the guider and the CA both its clients trust.
+///
+/// These are the blocks doctor joins across beyond its `rp` client pair,
+/// which [`crate::provision`]'s wiring table covers
+/// (docs/services/guide-darks.md § Configuration). Every other block is
+/// the provider's own and read leniently past.
+#[derive(Debug, Deserialize, Default)]
+pub struct GuideDarksView {
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+    #[serde(default)]
+    pub guider: Option<GuideDarksGuiderView>,
+}
+
+/// guide-darks: `guider`, the guider's server and the credential the
+/// provider presents to it.
+#[derive(Debug, Deserialize, Default)]
+pub struct GuideDarksGuiderView {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub auth: Option<ClientAuthView>,
+}
+
 /// Parse a lenient view out of a scanned config, distinguishing "view not
 /// applicable" (file absent / invalid JSON, `None`) from "the known block
 /// itself does not parse" (`Some(Err)`).

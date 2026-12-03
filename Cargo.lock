@@ -1979,6 +1979,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "guide-darks"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bdd-infra",
+ "cargo-husky",
+ "chrono",
+ "clap",
+ "cucumber",
+ "derive_more",
+ "guide-simulator",
+ "guide-simulator-alpaca",
+ "hostname",
+ "humantime",
+ "humantime-serde",
+ "if-addrs",
+ "ndarray",
+ "reqwest",
+ "rmcp",
+ "rp-auth",
+ "rp-guiding",
+ "rp-mcp-client",
+ "rusty-photon-config",
+ "rusty-photon-doctor-checks",
+ "rusty-photon-server-config",
+ "rusty-photon-service-lifecycle",
+ "rusty-photon-tls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "guide-replay"
 version = "0.1.0"
 dependencies = [
@@ -4417,6 +4456,7 @@ dependencies = [
  "js-sys",
  "log",
  "mime",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",

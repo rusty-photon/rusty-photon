@@ -25,9 +25,8 @@ evidence and orders the work in stages G0 to G8. `rp`'s side of the
 contract below is built, and tested against a double of this API
 and against the service itself
 ([rp.md § Guider Service](rp.md#guider-service)). The dark library
-([Darks](#darks)) is built. The [`guide-darks`](guide-darks.md)
-provider that builds a library is designed and not yet built: it is the
-rest of the plan's stage G8.
+([Darks](#darks)) is built, and so is the [`guide-darks`](guide-darks.md)
+provider that builds a library.
 
 Four properties shape the design:
 

@@ -17,6 +17,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [sentinel](services/sentinel) | Monitoring service | 11114 | Polls devices, sends notifications, serves web dashboard |
 | [calibrator-flats](services/calibrator-flats) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11170 | `train_flats` / `take_flats` / `get_flat_training` per optical train, flat timing remembered in a redb store |
 | [focus-model](services/focus-model) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11173 | `focus_train` / `determine_filter_offsets` / `calibrate_temperature` / `get_sweep_plan` / `get_focus_model` / `get_focus_runs` / `set_focus_offsets` / `reset_focus_model` per optical train, sweeps sized from the optics and every run remembered in a redb store |
+| [guide-darks](services/guide-darks) | Tool provider (MCP server aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `build_guide_darks` / `get_guide_darks`: the guider's dark library, a master dark for each exposure taken through rp behind the guiding train's closed cover |
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
 | [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
 | [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView cutouts for the configured optics |
@@ -36,7 +37,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 
 ### RP (Main Application)
 
-Equipment gateway, event bus, and safety enforcer. Exposes all hardware as MCP tools, emits events for plugins to consume, and enforces safety constraints. Orchestration is handled by separate orchestrators (`session-runner`, `polar-align`) that start their own runs and drive the session by calling tools on `rp`; `rp` registers and supervises none of them. Tool providers (`calibrator-flats`, `focus-model`) extend `rp`'s catalog instead: `rp` dials them at startup and proxies their tools.
+Equipment gateway, event bus, and safety enforcer. Exposes all hardware as MCP tools, emits events for plugins to consume, and enforces safety constraints. Orchestration is handled by separate orchestrators (`session-runner`, `polar-align`) that start their own runs and drive the session by calling tools on `rp`; `rp` registers and supervises none of them. Tool providers (`calibrator-flats`, `focus-model`, `guide-darks`) extend `rp`'s catalog instead: `rp` dials them at startup and proxies their tools.
 
 See [docs/services/rp.md](docs/services/rp.md) for design documentation.
 
@@ -75,6 +76,12 @@ See [docs/services/calibrator-flats.md](docs/services/calibrator-flats.md) for d
 Tool provider that owns knowing how to focus an optical train. Connects to `rp` as an MCP client and serves `focus_train` back through `rp`'s catalog: it sizes a V-curve sweep from the train's optics and the filter's wavelength, predicts where the sweep should start from what it remembers of the train, walks the sweep through `rp`'s focuser, camera and star-measurement tools, fits and confirms the vertex, and puts the focuser back when nothing worked. `determine_filter_offsets` measures what that prediction's offset term is made of, in rounds of reference-then-filter sweeps, and `calibrate_temperature` fits its temperature term over the runs already recorded. Per-filter offsets, the temperature coefficient, the last good focus and every run live in a redb store keyed by train, read back through `get_focus_model` and `get_focus_runs`, written by hand with `set_focus_offsets` and dropped with `reset_focus_model`.
 
 See [docs/services/focus-model.md](docs/services/focus-model.md) for design documentation.
+
+### Guide Darks
+
+Tool provider that builds the guider's dark library. Connects to `rp` as an MCP client and serves `build_guide_darks` back through `rp`'s catalog: it checks the guiding train, the guider and the exposures before anything moves, closes the train's cover and turns its panel off, takes darks at each exposure with `rp`'s `capture` at the binning, gain and offset the guider's frames are taken at, and sends the mean of each exposure's darks to the guider, which subtracts it from its frames and leaves the defects it maps out of star detection. A cover that started open is reopened on every exit. It keeps nothing of its own: `get_guide_darks` reads the library from the guider.
+
+See [docs/services/guide-darks.md](docs/services/guide-darks.md) for design documentation.
 
 ### Polar Align
 
@@ -280,6 +287,7 @@ rusty-photon/
     sentinel/              Monitoring service (HTTP consumer)
     calibrator-flats/      Flat-field tool provider (train_flats / take_flats through rp)
     focus-model/           Focus tool provider (focus_train / determine_filter_offsets / calibrate_temperature through rp)
+    guide-darks/           Guide-camera dark library provider (build_guide_darks through rp, masters to the guider)
     polar-align/           Plate-solving polar alignment orchestrator
     guider/                The guider: guide camera frames in, PulseGuide out, commanded by rp
     plate-solver/          rp-managed HTTP service wrapping the ASTAP CLI

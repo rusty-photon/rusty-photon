@@ -45,6 +45,7 @@ pub const GATED: &[&str] = &[
     "plate-solver",
     "calibrator-flats",
     "focus-model",
+    "guide-darks",
     "session-runner",
     "polar-align",
 ];
@@ -94,6 +95,7 @@ pub const PORTS: &[(&str, u16)] = &[
     ("session-runner", 11171),
     ("polar-align", 11172),
     ("focus-model", 11173),
+    ("guide-darks", 11174),
 ];
 
 /// `service`'s port, from [`PORTS`].

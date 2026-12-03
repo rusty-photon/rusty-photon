@@ -64,7 +64,7 @@ these away, the decision is wrong.
 | [plate-solver](services/plate-solver.md) | — (rp-managed service wrapping ASTAP) | 11131 | `docs/services/plate-solver.md` |
 | [calibrator-flats](services/calibrator-flats.md) | — (tool provider aggregated by rp; MCP client of rp) | 11170 | `docs/services/calibrator-flats.md` |
 | [focus-model](services/focus-model.md) | — (tool provider aggregated by rp; MCP client of rp) | 11173 | `docs/services/focus-model.md` |
-| [guide-darks](services/guide-darks.md) | — (tool provider aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `docs/services/guide-darks.md` (the guide camera's dark library: darks taken through `rp` behind the guiding train's closed cover, their mean sent to the guider for each exposure; designed, not built — the native guider's stage G8; [ADR-029](decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)) |
+| [guide-darks](services/guide-darks.md) | — (tool provider aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `docs/services/guide-darks.md` (the guide camera's dark library: darks taken through `rp` behind the guiding train's closed cover, their mean sent to the guider for each exposure; the native guider's stage G8; [ADR-029](decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)) |
 | [polar-align](services/polar-align.md) | — (orchestrator; MCP client of rp) | 11172 | `docs/services/polar-align.md` |
 | [sky-survey-camera](services/sky-survey-camera.md) | Camera (simulator) | 11116 | `docs/services/sky-survey-camera.md` |
 | [qhy-camera](services/qhy-camera.md) | Camera (+ FilterWheel) — QHYCCD hardware | 11121 | `docs/services/qhy-camera.md` (native QHYCCD SDK dep — links `static=qhyccd` + `libusb-1.0`; **built + tested on GitHub-hosted Linux/macOS/Windows** via the `qhyccd-sdk-install@v4` action, plus the Pi nightly for linux-arm64. Vendored first-party (ADR-009); sanitized under `safety.yml` via the SDK-free `simulation` path (`QHYCCD_SKIP_NATIVE_LINK=1`) — only `bdd-infra` is excluded there) |
@@ -257,10 +257,10 @@ here.
 | [rp-focus-curve](../crates/rp-focus-curve/) | `crates/rp-focus-curve` | The hyperbolic V-curve `a·√(1 + ((x − x₀)/b)²)` — the defocus curve of a star, a cone with a seeing floor — and its weighted least-squares fit: a closed-form start from the squared values and the best of a scan of centres, each refined in the values themselves, with the weighted R² clamped to `[0, 1]`. The sweep's own rules (the gate, the bound on the centre, a threshold, the confirmation) stay with each caller. Used by `focus-model` (the capture sweep) and `rp` (the guide-train sweep). See [`docs/crates/rp-focus-curve.md`](crates/rp-focus-curve.md). |
 | [rp-fits](../crates/rp-fits/) | `crates/rp-fits` | FITS reader/writer wrapper (pure-Rust `fitsrs`) for Rusty Photon services. See [ADR-001](decisions/001-fits-file-support.md). |
 | [rp-plate-solver](../crates/rp-plate-solver/) | `crates/rp-plate-solver` | HTTP client for the `plate-solver` rp-managed service, used by `rp`'s `plate_solve` MCP tool. See [ADR-005](decisions/005-plate-solver.md). |
-| [rp-mcp-client](../crates/rp-mcp-client/) | `crates/rp-mcp-client` | The MCP client of `rp`'s `/mcp` endpoint that every first-party consumer builds through: rmcp's streamable HTTP over a `rusty-photon-tls` client, the observatory credential sent only over verified HTTPS, `rp`'s result convention with request failures, tool failures and the safety refusal kept apart, and a pinned protocol revision. Used by `calibrator-flats`, `focus-model`, `planetarium-bridge`, `polar-align`, `session-runner`, `ui-htmx` and `rp`. See [ADR-017](decisions/017-standard-mcp-client-construction.md) and [ADR-027](decisions/027-mcp-credentials-ride-https-verified-by-pin-or-platform-roots.md). |
+| [rp-mcp-client](../crates/rp-mcp-client/) | `crates/rp-mcp-client` | The MCP client of `rp`'s `/mcp` endpoint that every first-party consumer builds through: rmcp's streamable HTTP over a `rusty-photon-tls` client, the observatory credential sent only over verified HTTPS, `rp`'s result convention with request failures, tool failures and the safety refusal kept apart, and a pinned protocol revision. Used by `calibrator-flats`, `focus-model`, `guide-darks`, `planetarium-bridge`, `polar-align`, `session-runner`, `ui-htmx` and `rp`. See [ADR-017](decisions/017-standard-mcp-client-construction.md) and [ADR-027](decisions/027-mcp-credentials-ride-https-verified-by-pin-or-platform-roots.md). |
 | [rp-image-analysis](../crates/rp-image-analysis/) | `crates/rp-image-analysis` | The image kernels `rp` and the guider share, pure and generic over the pixel type (`u16`, `i32`) of an `ArrayView2`: the sigma-clipped background, star detection and centroids, the half-flux radius, aperture measurement at detected or listed positions, the 2-D Gaussian fit, the saturation level, per-star and median signal-to-noise ratio, and frame statistics. Used by `rp`'s measuring tools and by the guider's core, `rp-guiding`. `cargo run --release -p rp-image-analysis --example kernel_timing` times them on synthetic guide frames. |
 | [rp-guider](../crates/rp-guider/) | `crates/rp-guider` | The types and HTTP client of the guider's contract ([`guider.md`](services/guider.md) § HTTP API), used by `rp`'s guiding MCP tools, its guide run watch, its guide camera guard and the safety enforcer's stop-guiding-on-unsafe step. |
-| [rp-guiding](../crates/rp-guiding/) | `crates/rp-guiding` | The guider's core, without I/O ([`guider.md`](services/guider.md) § Pieces). It holds the frame a guider measures (a camera's frame read for its sensor type, an RGGB mosaic summed 2 × 2, its full-scale pixels marked, its background from a sample of at least 50,000 pixels), the selection of up to `stars.max` guide stars, and their measurement in each frame after it: which are usable by the signal-to-noise test and by where the other stars place them or the flux test, and the frame's offset, the median of theirs. It holds the calibration too: its legs of pulses, each axis's angle and rate, the cross-checks, and when a record serves a run. And it holds the control: the RA and Dec controllers, the minimum move, the pulse bounds, the runaway stop, dither and settling, tested in closed-loop runs through `guide-simulator`. The `guider` service uses it, and holds the states and the statistics itself. |
+| [rp-guiding](../crates/rp-guiding/) | `crates/rp-guiding` | The guider's core, without I/O ([`guider.md`](services/guider.md) § Pieces). It holds the frame a guider measures (a camera's frame read for its sensor type, an RGGB mosaic summed 2 × 2, its full-scale pixels marked, its background from a sample of at least 50,000 pixels), the selection of up to `stars.max` guide stars, and their measurement in each frame after it: which are usable by the signal-to-noise test and by where the other stars place them or the flux test, and the frame's offset, the median of theirs. It holds the calibration too: its legs of pulses, each axis's angle and rate, the cross-checks, and when a record serves a run. And it holds the control: the RA and Dec controllers, the minimum move, the pulse bounds, the runaway stop, dither and settling, tested in closed-loop runs through `guide-simulator`. The `guider` service uses it, and holds the states and the statistics itself. `guide-darks` uses its Alpaca ImageBytes codec and its sampled background to make and send each master dark. |
 | [qhyccd-rs](../crates/qhyccd-rs/) | `crates/qhyccd-rs` (+ nested `libqhyccd-sys`) | Vendored first-party safe bindings for the proprietary QHYCCD SDK; `libqhyccd-sys` holds the raw FFI. Used by `qhy-camera`. See [ADR-009](decisions/009-vendor-qhyccd-rs.md). |
 | [zwo-rs](../crates/zwo-rs/) | `crates/zwo-rs` (+ nested `libzwo-sys`) | Vendored first-party safe bindings for the ZWO ASI camera + EFW filter-wheel + EAF focuser SDK (MIT); `libzwo-sys` holds the raw FFI. Used by `zwo-camera` and `zwo-focuser`. See [ADR-008](decisions/008-zwo-camera-native-sdk-ffi.md) + [ADR-010](decisions/010-vendor-zwo-rs.md). |
 | [svbony-rs](../crates/svbony-rs/) | `crates/svbony-rs` (+ nested `libsvbony-sys`) | Vendored first-party safe bindings for the SVBony camera SDK. Unlike `libzwo-sys`, `libsvbony-sys` is **hand-written, not `bindgen`-generated** — SVBony's SDK header carries no license text, so it is not vendored (mirrors `libqhyccd-sys`'s posture toward QHY's similarly unlicensed header). Video-only exposure model (no snap API); `simulation` feature models the soft-trigger video-capture flow + a poll-based cooling ramp. Consumed by `services/svbony-camera` as a direct path dependency, not promoted to `[workspace.dependencies]`: rule 10's promotion threshold is a second consumer. |
@@ -269,7 +269,7 @@ here.
 ## Inter-Service Communication: MCP via `rmcp`
 
 Orchestrators (e.g., `session-runner`, `polar-align`) and tool providers
-(`calibrator-flats`, `focus-model`) drive `rp` over the
+(`calibrator-flats`, `focus-model`, `guide-darks`) drive `rp` over the
 [Model Context Protocol](https://modelcontextprotocol.io/) (MCP); `rp`
 registers, starts and resumes none of the orchestrators (rp.md §
 Orchestration). A tool provider is the one client `rp` does know about:
@@ -300,7 +300,7 @@ rmcp = { version = "3.0", default-features = false }
 
 Service feature selections:
 - `rp`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
-- `calibrator-flats`, `focus-model`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
+- `calibrator-flats`, `focus-model`, `guide-darks`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
   for the tools they serve; the client half comes through `rp-mcp-client`
 - `rp-mcp-client` (every first-party MCP client of `rp`):
   `features = ["client", "transport-streamable-http-client-reqwest"]`
@@ -436,7 +436,7 @@ lib.rs               — ServerBuilder (two-phase: build → start)
 main.rs              — Entry point
 ```
 
-### Tool providers (calibrator-flats, focus-model)
+### Tool providers (calibrator-flats, focus-model, guide-darks)
 
 A tool provider is both an MCP server `rp` aggregates (rp.md § Plugin-
 Provided Tools — `rp` dials it at startup and proxies its tools) and an
@@ -473,6 +473,23 @@ tools.rs       — rmcp ServerHandler: the #[tool]s, progress relay, cancellatio
 routes.rs      — Axum router: GET /health, /mcp
 lib.rs         — ServerBuilder / BoundServer; the MCP Host allowlist
 main.rs        — Entry point
+```
+
+`guide-darks` keeps no store: the library it builds is the guider's,
+and it is an HTTP client of the guider beside its MCP client of `rp` —
+see [guide-darks.md § Module Structure](services/guide-darks.md#module-structure).
+
+```
+config.rs        — Config (server, rp client, guider client, exposures, frames)
+error.rs         — GuideDarksError enum
+mcp_client.rs    — rp-mcp-client wrapper; cancellable calls; rp's image and equipment API; the DarksRig impl
+guider_client.rs — The guider's darks, devices and stats endpoints, and the upload
+master.rs        — The darks agreeing, their mean and their noise
+workflow.rs      — DarksRig and Guider traits, the checks, the build body, the cover guard
+tools.rs         — rmcp ServerHandler: the #[tool]s, progress relay, cancellation
+routes.rs        — Axum router: GET /health, /mcp
+lib.rs           — ServerBuilder / BoundServer; the MCP Host allowlist
+main.rs          — Entry point
 ```
 
 ### Monitoring service (sentinel)

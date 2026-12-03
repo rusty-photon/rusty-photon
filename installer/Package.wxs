@@ -214,6 +214,9 @@
       <Feature Id="FocusModel" Title="focus-model (focus tool provider)" Description="Focus tool provider aggregated by rp; sizes, predicts and runs V-curve sweeps per optical train; needs a hand-written config (port 11173)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="FocusModelComponents" />
       </Feature>
+      <Feature Id="GuideDarks" Title="guide-darks (guide-camera darks)" Description="Dark library tool provider aggregated by rp; builds the guider's master darks behind the guiding train's closed cover; needs a hand-written config (port 11174)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="GuideDarksComponents" />
+      </Feature>
       <Feature Id="PolarAlign" Title="polar-align (polar alignment)" Description="Plate-solving polar alignment orchestrator; needs a hand-written config (port 11172)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="PolarAlignComponents" />
       </Feature>
