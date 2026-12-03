@@ -217,10 +217,9 @@ error of whoever made them, and `rp` does not guard against them.
 
 A refocus of the guiding train stops guiding, captures through the
 guide camera, re-centres and starts guiding again, all under its
-caller's lease. [unified-focus.md](unified-focus.md) D3 has the
-provider release a lease of its own before the re-centre and the start,
-and its D4 relies on the lease's read of the guider; L1 rewrites both
-against this plan.
+caller's lease, or a lease the provider takes of its own on every train
+the run reaches, claiming the mount
+([unified-focus.md](unified-focus.md) D3 and D4).
 
 ### D12: A night holds one lease, dusk to dawn
 
@@ -369,13 +368,10 @@ apart (D7).
 
 ## Other plans
 
-- **[unified-focus.md](unified-focus.md):** its U2 captures through the
-  guide camera under the train lease, guiding stopped before and started
-  after, and its D3 releases the lease before the re-centre and the
-  start. Under this plan all of it runs under the caller's lease (D11),
-  and L1 rewrites unified-focus D3 and D4 to say so. If L2 lands first,
-  U2 is written against this plan's lease. If U2 lands first, L2 moves
-  it onto the new lease with the rest of `focus-model`.
+- **[unified-focus.md](unified-focus.md):** its walk stops guiding
+  before a sweep through the guide camera and re-centres and starts
+  guiding again after it, all under one lease of this plan: its
+  caller's, or one of its own (D3, D11). Its U2 lands after L2.
 - **[native-guider.md](native-guider.md) G8:** `guide-darks` takes the
   new lease in L4. The rig2 record needs nothing of this plan.
 - **[daily-power-cycle.md](daily-power-cycle.md):** the night schedule's
@@ -392,7 +388,7 @@ first, BDD second, code third.
 
 | Stage | Work | Status |
 |---|---|---|
-| **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard's retirement at L6; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It settles the idle window's default and cap, and how `polar-align` names its train. It rewrites unified-focus.md D3 and D4 against D11 | Not started |
+| **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard's retirement at L6; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It settles the idle window's default and cap, and how `polar-align` names its train. | Not started |
 | **L2** | `rp`: the new lease and its refusals, the `lease_id` on every actuating tool, renewal and the listing; `focus-model` moved onto it in the same change, since its BDD drives the lease | Not started |
 | **L3** | `session-runner`: the night's lease from dusk to dawn, its id in `night.json`, a run's own lease outside a night with its id in the run's record, the id on every call, renewal across waits, re-acquire after an unsafe spell or an `rp` restart, and a night with no configured run that powers nothing | Not started |
 | **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Not started |

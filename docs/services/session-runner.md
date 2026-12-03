@@ -132,10 +132,14 @@ validation error — misspellings must not silently no-op.
   computed is wrapped as `{ "$expr": "<expression>" }`. This keeps literal
   strings (humantime durations, filter names) unambiguous and lets static
   validation type-check every literal argument against the tool's JSON
-  Schema. `$expr` is recognized only as a **direct** argument value; a
-  `$expr` key nested anywhere inside a literal value is a validation
-  error — letting it pass as data would silently send the wrapper object
-  to the tool, exactly the no-op misspelling the format forbids.
+  Schema. `$expr` is recognized as a **direct** argument value, and as
+  a member value of an object written literally as a direct argument
+  (`focus_train`'s `center`: `{ "ra": { "$expr": "session.target_ra" },
+  … }`), so a tool whose parameter is an object of computed fields can
+  be called. A `$expr` key nested anywhere deeper, or inside an array,
+  is a validation error — letting it pass as data would silently send
+  the wrapper object to the tool, exactly the no-op misspelling the
+  format forbids.
   A `$expr` result that is a whole number within f64's exact-integer
   range is serialized as a JSON **integer**: expression arithmetic
   always produces f64, while tool parameters are commonly
@@ -1375,7 +1379,14 @@ Three layers, all sharing one implementation:
    separately so they see `$expr` arguments too); nested constraints
    inside a literal value (types, nested `required`, ranges) apply in
    full, and issue pointers extend into the literal
-   (`…/args/target/ra_hours`).
+   (`…/args/target/ra_hours`). An object argument with `$expr` members
+   is checked as the object of its literal members alone: those meet
+   their properties' constraints in full, and a nested `required` counts the
+   `$expr` members' names as present, and a nested
+   `additionalProperties: false` requires every member name, literal or
+   `$expr`, to be a declared property, as the top level does, so
+   `center: { "ra": { "$expr": … }, … }` is not refused for an `ra` that
+   is not a number.
 3. **Parameter validation** — the `POST /runs` body's `params` against
    the document's declarations.
 
@@ -1579,6 +1590,26 @@ Failed stops are logged, not fatal — and `session.guiding` clears only
 on a **successful** stop, so the blackboard never claims a stopped
 loop the guider still runs and the next handshake point retries the
 stop.
+
+Every `focus_train` the document makes — the acquisition's focus, the
+three refocus rules of the imaging train and `guide-af-on-degraded` —
+passes `center` when `params.centering` is true: `{train_id, ra, dec,
+duration, tolerance_arcsec, max_attempts}`, the imaging train, the
+target (`session.pass_ra` / `session.pass_dec` during acquisition,
+`session.target_ra` / `session.target_dec` once it is committed) and
+the `centering_exposure_duration`, `centering_tolerance_arcsec` and
+`centering_max_attempts` parameters, the arguments the document passes
+`center_on_target`. The provider uses it only when it stopped guiding
+for a sweep through the guide camera: it re-centres the target before
+it starts guiding again, removing the drift of the unguided minutes
+(focus-model.md § Tools). An imaging train's plan holds no such sweep,
+so on its calls `center` goes unused. Each call sits under an
+`if params.centering`, with and without the argument, since an
+expression builds no object. Every `focus_train` also carries the
+`lease_id` of the lease the night or the run holds, so the provider
+runs the walk under it — its stop, re-centre and start of guiding
+included — rather than taking a lease of its own
+([train-leases.md](../plans/train-leases.md) D3, D12).
 The full document lives in `workflows/deep_sky.json`; the shape:
 
 ```jsonc
@@ -1619,7 +1650,9 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            as the acquisition begins) stop_guiding if active, slew,
            center, move_rotator to the pass angle when params.rotate,
            focus, start_guiding when params.guide, commit
-           session.target_* and session.imaging = true; then one
+           session.target_* and session.imaging = true, then a
+           put-off guide refocus when session.guide_refocus_due is
+           set; then one
            capture at the pass duration, record_exposure, counter
            updates (session.reacquisitions back to zero unless
            session.reacquire is set), and a dither
@@ -1684,21 +1717,21 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   frames-captured heuristic of its own: a document that read a twilight
   wait after sunrise as dusk would wait forever.
 
-**Triggers.** Eight reactive rules. The four imaging-loop rules are
+**Triggers.** Seven reactive rules. The four imaging-loop rules are
 gated `while session.imaging == true` so they stay silent during
 acquisition and shutdown; the two guide-run rules (the last two
 below) are gated on `when params.guide == true`, the run-stop rule
 also on the event's reason, since their state read and their flag make
-them safe at any point of the document; the two guide-watch rules are
-gated only on
-`when params.guide == true && event.train_id != null` — rp emits their
-events exclusively while guiding is active, the metric sweep re-checks
-that precondition at the tool, and an `imaging` gate would race the
-acquisition's commit `set` (a firing evaluated in that gap would be
-dropped for the rest of the watch episode, since the degraded event
-fires once per episode). The `train_id` half keeps them silent when
-the watch runs without a guiding train and legally emits
-`train_id: null` — a null-addressed sweep would only spam the
+them safe at any point of the document; the guide-watch rule is gated
+only on
+`when params.guide == true && event.train_id != null` — rp emits its
+event exclusively while guiding is active, the provider stops and
+starts guiding only around a run it finds guiding, and an `imaging`
+gate would race the acquisition's commit `set` (a firing evaluated in
+that gap would be dropped for the rest of the watch episode, since the
+degraded event fires once per episode). The `train_id` half keeps it
+silent when the watch runs without a guiding train and legally emits
+`train_id: null` — a null-addressed focus would only spam the
 catch-log:
 
 - `refocus-after-frames` — on `exposure_complete`, when
@@ -1744,34 +1777,60 @@ catch-log:
   `time_to_flip_seconds` drops under `meridian_margin` (default 300 s):
   stop guiding if active, re-slew to the current target (the
   post-meridian slew is what flips a GEM), re-center, and restart
-  guiding if it was stopped. Self-limiting: after the flip the next
+  guiding if it was stopped; then a guide refocus that
+  `guide-af-on-degraded` put off for the flip, when
+  `session.guide_refocus_due` is still set. Self-limiting: after the flip the next
   crossing is ~24 h out, so the gate goes false without
   `once`/`cooldown` bookkeeping.
 - `guide-af-on-degraded` — on `guide_focus_degraded` (rp's
   [Guide Focus Watch](rp.md#guide-focus-watch), emitted only while the watch is
-  configured and guiding): run the guide-only metric `auto_focus` on
-  `event.train_id` — the guiding train named by the event, so the
-  document needs no guide-train parameter. Sweep geometry comes from
-  that train's `auto_focus` block; re-fire pacing is the watch's own
-  `cooldown`. A guiding train whose only focuser the imaging train
-  holds (an unmotorised OAG, a duo camera) has no metric sweep: rp
-  refuses it, naming the imaging train, the `catch` logs that, and
-  the escalation below focuses the shared focuser through the
-  imaging camera.
-- `refocus-on-escalation` — on `guide_focus_escalation` (same gate):
-  read `get_refocus_plan` for `event.train_id`. A plan whose first step
-  is a `capture` step — `rp` orders the guide step last, so a plan
-  holding a capture step starts with one — gets the full walk,
-  `focus_train {train_id: event.train_id, shared: true}`: the shared
-  focusers through the imaging camera first, then the guide
-  differential (focus-model.md § `focus_train`). That walk moved the
-  imaging train's focuser, so it records `last_focus_hfr` and
-  `last_focus_temperature` from the result and resets
-  `session.frames_since_focus`. A plan holding only the guide step gets
-  `rp`'s metric `auto_focus` on the guiding train, which moves no
-  imaging focuser and so resets nothing. The plan read sits inside the
-  `try`, so a plan `rp` cannot answer (a guiding train with no
-  focuser) is logged like a failed sweep.
+  configured and guiding): `focus_train {train_id: event.train_id}` —
+  the guiding train named by the event, so the document needs no
+  guide-train parameter, and `center` when `params.centering` is true.
+  The provider walks that train's refocus plan
+  ([focus-model.md § Tools](focus-model.md#tools)): a
+  focuser the imaging train holds is swept through the imaging camera,
+  the guiding train's own focuser through the guide camera, with
+  guiding stopped before that sweep and the target centred and guiding
+  started again after it. A guiding train with no focuser of its own
+  is focused through the imaging camera. Re-fire pacing is the watch's
+  own `cooldown`.
+  The walk can run for a quarter of an hour, and a flip waits for it,
+  since a trigger lands between instructions. So the rule first reads
+  `get_meridian_status`, inside the rule's `try`, and walks only when `time_to_flip_seconds` is
+  `null` or above `meridian_margin + focus_flip_clearance` (a parameter,
+  default `1800` s: an imaging sweep, a sweep through the guide camera,
+  and the re-centre and the start of guiding). A
+  firing it skips sets `session.guide_refocus_due` to the event's
+  `train_id`. The next start of guiding re-arms the watch on the
+  degraded focus, so the watch alone would not fire again; whichever
+  start comes first therefore runs the put-off refocus: `flip-when-due`
+  after its restart of guiding, or the acquisition after its commit
+  `set`, a target change and a resume included, since the defocus is
+  in the guide focuser and neither moves it. It clears the flag and
+  runs that `focus_train` exactly as this rule does — `center`, the
+  recording and the `catch` included.
+  What the rule records follows from which camera measured. The plan
+  runs every step in an imaging train before the guiding train's own
+  step, so a walk that moved the imaging train's focuser has it as its
+  first step: when `result.steps[0].run_train_id == params.train_id`,
+  the rule records `result.hfr` as `session.last_focus_hfr` and
+  `result.temperature_c` as `session.last_focus_temperature` (a `null`
+  keeping the previous value) and resets `session.frames_since_focus`,
+  as the imaging train's own rules do. A walk with no such step moved
+  no imaging focuser and records nothing.
+  A failed call can leave guiding stopped: the re-centre or the start
+  failed, or the call was cancelled after the stop. The watch is idle
+  while the guider does not guide, so nothing would fire again and the
+  night would image unguided. So the `catch` logs the error, reads
+  `get_guiding_stats`, and when `session.guiding` is true and the
+  guider reports `idle` or `paused`, sets `session.reacquire`, as
+  `reacquire-on-guider-stop` does for a guider that stopped by itself:
+  the next pass acquires the target again from the slew, and its
+  `start_guiding` ends in a settled run or, after its three attempts,
+  in a failed session. A lost star is left to `reselect-on-star-lost`.
+  The read sits in a `try` of its own whose `catch` logs, so a guider
+  that cannot answer costs the rule nothing more.
 
 The other two rules answer `rp`'s
 [Guide Run Watch](rp.md#guide-run-watch), which reports a run that has
@@ -1817,8 +1876,9 @@ lost its stars and a run that ended without `rp` asking:
   focus until dawn. A run that stops now and then, with frames
   between, is acquired again each time, and nothing counts those.
 
-In all five focus triggers the sweep call is wrapped in `try` with
-a logging `catch`: a failed focus sweep degrades the night, but ending
+In all four focus triggers the sweep call is wrapped in `try` with
+a logging `catch`, and so is the deferred guide refocus in
+`flip-when-due`: a failed focus sweep degrades the night, but ending
 the session over it would be worse (tenet: robustness). The document
 ships no `correction_requested` trigger: nothing in the workspace emits
 a correction, so the trigger would be untested. The engine's synthetic
@@ -2038,7 +2098,7 @@ workspace `target/`, so build both first.
 | Triggers | `triggers.feature` | a trigger action lands between exposures, never during one (proved by SSE seq order); `once` fires exactly once across three captures; cooldown suppresses firings inside its window; a poll trigger fires through its `when` gate |
 | Resume | `recovery.feature` | SIGKILL the engine mid-capture-loop → restart → the run resumes **by itself** (self-resume on startup) → progress continues without repeated frames (exposure totals prove it); `once` marker not re-run (`filter_switch` count proves it); an rp outage pauses the run (`paused` / `rp_outage`, service healthy, blackboard kept) and the run completes against the restarted rp — on the same port, as a real restart would — with only the remaining frames |
 | Safety | `recovery.feature` | a SafetyMonitor unsafe reading pauses the run end-to-end through rp's own machinery (rp cancels the in-flight call with `cancelled: safety` and refuses the run's further gated calls with `SafetyUnsafe`; the run reports `paused` / `safety` and keeps its blackboard) and the safe transition resumes it in-process — the resumed run captures exactly the remaining frames, the once marker is not re-run, and the completion deletes the blackboard. rp-side specifics (the per-tool `SafetyUnsafe` gate, `safety_changed` events) are pinned in rp's own `safety.feature` |
-| Deep-sky document | `deep_sky.feature` | the shipped `deep_sky.json` against a computed night sky (site + planner targets placed so a candidate is viable at test time): the full cycle completes (unpark → start_cooldown → slew → center → capture ×N → park → start_warmup); the planner's exposure plan drives the capture duration (a 2 s plan finishes a session the 300 s parameter default could not); a target whose integration goal is met ends the session through rp's derived progress (the frames `capture` wrote) → exhaustion → `end_of_session`, with exactly the goal's frame count and no `max_frames` budget; a session started after dawn (a computed morning site — Sun risen and climbing) ends on the planner's `end_of_session` with zero slews and zero frames; a target sinking below its per-target altitude floor switches the dispatch loop to the second target (a second slew, frames on both sides of it); `refocus_every` fires `focus_train` from the trigger overlay (rp's focus bracket around the provider call: the `focus_started` count proves it); a due meridian flip re-slews between exposures, never during one; a safety interruption resumes with re-acquisition (two `centering_complete`); a guided session (`guide: true` against the harness guider stub) starts guiding after acquisition, dithers on the `dither_every` cadence, and stops guiding before the park (`guide_settled` / `dither_settled` / `guide_stopped` counts prove it); rp's Guide Focus Watch escalating over a degrading stub HFD script fires the document's `refocus-on-escalation` trigger end-to-end. Its guiding train shares no focuser, so the plan holds only the guide step and the escalation runs the metric `auto_focus`; a second `focus_started` after `guide_focus_escalation`, beyond the one `guide-af-on-degraded` emitted, proves the wiring (sweep success is not asserted, per the OmniSim flat-HFR rule). With the guiding train's only focuser shared with the imaging train, the plan starts with a capture step, and the escalation walks `focus_train {shared: true}`: rp refuses the guide-only metric `auto_focus` there before any sweep starts, so the `focus_started` after the escalation is the walk's bracket. The guide-only scenario counts exactly two `focus_started`, one per trigger, since `guide-af-on-degraded`'s can run after the escalation. Every deep-sky scenario runs the real `focus-model` beside `rp`, registered with the `focus_tools` bracket and a starless `trains.main` block (`bdd-infra`), because a run's catalog check needs `focus_train`. The guider stub's device report names the simulator's mount and, on a rig with a guiding train, that train's camera, which an in-process Alpaca camera serves (the simulator has one camera, and the imaging train holds it), so `rp`'s check of the guider's devices passes before the document's `start_guiding`. The full guided call cadence, the `guide-af-on-degraded` wiring, the start-guiding retry-then-fail posture, the `rotate` cadence (train-addressed `get_next_target`, `move_rotator` at the recommendation's angle between slew and capture, off by default, failure non-fatal), and the `refocus-on-temperature` rule (fires only for the imaging train's terminal focuser, only past the delta, only once a focus has recorded a temperature, `0` disables, a null `temperature_c` keeps the baseline, a failed `get_train_info` leaves the rule off) are pinned by the engine exec tests against scripted tool results — a sweep never succeeds against OmniSim's starless frames, so the temperature baseline the rule needs cannot be seeded end to end. Mid-plan filter rotation is pinned by `rp`'s own planner BDD plus the engine golden tests (no simulated filter wheel or rotator in the deep-sky harness) |
+| Deep-sky document | `deep_sky.feature` | the shipped `deep_sky.json` against a computed night sky (site + planner targets placed so a candidate is viable at test time): the full cycle completes (unpark → start_cooldown → slew → center → capture ×N → park → start_warmup); the planner's exposure plan drives the capture duration (a 2 s plan finishes a session the 300 s parameter default could not); a target whose integration goal is met ends the session through rp's derived progress (the frames `capture` wrote) → exhaustion → `end_of_session`, with exactly the goal's frame count and no `max_frames` budget; a session started after dawn (a computed morning site — Sun risen and climbing) ends on the planner's `end_of_session` with zero slews and zero frames; a target sinking below its per-target altitude floor switches the dispatch loop to the second target (a second slew, frames on both sides of it); `refocus_every` fires `focus_train` from the trigger overlay (rp's focus bracket around the provider call: the `focus_started` count proves it); a due meridian flip re-slews between exposures, never during one; a safety interruption resumes with re-acquisition (two `centering_complete`); a guided session (`guide: true` against the harness guider stub) starts guiding after acquisition, dithers on the `dither_every` cadence, and stops guiding before the park (`guide_settled` / `dither_settled` / `guide_stopped` counts prove it); rp's Guide Focus Watch over a degrading stub HFD script fires the document's `guide-af-on-degraded` trigger end-to-end: the `focus_started` of rp's bracket around the `focus_train` on the event's guiding train proves the wiring (sweep success is not asserted, per the OmniSim flat-HFR rule), once with a guiding train that shares no focuser, whose plan sweeps its own focuser through the guide camera, and once with a guiding train whose only focuser the imaging train holds, whose plan sweeps that focuser through the imaging camera. Every deep-sky scenario runs the real `focus-model` beside `rp`, registered with the `focus_tools` bracket and a starless `trains.main` block (`bdd-infra`), because a run's catalog check needs `focus_train`. The guider stub's device report names the simulator's mount and, on a rig with a guiding train, that train's camera, which an in-process Alpaca camera serves (the simulator has one camera, and the imaging train holds it), so `rp`'s check of the guider's devices passes before the document's `start_guiding`. The full guided call cadence, the `guide-af-on-degraded` wiring (`center` passed when `params.centering` is true, the focus recorded only for a walk whose first step ran in the imaging train, `session.reacquire` set by the `catch` when a failed call left the guider idle or paused, the walk skipped inside `meridian_margin + focus_flip_clearance` of the flip and `session.guide_refocus_due` set, the put-off `focus_train` run by whichever start of guiding comes first — `flip-when-due`'s restart or the acquisition's, after a target change or a resume too — with the rule's recording and `catch`, and the flag cleared by it), the start-guiding retry-then-fail posture, the `rotate` cadence (train-addressed `get_next_target`, `move_rotator` at the recommendation's angle between slew and capture, off by default, failure non-fatal), and the `refocus-on-temperature` rule (fires only for the imaging train's terminal focuser, only past the delta, only once a focus has recorded a temperature, `0` disables, a null `temperature_c` keeps the baseline, a failed `get_train_info` leaves the rule off) are pinned by the engine exec tests against scripted tool results — a sweep never succeeds against OmniSim's starless frames, so the temperature baseline the rule needs cannot be seeded end to end. Mid-plan filter rotation is pinned by `rp`'s own planner BDD plus the engine golden tests (no simulated filter wheel or rotator in the deep-sky harness) |
 | Guide-run rules | `guide_run_rules.feature` | the shipped `deep_sky.json`'s two guide-run rules against `bdd-infra`'s guider stub, with `rp`'s `star_lost_after` shortened to 2 s: a lost star gets one more `start_guiding`, with no slew and no centring, and the session runs to its last frame; a star the guider cannot find again is asked for at each `guide_star_lost` while the frames go on, and the run completes; a run the guider stopped by itself is acquired again from the slew on; a stop `rp` was asked for starts no re-acquisition. The count of re-acquisitions that fails the session, a re-acquisition whose three starts fail, and an event drained after the run has recovered or stopped are pinned by the engine exec tests against scripted tool results: a trigger lands between exposures, so whether a frame resets the count before the next stop depends on engine ordering that a process-level scenario cannot hold still |
 | Sky-flat document | `sky_flat.feature` | the shipped `sky_flat.json` end-to-end against OmniSim: a computed night site with the mount taught the site and synced near the zenith → the session slews to the zenith from live LST, captures exactly the plan's flats through both filters, and parks (a 0.5 target fraction with 1.0 tolerance makes every OmniSim frame in-band, so the counts are deterministic — the simulator's image content does not track exposure). The adaptation math (rescale-always, discard-and-recapture, both window closures, the budget fallback) is pinned by engine exec tests running the shipped document against scripted medians |
 | Night schedule | `night.feature` | without a `night` block `GET /night` reports phase `off` and nothing else; with one, at a computed site whose dawn has passed, the schedule reports the night ahead in phase `day`, its dusk and dawn the night's civil twilight ends moved by the offsets, and writes the same to `night.json`; a run that names no document fails the start; at such a site with a daily output mapped to the simulator's camera, a start in the day parks the simulator's mount, cuts the stub power box's daily output and moves `night.json` to the night ahead, and dawn stops a run the previous process left; at a computed site whose dusk has passed, with that output off and no safety monitor, the schedule switches the output on, checks the camera and runs the configured document to its end under `night-<date>-0`, and reaches phase `runs`. A roof that reads unsafe until dawn, the camera check's retry and give-ups, the covers' retries, the runs in turn and every cut rule are pinned by the unit tests, the service restarts inside `power_up` are `rp`'s, pinned in `rp`'s own power BDD against restart stubs, and a restart of `session-runner` from each phase of `night.json` by the unit tests too |

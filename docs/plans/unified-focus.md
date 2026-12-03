@@ -17,8 +17,7 @@ Two methods focus a train today:
   provider's capture sweep (`focus_train`).
 - **A guiding train in session**, by `rp`'s guide-metric `auto_focus`:
   it moves the guiding train's own focuser while the guider guides and
-  reads the median HFD of the guider's frames from its metrics window
-  ([rp.md § `auto_focus` Contract](../services/rp.md#auto_focus-contract)).
+  reads the median HFD of the guider's frames from its metrics window.
   The provider's `shared: true` walk calls it for a refocus plan's
   `guide` step, and `deep_sky.json` calls it on `guide_focus_degraded`.
 
@@ -98,27 +97,32 @@ and otherwise of its only step; `steps` lists every sweep with its
 
 ### D3 — Before a sweep through the guide camera the provider stops guiding; after it, the provider re-centres and starts guiding again
 
-A sweep through the guide camera needs the guider idle, because `rp`'s
-guide camera guard admits no capture of `rp`'s while the guider exposes.
-A pause does not free the camera: the guider stays `paused`, keeps its
-lock and, on resume, does not write again the frame settings the sweep's
-captures changed. So the provider stops the run, and afterwards puts
-the field back and starts a new one. A call on a guiding train while it
-guides is no longer refused at the lease acquire, as a training run is
-today
-([focus-model.md § Training runs on a guiding train](../services/focus-model.md#training-runs-on-a-guiding-train)).
+The provider runs every call of a walk under one train lease, as
+[train-leases.md](train-leases.md) defines it
+([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)):
+its caller's, when the call carries `lease_id`, or one it takes for the
+run on every train the walk reaches, claiming the mount. A sweep through
+the guide camera needs the guider idle, because Alpaca gives the camera
+one exposure, one image slot and one set of settings for all its
+clients, and keeping `rp`'s captures and the guider apart is the lease
+holder's job (train-leases.md D11). A pause does not free the camera:
+the guider stays `paused`, keeps its lock and, on resume, does not write
+again the frame settings the sweep's captures changed. So the provider
+stops the run, and afterwards puts the field back and starts a new one,
+all under the lease.
 
 `focus_train` takes an optional `center` argument, `{train_id, ra, dec,
 duration, tolerance_arcsec, max_attempts}`: the arguments of `rp`'s
 [`center_on_target`](../services/rp.md#center_on_target-contract) for
-the target the session is on.
+the target the session is on, and an optional `lease_id`, the caller's
+lease.
 
 1. Before the first step that captures through the guide camera, with
-   `get_guiding_stats` reporting a run, the provider calls
-   `stop_guiding`, which returns once the guider's exposure has ended.
-2. It runs the step's sweep under the train lease, as a training run
-   does today.
-3. After the put-back and the lease's release, on a walk that focused
+   `get_guiding_stats` reporting any state but `idle`, the provider
+   calls `stop_guiding`, which returns once the guider's exposure has
+   ended.
+2. It runs the step's sweep under the lease.
+3. After the put-back, still under the lease, on a walk that focused
    and on one that failed:
    - with `center`, it calls `center_on_target` with those arguments,
      which removes the drift of the unguided minutes;
@@ -135,7 +139,7 @@ the target the session is on.
      fails the call.
 4. A cancelled call neither re-centres nor starts guiding: the caller
    asked the rig to stop, and both are minutes of slews, frames and
-   pulses. It puts back, releases the lease and answers the
+   pulses. It puts back, releases a lease of its own and answers the
    cancellation, the guider left `idle`; the caller's own cleanup
    decides what runs next.
 
@@ -145,16 +149,20 @@ operator's direct call that names no target gets that. A re-centre or a
 start that fails is an error on the call, as a failed resume is today
 (focus-model.md § Guiding), the sweep's run recorded before it
 surfaces: a night must not continue unguided, or off its target, while
-it looks like a success. A run that was not guiding when the call began
-is neither re-centred nor started.
+it looks like a success. A guider that was in no run when the call
+began is neither re-centred nor started. A lease that ends mid-walk —
+the unsafe transition, an operator's release, an `rp` restart — refuses
+the provider's next call: it puts back what it can and answers with
+the refusal, and the lease's taker decides what runs next
+(train-leases.md D7).
 
 The re-centre slews the mount, so `focus_train` is a tool that moves the
 mount towards the sky: its registration declares it gated, where it is
 `"gate": "none"` today, and `rp`'s safety gate refuses it while
 conditions are unsafe and the unsafe transition cancels it in flight
 ([rp.md § In-Flight Tool Calls](../services/rp.md#in-flight-tool-calls)).
-The re-centre runs after the lease's release, so its slews take the
-mount motion gate exclusively with no lease holding it shared.
+The lease claims the mount, so no other workflow slews or starts
+guiding while the walk runs (train-leases.md D8, D11).
 
 The pause the provider takes today around a capture step whose focuser
 the guiding train shares (`pause_guiding`, corrections only) stays: the
@@ -167,12 +175,12 @@ the stop.
 
 On a guiding train whose sweeps run through the guide camera,
 `determine_filter_offsets` stops guiding before its first sweep, as D3
-does, keeps it stopped across every sweep of the procedure (each still
-under a lease of its own), and at the end re-centres, when its call
-carries `center`, and starts guiding, under D3's rules for a failure
-and a cancellation. It is gated, as `focus_train` is. A client other than the provider that starts
-guiding between two sweeps still fails the next acquire, and the
-procedure ends with the rig put back. Guiding is off for the whole
+does, keeps it stopped across every sweep of the procedure, all under
+one lease, and at the end re-centres, when its call carries `center`,
+and starts guiding, under D3's rules for a failure and a cancellation.
+It is gated, as `focus_train` is, and takes `lease_id` as it does. The
+lease refuses a start of guiding by any other client between two
+sweeps. Guiding is off for the whole
 procedure, up to half an hour: the operator who runs it mid-night
 chooses that.
 
@@ -212,7 +220,14 @@ per-target focus, the frames-since-focus, HFR-degradation and
 temperature rules, and this one — passes `center` with the target and
 the centering parameters it passes `center_on_target`, when
 `params.centering` is true; the provider uses it only when it stopped
-guiding.
+guiding. Each also carries the lease the night or the run holds
+(train-leases.md D12), so the walk runs under it.
+
+The document builds `center` from expressions, so the DSL accepts a
+`$expr` as a member value of an object written directly as a tool
+argument, one level deep; deeper nesting and arrays stay load errors.
+Expressions have no object literals, so each call site holds one call
+with `center` and one without, under `if params.centering`.
 
 What the rule records follows from which camera measured: when `steps`
 holds a step run in an imaging train, it records the result's `hfr` as
@@ -239,10 +254,10 @@ design first, BDD second, code third.
 | Slice | Description | Status |
 |-------|-------------|--------|
 | U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch without its escalation), focus-model.md (`shared` gone and every call a walk, a guiding train without a focuser of its own no longer refused (D2); the stop, re-centre and restart with the `center` argument, `focus_train` gated (D3); `determine_filter_offsets` likewise (D4); the walk's top-level fields; the registration's `requires_tools` and gate map (D5)), session-runner.md (D6), and [rp-focus-curve.md](../crates/rp-focus-curve.md) (one consumer) | Not started |
-| U2 | `focus-model`: every call walks the plan; the guide step captures through the guide camera under the train lease, guiding stopped before it, the field re-centred and guiding started after it (D1–D4); the registration's `requires_tools` and gate map, and `bdd-infra`'s registration, lose `auto_focus` and gain `stop_guiding`, `start_guiding` and `center_on_target` (D5) | Not started |
-| U3 | `session-runner`: `deep_sky.json`'s `guide-af-on-degraded` calls `focus_train`, every `focus_train` passes `center`, `refocus-on-escalation` retires (D6) | Not started |
-| U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block, the `guide` metric and the watch's escalation retire; the refocus plan's guide-train step names the guide camera (D1, D5). Each rig's `plugins[]` entry for focus-model drops `auto_focus` before a U4 build is installed on it | Not started |
+| U2 | `focus-model`: every call walks the plan; the guide step captures through the guide camera, guiding stopped before it, the field re-centred and guiding started after it, all under the run's lease (D1–D4), the lease of [train-leases.md](train-leases.md), so U2 follows its L2; the registration's `requires_tools` and gate map, and `bdd-infra`'s registration, lose `auto_focus` and gain `stop_guiding`, `start_guiding` and `center_on_target`, and their gate maps leave `focus_train` and `determine_filter_offsets` gated (D3, D5). Before a U2 build is installed on a rig, its `plugins[]` entry for focus-model drops the `"none"` gate of those two tools, since the U2 provider is the one that stops guiding and re-centres. Until U3 lands, `deep_sky.json` still sends `shared: true`, so U2's `focus_train` accepts a `shared` argument and ignores it, and U3 removes that acceptance with the document's last `shared` | Not started |
+| U3 | `session-runner` (with or after train-leases L3, whose lease id every `focus_train` carries): the DSL accepts a `$expr` one level inside an object argument, and catalog validation checks such an object by its literal members; `deep_sky.json`'s `guide-af-on-degraded` calls `focus_train` clear of the meridian flip (`focus_flip_clearance`), and one it puts off runs at the next start of guiding, the flip's or an acquisition's; every `focus_train` passes `center`, `refocus-on-escalation` retires (D6) | Not started |
+| U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block, the `guide` metric and the watch's escalation retire; the refocus plan's guide-train step names the guide camera (D1, D5). The focus bracket's events carry `train_id`; the Guide Focus Watch holds its baseline through a stop of guiding inside a focus of the guiding train, re-arms on its `focus_complete`, on its cancelled `focus_failed` (the event gains `cancelled`) re-arms, and on any other `focus_failed` keeps the baseline, closes the episode and restarts the cooldown, so a focus still degraded is answered again after the cooldown. Before a U4 build is installed on a rig, its `rp` config drops the guiding train's `auto_focus` block and `focus_watch.escalation_deadline` (both refused at load), the block's `step_size` and `half_width` carried into `focus-model.json`'s `trains.<guide>` where the guiding train's optics leave the provider no derived sweep (not `frames_per_step`: the block's counts guider frames, focus-model's counts captures, so it stays at focus-model's default of 1), and its `plugins[]` entry for focus-model drops `auto_focus` | Not started |
 | U5 | On sky: a guide refocus on pier1, the EAF through the main camera and the Scops OAG's focuser through the guide camera, guiding stopped, the field re-centred and guiding started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |
 
-U2 lands before U3 and U3 before U4, so no build has a night document
+U2 lands after train-leases L2, since its walk spans trains and outlasts today's lease. U2 lands before U3 and U3 before U4, so no build has a night document
 calling a tool `rp` no longer serves. U5 needs pier1 at G5.
