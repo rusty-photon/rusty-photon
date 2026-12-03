@@ -146,13 +146,13 @@ struct Wire {
     garbled_statuses_left: u32,
 }
 
-/// What the controller does with `:St` and `:Sg`.
+/// What the controller does with `:St` and `:Sg`, and with `:SC`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SiteWrites {
-    /// Keeps the site written.
+    /// Keeps the value written.
     Applied,
-    /// Answers `1` and keeps its own site, so a read-back finds the site
-    /// unwritten.
+    /// Answers as it does a value it takes and keeps its own, so a
+    /// read-back finds the value unwritten.
     Ignored,
 }
 
@@ -193,6 +193,7 @@ pub struct Model {
     slew_char: u8,
     wire: Wire,
     site_writes: SiteWrites,
+    date_writes: SiteWrites,
     power: Power,
     link: Link,
 }
@@ -254,6 +255,7 @@ impl Default for Model {
                 garbled_statuses_left: 0,
             },
             site_writes: SiteWrites::Applied,
+            date_writes: SiteWrites::Applied,
             power: Power::On,
             link: Link::Up,
         }
@@ -735,6 +737,13 @@ impl Model {
         }
         if let Some(v) = patch.ignore_site_writes {
             self.site_writes = if v {
+                SiteWrites::Ignored
+            } else {
+                SiteWrites::Applied
+            };
+        }
+        if let Some(v) = patch.ignore_date_writes {
+            self.date_writes = if v {
                 SiteWrites::Ignored
             } else {
                 SiteWrites::Applied
@@ -1336,7 +1345,9 @@ impl Model {
                 one()
             }
             Setting::Date(d) => {
-                self.date = Some(d);
+                if self.date_writes == SiteWrites::Applied {
+                    self.date = Some(d);
+                }
                 Answer::new(
                     replies::date_set(),
                     Source::Documented("[CMD]: 32 spaces and #, twice"),
@@ -2360,6 +2371,23 @@ mod tests {
         );
         assert_eq!(reply(&mut m, T0, b":St+31*32:51#", &mut long), "1");
         assert_eq!(reply(&mut m, T0, b":Gt#", &mut long), "+30*00:00.0#");
+    }
+
+    #[test]
+    fn test_ignored_date_writes_answer_and_keep_the_date_unset() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                date_set: Some(false),
+                ignore_date_writes: Some(true),
+                ..StatePatch::default()
+            },
+        );
+        let answer = send(&mut m, T0, b":SC12/02/26#", &mut long).reply;
+        assert_eq!(answer, replies::date_set());
+        assert_eq!(reply(&mut m, T0, b":GC#", &mut long), "0/0/0#");
     }
 
     #[test]

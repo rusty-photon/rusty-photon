@@ -204,7 +204,9 @@ impl MountDevice {
             return Err(refused("the service is stopping: no park is taken"));
         };
         let id = claim.id();
-        let sent = self.send_park(session, &pose, &status).await;
+        let sent = self
+            .send_park(session, &pose, &status, claim.superseded().is_some())
+            .await;
         drop(motion_lock);
         let accepted_at = Instant::now();
         let outcome = match sent {
@@ -281,20 +283,26 @@ impl MountDevice {
     }
 
     /// The park's wire sequence up to its goto: the quit of a park away
-    /// from the pose or of a motion in flight, `:RT9#`, `:Sd`, `:Sh` and
-    /// `:MS#`. `:MS#`'s reply, or `None` for one of unknown outcome.
+    /// from the pose, of a motion in flight or of the goto of the claim it
+    /// `superseded`, `:RT9#`, `:Sd`, `:Sh` and `:MS#`. `:MS#`'s reply, or
+    /// `None` for one of unknown outcome.
+    ///
+    /// A superseded claim's goto is stopped whatever the status showed: a
+    /// goto whose `:MS#` was just accepted may not read slewing yet, and a
+    /// target and `:MS#` sent over a running goto are not on record.
     async fn send_park(
         &self,
         session: &Session<GtoCodec>,
         pose: &Pose,
         status: &StatusString,
+        superseded: bool,
     ) -> Result<Option<SlewReply>, ApMountError> {
         if is_parked(status) {
             self.void_park_record_written("a re-park").await;
             debug!(%pose, "the park ends the park it found away from the pose");
             self.manager.ask(session, Command::Stop(Stop::Quit)).await?;
-        } else if status.is_slewing() || status.is_moving() {
-            debug!("the park stops the motion in flight");
+        } else if superseded || status.is_slewing() || status.is_moving() {
+            debug!(superseded, "the park stops the motion in flight");
             self.manager.ask(session, Command::Stop(Stop::Quit)).await?;
             let still = self
                 .read_until(session, self.config.park.stop_wait, |s| {
@@ -809,7 +817,10 @@ impl MountDevice {
 
     /// The clock and the site, from one host instant: `:SG`, `:SC`, `:SL`,
     /// then `:St` and `:Sg` from the configuration, read back within an
-    /// arcsecond. Answers the controller's sidereal time, in hours.
+    /// arcsecond, and the date read back set. The read-back stores the
+    /// date the next tick judges, so a verdict cleared after it is not
+    /// re-latched from the power-up's `0/0/0` held since the last slow
+    /// read. Answers the controller's sidereal time, in hours.
     async fn write_clock_and_site(&self, session: &Session<GtoCodec>) -> Result<f64, ApMountError> {
         let (offset, date, time) = host_clock()?;
         let ask = |setting| self.manager.ask(session, Command::Setting(setting));
@@ -854,6 +865,15 @@ impl MountDevice {
                 lon.value.east_degrees(),
                 longitude.east_degrees()
             )));
+        }
+        let Reply::Date(date_back) = read(Read::Date).await?.0 else {
+            return Err(refused("the controller's date did not read back"));
+        };
+        if date_back.is_not_set() {
+            return Err(refused(
+                "the controller's date read back unset (0/0/0) after :SC: the controller did not \
+                 take the date",
+            ));
         }
         let Reply::SiderealTime(lst) = read(Read::SiderealTime).await?.0 else {
             return Err(refused("the controller's sidereal time did not read"));
@@ -974,9 +994,11 @@ mod served {
                 target.insert(k.clone(), v.clone());
             }
         }
+        // No slow read runs within a test: the ticks judge the date the
+        // handshake and the driver's own reads stored.
         let config: Config = serde_json::from_value(json!({
             "transport": {"kind": "tcp", "host": "simulator.invalid", "port": 23,
-                          "polling_interval": "200ms", "slow_read_interval": "5s"},
+                          "polling_interval": "200ms", "slow_read_interval": "600s"},
             "mount": mount_block
         }))
         .unwrap();
@@ -1169,6 +1191,109 @@ mod served {
             assert!(!rig.sent(never), "{never} was sent");
         }
         assert_eq!(rig.manager.controller().verdict(), Verdict::Uninitialized);
+        rig.shutdown().await;
+    }
+
+    /// Waits until a poll tick that began after `since` has judged the
+    /// controller. The azimuth is each tick's last read, and a tick judges
+    /// after it and before the next tick reads: of three azimuths landed
+    /// after `since`, the first tick's may have begun before it, the second
+    /// began after it, and the third's shows the second has judged.
+    async fn ticks_judge_after(rig: &Rig, since: Instant) {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut seen = 0;
+        let mut last = since;
+        while seen < 3 {
+            assert!(Instant::now() < until, "no poll tick ran");
+            let read_at = rig.manager.controller().lock().readings.azimuth.read_at();
+            if let Some(at) = read_at.filter(|at| *at > last) {
+                seen += 1;
+                last = at;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The verdict, in memory and in the state record, is initialized.
+    fn assert_initialized(rig: &Rig) {
+        let controller = rig.manager.controller();
+        assert_eq!(controller.verdict(), Verdict::Initialized);
+        assert_eq!(controller.record().verdict(), Some(Verdict::Initialized));
+    }
+
+    #[tokio::test]
+    async fn test_initialize_stays_initialized_through_the_ticks_after_it() {
+        let rig = rig(json!({}), &uninitialized_and_parked()).await;
+        rig.device
+            .initialize(request(InitSource::StoredPark))
+            .await
+            .unwrap();
+        ticks_judge_after(&rig, Instant::now()).await;
+        assert_initialized(&rig);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_resume_stays_initialized_through_the_ticks_after_it() {
+        let rig = rig(
+            json!({"park": {"resume_after_power_cut": true}}),
+            &uninitialized_and_parked(),
+        )
+        .await;
+        let settings = rig.manager.park();
+        let pose = settings.configured_pose().unwrap();
+        let reading = crate::park::PoseReading {
+            hour_angle_hours: pose.hour_angle.hours(),
+            declination_degrees: pose.declination.degrees(),
+            side: pose.side,
+        };
+        rig.manager
+            .controller()
+            .record()
+            .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+        rig.device.unpark().await.unwrap();
+        rig.sent_in_order(&[":SC", ":GC#", ":PO#"]);
+        ticks_judge_after(&rig, Instant::now()).await;
+        assert_initialized(&rig);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_initialize_stops_at_a_date_that_does_not_read_back() {
+        let patch = StatePatch {
+            ignore_date_writes: Some(true),
+            ..uninitialized_and_parked()
+        };
+        let rig = rig(json!({}), &patch).await;
+        let err = rig
+            .device
+            .initialize(request(InitSource::StoredPark))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("date"), "{err}");
+        rig.sent_in_order(&[":SC", ":SL", ":St", ":Sg", ":GC#"]);
+        for never in [":PO#", ":CM#", ":KA#", ":pP#"] {
+            assert!(!rig.sent(never), "{never} was sent");
+        }
+        assert_eq!(rig.manager.controller().verdict(), Verdict::Uninitialized);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_park_quits_the_goto_of_a_slew_it_supersedes() {
+        let patch = StatePatch {
+            mount: Some(MountSeed::Tracking),
+            hour_angle_hours: Some(-2.0),
+            declination_degrees: Some(20.0),
+            ..StatePatch::default()
+        };
+        let rig = rig(json!({}), &patch).await;
+        // A slew whose :MS# was accepted while the status does not read
+        // slewing yet: its claim holds the slot, the mount reads still.
+        let mut slew = rig.device.motion.slot.try_claim().unwrap();
+        rig.device.park().await.unwrap();
+        assert_eq!(slew.ended().await, SlewEnd::Superseded);
+        rig.sent_in_order(&[":Q#", ":RT9#", ":Sd", ":Sh", ":MS#"]);
         rig.shutdown().await;
     }
 

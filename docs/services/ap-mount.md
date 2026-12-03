@@ -619,7 +619,8 @@ date half at every handshake and at each slow read, which reads `:GC#`.
   0.1″. A reading of exactly ±90° is therefore the controller's power-up
   value, or a mount another commander drove onto the pole; both are
   refused motion, the safe side. The driver writes a date only in an
-  initialization or a resume, after which it reads back set.
+  initialization or a resume, which fails unless `:GC#` then reads it
+  back set.
 
 The signature is narrowed, to right ascension 0 as well, to an
 hour-angle read, or to a `:GOS#` field, only on a further capture: A6's
@@ -746,8 +747,12 @@ preconditions:
    instead, which gives the controller the same UTC, logged at `info!`.
 2. **The site**: `:St` and `:Sg` from the configuration, to the
    arcsecond ([§ Site and clock](#site-and-clock)), and a read of
-   `:Gt#`, `:Gg#` and `:GS#` that confirms the site within 1″ and takes
-   the controller's sidereal time. The controller keeps its site through
+   `:Gt#`, `:Gg#`, `:GC#` and `:GS#` that confirms the site within 1″,
+   confirms the date reads set, and takes the controller's sidereal
+   time. A date that reads back `0/0/0` fails the step. The read-back
+   also stores the date the poll judges: its ticks read `:GC#` only at a
+   slow read, and a verdict cleared while the stored date is still the
+   power-up's `0/0/0` would latch again at the next tick. The controller keeps its site through
    a power cycle ([CMD]), and Astro-Physics' own GTO Utilities
    initializes with the date, the time and `:PO#` alone ([GTOU]); the
    driver writes the site all the same, so that an initialized
@@ -959,8 +964,9 @@ Park()
   ├─ claim the slew slot: void the claim of a slew in flight, or of a park
   │    to another pose; end every pulse chain
   ├─ parked away from the pose → :Q# (ends the park; the mount tracks)
-  ├─ a goto or a move in flight → :Q#; read the status until no axis
-  │    moves (up to mount.park.stop_wait, 5 s by default)
+  ├─ a goto or a move in flight, or a claim voided above → :Q#; read the
+  │    status until no axis moves (up to mount.park.stop_wait, 5 s by
+  │    default)
   ├─ :RT9#  (tracking off, so the goto ends with the mount still)
   ├─ :Sd <pose declination>, :Sh <pose hour angle>, :MS#
   │    accepted → return: Slewing true, AtPark false
@@ -1076,7 +1082,7 @@ under it. What each may do to the others:
 
 | In flight | Arrives | Outcome |
 |---|---|---|
-| A slew | `Park` | The park supersedes it: the slew's claim is voided, its goto stopped with `:Q#`, and the park proceeds |
+| A slew | `Park` | The park supersedes it: the slew's claim is voided, its goto stopped with `:Q#` whether or not the status yet reads it slewing (a status read can lag an accepted `:MS#`), and the park proceeds |
 | A slew | Another slew | `INVALID_OPERATION`: abort the slew first |
 | A park to the configured pose | `Park` | Joins it: success, nothing sent |
 | A park to the configured pose | A slew, a sync, `Tracking`, `PulseGuide`, N.I.N.A.'s park | Slews, syncs, tracking writes and pulses: `INVALID_OPERATION`. N.I.N.A.'s park joins it, its own pose unserved, logged at `info!` |
@@ -2427,7 +2433,9 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
 - a horizon check that refuses a target at or below 0°, the poses on the
   horizon included;
 - a controller that answers `1` to the site's writes and keeps its own
-  site, so an initialization's read-back finds the site unwritten;
+  site, so an initialization's read-back finds the site unwritten, and
+  one that answers `:SC` and keeps its date unwritten, so the read-back
+  finds `0/0/0`;
 - tracking at each rate, a custom rate left set, the side `:pS#` reports
   by hour angle, the fixed counterweight-up limit, at which tracking
   stops and the status reports the limit; an uninitialized controller's

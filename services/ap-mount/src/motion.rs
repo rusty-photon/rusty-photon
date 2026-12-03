@@ -112,6 +112,9 @@ struct Held {
 pub struct Claim {
     id: u64,
     end: watch::Receiver<Option<SlewEnd>>,
+    /// What the claim superseded: the slew or park whose claim held the
+    /// slot when a park took it.
+    superseded: Option<ClaimKind>,
 }
 
 impl Claim {
@@ -119,6 +122,14 @@ impl Claim {
     #[must_use]
     pub const fn id(&self) -> u64 {
         self.id
+    }
+
+    /// What the claim superseded when it took the slot: a park's claim
+    /// names the slew or park whose claim it voided, so the park stops that
+    /// goto whatever its status read showed.
+    #[must_use]
+    pub const fn superseded(&self) -> Option<ClaimKind> {
+        self.superseded
     }
 
     /// Waits until the claim ends, and says why.
@@ -183,7 +194,11 @@ impl Slot {
         });
         drop(current);
         debug!(claim = id, "the slew slot is claimed");
-        Some(Claim { id, end: rx })
+        Some(Claim {
+            id,
+            end: rx,
+            superseded: None,
+        })
     }
 
     /// Claims the slot for a park to `position`, voiding a claim that holds
@@ -200,12 +215,17 @@ impl Slot {
             kind: ClaimKind::Park(position),
             end,
         });
-        if let Some(held) = superseded {
+        let superseded = superseded.map(|held| {
             debug!(claim = held.id, kind = ?held.kind, "a park supersedes the claim");
             held.end.send_replace(Some(SlewEnd::Superseded));
-        }
+            held.kind
+        });
         debug!(claim = id, %position, "the slot is claimed for a park");
-        Some(Claim { id, end: rx })
+        Some(Claim {
+            id,
+            end: rx,
+            superseded,
+        })
     }
 
     /// Whether a claim holds the slot.
@@ -634,6 +654,7 @@ mod tests {
         let slot = Slot::new();
         let mut slew = slot.try_claim().unwrap();
         let park = slot.claim_park(ParkPosition::Park3).unwrap();
+        assert_eq!(park.superseded(), Some(ClaimKind::Slew));
         assert_eq!(slew.ended().await, SlewEnd::Superseded);
         assert!(slot.holds(park.id()));
         assert_eq!(slot.park_in_flight(), Some(ParkPosition::Park3));
@@ -647,7 +668,12 @@ mod tests {
     fn test_slot_park_to_another_pose_is_superseded_by_a_park() {
         let slot = Slot::new();
         let first = slot.claim_park(ParkPosition::Park1).unwrap();
+        assert_eq!(first.superseded(), None);
         let second = slot.claim_park(ParkPosition::Park3).unwrap();
+        assert_eq!(
+            second.superseded(),
+            Some(ClaimKind::Park(ParkPosition::Park1))
+        );
         assert!(!slot.holds(first.id()));
         assert!(slot.holds(second.id()));
         assert_eq!(slot.park_in_flight(), Some(ParkPosition::Park3));
