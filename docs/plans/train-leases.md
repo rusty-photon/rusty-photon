@@ -139,6 +139,12 @@ trains when it resumes.
   The taker re-acquires with a fresh id and goes on, as after the unsafe
   transition. A lease an operator released (D10) is told apart from
   both by the refusal's reason, and ends the workflow.
+- **A workflow that resumes after its own restart keeps its id.** A
+  restart of the workflow's process leaves its lease live in `rp` until
+  its idle window passes. So a workflow that resumes on its own, as
+  `session-runner` resumes a run, keeps the lease's id in the run's own
+  record. Resumed, it goes on under that id while the lease is live,
+  and re-acquires with a fresh id once it has ended.
 - **A refused re-acquire ends the workflow,** which puts back what it
   can. Calls on a train another workflow took in between are refused
   (D6); the workflow leaves that train to its new holder, and its result
@@ -280,8 +286,9 @@ apart (D7).
 ### A night, by example
 
 1. Before dusk's first step, `session-runner`'s night acquires
-   `{train_ids: ["main", "guide"], claim_mount: true, idle: "15m",
-   holder: "session-runner night 2026-12-02"}`. The idle window covers
+   `{lease_id: "<a fresh UUID>", train_ids: ["main", "guide"],
+   claim_mount: true, idle: "15m", holder: "session-runner night
+   2026-12-02"}`, and keeps the id in the run's record (D7). The idle window covers
    the longest wait between two of the night's steps.
 2. Dusk powers up, checks the cameras, opens the cover and starts the
    cooldown under it. The `deep_sky` document then slews, centres and
@@ -300,8 +307,9 @@ apart (D7).
 ### A dark build, by example
 
 1. An operator calls `build_guide_darks {train_id: "guide"}`. With no
-   lease given, `guide-darks` acquires `{train_ids: ["guide"],
-   holder: "guide-darks"}`, which leaves the mount free.
+   lease given, `guide-darks` acquires `{lease_id: "<a fresh UUID>",
+   train_ids: ["guide"], holder: "guide-darks"}`, which leaves the mount
+   free.
 2. The lease holds the guide camera and the cover, which is first in the
    main train too, so a `start_guiding` or a dusk `open_cover` from
    elsewhere is refused at once, naming `guide-darks`.
@@ -326,7 +334,8 @@ apart (D7).
   run outside a night: its imaging train, and the guiding train when it
   guides. It passes the id to every call on those trains, the provider
   tools included, renews it across a long wait, and re-acquires after
-  an unsafe spell or an `rp` restart (D7). How a document that names a
+  an unsafe spell or an `rp` restart (D7). It keeps the id in the run's
+  record, so a run it resumes after its own restart goes on under it. How a document that names a
   camera, as `sky_flat` does, names its train is L3's to settle.
 - **`calibrator-flats`:** `train_flats` and `take_flats` take a
   `lease_id`, and take a lease of their own without one, leaving the
@@ -365,7 +374,7 @@ first, BDD second, code third.
 |---|---|---|
 | **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard without its lease holder; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It settles the idle window's default and cap, and how `polar-align` names its train. It rewrites unified-focus.md D3 and D4 against D11 | Not started |
 | **L2** | `rp`: the new lease and its refusals, the `lease_id` on every actuating tool, renewal and the listing; `focus-model` moved onto it in the same change, since its BDD drives the lease | Not started |
-| **L3** | `session-runner`: the night's lease from dusk to dawn, a run's own lease outside a night, the id on every call, renewal across waits, re-acquire after an unsafe spell or an `rp` restart | Not started |
+| **L3** | `session-runner`: the night's lease from dusk to dawn, a run's own lease outside a night, the id on every call and in the run's record, renewal across waits, re-acquire after an unsafe spell or an `rp` restart | Not started |
 | **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Not started |
 | **L5** | `polar-align`: a run's lease, claiming the mount | Not started |
 | **L6** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../validation/README.md) | Not started |

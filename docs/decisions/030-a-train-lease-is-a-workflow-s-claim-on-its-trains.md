@@ -56,7 +56,8 @@ most one workflow holds a train at a time.**
    allowed while unsafe. A call in flight runs on as `rp` allows it.
    Only a lease's taker re-acquires it, with a fresh id, after the
    unsafe transition or an `rp` restart; a provider under its caller's
-   lease ends instead.
+   lease ends instead. A workflow that resumes after its own restart
+   keeps its lease's id in its run's record and goes on under it.
 8. A lease claims the mount only when its acquire asks to.
 9. Every lease holds its trains' devices against every other caller and
    drains the cameras behind them. The holder moves any device of its
