@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Firmware gate, handshake, start and shutdown
   The link opens at start, before the HTTP listener binds, and stays open
   until shutdown. The handshake reads and nothing else: the buffer clear,

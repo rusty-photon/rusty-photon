@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Pier side
   SideOfPier is :pS#, in the convention Astro-Physics calls mandated by
   ASCOM: East is pierEast, the normal pointing state, and West is

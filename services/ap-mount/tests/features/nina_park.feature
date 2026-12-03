@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: N.I.N.A.'s Astro-Physics park through CommandString
   N.I.N.A.'s Astro-Physics Tools park sends raw controller commands
   through CommandString, each a separate call without a terminator: the
@@ -22,6 +22,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | slew_degrees_per_second | 30.0  |
       | site_latitude_degrees   | 31.5  |
 
+  @wip
   Scenario Outline: Park <n> from an unparked mount becomes the driver's park to park_<n>
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -56,6 +57,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | 4 | -58*30:00.0  | 00:00:00.20  |
       | 5 | +58*30:00.0  | -11:59:59.80 |
 
+  @wip
   Scenario: Park 3 from a mount parked there succeeds with nothing sent
     Given the controller is "parked"
     And a running ap-mount service
@@ -66,6 +68,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the request succeeds
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario: Park 0 parks in place
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -79,6 +82,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | :KA#  |
     And the controller is now "parked"
 
+  @wip
   Scenario: Park 0 on an uninitialized controller is refused, nothing sent
     Given the controller is "uninitialized and still"
     And a running ap-mount service
@@ -88,6 +92,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the request fails with INVALID_OPERATION
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario: A closing :KA after a refused park answers the park's error and sends no park in place
     Given the controller is seeded with:
       | field       | value           |
@@ -101,6 +106,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the request fails with INVALID_OPERATION
     And the controller did not receive ":KA#" since the note
 
+  @wip
   Scenario: A translated park to another pose is superseded by a Park to the configured pose
     Given the controller is seeded with:
       | field                   | value |
@@ -115,6 +121,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     And the controller received ":Sd+89*59:00.0#" since the note
     And the service log holds a info line naming "superseded"
 
+  @wip
   Scenario: An hour angle outside every pose's window answers INVALID_VALUE, nothing sent
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -124,6 +131,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the last answer was INVALID_VALUE
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario Outline: The string <string> outside the plugin's park answers INVALID_VALUE, nothing sent
     Given the controller is "unparked and tracking"
     And a running ap-mount service

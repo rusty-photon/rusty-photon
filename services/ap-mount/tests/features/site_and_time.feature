@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Site and clock
   The configuration's site is what an initialization tells the
   controller, and the controller's site is what clients read:
@@ -54,6 +54,7 @@ Feature: Site and clock
     And the controller did not receive ":St" since the note
     And the controller did not receive ":Sg" since the note
 
+  @wip
   Scenario: A configured site written by an initialization reads back within an arcsecond
     Given the configuration sets "mount.site.latitude_degrees" to "31.54748"
     And the configuration sets "mount.site.longitude_degrees" to "-99.38331"
