@@ -1209,7 +1209,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `centering_failed` | error | Centering failed |
 | `focus_started` | train_id, camera_id, focuser_id, position, temperature | Auto-focus begins. rp emits it in the bracket it puts around a provider tool declared in a registration's `focus_tools` map (§ [Tool Provider Registration](#tool-provider-registration)): the train the call names, its terminal camera and focuser, and the focuser's position and temperature read before the call (`null` when a read fails) |
 | `focus_complete` | train_id, camera_id, focuser_id, position, hfr, best_position, best_hfr, confirmed, fit_r_squared, samples_used, attempts, steps | Auto-focus result. `position`/`hfr` are where the focuser ended and the HFR measured there; `best_position`/`best_hfr` are the fit's vertex; `confirmed` says whether the two agree. Every field comes from the result's top-level field of the same name — one the result lacks is `null`, `attempts` and `steps` present only when the result carries them; `steps`, present when the run walked a refocus plan ([`get_refocus_plan`](#get_refocus_plan-contract)), lists one `{focuser_id, run_train_id, camera_id, position, hfr, best_position, best_hfr, confirmed, samples_used}` per completed sweep in run order |
-| `focus_failed` | train_id, camera_id, focuser_id, error | Auto-focus failed: the provider's tool error, the cancellation reason, or the unreachable-provider error. `train_id`, `camera_id` and `focuser_id` are `focus_started`'s |
+| `focus_failed` | train_id, camera_id, focuser_id, error, cancelled | Auto-focus failed: the provider's tool error, the cancellation reason, or the unreachable-provider error. `train_id`, `camera_id` and `focuser_id` are `focus_started`'s; `cancelled` is `true` when the call was cancelled, and `false` otherwise |
 | `guide_started` | recalibrate, settle_pixels, settle_time, settle_timeout | Guiding starting; carries the start's deadline (`max_duration_ms` = `calibration_timeout` + settle_timeout + 15 s, since a start calibrates when the guider holds no calibration it can use) when a settle timeout is resolved |
 | `guide_settled` | rms_ra_px, rms_dec_px, total_rms_px, sample_count | Post-start settle complete |
 | `guide_failed` | error | Guiding start or settle failed |
@@ -5635,10 +5635,13 @@ train, or whose `focuser_id` is one of its focusers, until the
 a stop of guiding leaves the watch as it is, idle: the walk stops
 guiding for its sweep through the guide camera and starts it again on
 the same target. A `focus_complete` then re-arms it. A `focus_failed`
-keeps the baseline, the reference from before the degradation,
-whichever of the walk's steps moved before it failed, closes the
-episode and starts the cooldown again from the failure, since a walk
-can outlast it: a trend still degraded against that baseline when
+of a call that was cancelled re-arms it: a cancelled walk leaves
+guiding stopped, and whatever starts it again — a resume, perhaps on
+another target — guides on stars the baseline was not measured on.
+Any other `focus_failed` keeps the baseline, the reference from
+before the degradation, whichever of the walk's steps moved before
+it failed, closes the episode and starts the cooldown again from the
+failure, since a walk can outlast it: a trend still degraded against that baseline when
 the cooldown has passed opens a new episode and fires
 again. A new `epoch` in the answer is a guider that has restarted and
 counts its frames anew. What the watch holds was measured on the old
