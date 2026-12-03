@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Pulses
   PulseGuide up to 999 ms is one timed command (:Mn, :Ms, :Me or :Mw with
   three digits), sent after a fresh parked gate. Longer is a chain of

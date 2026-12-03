@@ -16,6 +16,11 @@
 //!   `mount.slew.status_lag` after acceptance, whichever comes first; from
 //!   then the first status read that shows no slew and no axis moving ends
 //!   the goto, and the settle follows.
+//! - **The pulse chains** ([`Pulses`]), one per axis: a chain holds its
+//!   axis until its last segment's time has passed, and ending it sends no
+//!   further segment, the segment in flight running out. A slew or sync
+//!   the driver starts, a park's claim, an `AbortSlew` and a shutdown or
+//!   reload end every chain.
 //! - **What a reload carries** ([`Carried`]): the settle a client wrote and
 //!   the tracking rate it selected, across a reload that drives the same
 //!   mount, and the state record, across every reload; the target is not
@@ -391,10 +396,177 @@ impl Carried {
     }
 }
 
+/// The axis a pulse moves: north and south move declination, east and west
+/// right ascension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    RightAscension,
+    Declination,
+}
+
+/// Each axis's chain, the last one claimed on it.
+#[derive(Debug, Default)]
+struct Chains {
+    right_ascension: Option<Chain>,
+    declination: Option<Chain>,
+}
+
+impl Chains {
+    const fn of(&mut self, axis: Axis) -> &mut Option<Chain> {
+        match axis {
+            Axis::RightAscension => &mut self.right_ascension,
+            Axis::Declination => &mut self.declination,
+        }
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut Chain> {
+        [&mut self.right_ascension, &mut self.declination]
+            .into_iter()
+            .flatten()
+    }
+}
+
+/// One axis's pulse chain.
+#[derive(Debug, Clone, Copy)]
+struct Chain {
+    id: u64,
+    /// Whether the chain's claim holds: a further segment may be sent.
+    live: bool,
+    /// When the segment last sent runs out.
+    segment_ends: Instant,
+    /// When the chain's last segment runs out: `IsPulseGuiding` reads true
+    /// until then.
+    busy_until: Instant,
+}
+
+/// The pulse chains, one per axis.
+///
+/// A `PulseGuide` that passes its gates claims its axis for a chain, which
+/// runs until its last segment's time has passed. Ending a chain early
+/// sends no further segment: the segment in flight runs out, since a quit
+/// does not end a timed move, and the axis reads as pulsing until it has.
+#[derive(Debug)]
+pub struct Pulses {
+    chains: Mutex<Chains>,
+    next: AtomicU64,
+    retired: Mutex<bool>,
+}
+
+impl Default for Pulses {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pulses {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            chains: Mutex::new(Chains {
+                right_ascension: None,
+                declination: None,
+            }),
+            next: AtomicU64::new(1),
+            retired: Mutex::new(false),
+        }
+    }
+
+    /// Whether a pulse runs on `axis` at `now`.
+    #[must_use]
+    pub fn busy(&self, axis: Axis, now: Instant) -> bool {
+        lock(&self.chains)
+            .of(axis)
+            .is_some_and(|c| c.busy_until > now)
+    }
+
+    /// Whether a pulse runs on either axis at `now`: `IsPulseGuiding`.
+    #[must_use]
+    pub fn any_busy(&self, now: Instant) -> bool {
+        lock(&self.chains).all().any(|c| c.busy_until > now)
+    }
+
+    /// Claims `axis` at `now` for a chain expected to run until `until`, or
+    /// `None` while a pulse runs on it or once the chains are retired.
+    pub fn start(&self, axis: Axis, now: Instant, until: Instant) -> Option<u64> {
+        if *lock(&self.retired) {
+            return None;
+        }
+        let mut chains = lock(&self.chains);
+        let held = chains.of(axis);
+        if held.is_some_and(|c| c.busy_until > now) {
+            return None;
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        *held = Some(Chain {
+            id,
+            live: true,
+            segment_ends: now,
+            busy_until: until,
+        });
+        drop(chains);
+        debug!(chain = id, ?axis, "a pulse chain is claimed");
+        Some(id)
+    }
+
+    /// Whether chain `id` on `axis` still holds its claim.
+    #[must_use]
+    pub fn holds(&self, axis: Axis, id: u64) -> bool {
+        lock(&self.chains)
+            .of(axis)
+            .is_some_and(|c| c.id == id && c.live)
+    }
+
+    /// Notes a segment of chain `id` sent: it runs out at `segment_ends`,
+    /// and the chain's last segment at `busy_until`. Nothing once the chain
+    /// has ended.
+    pub fn sent(&self, axis: Axis, id: u64, segment_ends: Instant, busy_until: Instant) {
+        if let Some(c) = lock(&self.chains)
+            .of(axis)
+            .as_mut()
+            .filter(|c| c.id == id && c.live)
+        {
+            c.segment_ends = segment_ends;
+            c.busy_until = busy_until;
+        }
+    }
+
+    /// Ends chain `id` on `axis`: no further segment is sent, and the axis
+    /// reads as pulsing until the segment last sent runs out.
+    pub fn end(&self, axis: Axis, id: u64) {
+        if let Some(c) = lock(&self.chains).of(axis).as_mut().filter(|c| c.id == id) {
+            if c.live {
+                debug!(chain = id, ?axis, "the pulse chain ends");
+            }
+            c.live = false;
+            c.busy_until = c.segment_ends;
+        }
+    }
+
+    /// Ends every chain: no further segment is sent on either axis.
+    pub fn end_all(&self) {
+        for c in lock(&self.chains).all() {
+            if c.live {
+                debug!(chain = c.id, "the pulse chain is ended");
+                c.live = false;
+                c.busy_until = c.segment_ends;
+            }
+        }
+    }
+
+    /// Retires the chains for a shutdown or a reload: every chain is ended
+    /// and none is claimed after.
+    pub fn retire(&self) {
+        *lock(&self.retired) = true;
+        self.end_all();
+    }
+}
+
 /// The driver's motion as the device and the server share it.
 #[derive(Debug)]
 pub struct Motion {
     pub slot: Slot,
+    /// The pulse chains, one per axis.
+    pub pulses: Pulses,
     /// `TargetRightAscension` and `TargetDeclination`: the last slew's,
     /// sync's or write's.
     targets: Mutex<(Option<f64>, Option<f64>)>,
@@ -406,6 +578,7 @@ impl Motion {
     pub const fn new(choices: Arc<Mutex<Choices>>) -> Self {
         Self {
             slot: Slot::new(),
+            pulses: Pulses::new(),
             targets: Mutex::new((None, None)),
             choices,
         }
@@ -439,9 +612,11 @@ impl Motion {
         lock(&self.choices).rate = Some(rate);
     }
 
-    /// Retires the motion for a shutdown or a reload.
+    /// Retires the motion for a shutdown or a reload: the slot's claim is
+    /// voided and every pulse chain ended.
     pub fn retire(&self) {
         self.slot.retire();
+        self.pulses.retire();
     }
 }
 
@@ -709,5 +884,77 @@ mod tests {
         assert_eq!(again.lock().unwrap().settle, Some(Duration::from_secs(4)));
         let other = carried.choices_for("tcp://other:23|id");
         assert_eq!(*other.lock().unwrap(), Choices::default());
+    }
+
+    fn after(now: Instant, millis: u64) -> Instant {
+        now + Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn test_pulses_one_chain_per_axis_until_its_time_has_passed() {
+        let pulses = Pulses::new();
+        let now = Instant::now();
+        let id = pulses
+            .start(Axis::Declination, now, after(now, 900))
+            .unwrap();
+        assert!(pulses.holds(Axis::Declination, id));
+        assert!(pulses.busy(Axis::Declination, after(now, 899)));
+        assert!(pulses
+            .start(Axis::Declination, after(now, 10), after(now, 500))
+            .is_none());
+        assert!(
+            pulses
+                .start(Axis::RightAscension, now, after(now, 500))
+                .is_some(),
+            "the other axis is free"
+        );
+        assert!(!pulses.busy(Axis::Declination, after(now, 900)));
+        pulses
+            .start(Axis::Declination, after(now, 900), after(now, 1_800))
+            .unwrap();
+    }
+
+    #[test]
+    fn test_pulses_an_ended_chain_runs_out_its_segment_in_flight() {
+        let pulses = Pulses::new();
+        let now = Instant::now();
+        let id = pulses
+            .start(Axis::Declination, now, after(now, 3_000))
+            .unwrap();
+        pulses.sent(Axis::Declination, id, after(now, 750), after(now, 3_000));
+        pulses.end_all();
+        assert!(!pulses.holds(Axis::Declination, id));
+        assert!(pulses.any_busy(after(now, 749)));
+        assert!(!pulses.any_busy(after(now, 750)));
+        pulses.sent(Axis::Declination, id, after(now, 1_500), after(now, 3_000));
+        assert!(
+            !pulses.any_busy(after(now, 750)),
+            "a segment noted after the end changes nothing"
+        );
+    }
+
+    #[test]
+    fn test_pulses_a_chain_ended_before_any_segment_is_free_at_once() {
+        let pulses = Pulses::new();
+        let now = Instant::now();
+        let id = pulses
+            .start(Axis::RightAscension, now, after(now, 500))
+            .unwrap();
+        pulses.end(Axis::RightAscension, id);
+        assert!(!pulses.busy(Axis::RightAscension, now));
+    }
+
+    #[test]
+    fn test_pulses_retire_ends_every_chain_and_refuses_new_ones() {
+        let pulses = Pulses::new();
+        let now = Instant::now();
+        let id = pulses
+            .start(Axis::RightAscension, now, after(now, 500))
+            .unwrap();
+        pulses.retire();
+        assert!(!pulses.holds(Axis::RightAscension, id));
+        assert!(pulses
+            .start(Axis::Declination, now, after(now, 500))
+            .is_none());
     }
 }

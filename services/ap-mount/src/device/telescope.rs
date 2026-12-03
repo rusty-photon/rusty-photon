@@ -1,11 +1,12 @@
 //! The Telescope members: the reads, the capability flags,
 //! `DestinationSideOfPier`, the slews, the abort, the sync, the tracking
-//! writes and the target and settle writes over [`super::commands`], and
-//! `Park` and `Unpark` over [`super::park`]. The pulses, the Actions and
-//! `CommandString` answer `NOT_IMPLEMENTED` with their `Can*` flags false,
-//! the trait's default, until the driver serves them. The alt/az members, `MoveAxis`,
-//! `FindHome`, `SetPark` and the site, clock, rate, guide rate, pier-side
-//! and refraction writes answer `NOT_IMPLEMENTED`, their `Can*` flags false
+//! writes and the target and settle writes over [`super::commands`],
+//! `Park` and `Unpark` over [`super::park`], and `PulseGuide` and
+//! `IsPulseGuiding` over [`super::pulse`]. The Actions and `CommandString`
+//! answer `NOT_IMPLEMENTED`, the trait's default, until the driver serves
+//! them. The alt/az members, `MoveAxis`, `FindHome`, `SetPark` and the
+//! site, clock, rate, guide rate, pier-side and refraction writes answer
+//! `NOT_IMPLEMENTED`, their `Can*` flags false
 //! (`docs/services/ap-mount.md` § ASCOM Telescope Mapping).
 
 use std::ops::RangeInclusive;
@@ -14,7 +15,8 @@ use std::time::{Duration, SystemTime};
 use ap_gto_protocol::status::{GuideRate, RaTracking};
 use ap_gto_protocol::{DateReading, ParkState, PierSide as WirePierSide};
 use ascom_alpaca::api::telescope::{
-    AlignmentMode, DriveRate, EquatorialCoordinateType, PierSide, Telescope, TelescopeAxis,
+    AlignmentMode, DriveRate, EquatorialCoordinateType, GuideDirection, PierSide, Telescope,
+    TelescopeAxis,
 };
 use ascom_alpaca::{ASCOMError, ASCOMResult};
 use async_trait::async_trait;
@@ -239,6 +241,23 @@ impl Telescope for MountDevice {
 
     async fn guide_rate_right_ascension(&self) -> ASCOMResult<f64> {
         self.read(guide_rate).await
+    }
+
+    async fn can_pulse_guide(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    /// True from a `PulseGuide` until its last segment's time has passed,
+    /// on either axis.
+    async fn is_pulse_guiding(&self) -> ASCOMResult<bool> {
+        self.ready().await?;
+        Ok(self.motion.pulses.any_busy(tokio::time::Instant::now()))
+    }
+
+    async fn pulse_guide(&self, direction: GuideDirection, duration: Duration) -> ASCOMResult<()> {
+        self.ready().await?;
+        Self::pulse_guide(self, direction, duration).await?;
+        Ok(())
     }
 
     async fn right_ascension(&self) -> ASCOMResult<f64> {

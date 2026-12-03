@@ -27,6 +27,7 @@ macro_rules! on_session {
 
 mod commands;
 mod park;
+mod pulse;
 mod telescope;
 
 pub use park::{InitRequest, InitSource, Initialized};
