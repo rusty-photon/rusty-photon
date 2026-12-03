@@ -50,6 +50,7 @@ pub mod config;
 pub mod controller;
 pub mod device;
 pub mod error;
+pub mod guard;
 pub mod manager;
 pub mod motion;
 pub mod park;
@@ -160,7 +161,8 @@ impl ServerBuilder {
                 self.config.transport.command_timeout,
             ))
         });
-        let manager = MountManager::new(&self.config, factory, controller);
+        let motion = Arc::new(Motion::new(self.choices()));
+        let manager = MountManager::new(&self.config, factory, controller, motion);
         manager.transport().start().await?;
         report_controller(&self.config, &manager);
         match self.bind(&manager).await {
@@ -185,18 +187,23 @@ impl ServerBuilder {
         ControllerCell::new(record)
     }
 
-    async fn bind(self, manager: &Arc<MountManager>) -> Result<BoundServer, BoxError> {
-        let mut server = Server::new(CargoServerInfo!());
-        server.listen_addr = self.config.server.socket_addr();
+    /// The client's choices this server starts from: those the reload loop
+    /// carries for the same mount, or fresh ones.
+    fn choices(&self) -> Arc<std::sync::Mutex<Choices>> {
         let mount_key = format!(
             "{}|{}",
             self.config.transport.link, self.config.mount.unique_id
         );
-        let choices = self.carried.as_ref().map_or_else(
+        self.carried.as_ref().map_or_else(
             || Arc::new(std::sync::Mutex::new(Choices::default())),
             |carried| carried.choices_for(&mount_key),
-        );
-        let motion = Arc::new(Motion::new(choices));
+        )
+    }
+
+    async fn bind(self, manager: &Arc<MountManager>) -> Result<BoundServer, BoxError> {
+        let mut server = Server::new(CargoServerInfo!());
+        server.listen_addr = self.config.server.socket_addr();
+        let motion = Arc::clone(manager.driver_motion());
         if self.config.mount.enabled {
             server.devices.register(MountDevice::new(
                 self.config.mount.clone(),
@@ -247,8 +254,9 @@ impl ServerBuilder {
     }
 }
 
-/// The start's `info!` line naming the controller, and its `warn!` on a
-/// site that differs from the configured one, which it does not correct.
+/// The start's `info!` lines naming the controller and a negative altitude
+/// floor, and its `warn!` on a site that differs from the configured one,
+/// which it does not correct.
 fn report_controller(config: &Config, manager: &MountManager) {
     let (identity, site) = {
         let controller = manager.controller().lock();
@@ -266,6 +274,13 @@ fn report_controller(config: &Config, manager: &MountManager) {
             identity.firmware.generation(),
             identity.version,
             config.transport.link
+        );
+    }
+    let floor = config.mount.guard.min_altitude_degrees;
+    if floor < 0.0 {
+        info!(
+            "the guard's altitude floor (mount.guard.min_altitude_degrees) is {floor}°, below the \
+             horizon: tracking stops only below it"
         );
     }
     if let (Some(lat), Some(lon)) = site {

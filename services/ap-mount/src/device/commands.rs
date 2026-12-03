@@ -1,6 +1,7 @@
 //! The requests that move or stop the mount: the slews, the abort, the sync
 //! and the tracking writes. A slew, a sync and an abort end every pulse
-//! chain. Each runs its wire sequence under the motion
+//! chain. `Tracking = true` past a guard limit opens the guard's grace, and
+//! a slew that starts ends it. Each runs its wire sequence under the motion
 //! lock, after a status read of its own, and holds the lock for the wire
 //! exchanges only: a goto's run, and the confirmation of a silent goto, are
 //! watched outside it. See `docs/services/ap-mount.md` § Slews, syncs and
@@ -253,6 +254,7 @@ impl MountDevice {
             ApMountError::Refused("the service is stopping: no slew is taken".to_owned())
         })?;
         self.motion.pulses.end_all();
+        self.motion.grace.close();
         self.motion.set_target_right_ascension(ra);
         self.motion.set_target_declination(dec);
         let sent = self.send_goto(session, ra_cmd, dec_cmd).await;
@@ -604,7 +606,8 @@ impl MountDevice {
     }
 
     /// `Tracking = true`: the selected rate's command, confirmed by the
-    /// status.
+    /// status. Turned on past a guard limit, it opens the guard's grace
+    /// for the slew that follows.
     pub(super) async fn start_tracking(&self) -> Result<(), ApMountError> {
         self.refuse_while_safety_work_stopped()?;
         self.refuse_uninitialized()?;
@@ -625,7 +628,21 @@ impl MountDevice {
         }
         self.refuse_during_park("a tracking write")?;
         let rate = self.motion.choices().rate.unwrap_or_default();
-        self.send_rate(session, rate).await
+        self.send_rate(session, rate).await?;
+        self.open_grace_past_a_limit();
+        Ok(())
+    }
+
+    /// Opens the guard's grace where the controller's last readings are
+    /// past a limit; called under the motion lock, so the guard, which
+    /// takes it before its stop, sees the grace.
+    fn open_grace_past_a_limit(&self) {
+        let guard = self.manager.guard();
+        let breach = guard.breach_of(&self.manager.controller().lock().readings);
+        if let Some(breach) = breach {
+            debug!(%breach, "Tracking true past a limit opens the guard's grace");
+            self.motion.grace.open(guard.tracking_grace);
+        }
     }
 
     /// Sends `rate`'s command and confirms tracking by the status.
@@ -865,9 +882,9 @@ mod served {
         let (record, _) = StateRecord::open(dir.path().join("r.json"));
         let controller = ControllerCell::new(Arc::new(record));
         let factory = Arc::new(SimulatorFactory::new(sim.clone(), Duration::from_secs(2)));
-        let manager = MountManager::new(&config, factory, controller);
-        manager.transport().start().await.unwrap();
         let motion = Arc::new(Motion::new(Arc::new(Mutex::new(Choices::default()))));
+        let manager = MountManager::new(&config, factory, controller, Arc::clone(&motion));
+        manager.transport().start().await.unwrap();
         let device = MountDevice::new(config.mount, Arc::clone(&manager), motion);
         device.set_connected(true).await.unwrap();
         Rig {

@@ -1008,9 +1008,9 @@ mod served {
         let (record, _) = StateRecord::open(dir.path().join("r.json"));
         let controller = ControllerCell::new(Arc::new(record));
         let factory = Arc::new(SimulatorFactory::new(sim.clone(), Duration::from_secs(2)));
-        let manager = MountManager::new(&config, factory, controller);
-        manager.transport().start().await.unwrap();
         let motion = Arc::new(Motion::new(Arc::new(Mutex::new(Choices::default()))));
+        let manager = MountManager::new(&config, factory, controller, Arc::clone(&motion));
+        manager.transport().start().await.unwrap();
         let device = MountDevice::new(config.mount, Arc::clone(&manager), motion);
         device.set_connected(true).await.unwrap();
         Rig {

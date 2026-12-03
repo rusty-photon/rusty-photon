@@ -1441,9 +1441,11 @@ configuration:
 
 **What it does.** At every tick, client or none, on a controller that is
 initialized, not parked, tracking and not slewing (no goto of anyone's
-in flight and no park of the driver's), a reading inside the zone or
-below the floor makes the guard take the motion lock, read again, end
-every pulse chain and send `:RT9#`. The next tick confirms tracking
+in flight, and no claim of the driver's on its slew slot: a slew from its
+acceptance, before the status shows it, through its settle, or a park), a
+reading inside the zone or below the floor makes the guard take the
+motion lock, read again (the status, the pointing and the altitude),
+judge the fresh readings, end every pulse chain and send `:RT9#`. The next tick confirms tracking
 stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
 the reading and the value configured. `Tracking` then reads false. The
@@ -1471,10 +1473,12 @@ the operator's or the workflow's.
 - **A mount unparked from a pose on the horizon** (Parks 1, 2, 4 and 5
   sit at altitude 0) is not tracking after `Unpark`, so the guard has
   nothing to stop. A client then turns tracking on before it slews, as
-  ITelescopeV4 requires. `Tracking = true` past a limit opens a
-  **grace** of `guard.tracking_grace` (60 s by default) for the slew
+  ITelescopeV4 requires. `Tracking = true` past a limit, judged on the
+  readings the driver holds when the controller confirms tracking, opens
+  a **grace** of `guard.tracking_grace` (60 s by default) for the slew
   that follows: the guard holds off until a slew starts or the grace
-  ends. A slew that starts carries the mount
+  ends. The grace is opened under the motion lock, which the guard takes
+  before its stop, so a stop already waiting on the lock finds it. A slew that starts carries the mount
   to a target that cleared both checks; with none, the guard stops
   tracking at the end of the grace. One grace follows each
   `Tracking = true`.
@@ -2673,17 +2677,19 @@ services/ap-mount/
     state_record.rs          the state record, its lock and its writer thread
     park.rs                  the poses, the pose check, what the park record
                              is kept against
+    guard.rs                 the guard's limits: the mechanical hour angle,
+                             the zone and the floor, and its grace; its
+                             stop runs in manager.rs's safety work
     motion.rs                the slew slot (slews and parks) and a slew's watch,
-                             the pulse chains' claims, the target, the
-                             choices and the state record a reload keeps,
-                             the blocking slews' deadline
+                             the pulse chains' claims, the guard's grace,
+                             the target, the choices and the state record
+                             a reload keeps, the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
       commands.rs            slews, syncs, abort and the tracking writes
       park.rs                the park and its watch, the unpark, the resume
                              and the initialization
       pulse.rs               pulses and their chain
-      guard.rs               the guard
       watchdog.rs            the watchdog's feed, arm and disarm
       actions.rs             the custom Actions
       command_string.rs      N.I.N.A.'s park translation
