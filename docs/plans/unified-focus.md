@@ -98,15 +98,29 @@ and otherwise of its only step; `steps` lists every sweep with its
 
 ### D3 — Before a sweep through the guide camera the provider stops guiding; after it, the provider re-centres and starts guiding again
 
-A sweep through the guide camera needs the guider idle, because `rp`'s
-guide camera guard admits no capture of `rp`'s while the guider exposes.
-A pause does not free the camera: the guider stays `paused`, keeps its
-lock and, on resume, does not write again the frame settings the sweep's
-captures changed. So the provider stops the run, and afterwards puts
-the field back and starts a new one. A call on a guiding train while it
-guides is no longer refused at the lease acquire, as a training run is
-today
+A sweep through the guide camera needs the guider idle. Alpaca gives a
+camera one exposure, one image slot and one set of settings for all its
+clients, so `rp`'s captures through the guide camera and the guider's
+run must not overlap, and keeping them apart is the lease holder's job
+([train-leases.md](train-leases.md) D11). Until `rp`'s guide camera
+guard retires (train-leases.md stage L6), `rp` also refuses a capture
+through the guide camera while the guider exposes. A pause does not
+free the camera: the guider stays `paused`, keeps its lock and, on
+resume, does not write again the frame settings the sweep's captures
+changed. So the provider stops the run, and afterwards puts the field
+back and starts a new one. The train lease reads no guider, so a call
+on a guiding train while it guides meets no refusal at the acquire: the
+stop, not the lease, keeps the guider off the camera
 ([focus-model.md § Training runs on a guiding train](../services/focus-model.md#training-runs-on-a-guiding-train)).
+
+The whole walk runs under one train lease: its caller's, when the call
+carries a `lease_id`, and otherwise the provider's own, which names
+every train the walk reaches and claims the mount
+([focus-model.md § The train lease](../services/focus-model.md#the-train-lease)).
+The stop is a securing call and passes every lease. The sweep, the
+put-back, the re-centre and the start carry the lease's id, and the
+provider releases a lease of its own only after the start, so no other
+workflow takes the train or the mount between the sweep and the start.
 
 `focus_train` takes an optional `center` argument, `{train_id, ra, dec,
 duration, tolerance_arcsec, max_attempts}`: the arguments of `rp`'s
@@ -116,26 +130,28 @@ the target the session is on.
 1. Before the first step that captures through the guide camera, with
    `get_guiding_stats` reporting a run, the provider calls
    `stop_guiding`, which returns once the guider's exposure has ended.
-2. It runs the step's sweep under the train lease, as a training run
-   does today.
-3. After the put-back and the lease's release, on a walk that focused
+2. It runs the step's sweep under the lease.
+3. After the put-back, still under the lease, on a walk that focused
    and on one that failed:
-   - with `center`, it calls `center_on_target` with those arguments,
-     which removes the drift of the unguided minutes;
-   - then it calls `start_guiding` with no arguments. The start writes
-     the guider's frame settings, as every start from `idle` does,
-     selects fresh guide stars and settles. It uses the calibration the
-     guider has stored (a focus move does not invalidate it), and
-     calibrates again only while it holds no stored record a run can
-     use. A calibration made more than 60° from the celestial equator
+   - with `center`, it calls `center_on_target` with those arguments
+     and the lease's id, which removes the drift of the unguided
+     minutes;
+   - then it calls `start_guiding` with no arguments but the lease's
+     id. The start writes the guider's frame settings, as every start
+     from `idle` does, selects fresh guide stars and settles. It uses the
+     calibration the guider has stored (a focus move does not invalidate
+     it), and calibrates again only while it holds no stored record a
+     run can use. A calibration made more than 60° from the celestial equator
      serves only its own run and is not stored
      ([guider.md § Calibration](../services/guider.md#calibration)), so
      a run near the pole that calibrated in-run calibrates again after
      every guide refocus, and one that fails at `calibration.max_steps`
      fails the call.
+
+   Then it releases a lease of its own; a caller's stays held.
 4. A cancelled call neither re-centres nor starts guiding: the caller
    asked the rig to stop, and both are minutes of slews, frames and
-   pulses. It puts back, releases the lease and answers the
+   pulses. It puts back, releases a lease of its own and answers the
    cancellation, the guider left `idle`; the caller's own cleanup
    decides what runs next.
 
@@ -153,8 +169,10 @@ mount towards the sky: its registration declares it gated, where it is
 `"gate": "none"` today, and `rp`'s safety gate refuses it while
 conditions are unsafe and the unsafe transition cancels it in flight
 ([rp.md § In-Flight Tool Calls](../services/rp.md#in-flight-tool-calls)).
-The re-centre runs after the lease's release, so its slews take the
-mount motion gate exclusively with no lease holding it shared.
+The re-centre runs under the lease, and its slews take the mount motion
+gate exclusively, as every slew does: a lease takes no motion gate
+permit, and keeps other callers' motion off the mount by refusing it
+([rp.md § Train Lease](../services/rp.md#train-lease)).
 
 The pause the provider takes today around a capture step whose focuser
 the guiding train shares (`pause_guiding`, corrections only) stays: the
@@ -167,14 +185,23 @@ the stop.
 
 On a guiding train whose sweeps run through the guide camera,
 `determine_filter_offsets` stops guiding before its first sweep, as D3
-does, keeps it stopped across every sweep of the procedure (each still
-under a lease of its own), and at the end re-centres, when its call
-carries `center`, and starts guiding, under D3's rules for a failure
-and a cancellation. It is gated, as `focus_train` is. A client other than the provider that starts
-guiding between two sweeps still fails the next acquire, and the
-procedure ends with the rig put back. Guiding is off for the whole
-procedure, up to half an hour: the operator who runs it mid-night
-chooses that.
+does, keeps it stopped across every sweep of the procedure, and at the
+end re-centres, when its call carries `center`, and starts guiding,
+under D3's rules for a failure and a cancellation. Every sweep, the
+restore, the re-centre and the start run under one lease, its caller's
+or its own, as D3's walk does. It is gated, as
+`focus_train` is.
+
+The lease holds the guiding train for the whole procedure, so `rp`
+refuses every other caller's start of guiding between two sweeps
+([train-leases.md](train-leases.md) D11). The lease reads no guider,
+and the procedure does not rely on it to. Until `rp`'s guide camera
+guard retires (train-leases.md stage L6), a start sent to the guider by
+a client other than `rp` fails the
+next capture through the guide camera, and the procedure ends with the
+rig put back; from L6 such a start is that client's error, as
+train-leases.md D11 has it. Guiding is off for the whole procedure, up
+to half an hour: the operator who runs it mid-night chooses that.
 
 ### D5 — `rp`'s `auto_focus` retires, and the guide focus watch keeps one event
 
@@ -239,7 +266,7 @@ design first, BDD second, code third.
 | Slice | Description | Status |
 |-------|-------------|--------|
 | U1 | The design: rp.md (`get_refocus_plan` with capture steps only; `auto_focus`, its config block and its tool row removed; the load refusal; the Guide Focus Watch without its escalation), focus-model.md (`shared` gone and every call a walk, a guiding train without a focuser of its own no longer refused (D2); the stop, re-centre and restart with the `center` argument, `focus_train` gated (D3); `determine_filter_offsets` likewise (D4); the walk's top-level fields; the registration's `requires_tools` and gate map (D5)), session-runner.md (D6), and [rp-focus-curve.md](../crates/rp-focus-curve.md) (one consumer) | Not started |
-| U2 | `focus-model`: every call walks the plan; the guide step captures through the guide camera under the train lease, guiding stopped before it, the field re-centred and guiding started after it (D1–D4); the registration's `requires_tools` and gate map, and `bdd-infra`'s registration, lose `auto_focus` and gain `stop_guiding`, `start_guiding` and `center_on_target` (D5) | Not started |
+| U2 | `focus-model`: every call walks the plan; the guide step captures through the guide camera, guiding stopped before it, the field re-centred and guiding started after it, all under one train lease, the caller's or the provider's own ([train-leases.md](train-leases.md) D11) (D1–D4); the registration's `requires_tools` and gate map, and `bdd-infra`'s registration, lose `auto_focus` and gain `stop_guiding`, `start_guiding` and `center_on_target` (D5) | Not started |
 | U3 | `session-runner`: `deep_sky.json`'s `guide-af-on-degraded` calls `focus_train`, every `focus_train` passes `center`, `refocus-on-escalation` retires (D6) | Not started |
 | U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block, the `guide` metric and the watch's escalation retire; the refocus plan's guide-train step names the guide camera (D1, D5). Each rig's `plugins[]` entry for focus-model drops `auto_focus` before a U4 build is installed on it | Not started |
 | U5 | On sky: a guide refocus on pier1, the EAF through the main camera and the Scops OAG's focuser through the guide camera, guiding stopped, the field re-centred and guiding started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |

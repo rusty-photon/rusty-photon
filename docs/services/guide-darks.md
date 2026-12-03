@@ -12,9 +12,10 @@ measurement ([guider.md § Darks](guider.md#darks)).
 
 It serves two tools through `rp`'s catalog, `build_guide_darks` and
 `get_guide_darks`, and drives the rig by calling `rp`'s own primitive
-tools as an MCP client. A build closes the guiding train's cover, takes
-the darks with `rp`'s `capture`, reads their pixels from `rp`, combines
-them and hands each master to the guider. The provider keeps nothing
+tools as an MCP client. A build holds the guiding train under a
+[train lease](#the-train-lease), closes its cover, takes the darks with
+`rp`'s `capture`, reads their pixels from `rp`, combines them and hands
+each master to the guider. The provider keeps nothing
 of its own: the library is the guider's.
 
 It is stage G8 of
@@ -70,7 +71,8 @@ equipment API and of the guider's API.
   └───────────────────┘           │                        │        └──┬──────────────┬─────────┘
                                   │ MCP: get_train_info, get_camera_info,              │
                                   │  get_cover_state, close_cover, calibrator_off,     │
-                                  │  capture, open_cover                              ◄┘
+                                  │  capture, open_cover, acquire_train_lease,         │
+                                  │  renew_train_lease, release_train_lease           ◄┘
                                   │ HTTP: GET /api/equipment,                          │
                                   │  GET /api/images/{id}/pixels                       │
                                   └────────────────────────┘                           │
@@ -80,20 +82,21 @@ equipment API and of the guider's API.
 
 The darks are ordinary captures of `rp`'s. Each is a FITS file and an
 exposure document filed as a dark, so the frames a master was made from
-stay on record, and `rp`'s
-[guide camera guard](rp.md#the-guide-camera-guard) keeps its captures
-and the guider's exposures apart, as for every other capture through the
-guide camera: each dark is taken only with the guider read `idle`, and
-`rp` refuses to start guiding while one is in flight.
+stay on record. Until stage L6 of
+[docs/plans/train-leases.md](../plans/train-leases.md) retires it,
+`rp`'s [guide camera guard](rp.md#the-guide-camera-guard) also keeps
+its captures and the guider's exposures apart, as for every other
+capture through the guide camera: each dark is taken only with the
+guider read `idle`, and `rp` refuses to start guiding while one is in
+flight.
 
-A build takes no [train lease](rp.md#train-lease), as `calibrator-flats`
-takes none for flats. A lease is refused on a train without a focuser,
-which a guide scope of fixed focus is; it ends at the safety transition,
-across which darks are taken; and it lasts ten minutes at most. Without
-one, a start of guiding can land between two darks. The guider then
-exposes behind the closed cover, `rp` refuses the next dark because the
-guider is no longer `idle`, and the build ends there and puts the cover
-back.
+A build holds the guiding train under a
+[train lease](#the-train-lease), its caller's or its own, from its
+first call to `rp` to the end of its cleanup. No other workflow starts
+guiding, captures through the guide camera or opens the cover in
+between: `rp` refuses each at once, naming the build's lease, so a
+start of guiding cannot land between two darks. The lease is designed
+and not built yet: stage L4 builds it.
 
 There is no cycle at startup. `rp` dials the provider once to discover
 its tools, and the provider needs neither `rp` nor the guider to answer
@@ -117,6 +120,82 @@ false`, `json_response = true`), the stack `rp` itself serves. The
 `rp` can dial the provider by hostname or LAN address, not only through
 `localhost`.
 
+### The train lease
+
+The lease below is designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L4 builds it.
+
+A build runs under a [train lease](rp.md#train-lease) on the guiding
+train.
+
+- **What it keeps off.** The lease holds the train's devices, the guide
+  camera and the cover among them, and drains the cameras behind the
+  cover. While it holds them, `rp` refuses at once every other
+  workflow's `start_guiding`, capture through those cameras and
+  `open_cover`, the dusk document's among them, naming the lease and
+  its holder. A second build on the train is refused at its acquire,
+  before it reads the cover. The lease claims no mount, so slews stay
+  free while a build runs.
+- **The caller's lease.** `build_guide_darks` takes an optional
+  `lease_id`. Given one, the build makes every call that acts on the
+  train under it: each `capture`, and the closing `open_cover`, carries
+  the id. A night document passes its night's lease this way.
+- **A lease of its own.** Without a `lease_id`, the build's first call
+  takes one:
+  `acquire_train_lease {lease_id: "<a fresh UUID>", train_ids: ["<train_id>"], holder: "guide-darks"}`,
+  which claims no mount and keeps the default idle window. Taken before
+  the checks, it leaves no gap between the read of the guider and the
+  first dark in which another workflow could start guiding. Another
+  workflow's lease on a device of the train, the night's or a flats
+  run's behind the same cover, refuses the acquire at once, and the
+  tool answers with `rp`'s refusal, which names that lease, before
+  anything moves. The build releases its lease after the cleanup on
+  every exit, an acquire that was refused or cancelled included, so
+  that a lease `rp` granted after the provider stopped waiting goes
+  too. The release runs on the client a cancellation cannot reach. One
+  that fails is logged, not raised: the lease ends on its own one idle
+  window after the build's last call.
+- **Kept alive.** A call in flight keeps the lease alive, so a dark of
+  any length holds it. Between two calls, while it reads a dark back,
+  combines a master and hands it to the guider, the build renews the
+  lease it runs under with `renew_train_lease`.
+- **The unsafe transition and a restart of `rp`.** Darks are taken
+  while conditions are unsafe, and the unsafe transition ends every
+  lease. The dark in flight runs to its end, and the build's next call
+  is refused with `lease '<lease_id>' is not held: <why>`. So is its
+  next call after a restart of `rp`, which forgets every lease.
+  - With a lease of its own, the build acquires again under a fresh
+    UUID, sends the refused call again under it, and goes on taking
+    darks. A re-acquire refused because another workflow took a device
+    of the train in between ends the build: the refusal fails the
+    exposure it was taking, as a failed capture does, and the cleanup
+    puts back what it can.
+  - Under its caller's lease, the build ends at the refusal: the
+    refusal fails the exposure it was taking, the cleanup puts back
+    what it can, and the result's `failed` carries the refusal. Taking
+    the lease again is the caller's, and so is the choice to call the
+    tool again.
+  - A lease an operator released ends the build, whoever took it: the
+    refusal's reason tells a release from the unsafe transition and a
+    restart.
+- **A put-back on a train another workflow holds.** A put-back refused
+  because the build's lease is no longer held is sent again without the
+  id. On a train no lease holds, it runs as any call does. A reopen
+  refused because another workflow's lease now holds the cover (`rp`'s
+  `is held by lease <handle> (<holder>)`) leaves the cover to that
+  holder: `cover` reads `closed`, and `warnings` names the cover and
+  that lease. The `close_cover` and `calibrator_off` before the first
+  dark are securing calls, which `rp` admits past every lease.
+- **The guider.** The build still reads the guider `idle` and checks
+  the camera's identity before anything moves
+  ([`build_guide_darks`](#tools), step 1): a caller that guides under
+  the lease it passes has to stop guiding first. The lease binds `rp`'s
+  callers. A client of the guider's own API other than `rp`, such as a
+  person's `curl`, can still start it mid-build, and its exposures then
+  meet the build's darks on the camera, as two clients of any camera
+  meet.
+
 ## Tools
 
 Both tools are registered ungated (`"gate": "none"`) in `rp`'s config.
@@ -127,7 +206,7 @@ Calls](rp.md#in-flight-tool-calls)). The optics are exposed only through
 `open_cover`, which `rp` gates on its own, so the safety property holds
 by composition. Nothing in the provider reads safety state.
 
-### `build_guide_darks {train_id, exposures?, frames?}`
+### `build_guide_darks {train_id, exposures?, frames?, lease_id?}`
 
 Builds a master dark of the guiding train's camera for each exposure,
 and hands each one to the guider.
@@ -141,6 +220,10 @@ and hands each one to the guider.
   `exposure_max`. A duplicate, or an empty list, is an error.
 - `frames`: how many darks make a master, default the configured
   `frames`, at least 3 (see [The master](#the-master)).
+- `lease_id`: the caller's train lease, which the build makes its calls
+  under ([The train lease](#the-train-lease)).
+
+Every step runs under the build's lease, its caller's or its own.
 
 1. **Checks everything before anything moves.**
    - `get_train_info` gives the train's `purpose`, its camera and its
@@ -171,9 +254,11 @@ and hands each one to the guider.
    guide scope.
    - The cover darkens every train it is first in, and `close_cover`
      names them in its `trains`. On a rig whose flat panel covers the
-     main telescope as well as the off-axis guider, a client builds the
-     guide darks while nothing exposes through the main camera, as it
-     takes flats: the provider checks no other camera behind the cover.
+     main telescope as well as the off-axis guider, the build's lease
+     holds the cover and drains the main camera behind it, so no other
+     workflow exposes through the main camera while the build runs
+     ([The train lease](#the-train-lease)). The provider checks no
+     other camera behind the cover.
 3. **Per exposure, shortest first:**
    1. `frames` captures, each
       `capture {train_id, duration, binning: "<b>x<b>", frame_type: "Dark"}`,
@@ -198,13 +283,16 @@ and hands each one to the guider.
 
    A failed capture fails its exposure, and the build ends there: a
    camera that has stopped exposing will not take the next exposure's
-   frames either, and a guider that has started will refuse them all.
+   frames either.
    The result reports it as partial success: `failed` names that
    exposure with `rp`'s message and each exposure after it as not taken,
    and `built` holds the masters already sent.
    A dark is taken while conditions are unsafe, and one in flight at the
    unsafe transition runs to its end, so a build goes on through the
-   transition.
+   transition. The transition also ends the build's lease: a build with
+   a lease of its own takes it again and goes on, and a build under its
+   caller's lease ends at its next dark
+   ([The train lease](#the-train-lease)).
 4. **Puts things back,** on every exit
    ([Cleanup and cancellation](#cleanup-and-cancellation)).
 
@@ -235,7 +323,11 @@ Result:
   they were taken.
 - A `failed` entry's `error` is the cause: `rp`'s message for a failed
   capture, the guider's for a refused master, a disagreement among the
-  darks naming the dark. An exposure after a failed capture reads
+  darks naming the dark. A dark refused because the build's lease is no
+  longer held carries `rp`'s `lease '<lease_id>' is not held: <why>`,
+  or `rp`'s refusal of the re-acquire
+  ([The train lease](#the-train-lease)). An exposure after a failed
+  capture reads
   `not taken: the build ended when a dark of <exposure> failed`.
 - `cover` is `reopened` when the cover started open and was reopened,
   `closed` when it stays closed (it started closed, or the reopen
@@ -303,6 +395,7 @@ of one of `rp`'s tools is `rp`'s message after the tool's name, as
 | `rp` cannot be reached at `mcp_server_url` | `rp at <url> is unreachable: …` |
 | The guider cannot be reached at `guider.url` | `the guider at <url> is unreachable: …` |
 | Unknown train, or a train that is not the guiding train | `get_train_info: train not found: x` / `train 'x' is not a guiding train` |
+| Another workflow's lease holds a device of the train when the build takes its own ([The train lease](#the-train-lease)) | `acquire_train_lease: …`, `rp`'s refusal naming that lease; nothing has moved |
 | The guider not idle | `the guider is <state>; darks are taken while it is idle` |
 | The guider has not read its camera | `the guider has not read its camera's sensor type yet` |
 | The guider's camera is not the train's | `the guider's camera is '<id>', and train 'x''s camera 'guide-cam' is '<id>'` / `… reports no unique_id` |
@@ -319,8 +412,9 @@ relayed by `rp` as that JSON-RPC error.
 The build wraps its body in the guard `calibrator-flats` uses
 ([calibrator-flats.md § Cleanup and
 cancellation](calibrator-flats.md#cleanup-and-cancellation)). On every
-exit, only if the cover started `Open`, it calls `open_cover`. The panel
-was turned off before the first frame, and nothing turns it on.
+exit, only if the cover started `Open`, it calls `open_cover`, and then
+releases a lease of its own ([The train lease](#the-train-lease)). The
+panel was turned off before the first frame, and nothing turns it on.
 
 Cleanup never masks the body's outcome. An `open_cover` failure, and an
 `open_cover` refused by `rp`'s safety gate (JSON-RPC error `-32010`,
@@ -331,7 +425,8 @@ A client cancellation reaches the provider as `notifications/cancelled`
 through `rp`'s proxy. The in-flight `rp` call is cancelled with its own
 `notifications/cancelled`, so that `rp` aborts the exposure instead of
 finishing it into the void. The body returns `cancelled: <reason>`, and
-cleanup runs on a client the cancellation cannot reach. The masters
+cleanup and the release of a lease of its own run on a client the
+cancellation cannot reach. The masters
 already sent stay in the guider's library. The body runs on its own
 task, so cleanup completes even if the transport has stopped waiting for
 the answer.
@@ -403,12 +498,15 @@ without the `gate` map the two tools come up gated:
   "gate": { "build_guide_darks": "none", "get_guide_darks": "none" },
   "requires_tools": [
     "get_train_info", "get_camera_info", "get_cover_state",
-    "close_cover", "open_cover", "calibrator_off", "capture"
+    "close_cover", "open_cover", "calibrator_off", "capture",
+    "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
 ```
 
 The `rp` tools the provider calls are exactly the `requires_tools` list.
+The three lease tools are in it for [the train lease](#the-train-lease),
+which stage L4 builds.
 A guiding train whose cover the build is to close lists its cover
 calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
 
@@ -474,15 +572,25 @@ scenarios:
   train, a guider that is not idle, a guider on another camera, an
   exposure outside the camera's range each refuse the build, and the cover and the camera are untouched.
 - **Through the unsafe transition.** A build that the roof's monitor
-  turns unsafe in the middle of goes on taking its darks, and leaves the
-  cover closed when `rp` refuses to reopen it.
-- **A guider started mid-build.** The build ends at the exposure it is
-  taking: `rp` refuses the next dark, or the guider's own exposure, a
-  client outside `rp`, spoils the one in flight first. The result names
-  that exposure and the ones after it in `failed` and keeps the masters
-  already sent in `built`, and the cover is put back.
+  turns unsafe in the middle of goes on taking its darks, under a lease
+  of its own that it takes again, and leaves the cover closed when `rp`
+  refuses to reopen it.
+- **A start of guiding refused mid-build.** While a build holds its
+  lease, a `start_guiding` sent through `rp` is refused at once, naming
+  the build's lease and `guide-darks`. The build goes on and builds
+  every master.
+- **A train another workflow holds.** A build while another lease
+  holds the guiding train is refused at once, naming that lease, and
+  the cover and the camera are untouched.
+- **Under its caller's lease.** A build given a `lease_id` takes no
+  lease of its own. When that lease ends mid-build, the build ends at
+  its next dark, names the refusal in `failed`, keeps the masters
+  already sent and puts the cover back.
 - **Cleanup.** A cancelled build reopens a cover that started open, and
   keeps the masters already sent.
+
+The scenarios that name the lease come with
+[the train lease](#the-train-lease), which stage L4 builds.
 
 `auth.feature` spawns only the provider with `server.tls` and
 `server.auth`, and proves that `/health` and `/mcp` both require the
