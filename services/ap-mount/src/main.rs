@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use ap_mount::config::{load_config, CliOverrides, Config, IDENTITY_POINTERS};
+use ap_mount::motion::Carried;
 use ap_mount::state_record::path_beside;
 use ap_mount::ServerBuilder;
 use clap::Parser;
@@ -100,13 +101,16 @@ fn main() -> ServiceResult {
             let simulator = simulator(simulator_state.as_deref())?;
             let restart = shutdown.restart();
             let state_record_path = path_beside(&config_path);
+            // What a client chose that a reload keeps for the same mount.
+            let carried = Arc::new(Carried::default());
             loop {
                 let mut config = load_config(&config_path)?;
                 overrides.apply(&mut config);
                 #[cfg(feature = "mock")]
                 let timeout = config.transport.command_timeout;
                 let builder = ServerBuilder::new(config, state_record_path.clone())
-                    .with_restart(restart.clone());
+                    .with_restart(restart.clone())
+                    .with_carried(Arc::clone(&carried));
                 #[cfg(feature = "mock")]
                 let builder = builder
                     .with_factory(Arc::new(ap_mount::simulator::SimulatorFactory::new(

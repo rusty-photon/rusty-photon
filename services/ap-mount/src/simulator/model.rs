@@ -59,11 +59,17 @@ const HORIZON_EPSILON_DEGREES: f64 = 1e-6;
 const RIG2_PARK3_DECLINATION: f64 = 89.0 + 59.0 / 60.0 + 58.9 / 3600.0;
 
 /// A reply and its source, and how long the controller takes to give it.
+///
+/// `delay` holds the line: nothing after the frame is answered until the
+/// reply is written. `late` does not: the reply is written that long after
+/// the frame while the controller goes on answering the frames that follow,
+/// as a goto's `0` that comes after the silence bound does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub reply: Vec<u8>,
     pub source: Source,
     pub delay: Duration,
+    pub late: Duration,
 }
 
 impl Answer {
@@ -72,6 +78,7 @@ impl Answer {
             reply,
             source,
             delay: Duration::ZERO,
+            late: Duration::ZERO,
         }
     }
 
@@ -133,6 +140,10 @@ struct Wire {
     goto_reply_delay: Duration,
     reply_delay: Duration,
     slew_degrees_per_second: f64,
+    garble_reads_after_sync: bool,
+    garbling: bool,
+    garble_after_goto: u32,
+    garbled_statuses_left: u32,
 }
 
 /// What the controller does with `:St` and `:Sg`.
@@ -237,6 +248,10 @@ impl Default for Model {
                 goto_reply_delay: Duration::ZERO,
                 reply_delay: Duration::ZERO,
                 slew_degrees_per_second: 3.75,
+                garble_reads_after_sync: false,
+                garbling: false,
+                garble_after_goto: 0,
+                garbled_statuses_left: 0,
             },
             site_writes: SiteWrites::Applied,
             power: Power::On,
@@ -710,6 +725,14 @@ impl Model {
                 self.wire.slew_degrees_per_second = v;
             }
         }
+        if let Some(v) = patch.garble_reads_after_sync {
+            self.wire.garble_reads_after_sync = v;
+            self.wire.garbling = false;
+        }
+        if let Some(n) = patch.garble_after_goto {
+            self.wire.garble_after_goto = n;
+            self.wire.garbled_statuses_left = 0;
+        }
         if let Some(v) = patch.ignore_site_writes {
             self.site_writes = if v {
                 SiteWrites::Ignored
@@ -980,7 +1003,30 @@ impl Model {
         long: &mut bool,
     ) -> Answer {
         self.advance(now);
-        let mut answer = self.answer(now, frame, long);
+        let answer = self.answer(now, frame, long);
+        let is_read = matches!(frame, Ok(Command::Read(_)));
+        let counted =
+            matches!(frame, Ok(Command::Read(Read::Status))) && self.wire.garbled_statuses_left > 0;
+        if counted {
+            self.wire.garbled_statuses_left = self.wire.garbled_statuses_left.saturating_sub(1);
+        }
+        let goto_garbled = self.wire.garble_after_goto > 0
+            && matches!(frame, Ok(Command::Motion(Motion::Slew)))
+            && answer.reply.first() == Some(&b'0');
+        let mut answer = if (self.wire.garbling && is_read) || counted || goto_garbled {
+            Answer::new(
+                b"?#".to_vec(),
+                Source::Modelled("a garbled reply, as a noisy line gives one"),
+            )
+        } else {
+            answer
+        };
+        if goto_garbled {
+            self.wire.garbled_statuses_left = self.wire.garble_after_goto;
+        }
+        if self.wire.garble_reads_after_sync && matches!(frame, Ok(Command::Sync(_))) {
+            self.wire.garbling = true;
+        }
         if !answer.reply.is_empty() {
             answer.delay = answer.delay.saturating_add(self.wire.reply_delay);
         }
@@ -1407,7 +1453,8 @@ impl Model {
         Answer {
             reply: replies::goto_accepted(),
             source: Source::Documented("[CMD]: 0, accepted"),
-            delay: self.wire.goto_reply_delay,
+            delay: Duration::ZERO,
+            late: self.wire.goto_reply_delay,
         }
     }
 }
@@ -1620,7 +1667,8 @@ mod tests {
         send(&mut m, T0, b":Sd+45*00:00.0#", &mut long);
         let answer = send(&mut m, T0, b":MS#", &mut long);
         assert_eq!(answer.reply, b"0");
-        assert_eq!(answer.delay, Duration::from_millis(1_100));
+        assert_eq!(answer.late, Duration::from_millis(1_100));
+        assert_eq!(answer.delay, Duration::ZERO);
     }
 
     #[test]

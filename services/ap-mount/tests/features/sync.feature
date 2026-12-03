@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Sync
   A sync is a recalibration: :Sr, :Sd, then :CMR#, which keeps the pier
   side. The controller's Coordinates     matched.        # is a success,

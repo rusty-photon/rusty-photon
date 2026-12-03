@@ -18,7 +18,6 @@ Feature: Initialized and uninitialized
   controller's right ascension does once its tracking stops is not on
   record, and the scenarios that read it run both ways.
 
-  @wip
   Scenario Outline: The <half> alone reads as uninitialized
     Given the controller is seeded with:
       | field               | value         |
@@ -90,7 +89,6 @@ Feature: Initialized and uninitialized
     Then the controller received ":RT9#" since the note
     And the controller is now "uninitialized and still"
 
-  @wip
   Scenario: A verdict found mid-night voids a slew in flight and stops the blind tracking
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -138,7 +136,6 @@ Feature: Initialized and uninitialized
     Then the request fails with INVALID_OPERATION
     And the error names "initialize"
 
-  @wip
   Scenario Outline: An uninitialized controller refuses <request> with nothing sent
     Given the controller is "uninitialized and still"
     And a running ap-mount service
@@ -149,11 +146,15 @@ Feature: Initialized and uninitialized
     And the error names "initialize"
     And the controller received nothing but reads since the note
 
-    Examples:
+    Examples: Slews and the sync
       | request            |
       | SlewToTargetAsync  |
       | SlewToTarget       |
       | SyncToTarget       |
+
+    @wip
+    Examples: Park
+      | request            |
       | Park               |
 
   @wip
@@ -168,7 +169,6 @@ Feature: Initialized and uninitialized
     Then the request fails with INVALID_OPERATION
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: Tracking false on an uninitialized tracking controller sends :RT9#
     Given the controller is "uninitialized and tracking"
     And a running ap-mount service
@@ -178,7 +178,6 @@ Feature: Initialized and uninitialized
     Then the request succeeds
     And the controller is now "uninitialized and still"
 
-  @wip
   Scenario: AbortSlew on an uninitialized parked controller is refused, the park kept
     Given the controller is "uninitialized and parked"
     And a running ap-mount service

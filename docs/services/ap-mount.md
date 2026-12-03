@@ -267,7 +267,10 @@ Each stop is confirmed by the next tick's status read.
    at an arm the action set to In Place before it
    ([§ The servo's watchdog](#the-servos-watchdog)).
 
-A tick that completes stamps the safety work's heartbeat. With no
+A tick that completes stamps the safety work's heartbeat, and a tick
+completes only when its `:GOS#` decoded: a tick whose status read failed,
+on the wire or with a reply that does not decode, leaves the safety work
+judging an old status, so it stamps nothing and decides nothing. With no
 completed tick for `mount.safety_work_stall` (10 s by default, and never
 less than three polling intervals) while the transport is serving, the
 safety work counts as stopped: the
@@ -1164,7 +1167,7 @@ transport reads its reply under a silence bound, `transport.goto_silence`
 | `0`, in time or late | Accepted. A late `0`, after the bound but within the settle, is a goto the controller accepted after all |
 | `1` and a reason, in time or late | Refused with that reason: `INVALID_OPERATION` naming it |
 | Silence | Refused, once confirmed |
-| Anything else (a first byte no source gives) | A goto of unknown outcome, confirmed as a silence is |
+| Anything else: a first byte no source gives, a reply that does not decode, frames read past without one matching | A goto of unknown outcome, confirmed as a silence is |
 
 **A silence is confirmed before it is a refusal**, because a status read
 can lag an accepted goto and a lost `0` must not leave a slewing mount
@@ -1173,11 +1176,19 @@ true meanwhile, and outside the motion lock it reads the status and the
 position at once and again `goto_silence` later. Either read showing a
 slew or an axis moving, or the position having moved between them by
 more than tracking moves it, makes the goto accepted, and the slew goes
-on as one. Neither, and the goto was refused: the claim is released and
-the request answers `INVALID_OPERATION`, "the controller refused the
-goto without a reason". The status reads expect a reply, so on a link
-that died without a close they fail as a wire failure rather than
-confirm a refusal that never happened. A refusal in silence has no
+on as one. Both reads decoded and neither shows it, and the goto was
+refused: the claim is released and the request answers
+`INVALID_OPERATION`, "the controller refused the goto without a reason".
+A confirming read whose reply does not decode (a late `0` landing inside
+the status reply gives `00290…#`) is made again at once, up to three
+reads in all. One that never decodes leaves the goto's outcome unknown, and an
+unknown outcome is never a refusal, since the mount may be slewing: the
+claim is kept, the watch ends it from the poll's status reads
+([§ When a goto has ended](#when-a-goto-has-ended)), `Slewing` reads
+true meanwhile, and the request answers `INVALID_OPERATION` saying the
+outcome is unknown and the slew is watched. The status reads expect a
+reply, so on a link that died without a close they fail as a wire
+failure rather than confirm a refusal that never happened. A refusal in silence has no
 reason on the wire; the controller's fixed limits ([FW], P01-06) are
 one likely cause.
 
@@ -1248,9 +1259,11 @@ SlewToCoordinates(ra, dec)             SlewToTarget() uses the target
   goes on. The wait watches the slew's claim and its end, nothing on
   the wire.
 - **The held request and the server.** The service bounds a held
-  request by the deadline alone, and the server is not to cut it
-  sooner; A3 checks that the pinned `ascom-alpaca` server and its TLS
-  layer hold a request that long. A
+  request by the deadline alone, and the server does not cut it
+  sooner: neither the pinned `ascom-alpaca` server nor the workspace's
+  TLS layer (`rusty-photon-tls`, plain or TLS) bounds a request, whose
+  drain at a shutdown waits for as long as the handler takes. The
+  slew's wire sequence and its watch run in tasks of their own, so a
   client whose own HTTP timeout is shorter sees that timeout while the
   slew goes on, and a client that hangs up ends nothing: the goto runs
   to its end, watched as an asynchronous slew. A shutdown or a reload
@@ -1290,8 +1303,9 @@ SyncToCoordinates(ra, dec)             SyncToTarget() uses the target
   │    slewing → INVALID_OPERATION (":CMR# ... is ignored if slewing is in
   │      progress", [CMD])
   ├─ :Sr <ra>, :Sd <dec>, :CMR#
-  │    "Coordinates     matched.        #" → success; the pointing reads
-  │      refreshed at once; TargetRightAscension, TargetDeclination ← (ra, dec)
+  │    "Coordinates     matched.        #" → success;
+  │      TargetRightAscension, TargetDeclination ← (ra, dec); the pointing
+  │      reads refreshed at once, a read that fails left to the next tick
   │    anything else → INVALID_OPERATION, naming the reply
 ```
 
@@ -1994,6 +2008,8 @@ A request that fails more than one gate answers the first of:
 `NOT_CONNECTED`; `INVALID_VALUE` for its arguments (range, the pole
 margin); `INVALID_OPERATION` for the safety work stopped;
 `INVALID_OPERATION` for an uninitialized controller;
+`INVALID_OPERATION` for a target not set (`SlewToTargetAsync`,
+`SlewToTarget`, `SyncToTarget` before both target properties are written);
 `INVALID_WHILE_PARKED`; `INVALID_OPERATION` for the state (slewing, not
 tracking, a park in flight, a pulse in flight); `INVALID_VALUE` for a
 limit (the floor). Each message names the gate, and for the
@@ -2296,6 +2312,7 @@ of imaging logs its slews and parks at `debug!`.
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
+| A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
 | A stop not confirmed | Sent again at each tick, logged at `warn!` each time |
 | A fault in the status (stall, low supply, servo fault, a fixed limit, the kill function) | Shown on the controller page and logged at `warn!` when it appears; the driver gates nothing on it, since the controller refuses what it cannot do and a slew away from a fixed limit must stay possible |
@@ -2369,7 +2386,8 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   hour angle selects against the meridian a meridian delay moves; a goto
   refused in silence, a goto refused below the horizon with the horizon
   check on, a goto into the fixed limit refused in silence, a `0` that
-  comes late;
+  comes late, the controller answering the frames that follow it, the
+  confirming status reads included, while the `0` waits;
 - timed pulses at the guide rate that a quit does not end, `000` as a
   move with no end of its own, a ceiling of 999 ms; a pulse across a pole
   carries the mount over it, the declination folding back and the hour
@@ -2388,6 +2406,9 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   then is not on record;
 - the trailing line feed the controller adds over TCP, and a delay on
   every reply long enough to stall the safety work, as knobs;
+- replies that do not decode, as a noisy line gives them, as knobs:
+  every read after the next sync, or a goto's `:MS#` reply and a given
+  number of the `:GOS#` reads after it, the goto carried out;
 - another commander: a goto or a target set on another port, a keypad
   move held, a park made elsewhere;
 - the link dropped, with the controller powered or cut: a drop closes
@@ -2600,12 +2621,15 @@ services/ap-mount/
     units.rs                 the service's pointing frames (MechHa, HourAngle)
     codec.rs                 ap-gto-protocol's shapes onto the transport's reply specs
     transport.rs             the TCP and serial factories
-    manager.rs               the handshake, on_cold_start, the poll and the safety work
+    manager.rs               the handshake, on_cold_start, the poll and the safety
+                             work, its heartbeat, the motion lock, a client's exchanges
     controller.rs            the controller's state, the verdict, the fresh read
     state_record.rs          the state record and its lock
+    motion.rs                the slew slot and its watch, the target, the choices
+                             a reload keeps, the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
-      motion.rs              slews, syncs, abort, the slot and the motion lock
+      commands.rs            slews, syncs, abort and the tracking writes
       park.rs                the poses, the park, the unpark, the pose check
       init.rs                the initialization and the resume
       pulse.rs               pulses and their chain
