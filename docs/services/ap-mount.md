@@ -1167,7 +1167,7 @@ transport reads its reply under a silence bound, `transport.goto_silence`
 | `0`, in time or late | Accepted. A late `0`, after the bound but within the settle, is a goto the controller accepted after all |
 | `1` and a reason, in time or late | Refused with that reason: `INVALID_OPERATION` naming it |
 | Silence | Refused, once confirmed |
-| Anything else (a first byte no source gives) | A goto of unknown outcome, confirmed as a silence is |
+| Anything else: a first byte no source gives, a reply that does not decode, frames read past without one matching | A goto of unknown outcome, confirmed as a silence is |
 
 **A silence is confirmed before it is a refusal**, because a status read
 can lag an accepted goto and a lost `0` must not leave a slewing mount
@@ -1181,7 +1181,7 @@ refused: the claim is released and the request answers
 `INVALID_OPERATION`, "the controller refused the goto without a reason".
 A confirming read whose reply does not decode (a late `0` landing inside
 the status reply gives `00290…#`) is made again at once, up to three
-times. One that never decodes leaves the goto's outcome unknown, and an
+reads in all. One that never decodes leaves the goto's outcome unknown, and an
 unknown outcome is never a refusal, since the mount may be slewing: the
 claim is kept, the watch ends it from the poll's status reads
 ([§ When a goto has ended](#when-a-goto-has-ended)), `Slewing` reads

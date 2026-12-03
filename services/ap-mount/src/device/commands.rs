@@ -66,6 +66,29 @@ const fn unreadable(e: &ApMountError) -> bool {
     )
 }
 
+/// `:MS#`'s exchange as the slew reads it: `None` for a reply that leaves
+/// the goto's outcome unknown — one that does not decode, frames read past
+/// without one matching, or a reply of another command — which the slew
+/// confirms like a silence rather than take as a refusal. A wire error is
+/// returned as it is.
+fn goto_reply(exchange: Result<Reply, ApMountError>) -> Result<Option<SlewReply>, ApMountError> {
+    match exchange {
+        Ok(Reply::Slew(reply)) => Ok(Some(reply)),
+        Ok(other) => {
+            debug!(
+                ?other,
+                ":MS# answered a reply of another command; confirming the goto"
+            );
+            Ok(None)
+        }
+        Err(e) if unreadable(&e) => {
+            debug!(":MS# answered nothing readable ({e}); confirming the goto");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// A goto the controller accepted, and the claim that watches it.
 #[derive(Debug)]
 pub struct Accepted {
@@ -245,14 +268,14 @@ impl MountDevice {
         drop(motion_lock);
         let accepted_at = Instant::now();
         let outcome = match sent {
-            Ok(Some(Reply::Slew(SlewReply::Accepted))) => {
+            Ok(Some(SlewReply::Accepted)) => {
                 debug!(ra, dec, "the controller accepted the goto");
                 Ok(None)
             }
-            Ok(Some(Reply::Slew(SlewReply::RefusedWithReason(reason)))) => Err(
-                ApMountError::Refused(format!("the controller refused the goto: {reason}")),
-            ),
-            Ok(Some(Reply::Slew(SlewReply::RefusedSilently)) | None) => {
+            Ok(Some(SlewReply::RefusedWithReason(reason))) => Err(ApMountError::Refused(format!(
+                "the controller refused the goto: {reason}"
+            ))),
+            Ok(Some(SlewReply::RefusedSilently) | None) => {
                 debug!("the goto's reply was silence or unreadable; confirming it");
                 match self.confirm_goto(session).await {
                     Ok(Confirmation::Accepted(seen)) => Ok(seen),
@@ -266,12 +289,6 @@ impl MountDevice {
                     }
                     Err(e) => Err(e),
                 }
-            }
-            Ok(Some(other)) => {
-                debug!(?other, ":MS# answered a reply of another command");
-                Err(ApMountError::Controller(GtoError::Mismatch {
-                    command: ":MS#",
-                }))
             }
             Err(e) => Err(e),
         };
@@ -321,21 +338,15 @@ impl MountDevice {
         session: &Session<GtoCodec>,
         ra_cmd: Command,
         dec_cmd: Command,
-    ) -> Result<Option<Reply>, ApMountError> {
+    ) -> Result<Option<SlewReply>, ApMountError> {
         accepted_set(&self.manager.ask(session, ra_cmd).await?.0, ":Sr")?;
         accepted_set(&self.manager.ask(session, dec_cmd).await?.0, ":Sd")?;
-        match self
-            .manager
-            .ask(session, Command::Motion(MotionCommand::Slew))
-            .await
-        {
-            Ok((reply, _)) => Ok(Some(reply)),
-            Err(ApMountError::Controller(GtoError::Decode(e))) => {
-                debug!(":MS# answered a reply that does not decode: {e}");
-                Ok(None)
-            }
-            Err(e) => Err(e),
-        }
+        goto_reply(
+            self.manager
+                .ask(session, Command::Motion(MotionCommand::Slew))
+                .await
+                .map(|(reply, _)| reply),
+        )
     }
 
     /// The target's altitude against the guard's floor.
@@ -744,6 +755,28 @@ mod tests {
             dec_degrees: Some(dec),
             at,
         }
+    }
+
+    #[test]
+    fn test_goto_reply_unreadable_or_foreign_is_an_unknown_outcome() {
+        let unknown = [
+            Err(ApMountError::Controller(GtoError::Exhausted(3))),
+            Err(ApMountError::Controller(GtoError::Mismatch {
+                command: ":MS#",
+            })),
+            Ok(Reply::Status(status(b"0290002610000039#"))),
+        ];
+        for exchange in unknown {
+            assert!(goto_reply(exchange).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn test_goto_reply_slew_reply_is_kept() {
+        assert_eq!(
+            goto_reply(Ok(Reply::Slew(SlewReply::Accepted))).unwrap(),
+            Some(SlewReply::Accepted)
+        );
     }
 
     #[test]
