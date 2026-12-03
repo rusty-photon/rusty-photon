@@ -181,9 +181,13 @@ Feature: Park poses and Park
     And AtPark reads "false"
     And Slewing reads "false"
 
-  @wip
   Scenario: A park is served while the safety work has stopped
-    Given the controller is "unparked and tracking"
+    Given the controller is seeded with:
+      | field                   | value    |
+      | mount                   | tracking |
+      | hour_angle_hours        | -2.0     |
+      | declination_degrees     | 20.0     |
+      | slew_degrees_per_second | 1.0      |
     And a running ap-mount service
     And a client is connected
     When the controller changes with:
@@ -208,7 +212,8 @@ Feature: Park poses and Park
     Then AtPark reads "true"
     And the controller received ":KA#" since the note
 
-  @wip
+  # The servo's Auto-Park, on as on rig2, parks the mount where the cut
+  # stops it, so AtPark follows that status while the park itself fails.
   Scenario: A link dropped mid-park after a power cut fails the park, nothing sent
     Given the controller is seeded with:
       | field                   | value |
@@ -220,6 +225,6 @@ Feature: Park poses and Park
     When the controller's power is cut
     And the controller's power comes back
     And 4 polling intervals pass
-    Then AtPark reads "false"
+    Then AtPark reads "true"
     And Slewing reads "false"
     And the controller did not receive ":KA#" since the note
