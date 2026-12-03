@@ -28,6 +28,8 @@ struct FakeRig {
     cancel_capture: Option<usize>,
     /// The document whose dark records another binning.
     misbinned: Option<String>,
+    /// The document rp does not serve back.
+    unread: Option<String>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -55,6 +57,7 @@ impl Default for FakeRig {
             fail_capture: None,
             cancel_capture: None,
             misbinned: None,
+            unread: None,
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -170,6 +173,11 @@ impl DarksRig for FakeRig {
 
     async fn read_dark(&self, document_id: &str) -> Result<DarkFrame> {
         self.log(format!("read {document_id}"));
+        if self.unread.as_deref() == Some(document_id) {
+            return Err(GuideDarksError::Rp(format!(
+                "rp answered GET /api/images/{document_id}/pixels with 404 Not Found"
+            )));
+        }
         let seed: usize = document_id.trim_start_matches('d').parse().unwrap();
         let pixels = Array2::from_shape_fn((SIZE, SIZE), |(y, x)| {
             if y.wrapping_add(x).wrapping_add(seed).is_multiple_of(2) {
@@ -649,6 +657,57 @@ async fn darks_that_do_not_agree_fail_their_exposure_and_the_build_goes_on() {
             .contains("the dark d5 records binning 2x2"),
         "{}",
         outcome.failed[0].error
+    );
+}
+
+#[tokio::test]
+async fn a_dark_rp_does_not_serve_back_fails_its_exposure_and_the_build_goes_on() {
+    let rig = FakeRig {
+        unread: Some("d4".to_owned()),
+        ..FakeRig::default()
+    };
+    let guider = FakeGuider::default();
+    let outcome = build(&rig, &guider, &params()).await.unwrap();
+    let built: Vec<&str> = outcome.built.iter().map(|b| b.exposure.as_str()).collect();
+    assert_eq!(built, ["500ms", "2s"]);
+    assert_eq!(
+        outcome.failed,
+        [Failed {
+            exposure: "1s".to_owned(),
+            error: "rp answered GET /api/images/d4/pixels with 404 Not Found".to_owned()
+        }]
+    );
+    // The 1 s exposure stops at the dark it could not read; the 2 s
+    // exposure is taken whole.
+    assert_eq!(rig.captures(), 7);
+    assert_eq!(outcome.cover, CoverOutcome::Reopened);
+}
+
+#[tokio::test]
+async fn the_settings_are_the_documents_even_when_no_master_is_built() {
+    let rig = FakeRig::default();
+    let guider = FakeGuider {
+        library: json!({
+            "frame_settings": { "exposure": "500ms", "binning": 1, "gain": null, "offset": null }
+        }),
+        refuse: Some(ms(500)),
+        ..FakeGuider::default()
+    };
+    let params = BuildParams {
+        exposures: Some(vec!["500ms".to_owned()]),
+        ..params()
+    };
+    let outcome = build(&rig, &guider, &params).await.unwrap();
+    assert!(outcome.built.is_empty(), "{:?}", outcome.built);
+    assert_eq!(
+        outcome.settings,
+        Settings {
+            binning: 1,
+            gain: Some(30),
+            offset: None,
+            readout_mode: None
+        },
+        "the gain the darks' documents record, where the guider sets none"
     );
 }
 

@@ -133,6 +133,12 @@ impl McpClient {
         if !args.is_empty() {
             params.arguments = Some(args);
         }
+        // A call made once the caller has cancelled is not sent:
+        // `call_tool_forwarding` queues the request before it races the
+        // cancellation, so rp would start it before it heard of it.
+        if self.cancel.is_cancelled() {
+            return Err(GuideDarksError::Cancelled(CANCEL_REASON.to_owned()));
+        }
         let cancel = self.cancel.clone();
         let cancelled = async move {
             cancel.cancelled().await;
@@ -311,7 +317,60 @@ impl DarksRig for McpClient {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    /// An MCP server, the provider's own, that counts the requests it is
+    /// sent; and a config naming it as rp.
+    async fn counting_server() -> (Config, Arc<AtomicUsize>) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&requests);
+        let config = crate::config::parse_config(
+            r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp", "guider": { "url": "http://127.0.0.1:1" } }"#,
+            "test",
+        )
+        .unwrap();
+        let router = crate::routes::build_router(
+            crate::tools::DarksHandler::new(Arc::new(config)),
+            Vec::new(),
+        )
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                next.run(request)
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let config = crate::config::parse_config(
+            &format!(
+                r#"{{ "mcp_server_url": "http://{addr}/mcp", "guider": {{ "url": "http://127.0.0.1:1" }} }}"#
+            ),
+            "test",
+        )
+        .unwrap();
+        (config, requests)
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_client_calls_after_the_caller_cancelled() {
+        let (config, requests) = counting_server().await;
+        let cancel = CancellationToken::new();
+        let client = McpClient::connect(&config, cancel.clone()).await.unwrap();
+        let cleanup = client.uncancellable();
+        let before = requests.load(Ordering::SeqCst);
+        cancel.cancel();
+        // The provider serves no open_cover, so the call fails, after it
+        // reached the server.
+        let err = cleanup.open_cover("guide").await.unwrap_err();
+        assert!(matches!(err, GuideDarksError::Rp(_)), "{err:?}");
+        assert!(
+            requests.load(Ordering::SeqCst) > before,
+            "the cleanup call was not sent"
+        );
+    }
 
     #[test]
     fn a_dark_is_captured_at_the_binning_and_filed_as_a_dark() {

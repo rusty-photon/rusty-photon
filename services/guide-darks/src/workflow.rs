@@ -491,7 +491,11 @@ impl CoverGuard {
 struct Gathered {
     built: Vec<Built>,
     failed: Vec<Failed>,
+    /// What the first dark read back records of the camera's settings.
     observed: Option<master::Agreed>,
+    /// The darks taken so far, and all a build takes, for its progress.
+    ticks: f64,
+    total: f64,
 }
 
 /// The `build_guide_darks` body (docs/services/guide-darks.md §
@@ -572,27 +576,26 @@ async fn gather(
     plan: &Plan,
     progress: &dyn Progress,
 ) -> Result<Gathered> {
+    let exposures = u32::try_from(plan.exposures.len()).unwrap_or(u32::MAX);
     let mut gathered = Gathered {
         built: Vec::new(),
         failed: Vec::new(),
         observed: None,
+        ticks: 0.0,
+        total: f64::from(exposures) * f64::from(plan.frames),
     };
-    let exposures = u32::try_from(plan.exposures.len()).unwrap_or(u32::MAX);
-    let total = f64::from(exposures) * f64::from(plan.frames);
-    let mut ticks = 0.0;
 
     for (index, &exposure) in plan.exposures.iter().enumerate() {
         let text = exposure_text(exposure);
-        match take(rig, plan, exposure, progress, &mut ticks, total).await {
+        match take(rig, plan, exposure, progress, &mut gathered).await {
             Taken::Darks(darks) => match send(guider, plan, exposure, &darks).await {
-                Ok((built, agreed)) => {
+                Ok(built) => {
                     info!(
                         exposure = %text,
                         defects = built.defects,
                         noise_adu = built.noise_adu,
                         "the guider stored the master"
                     );
-                    gathered.observed.get_or_insert(agreed);
                     gathered.built.push(built);
                 }
                 Err(e) => {
@@ -647,11 +650,11 @@ async fn take(
     plan: &Plan,
     exposure: Duration,
     progress: &dyn Progress,
-    ticks: &mut f64,
-    total: f64,
+    gathered: &mut Gathered,
 ) -> Taken {
     let text = exposure_text(exposure);
-    let mut darks = Vec::with_capacity(usize::try_from(plan.frames).unwrap_or_default());
+    let mut darks: Vec<DarkFrame> =
+        Vec::with_capacity(usize::try_from(plan.frames).unwrap_or_default());
     for n in 1..=plan.frames {
         let document_id = match rig
             .capture_dark(&plan.train_id, exposure, plan.settings)
@@ -661,16 +664,23 @@ async fn take(
             Err(e @ GuideDarksError::Cancelled(_)) => return Taken::Cancelled(e),
             Err(e) => return Taken::CaptureFailed(e.tool_message()),
         };
-        *ticks += 1.0;
+        gathered.ticks += 1.0;
         progress
             .tick(
-                *ticks,
-                Some(total),
+                gathered.ticks,
+                Some(gathered.total),
                 format!("exposure {text}: dark {n} of {}", plan.frames),
             )
             .await;
         match rig.read_dark(&document_id).await {
-            Ok(dark) => darks.push(dark),
+            Ok(dark) => {
+                gathered.observed.get_or_insert(master::Agreed {
+                    gain: dark.recorded.gain,
+                    offset: dark.recorded.offset,
+                    readout_mode: dark.recorded.readout_mode,
+                });
+                darks.push(dark);
+            }
             Err(e @ GuideDarksError::Cancelled(_)) => return Taken::Cancelled(e),
             Err(e) => return Taken::Unread(e.tool_message()),
         }
@@ -684,7 +694,7 @@ async fn send(
     plan: &Plan,
     exposure: Duration,
     darks: &[DarkFrame],
-) -> Result<(Built, master::Agreed)> {
+) -> Result<Built> {
     let agreed = master::agree(darks, &plan.expected()).map_err(refused)?;
     let master = master::combine(darks).map_err(refused)?;
     let documents: Vec<String> = darks.iter().map(|d| d.document_id.clone()).collect();
@@ -706,16 +716,13 @@ async fn send(
         documents: documents.clone(),
     };
     let defects = guider.store(exposure, &record, &master.pixels).await?;
-    Ok((
-        Built {
-            exposure: record.exposure,
-            frames: plan.frames,
-            noise_adu: master.noise_adu,
-            defects,
-            documents,
-        },
-        agreed,
-    ))
+    Ok(Built {
+        exposure: record.exposure,
+        frames: plan.frames,
+        noise_adu: master.noise_adu,
+        defects,
+        documents,
+    })
 }
 
 // ---------------------------------------------------------------------------

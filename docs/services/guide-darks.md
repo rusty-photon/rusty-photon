@@ -474,9 +474,11 @@ scenarios:
 - **Through the unsafe transition.** A build that the roof's monitor
   turns unsafe in the middle of goes on taking its darks, and leaves the
   cover closed when `rp` refuses to reopen it.
-- **A guider started mid-build.** The next dark is refused, the result
-  names that exposure and the ones after it in `failed` and keeps the
-  masters already sent in `built`, and the cover is put back.
+- **A guider started mid-build.** The build ends at the exposure it is
+  taking: `rp` refuses the next dark, or the guider's own exposure, a
+  client outside `rp`, spoils the one in flight first. The result names
+  that exposure and the ones after it in `failed` and keeps the masters
+  already sent in `built`, and the cover is put back.
 - **Cleanup.** A cancelled build reopens a cover that started open, and
   keeps the masters already sent.
 
