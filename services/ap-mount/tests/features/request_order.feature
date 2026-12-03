@@ -59,7 +59,6 @@ Feature: Request order and overlapping motion
       | a client syncs to right ascension 5.0 h and declination 20.0 degrees     |
       | a client sets Tracking to "true"                                         |
 
-    @wip
     Examples: Pulses
       | request                                                                  |
       | a client pulses north for 500 ms                                         |

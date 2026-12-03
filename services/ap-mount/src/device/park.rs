@@ -204,6 +204,7 @@ impl MountDevice {
             return Err(refused("the service is stopping: no park is taken"));
         };
         let id = claim.id();
+        self.motion.pulses.end_all();
         let sent = self
             .send_park(session, &pose, &status, claim.superseded().is_some())
             .await;

@@ -1287,7 +1287,8 @@ SlewToCoordinates(ra, dec)             SlewToTarget() uses the target
 `AbortSlew` follows [§ Request order](#request-order-and-overlapping-motion):
 on a parked mount `INVALID_WHILE_PARKED` with nothing sent; with a
 slew, a park, a goto or a move in flight, `:Q#`, the claim voided and
-every pulse chain ended; with nothing moving, success with nothing sent.
+every pulse chain ended; with nothing moving, success with nothing sent
+and every pulse chain ended.
 It returns once the quit is written, with `Slewing` true until a status
 read shows the axes still (ITelescopeV4).
 
@@ -1627,17 +1628,23 @@ true` then fails the load, naming the reason.
   not tracking (`INVALID_OPERATION`, ITelescopeV4), with a pulse already
   in flight on the same axis (`INVALID_OPERATION`), and with a negative
   duration or an unknown direction (`INVALID_VALUE`).
-- **A duration of 0** is a success with nothing sent. The driver never
-  sends a zero duration: "If xxx has a value of zero, motion is
-  continuous and requires a quit command to terminate" ([CMD]).
+- **A duration of 0** is a success with nothing sent, answered once the
+  device is connected and before the gates that follow, since it moves
+  nothing. The driver never sends a zero duration: "If xxx has a value
+  of zero, motion is continuous and requires a quit command to
+  terminate" ([CMD]).
 - **Up to 999 ms** is one timed command (`:Mn`, `:Ms`, `:Me` or `:Mw`
   with three digits, [CMD]), sent after the fresh parked gate.
-- **Longer** is a chain of ⌈duration ÷ 999⌉ segments of equal length, so
-  that no segment is a few milliseconds the controller may not resolve.
-  Each next segment is sent once the previous one's time has passed,
-  counted from its send instant, and only while the chain's claim holds
-  and the latest status shows the mount unparked, tracking and not
-  slewing.
+- **Longer** is a chain of ⌈duration ÷ 999⌉ segments of equal length to
+  the millisecond (2000 ms is 667, 667 and 666), so that no segment is a
+  few milliseconds the controller may not resolve. `PulseGuide` returns
+  once the first segment is written. Each next segment is sent once the
+  previous one's time has passed, counted from the instant its command
+  was written, and only while the chain's claim holds, the link is up,
+  the controller is judged initialized and a status read of its own,
+  under the motion lock, shows the mount unparked, tracking and not
+  slewing: a timed move ends a park, so each segment passes the fresh
+  parked gate the first one does.
 - **Both axes at once** are accepted, one pulse on each, as ITelescopeV4
   allows; A6 checks that the controller runs them together, and the
   driver refuses the overlap, naming the limitation, if it does not.
@@ -1655,9 +1662,10 @@ it has.
 **How closely a chain delivers its length.** The segments sum to the
 duration asked. The motion is short of it by the gaps between them: a
 segment is sent when the previous one's time has passed on the host, so
-each gap is the host's lateness in sending plus the command's time on
-the wire, about 8 ms for `#:Mn999#` at 9600 baud and under a millisecond
-over a LAN. ConformU's 2 s pulse has two gaps. A segment is never sent
+each gap is the host's lateness in sending, the status read of the
+segment's parked gate and the command's time on the wire: about 8 ms
+for `#:Mn999#` at 9600 baud plus the `:GOS#` exchange before it, and a
+few milliseconds over a LAN. ConformU's 2 s pulse has two gaps. A segment is never sent
 early, because whether the controller lengthens a running pulse or
 cuts it on a second command is not on record. A6 measures what a chain
 delivers. INDIGO sends up to five digits to a GTOCP4 and later
@@ -2666,8 +2674,9 @@ services/ap-mount/
     park.rs                  the poses, the pose check, what the park record
                              is kept against
     motion.rs                the slew slot (slews and parks) and a slew's watch,
-                             the target, the choices and the state record a
-                             reload keeps, the blocking slews' deadline
+                             the pulse chains' claims, the target, the
+                             choices and the state record a reload keeps,
+                             the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
       commands.rs            slews, syncs, abort and the tracking writes

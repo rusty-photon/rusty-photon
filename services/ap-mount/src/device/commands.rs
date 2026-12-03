@@ -1,5 +1,6 @@
 //! The requests that move or stop the mount: the slews, the abort, the sync
-//! and the tracking writes. Each runs its wire sequence under the motion
+//! and the tracking writes. A slew, a sync and an abort end every pulse
+//! chain. Each runs its wire sequence under the motion
 //! lock, after a status read of its own, and holds the lock for the wire
 //! exchanges only: a goto's run, and the confirmation of a silent goto, are
 //! watched outside it. See `docs/services/ap-mount.md` § Slews, syncs and
@@ -251,6 +252,7 @@ impl MountDevice {
         let claim = self.motion.slot.try_claim().ok_or_else(|| {
             ApMountError::Refused("the service is stopping: no slew is taken".to_owned())
         })?;
+        self.motion.pulses.end_all();
         self.motion.set_target_right_ascension(ra);
         self.motion.set_target_declination(dec);
         let sent = self.send_goto(session, ra_cmd, dec_cmd).await;
@@ -501,8 +503,9 @@ impl MountDevice {
     }
 
     /// `AbortSlew`: on a parked mount `INVALID_WHILE_PARKED` with nothing
-    /// sent; with a slew of the driver's, a goto or a move in flight, `:Q#`
-    /// and the claim voided; with nothing moving, nothing sent.
+    /// sent; otherwise every pulse chain ended, and with a slew of the
+    /// driver's, a goto or a move in flight, `:Q#` and the claim voided;
+    /// with nothing moving, nothing sent.
     pub(super) async fn abort(&self) -> Result<(), ApMountError> {
         self.run(|this| async move { on_session!(this, session => this.abort_on(session)) })
             .await
@@ -517,6 +520,7 @@ impl MountDevice {
                 "the mount is parked: a quit would end the park".to_owned(),
             ));
         }
+        self.motion.pulses.end_all();
         let claimed = self.motion.slot.is_claimed();
         if !claimed && !status.is_slewing() && !status.is_moving() {
             debug!("AbortSlew with nothing moving sends nothing");
@@ -571,6 +575,7 @@ impl MountDevice {
             ));
         }
         let (ra_cmd, dec_cmd) = target_commands(ra, dec)?;
+        self.motion.pulses.end_all();
         accepted_set(&self.manager.ask(session, ra_cmd).await?.0, ":Sr")?;
         accepted_set(&self.manager.ask(session, dec_cmd).await?.0, ":Sd")?;
         let reply = self

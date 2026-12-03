@@ -154,7 +154,6 @@ Feature: Initialized and uninitialized
       | request            |
       | Park               |
 
-  @wip
   Scenario: An uninitialized controller refuses a pulse and Tracking true
     Given the controller is "uninitialized and still"
     And a running ap-mount service
