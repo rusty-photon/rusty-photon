@@ -1,0 +1,315 @@
+# Plan: one workflow per train
+
+## Goal
+
+A workflow that works with optical trains holds them for as long as it
+runs, and no other workflow acts on them meanwhile. At most one
+workflow is active on a train at a time. `rp`'s train lease becomes
+that claim: a workflow takes one lease for every train it works with,
+passes it to every call it makes on them, and gives it back when it
+ends. [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+records the decision, which the owner took on 2026-12-02.
+
+The workflows are `session-runner`'s documents (a night of imaging on
+the main and the guiding train), `focus-model`'s runs, `calibrator-flats`'
+flats, `guide-darks`' builds of the guider's dark library, and
+`polar-align`'s alignment. Today they coordinate through `rp` call by
+call, and nothing keeps a second workflow off a train between two of a
+first's calls:
+
+- **A start of guiding between two darks.** `rp` refuses `start_guiding`
+  while one of a dark build's captures holds the guide camera guard, and
+  lets it through in the gap between two captures. The guider then
+  exposes behind the closed cover and the build ends.
+- **Two builds on one train.** Each reads the cover's state before it
+  closes it. The second reads it closed, the first reopens it when it
+  ends, and the second's remaining darks are lit frames.
+- **The dusk document opening the cover in the middle of a dark build,**
+  or a test frame, a filter change or a slew landing in the middle of
+  any run.
+
+One workflow is protected today: a focus run on the guiding train takes
+`rp`'s current train lease
+([rp.md § Train Lease](../services/rp.md#train-lease)). That lease was
+made for focus training runs, and its rules show it. It is refused on a
+train without a focuser, so a fixed-focus guide scope cannot take one.
+It lasts ten minutes at most, ends at the safety transition, holds mount
+motion off for its whole length, and makes a call without it wait for it
+to end. None of that fits a night, a dark build or a flats run.
+
+## Decisions
+
+Taken by the owner on 2026-12-02, in the order they were asked.
+
+### D1: A lease names trains, and conflicts by device
+
+A lease names the trains its workflow works with. Two leases conflict
+when their trains share any device: a camera, a focuser, a filter wheel,
+a rotator or a cover calibrator. The flat panel's cover over the main
+telescope and the off-axis guider is first in both trains, so flats on
+the main train and darks on the guiding train cannot run at once, and
+neither can two workflows on trains that share an upstream focuser.
+
+### D2: One lease, a set of trains, all or nothing
+
+A workflow that needs several trains takes one lease that names them
+all. `rp` grants it whole or refuses it at once, naming the lease it
+conflicts with. A night session takes the main and the guiding train
+together, and no workflow ever holds one train while it waits on
+another, so leases cannot deadlock. The current lease already reserves
+this way: it records everything it will hold before it waits on
+anything.
+
+### D3: A provider runs under its caller's lease
+
+Every provider tool that acts on a train takes an optional `lease_id`.
+Given one, the provider makes every call of its run under it. Called
+without one, the provider takes a lease of its own for its run, and is
+refused if another workflow holds the train. So the night document's
+`focus_train`, `take_flats` or `build_guide_darks` runs inside the
+night's lease, and the same tool called by an operator takes its own.
+
+The id is what makes a call the holder's: whoever presents it acts as
+the holder. A caller names its lease's id, as it does today, and a
+fresh UUID is the way to name one.
+
+### D4: A call in flight keeps its lease alive
+
+A lease has no fixed duration. While any call under it is in flight it
+cannot expire, and the call's own deadline bounds that: a capture's
+readout backstop, a move's leg deadlines, a slew's predicted deadline.
+An unguided exposure of an hour holds its trains for that hour and its
+readout, and no renewal is needed while it runs.
+
+### D5: The idle window is the caller's
+
+Once no call under the lease is in flight, the lease expires after an
+idle window unless it is renewed. The caller names the window when it
+acquires the lease, within a cap. A call under the lease renews it when
+it ends, and `renew_train_lease` renews it without a call. So a
+workflow that waits between steps, for dusk or for a target to rise,
+keeps its trains, and a workflow that died frees them one window after
+its last call ended.
+
+### D6: A call without the lease is refused at once
+
+An actuating call on a device a lease holds, made without that lease's
+id, is refused at once, naming the train, the device and the lease that
+holds it. It does not wait: a lease can last a night.
+
+- **Reads are always allowed:** every `get_*` tool, image analysis, the
+  equipment and image API.
+- **Stop-class commands are always allowed:** `abort_slew`, `park`,
+  `stop_guiding`, and the abort of an exposure. `rp`'s safety response
+  is never refused (D7).
+- **A train no lease holds is free.** An operator's capture, cover move
+  or slew on it runs as today, with no lease.
+- **Tools that reach devices without naming a train count too.**
+  `start_cooldown` and `start_warmup` reach every camera with a setpoint
+  ladder; `set_switch`, `power_up`, `power_down`, `connect_device`,
+  `disconnect_device` and `restart_service` reach a device's power, its
+  session or its driver. Each counts as actuating on every device it
+  reaches, and is refused unless it carries the lease that holds them.
+  An operator who must power-cycle a wedged device during a night
+  force-releases the lease first (D10).
+
+### D7: A lease ends at the unsafe transition, and can be taken again while unsafe
+
+The overall unsafe transition ends every lease, as it ends the current
+one. Acquiring stays allowed while conditions are unsafe. A dark build
+whose lease ended re-acquires its train and goes on taking darks, which
+`rp` allows while unsafe. A night session paused for the weather
+re-acquires its trains when it resumes. If another workflow took a
+train in between, the re-acquire is refused, and the workflow ends as it
+would on any refusal, putting things back.
+
+The end does not stop a call in flight: a dark, a bias or a panel flat
+runs to its end, as `rp` lets it today
+([rp.md § In-Flight Tool Calls](../services/rp.md#in-flight-tool-calls)).
+It refuses the holder's next call until the holder acquires again.
+`rp`'s safety response, park, exposure aborts and stopping guiding,
+overrides every lease at all times.
+
+### D8: A lease claims the mount when it asks to
+
+The mount belongs to no train, and its motion moves every train's
+field. A lease claims it when its acquire asks to, and then holds mount
+motion against every other caller: `slew`, `sync_mount`,
+`set_tracking`, `unpark`, `center_on_target`, `dither` and the guiding
+tools are refused without the lease. A night, a polar alignment and a
+focus run claim the mount. A dark build and a flats run leave it out,
+so slews stay free while they run. A claim conflicts with another
+lease's claim, as two leases' devices do (D1).
+
+### D9: A lease holds its devices against everyone else
+
+Every lease holds its trains' devices, and drains the cameras behind
+them, as the current lease does: no other caller captures through those
+cameras, moves those focusers, wheels or rotators, or moves that cover.
+The holder moves any device of its trains under its id. A session
+rotates for each target's position angle, and a focus run simply does
+not rotate. The current lease's rule that refuses its own holder's moves
+of rotators and of a shared upstream focuser retires.
+
+### D10: An operator lists the leases and can force one off
+
+`list_train_leases` shows every live lease: its id, its trains, whether
+it claims the mount, its holder's label, when it was granted, and its
+last call. `release_train_lease` releases any of them by id, which is
+the operator's force release. The holder's next call is refused, naming
+the release.
+
+### D11: Guiding runs under the lease
+
+`start_guiding`, `dither`, `pause_guiding` and `resume_guiding` carry
+the lease that holds the guiding train and claims the mount. The guider
+uses the guide camera under it. A night session takes one lease for the
+main and the guiding train and the mount, and calls `start_guiding`
+with it.
+
+The guide camera guard
+([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard))
+stays, with one job. Alpaca gives a camera one exposure, one image slot
+and one set of settings for all its clients, so `rp`'s captures through
+the guide camera and the guider's run must not overlap. Inside a lease,
+the guard keeps the holder's own captures off the guide camera while the
+guider uses it, call by call, as it does today: a capture is refused
+while the guider runs, and a start while a capture is on the camera. A
+refocus of the guiding train stops guiding, captures, and starts guiding
+again, all under the same lease, as
+[unified-focus.md](unified-focus.md) D3 describes. A lease no longer
+holds the guard for its whole life: a night could not guide under its
+own lease if it did, and other workflows' starts are refused by D6.
+
+## The lease
+
+```
+acquire_train_lease {lease_id, train_ids, claim_mount?, idle?, holder?}
+  → {lease_id, trains, devices, cameras, mount, idle, holder}
+renew_train_lease {lease_id} → {lease_id, idle}
+release_train_lease {lease_id} → {released}
+list_train_leases {} → {leases: [{lease_id, trains, mount, holder, granted_at, last_call_at, in_flight}]}
+```
+
+- `train_ids` names one train or more (D2). `devices` lists every device
+  of those trains, and `cameras` the trains' cameras followed by the
+  other cameras behind a device the lease holds, which it drains (D9).
+- `claim_mount` (default `false`) claims the mount (D8).
+- `idle` is the idle window (D5): a humantime duration, default `60s`,
+  at most `1h`. Both numbers are proposals for L1 to settle.
+- `holder` is a label for messages and the listing, as
+  `session-runner run 7f3a…` or `guide-darks`.
+- The id rules of the current lease stand: a caller names the id, an id
+  `rp` has seen is refused, and a release that arrives before its
+  acquire records the id.
+
+Every actuating tool takes an optional `lease_id` (D6):
+
+| Group | Tools |
+|---|---|
+| A train's devices | `capture`, `check_camera`, `move_focuser`, `move_rotator`, `set_filter`, `close_cover`, `open_cover`, `calibrator_on`, `calibrator_off`, and `auto_focus` until it retires (unified-focus.md D5) |
+| The mount (D8) | `slew`, `sync_mount`, `set_tracking`, `unpark`, `center_on_target` (its captures too) |
+| Guiding (D11) | `start_guiding`, `dither`, `pause_guiding`, `resume_guiding` |
+| Devices reached without a train (D6) | `start_cooldown`, `start_warmup`, `set_switch`, `power_up`, `power_down`, `connect_device`, `disconnect_device`, `restart_service` |
+| Stop-class, never refused | `abort_slew`, `park`, `stop_guiding` |
+
+So do the provider tools that act on a train (D3): `focus_train`,
+`determine_filter_offsets`, `train_flats`, `take_flats` and
+`build_guide_darks`.
+
+A lease ends on release, after its idle window with no call in flight
+(D5), at the unsafe transition (D7) and at `rp`'s shutdown. What the
+current lease does as it ends stands: it admits no further call, keeps
+its slots until its last call has finished, and gives everything back
+before a release answers. A call whose lease is not held is refused
+with `lease '<lease_id>' is not held: <why>`, as today.
+
+### A night, by example
+
+1. `session-runner` starts the `deep_sky` document and acquires
+   `{train_ids: ["main", "guide"], claim_mount: true, idle: "15m",
+   holder: "session-runner run 7f3a…"}`. The idle window covers the
+   longest wait between two of the document's steps.
+2. It slews, centres and starts guiding with the lease's id. A
+   `build_guide_darks` an operator sends meanwhile is refused: it would
+   take a lease on the guiding train, which the night holds.
+3. A refocus is `focus_train {train_id: "main", lease_id}`: `focus-model`
+   runs under the night's lease, stopping and restarting guiding for a
+   guide-train step as unified-focus.md describes.
+4. Clouds: the unsafe transition ends the lease. `rp` parks and stops
+   guiding. The document pauses, and acquires again when conditions are
+   safe.
+5. Dawn: `take_flats {train_id: "main", lease_id}`, then the release.
+
+### A dark build, by example
+
+1. An operator calls `build_guide_darks {train_id: "guide"}`. With no
+   lease given, `guide-darks` acquires `{train_ids: ["guide"],
+   holder: "guide-darks"}`, which leaves the mount free.
+2. The lease holds the guide camera and the cover, which is first in the
+   main train too, so a `start_guiding` or a dusk `open_cover` from
+   elsewhere is refused at once, naming `guide-darks`.
+3. Conditions turn unsafe: the lease ends, the dark in flight runs to
+   its end, and the build's next capture is refused. It acquires again
+   and goes on.
+4. It reopens the cover if it started open, and releases the lease.
+
+## What each service does
+
+- **`rp`:** the lease above in place of the current one, and the `lease_id`
+  on every actuating tool. The refusals of D6, and the guard without its
+  lease holder (D11). The current lease's `max_duration`, its ten-minute
+  cap, its focuser rule, its own holder's held-still devices, and the
+  wait of a call without the lease retire.
+- **`focus-model`:** every run takes a lease, on any train, not only the
+  guiding train's training runs. A run with no `lease_id` takes its own
+  lease, claiming the mount; one given a `lease_id` runs under it. The
+  sizing of a lease against its ten-minute cap retires.
+- **`session-runner`:** a run acquires a lease on the trains its
+  document declares, claiming the mount for a night, with an idle window
+  the document sets. It passes the id to every call on those trains,
+  the provider tools included, renews it across a long wait, and
+  re-acquires when it resumes after an unsafe spell. The night
+  schedule's power, cover and cooling steps run under it.
+- **`calibrator-flats`:** `train_flats` and `take_flats` take a
+  `lease_id`, and take a lease of their own without one, leaving the
+  mount free.
+- **`guide-darks`:** `build_guide_darks` takes a `lease_id`, and takes a
+  lease of its own without one, leaving the mount free. It re-acquires
+  after the unsafe transition and goes on. A start of guiding no longer
+  lands between two darks, so the mid-build scenario becomes a refused
+  start.
+- **`polar-align`:** a run takes a lease on its camera's train, claiming
+  the mount. Its configuration names a camera today, so L5 settles how
+  it names the train.
+
+## Other plans
+
+- **[unified-focus.md](unified-focus.md):** its U2 captures through the
+  guide camera under the train lease, guiding stopped before and started
+  after. If L2 lands first, U2 is written against this plan's lease and
+  runs under its caller's (D3, D11). If U2 lands first, L2 moves it
+  onto the new lease with the rest of `focus-model`.
+- **[native-guider.md](native-guider.md) G8:** `guide-darks` takes the
+  new lease in L4. The rig2 record needs nothing of this plan.
+- **[daily-power-cycle.md](daily-power-cycle.md):** the night schedule's
+  power steps reach devices, so they run under the session's lease
+  (D6). Dawn's power-down follows the release.
+
+## Stages
+
+Each stage follows
+[development-workflow.md](../skills/development-workflow.md): design
+first, BDD second, code third.
+
+| Stage | Work | Status |
+|---|---|---|
+| **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard without its lease holder; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It settles the idle window's default and cap, and how `polar-align` names its train | Not started |
+| **L2** | `rp`: the new lease and its refusals, the `lease_id` on every actuating tool, renewal and the listing; `focus-model` moved onto it in the same change, since its BDD drives the lease | Not started |
+| **L3** | `session-runner`: a run's lease, its id on every call, renewal across waits, re-acquire on resume, the night schedule under it | Not started |
+| **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Not started |
+| **L5** | `polar-align`: a run's lease, claiming the mount | Not started |
+| **L6** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../validation/README.md) | Not started |
+
+L1 comes first and L2 next. L3, L4 and L5 need L2 and run in any order.
+L6 needs L3.

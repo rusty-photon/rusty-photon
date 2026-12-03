@@ -5192,6 +5192,11 @@ auto-flip.
 
 ### Train Lease
 
+[ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+redefines the lease as a workflow's claim on its trains, and
+[`docs/plans/train-leases.md`](../plans/train-leases.md) stages the
+change. This section describes the lease as built.
+
 A training run on a train is many frames with focuser moves between
 them, and three things can corrupt it in the gaps between two samples:
 the guider starting to guide or loop on the guide camera, rp's own work
