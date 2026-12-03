@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Park poses and Park
   The driver parks at one of Astro-Physics' Park 1 to 5, park.position
   (park_3 by default), mirrored in the southern hemisphere. Each pose is
@@ -181,6 +181,7 @@ Feature: Park poses and Park
     And AtPark reads "false"
     And Slewing reads "false"
 
+  @wip
   Scenario: A park is served while the safety work has stopped
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -207,6 +208,7 @@ Feature: Park poses and Park
     Then AtPark reads "true"
     And the controller received ":KA#" since the note
 
+  @wip
   Scenario: A link dropped mid-park after a power cut fails the park, nothing sent
     Given the controller is seeded with:
       | field                   | value |

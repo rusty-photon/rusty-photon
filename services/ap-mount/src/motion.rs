@@ -4,22 +4,27 @@
 //!
 //! - **The slot** holds one claim at a time: a slew of the driver's from the
 //!   moment it passes its gates until its goto has ended and the settle has
-//!   passed. A second slew is refused while it is held. An `AbortSlew`, a
-//!   dropped link, an uninitialized verdict and a shutdown or reload void
-//!   the claim, and a blocking slew waiting on it learns why.
+//!   passed, or a park from the moment it passes its gates until its `:KA#`
+//!   is confirmed or it fails. A second slew is refused while it is held,
+//!   and a park takes the slot from a slew or a park to another pose. An
+//!   `AbortSlew`, a dropped link (a slew's alone), an uninitialized verdict
+//!   and a shutdown or reload void the claim, and a blocking slew waiting
+//!   on it learns why.
 //! - **The watch** runs outside the motion lock and reads nothing on the
 //!   wire: it follows the status the poll reads. It opens at the first
 //!   status read after acceptance that shows the slew, or
 //!   `mount.slew.status_lag` after acceptance, whichever comes first; from
 //!   then the first status read that shows no slew and no axis moving ends
 //!   the goto, and the settle follows.
-//! - **The choices**, the settle a client wrote and the tracking rate it
-//!   selected, are carried across a reload that drives the same mount
-//!   ([`Carried`]); the target is not.
+//! - **What a reload carries** ([`Carried`]): the settle a client wrote and
+//!   the tracking rate it selected, across a reload that drives the same
+//!   mount, and the state record, across every reload; the target is not
+//!   carried.
 //!
 //! See `docs/services/ap-mount.md` § Slews, syncs and tracking and
 //! § Request order and overlapping motion.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -30,11 +35,12 @@ use tokio::sync::watch;
 use tokio::time::{sleep, Instant};
 use tracing::debug;
 
+use crate::config::ParkPosition;
 use crate::manager::MountManager;
-use crate::state_record::Verdict;
+use crate::state_record::{StateRecord, Verdict};
 
 /// How often the watch looks at the poll's last status.
-const WATCH_GAP: Duration = Duration::from_millis(50);
+pub const WATCH_GAP: Duration = Duration::from_millis(50);
 
 /// One sidereal rate in degrees per second of time.
 const SIDEREAL_DEGREES_PER_SECOND: f64 = 15.041_068_6 / 3_600.0;
@@ -61,6 +67,10 @@ pub enum SlewEnd {
     Uninitialized,
     /// The service is stopping: a shutdown or a reload.
     Stopping,
+    /// A park took the slot.
+    Superseded,
+    /// A park ended away from its pose, or could not finish.
+    ParkFailed,
 }
 
 impl SlewEnd {
@@ -76,13 +86,24 @@ impl SlewEnd {
                 "the controller read uninitialized during the slew: it was power-cycled"
             }
             Self::Stopping => "the service is stopping; the goto goes on on the controller",
+            Self::Superseded => "a park superseded the slew",
+            Self::ParkFailed => "the park failed",
         }
     }
+}
+
+/// What a claim of the slot is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimKind {
+    Slew,
+    /// A park to the pose named.
+    Park(ParkPosition),
 }
 
 #[derive(Debug)]
 struct Held {
     id: u64,
+    kind: ClaimKind,
     end: watch::Sender<Option<SlewEnd>>,
 }
 
@@ -155,9 +176,35 @@ impl Slot {
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (end, rx) = watch::channel(None);
-        *current = Some(Held { id, end });
+        *current = Some(Held {
+            id,
+            kind: ClaimKind::Slew,
+            end,
+        });
         drop(current);
         debug!(claim = id, "the slew slot is claimed");
+        Some(Claim { id, end: rx })
+    }
+
+    /// Claims the slot for a park to `position`, voiding a claim that holds
+    /// it as superseded: a slew's, or a park's to any pose. `None` once the
+    /// slot is retired.
+    pub fn claim_park(&self, position: ParkPosition) -> Option<Claim> {
+        if *lock(&self.retired) {
+            return None;
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (end, rx) = watch::channel(None);
+        let superseded = lock(&self.current).replace(Held {
+            id,
+            kind: ClaimKind::Park(position),
+            end,
+        });
+        if let Some(held) = superseded {
+            debug!(claim = held.id, kind = ?held.kind, "a park supersedes the claim");
+            held.end.send_replace(Some(SlewEnd::Superseded));
+        }
+        debug!(claim = id, %position, "the slot is claimed for a park");
         Some(Claim { id, end: rx })
     }
 
@@ -165,6 +212,16 @@ impl Slot {
     #[must_use]
     pub fn is_claimed(&self) -> bool {
         lock(&self.current).is_some()
+    }
+
+    /// The pose of the park that holds the slot, if a park does.
+    #[must_use]
+    pub fn park_in_flight(&self) -> Option<ParkPosition> {
+        let kind = lock(&self.current).as_ref().map(|h| h.kind);
+        match kind {
+            Some(ClaimKind::Park(position)) => Some(position),
+            _ => None,
+        }
     }
 
     /// Whether claim `id` holds the slot.
@@ -271,14 +328,34 @@ pub struct Choices {
     pub rate: Option<Rate>,
 }
 
-/// The choices carried across reloads, for as long as the reloads drive the
-/// same mount: the transport endpoint and `mount.unique_id` unchanged.
+/// What the process carries across its reloads.
+///
+/// The choices, for as long as the reloads drive the same mount (the
+/// transport endpoint and `mount.unique_id` unchanged), and the state
+/// record, for its whole life.
 #[derive(Debug, Default)]
 pub struct Carried {
     held: Mutex<Option<(String, Arc<Mutex<Choices>>)>>,
+    record: Mutex<Option<Arc<StateRecord>>>,
 }
 
 impl Carried {
+    /// The state record at `path`: the one already open when it is that
+    /// path's, with what it holds in memory and its writer thread, or the
+    /// file read afresh otherwise. A reload so starts from what memory
+    /// holds, a change not yet written included, and a single writer
+    /// orders every write of the process.
+    pub fn state_record(&self, path: &Path) -> Arc<StateRecord> {
+        let mut record = lock(&self.record);
+        if let Some(open) = record.as_ref().filter(|r| r.path() == path) {
+            debug!(path = %path.display(), "the reload keeps the state record held in memory");
+            return Arc::clone(open);
+        }
+        let opened = Arc::new(StateRecord::open(PathBuf::from(path)).0);
+        *record = Some(Arc::clone(&opened));
+        opened
+    }
+
     /// The choices for the mount `key` names: those already held when the
     /// key is the one held, fresh ones otherwise.
     pub fn choices_for(&self, key: &str) -> Arc<Mutex<Choices>> {
@@ -550,6 +627,51 @@ mod tests {
         assert!(slot.quit_unconfirmed(&slewing, Some(after)));
         assert!(!slot.quit_unconfirmed(&still, Some(after)));
         assert!(!slot.quit_unconfirmed(&slewing, Some(before)));
+    }
+
+    #[tokio::test]
+    async fn test_slot_park_supersedes_a_slew_and_tells_its_waiter() {
+        let slot = Slot::new();
+        let mut slew = slot.try_claim().unwrap();
+        let park = slot.claim_park(ParkPosition::Park3).unwrap();
+        assert_eq!(slew.ended().await, SlewEnd::Superseded);
+        assert!(slot.holds(park.id()));
+        assert_eq!(slot.park_in_flight(), Some(ParkPosition::Park3));
+        assert!(
+            slot.try_claim().is_none(),
+            "a slew is refused during a park"
+        );
+    }
+
+    #[test]
+    fn test_slot_park_to_another_pose_is_superseded_by_a_park() {
+        let slot = Slot::new();
+        let first = slot.claim_park(ParkPosition::Park1).unwrap();
+        let second = slot.claim_park(ParkPosition::Park3).unwrap();
+        assert!(!slot.holds(first.id()));
+        assert!(slot.holds(second.id()));
+        assert_eq!(slot.park_in_flight(), Some(ParkPosition::Park3));
+    }
+
+    #[test]
+    fn test_slot_retired_takes_no_park() {
+        let slot = Slot::new();
+        slot.retire();
+        assert!(slot.claim_park(ParkPosition::Park3).is_none());
+    }
+
+    #[test]
+    fn test_carried_state_record_is_the_one_held_for_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let carried = Carried::default();
+        let path = dir.path().join("r.json");
+        let first = carried.state_record(&path);
+        first.set_verdict(Verdict::Uninitialized);
+        let again = carried.state_record(&path);
+        assert!(Arc::ptr_eq(&first, &again), "one record, one writer");
+        assert_eq!(again.verdict(), Some(Verdict::Uninitialized));
+        let other = carried.state_record(&dir.path().join("other.json"));
+        assert!(!Arc::ptr_eq(&first, &other));
     }
 
     #[test]

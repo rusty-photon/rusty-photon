@@ -104,10 +104,10 @@ pub struct ControllerCell {
 
 impl ControllerCell {
     /// A controller whose verdict starts from `record`: uninitialized when
-    /// it says so, or when `unreadable` (a record that does not parse).
+    /// it says so, as a record that does not parse does.
     #[must_use]
-    pub fn new(record: Arc<StateRecord>, unreadable: bool) -> Self {
-        let latched = unreadable || record.verdict() == Some(Verdict::Uninitialized);
+    pub fn new(record: Arc<StateRecord>) -> Self {
+        let latched = record.verdict() == Some(Verdict::Uninitialized);
         let verdict = if latched {
             Verdict::Uninitialized
         } else {
@@ -135,9 +135,28 @@ impl ControllerCell {
         self.lock().verdict
     }
 
+    /// The state record the verdict is written to, which also holds the
+    /// park record.
+    #[must_use]
+    pub const fn record(&self) -> &Arc<StateRecord> {
+        &self.record
+    }
+
+    /// Clears the verdict, in memory and in the state record: the end of an
+    /// initialization or a resume the driver ran.
+    pub fn clear_verdict(&self) {
+        let mut c = self.lock();
+        self.record.set_verdict(Verdict::Initialized);
+        c.verdict = Verdict::Initialized;
+        drop(c);
+        debug!("the verdict is cleared: the controller is initialized");
+    }
+
     /// Judges the controller from what it has read: a signature latches
     /// the verdict uninitialized, logged once at `warn!`; nothing here
-    /// clears it. The verdict is recorded in the state record.
+    /// clears it. The verdict is recorded in the state record under the
+    /// controller's lock, so a clear and a judgement record in the order
+    /// they take it.
     pub fn judge(&self) -> Verdict {
         let (verdict, newly) = {
             let mut c = self.lock();
@@ -147,6 +166,7 @@ impl ControllerCell {
                 c.verdict = Verdict::Uninitialized;
             }
             debug!(signature = shows, verdict = ?c.verdict, "judged the controller");
+            self.record.set_verdict(c.verdict);
             (c.verdict, newly)
         };
         if newly {
@@ -157,7 +177,6 @@ impl ControllerCell {
                  initialized, the operator declares it so on the controller page"
             );
         }
-        self.record.set_verdict(verdict);
         verdict
     }
 }
@@ -235,7 +254,7 @@ mod tests {
 
     fn cell(dir: &tempfile::TempDir) -> ControllerCell {
         let (record, _) = StateRecord::open(dir.path().join("r.json"));
-        ControllerCell::new(Arc::new(record), false)
+        ControllerCell::new(Arc::new(record))
     }
 
     #[test]
@@ -283,7 +302,7 @@ mod tests {
         let path = dir.path().join("r.json");
         std::fs::write(&path, r#"{"verdict": "uninitialized"}"#).unwrap();
         let (record, _) = StateRecord::open(path);
-        let c = ControllerCell::new(Arc::new(record), false);
+        let c = ControllerCell::new(Arc::new(record));
         c.lock().readings = readings(b"+45*00:00.0#", b"11/29/26#");
         assert_eq!(c.judge(), Verdict::Uninitialized);
     }
@@ -291,8 +310,25 @@ mod tests {
     #[test]
     fn test_verdict_unreadable_record_reads_uninitialized() {
         let dir = tempfile::tempdir().unwrap();
-        let (record, _) = StateRecord::open(dir.path().join("r.json"));
-        let c = ControllerCell::new(Arc::new(record), true);
+        let path = dir.path().join("r.json");
+        std::fs::write(&path, "{not json").unwrap();
+        let (record, _) = StateRecord::open(path);
+        let c = ControllerCell::new(Arc::new(record));
         assert_eq!(c.verdict(), Verdict::Uninitialized);
+    }
+
+    #[test]
+    fn test_verdict_cleared_is_written_and_a_later_signature_latches_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        std::fs::write(&path, r#"{"verdict": "uninitialized"}"#).unwrap();
+        let (record, _) = StateRecord::open(path);
+        let c = ControllerCell::new(Arc::new(record));
+        c.clear_verdict();
+        assert_eq!(c.verdict(), Verdict::Initialized);
+        assert_eq!(c.record().verdict(), Some(Verdict::Initialized));
+        c.lock().readings = readings(b"+90*00:00#", b"0/0/0#");
+        assert_eq!(c.judge(), Verdict::Uninitialized);
+        assert_eq!(c.record().verdict(), Some(Verdict::Uninitialized));
     }
 }

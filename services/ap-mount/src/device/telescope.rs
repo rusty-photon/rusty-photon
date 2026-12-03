@@ -1,9 +1,9 @@
 //! The Telescope members: the reads, the capability flags,
-//! `DestinationSideOfPier`, and the slews, the abort, the sync, the tracking
-//! writes and the target and settle writes over [`super::commands`]. Park,
-//! Unpark, the pulses, the Actions and `CommandString` answer
-//! `NOT_IMPLEMENTED` with their `Can*` flags false, the trait's default,
-//! until the driver serves them. The alt/az members, `MoveAxis`,
+//! `DestinationSideOfPier`, the slews, the abort, the sync, the tracking
+//! writes and the target and settle writes over [`super::commands`], and
+//! `Park` and `Unpark` over [`super::park`]. The pulses, the Actions and
+//! `CommandString` answer `NOT_IMPLEMENTED` with their `Can*` flags false,
+//! the trait's default, until the driver serves them. The alt/az members, `MoveAxis`,
 //! `FindHome`, `SetPark` and the site, clock, rate, guide rate, pier-side
 //! and refraction writes answer `NOT_IMPLEMENTED`, their `Can*` flags false
 //! (`docs/services/ap-mount.md` § ASCOM Telescope Mapping).
@@ -167,9 +167,34 @@ impl Telescope for MountDevice {
         Ok(false)
     }
 
+    /// The status shows the controller parked, and no park of the driver's
+    /// is in flight: from its claim until its `:KA#` is confirmed, a park
+    /// reads false whatever the status, which can still show the park a
+    /// re-park has just ended.
     async fn at_park(&self) -> ASCOMResult<bool> {
-        self.read(|c| Ok(status(c)?.park_state() == ParkState::Parked))
+        let parking = self.motion.slot.park_in_flight().is_some();
+        self.read(|c| Ok(!parking && status(c)?.park_state() == ParkState::Parked))
             .await
+    }
+
+    async fn can_park(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    async fn can_unpark(&self) -> ASCOMResult<bool> {
+        Ok(true)
+    }
+
+    async fn park(&self) -> ASCOMResult<()> {
+        self.ready().await?;
+        Self::park(self).await?;
+        Ok(())
+    }
+
+    async fn unpark(&self) -> ASCOMResult<()> {
+        self.ready().await?;
+        Self::unpark(self).await?;
+        Ok(())
     }
 
     async fn azimuth(&self) -> ASCOMResult<f64> {

@@ -463,8 +463,11 @@ the transport's shutdown hook asserts nothing for this driver.
 
 Each is kept only when the reload drives the same mount: the transport
 endpoint and `mount.unique_id` unchanged. The uninitialized verdict, the
-park record and the watchdog's disarm are in the state record, so a
-reload, and a restart, read them back.
+park record and the watchdog's disarm are in the state record. A restart
+reads them back from its file; a reload keeps the record as the process
+holds it in memory, whichever mount it drives, so a change the disk has
+not yet taken survives the reload
+([§ The state record](#the-state-record)).
 
 **A park the reload interrupts is not carried.** The controller runs the
 park's goto to its end by itself, and the park sent `:RT9#` before it,
@@ -1714,7 +1717,22 @@ It is written only when something in it changes, by a writer thread of
 its own, so a slow or stalled disk never holds the poll or the safety
 work. A write that fails is retried at every tick, logged once at `warn!`; the driver acts on what
 it holds in memory meanwhile, so a void it could not write still
-refuses a resume in this process.
+refuses a resume in this process. A void that must be written before
+the driver sends what ends a park waits for the writer up to 2 s, and a
+disk that has not taken it by then leaves it held in memory, where it
+refuses a resume all the same, and the request goes on. Keys the record
+holds that this driver does not read are written back as they were.
+
+**The process opens the record once.** A reload hands its new server the
+record the process already holds, with its one writer thread, rather
+than reading the file again. Memory is the record and the file its
+copy, so a verdict or a park record held in memory and not yet written,
+because a write failed or stalls, survives the reload, and every write
+of the process goes through that one writer, which writes what memory
+holds when it writes: no write of the retired server can land after one
+of the new. A record that exists and does not parse is held as the
+closed side, the verdict uninitialized and no park record, and written
+over at its next change.
 
 ### The park record
 
@@ -1729,11 +1747,23 @@ transport endpoint, the reading that confirmed it and the time.
 
 - before the driver sends anything that ends a park: an `Unpark`, a
   re-park, the resume, an initialization;
-- when a tick shows the mount not parked, slewing, moving or tracking;
+- when a tick shows the mount not parked, slewing or moving. A parked
+  controller's status can name a tracking rate, as rig2's power-up
+  capture `P29000272O000039` does, and a parked mount does not track, so
+  tracking is motion only on a mount that is not parked, which the first
+  clause already covers;
 - when a reading of an initialized controller, at a start or a
   reconnect or any tick, places the mount away from the recorded pose;
 - when the operator disarms the watchdog, which is how the procedures
   hand the mount to another program.
+
+A tick whose readings void the record reads the status and the position
+again under the motion lock, where a park, a resume and an
+initialization write a holding record, and voids it only if the fresh
+readings still do, so a tick's reads taken before a park's `:KA#` never
+void the record that park writes after them. The handshake judges its
+own reads, with no client request served while the conduit opens.
+Voiding writes the state record and sends nothing.
 
 **It does not hold**, without a write, when the configured pose, the
 configured site or the transport endpoint differs from the record's, or
@@ -2624,14 +2654,17 @@ services/ap-mount/
     manager.rs               the handshake, on_cold_start, the poll and the safety
                              work, its heartbeat, the motion lock, a client's exchanges
     controller.rs            the controller's state, the verdict, the fresh read
-    state_record.rs          the state record and its lock
-    motion.rs                the slew slot and its watch, the target, the choices
-                             a reload keeps, the blocking slews' deadline
+    state_record.rs          the state record, its lock and its writer thread
+    park.rs                  the poses, the pose check, what the park record
+                             is kept against
+    motion.rs                the slew slot (slews and parks) and a slew's watch,
+                             the target, the choices and the state record a
+                             reload keeps, the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
       commands.rs            slews, syncs, abort and the tracking writes
-      park.rs                the poses, the park, the unpark, the pose check
-      init.rs                the initialization and the resume
+      park.rs                the park and its watch, the unpark, the resume
+                             and the initialization
       pulse.rs               pulses and their chain
       guard.rs               the guard
       watchdog.rs            the watchdog's feed, arm and disarm

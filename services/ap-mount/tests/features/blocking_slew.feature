@@ -51,7 +51,6 @@ Feature: Blocking slews
     And the error names "the slew was aborted"
     And the controller received ":Q#" since the note
 
-  @wip
   Scenario: A Park during the wait supersedes the slew and ends the wait
     Given the controller changes with:
       | field                   | value |

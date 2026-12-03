@@ -99,7 +99,6 @@ Feature: Initialized and uninitialized
     Then Slewing reads "false"
     And the controller is now "uninitialized and still"
 
-  @wip
   Scenario: The verdict latches when the readings no longer show the signature
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
@@ -123,7 +122,6 @@ Feature: Initialized and uninitialized
     And a setup-page save reloads the service
     Then the state record holds "verdict" as "uninitialized"
 
-  @wip
   Scenario: A record that says uninitialized keeps the verdict at a start whatever the controller reads
     Given the state record holds:
       """
@@ -152,7 +150,6 @@ Feature: Initialized and uninitialized
       | SlewToTarget       |
       | SyncToTarget       |
 
-    @wip
     Examples: Park
       | request            |
       | Park               |
@@ -187,7 +184,6 @@ Feature: Initialized and uninitialized
     Then the request fails with INVALID_WHILE_PARKED
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: Park of an uninitialized parked controller succeeds with nothing sent
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
@@ -198,7 +194,6 @@ Feature: Initialized and uninitialized
     And the controller received nothing but reads since the note
     And the service log holds a warn line naming "not moved"
 
-  @wip
   Scenario: Unpark of an uninitialized parked controller with no holding record names the initialization
     Given the controller is "uninitialized and parked"
     And a running ap-mount service

@@ -52,6 +52,7 @@ pub mod device;
 pub mod error;
 pub mod manager;
 pub mod motion;
+pub mod park;
 #[cfg(feature = "mock")]
 pub mod simulator;
 pub mod state_record;
@@ -74,7 +75,7 @@ use crate::controller::ControllerCell;
 use crate::device::MountDevice;
 use crate::manager::MountManager;
 use crate::motion::{Carried, Choices, Motion};
-use crate::state_record::{Loaded, StateRecord};
+use crate::state_record::StateRecord;
 use crate::transport::LinkFactory;
 
 /// The site difference at which a start warns: `rp`'s own fixed check.
@@ -108,9 +109,10 @@ impl ServerBuilder {
         }
     }
 
-    /// What a client chose that a reload keeps for the same mount: the
-    /// process's reload loop holds it across its servers. Without it each
-    /// server starts with no choices.
+    /// What a reload keeps: the client's choices for the same mount, and
+    /// the state record as memory holds it. The process's reload loop
+    /// holds it across its servers. Without it each server starts with no
+    /// choices and reads the state record from its file.
     #[must_use]
     pub fn with_carried(mut self, carried: Arc<Carried>) -> Self {
         self.carried = Some(carried);
@@ -150,9 +152,7 @@ impl ServerBuilder {
     /// served, or the start's stop did not land; the listener's when it
     /// cannot bind. The transport is shut down before a bind error returns.
     pub async fn build(self) -> Result<BoundServer, BoxError> {
-        let (record, loaded) = StateRecord::open(self.state_record_path.clone());
-        let controller =
-            ControllerCell::new(Arc::new(record), matches!(loaded, Loaded::Unreadable(_)));
+        let controller = self.controller();
         let link = self.config.transport.link.clone();
         let factory = self.factory.clone().unwrap_or_else(|| {
             Arc::new(LinkFactory::new(
@@ -172,6 +172,17 @@ impl ServerBuilder {
                 Err(e)
             }
         }
+    }
+
+    /// The controller as this server starts knowing it: its verdict from
+    /// the state record the reload loop carries, as memory holds it, or
+    /// from the file without a reload loop.
+    fn controller(&self) -> ControllerCell {
+        let record = self.carried.as_ref().map_or_else(
+            || Arc::new(StateRecord::open(self.state_record_path.clone()).0),
+            |carried| carried.state_record(&self.state_record_path),
+        );
+        ControllerCell::new(record)
     }
 
     async fn bind(self, manager: &Arc<MountManager>) -> Result<BoundServer, BoxError> {
@@ -343,5 +354,105 @@ impl BoundServer {
         }
         debug!("ap-mount shut down");
         served.map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use ap_gto_protocol::{Command, Read, Received};
+    use serde_json::json;
+
+    use super::*;
+    use crate::state_record::{ParkRecord, ParkRecordState, Verdict};
+
+    fn config() -> Config {
+        serde_json::from_value(json!({
+            "transport": {"kind": "tcp", "host": "m.invalid", "port": 23},
+            "mount": {"site": {"latitude_degrees": 31.5475, "longitude_degrees": -99.3833}}
+        }))
+        .unwrap()
+    }
+
+    /// The controller a server of the reload loop holding `carried` starts
+    /// with.
+    fn reloaded(carried: &Arc<Carried>, path: &Path) -> ControllerCell {
+        ServerBuilder::new(config(), path.to_path_buf())
+            .with_carried(Arc::clone(carried))
+            .controller()
+    }
+
+    fn read_the_signature(c: &ControllerCell) {
+        let reply = Command::Read(Read::Declination)
+            .decode_reply(Received::Bytes(b"+90*00:00#"))
+            .unwrap();
+        assert!(!c.lock().readings.store(&reply, tokio::time::Instant::now()));
+    }
+
+    /// A state record path whose directory is a file, so every write
+    /// fails, and the file in the way.
+    fn unwritable(dir: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+        let blocker = dir.path().join("sub");
+        std::fs::write(&blocker, "a file where a directory must be").unwrap();
+        (blocker.join("ap-mount.state.json"), blocker)
+    }
+
+    fn holding() -> ParkRecord {
+        ParkRecord {
+            state: ParkRecordState::Holds,
+            pose: Some(crate::config::ParkPosition::Park3),
+            site: None,
+            endpoint: None,
+            reading: None,
+            confirmed_at: None,
+            void_reason: None,
+        }
+    }
+
+    #[test]
+    fn test_reload_keeps_what_memory_holds_that_the_disk_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _blocker) = unwritable(&dir);
+        let carried = Arc::new(Carried::default());
+        let before = reloaded(&carried, &path);
+        read_the_signature(&before);
+        assert_eq!(before.judge(), Verdict::Uninitialized);
+        before.record().set_park_record(holding());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!path.exists(), "the writes failed");
+        let after = reloaded(&carried, &path);
+        assert_eq!(after.verdict(), Verdict::Uninitialized);
+        assert_eq!(after.record().park_record(), Some(holding()));
+    }
+
+    #[test]
+    fn test_reload_writes_through_the_one_writer_of_the_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, blocker) = unwritable(&dir);
+        let carried = Arc::new(Carried::default());
+        let before = reloaded(&carried, &path);
+        before.record().set_park_record(holding());
+        let after = reloaded(&carried, &path);
+        assert!(
+            Arc::ptr_eq(before.record(), after.record()),
+            "a reload writes through the record, and the writer, it already holds"
+        );
+        // The write makes the directory once the file in its way is gone.
+        std::fs::remove_file(&blocker).unwrap();
+        after.record().void_park_record("unpark");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("\"void\"") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the void was never written: {text}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
