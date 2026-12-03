@@ -19,8 +19,12 @@
 //! - **The pulse chains** ([`Pulses`]), one per axis: a chain holds its
 //!   axis until its last segment's time has passed, and ending it sends no
 //!   further segment, the segment in flight running out. A slew or sync
-//!   the driver starts, a park's claim, an `AbortSlew` and a shutdown or
-//!   reload end every chain.
+//!   the driver starts, a park's claim, an `AbortSlew`, the guard's stop
+//!   and a shutdown or reload end every chain.
+//! - **The guard's grace** ([`Grace`]), which `Tracking = true` past a
+//!   limit opens and a slew that starts ends; the safety work's guard reads
+//!   it, the slot and the chains from the same `Motion`, which the manager
+//!   is built with.
 //! - **What a reload carries** ([`Carried`]): the settle a client wrote and
 //!   the tracking rate it selected, across a reload that drives the same
 //!   mount, and the state record, across every reload; the target is not
@@ -41,6 +45,7 @@ use tokio::time::{sleep, Instant};
 use tracing::debug;
 
 use crate::config::ParkPosition;
+use crate::guard::Grace;
 use crate::manager::MountManager;
 use crate::state_record::{StateRecord, Verdict};
 
@@ -567,6 +572,8 @@ pub struct Motion {
     pub slot: Slot,
     /// The pulse chains, one per axis.
     pub pulses: Pulses,
+    /// The guard's grace, which `Tracking = true` past a limit opens.
+    pub grace: Grace,
     /// `TargetRightAscension` and `TargetDeclination`: the last slew's,
     /// sync's or write's.
     targets: Mutex<(Option<f64>, Option<f64>)>,
@@ -579,6 +586,7 @@ impl Motion {
         Self {
             slot: Slot::new(),
             pulses: Pulses::new(),
+            grace: Grace::new(),
             targets: Mutex::new((None, None)),
             choices,
         }

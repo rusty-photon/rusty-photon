@@ -1,8 +1,8 @@
 //! The state record: what must outlive the process, beside the
 //! configuration (`ap-mount.state.json` next to `ap-mount.json`).
 //!
-//! It holds the uninitialized verdict and the park record, and keeps any
-//! other key the file holds. Every write is atomic, and one lock orders
+//! It holds the uninitialized verdict, the park record and the operator's
+//! disarm of the servo's watchdog, and keeps any other key the file holds. Every write is atomic, and one lock orders
 //! every read and write. It is written only when what it holds changes, by
 //! a writer thread of its own, so a slow or stalled disk never holds the
 //! poll; a write that fails is retried at every tick and logged once at
@@ -12,7 +12,8 @@
 //! with its one writer thread, so a change not yet written survives the
 //! reload and no write of the old server can land after one of the new.
 //! A record that exists and does not parse reads as the closed side: the
-//! controller uninitialized, no park record. See
+//! controller uninitialized, no park record, the watchdog disarmed until
+//! the operator arms it. See
 //! `docs/services/ap-mount.md` § The state record.
 
 use std::path::{Path, PathBuf};
@@ -96,6 +97,10 @@ pub struct Record {
     pub verdict: Option<Verdict>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub park_record: Option<ParkRecord>,
+    /// The operator's disarm of the servo's watchdog, which holds across
+    /// reloads and restarts until the operator arms it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watchdog_disarmed: Option<bool>,
     /// The keys this driver does not read, kept as the file holds them.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -173,6 +178,7 @@ impl StateRecord {
             Loaded::Unreadable(_) => (
                 Record {
                     verdict: Some(Verdict::Uninitialized),
+                    watchdog_disarmed: Some(true),
                     ..Record::default()
                 },
                 false,
@@ -219,6 +225,24 @@ impl StateRecord {
     #[must_use]
     pub fn park_record(&self) -> Option<ParkRecord> {
         self.shared.lock().record.park_record.clone()
+    }
+
+    /// Whether the operator has disarmed the servo's watchdog.
+    #[must_use]
+    pub fn watchdog_disarmed(&self) -> bool {
+        self.shared.lock().record.watchdog_disarmed == Some(true)
+    }
+
+    /// Records the operator's disarm of the servo's watchdog, or its
+    /// re-arm. A disarm also voids a park record that holds: it is how the
+    /// procedures hand the mount to another program, whose motion the
+    /// driver cannot see.
+    pub fn set_watchdog_disarmed(&self, disarmed: bool) {
+        self.update(|r| r.watchdog_disarmed = Some(disarmed));
+        debug!(disarmed, "the watchdog's disarm is recorded");
+        if disarmed {
+            self.void_park_record("the operator disarmed the watchdog");
+        }
     }
 
     /// Records `verdict`. The writer thread writes the file when it does
@@ -473,12 +497,60 @@ mod tests {
     fn test_state_record_keys_it_does_not_read_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("r.json");
-        std::fs::write(&path, r#"{"watchdog_disarmed": true}"#).unwrap();
+        std::fs::write(&path, r#"{"a_later_key": true}"#).unwrap();
         let (record, _) = StateRecord::open(path.clone());
         std::fs::remove_file(&path).unwrap();
         record.set_verdict(Verdict::Initialized);
         let text = written(&path);
-        assert!(text.contains("watchdog_disarmed"), "{text}");
+        assert!(text.contains("a_later_key"), "{text}");
+    }
+
+    #[test]
+    fn test_state_record_watchdog_disarm_is_written_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        let (record, _) = StateRecord::open(path.clone());
+        assert!(!record.watchdog_disarmed());
+        record.set_watchdog_disarmed(true);
+        let text = written(&path);
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value["watchdog_disarmed"],
+            serde_json::json!(true),
+            "{text}"
+        );
+        let (reopened, _) = StateRecord::open(path);
+        assert!(reopened.watchdog_disarmed());
+    }
+
+    #[test]
+    fn test_state_record_watchdog_disarm_voids_the_park_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (record, _) = StateRecord::open(dir.path().join("r.json"));
+        record.set_park_record(holding());
+        record.set_watchdog_disarmed(true);
+        assert_eq!(record.park_record().unwrap().state, ParkRecordState::Void);
+    }
+
+    #[test]
+    fn test_state_record_watchdog_re_arm_clears_the_disarm_and_leaves_the_park_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        std::fs::write(&path, r#"{"watchdog_disarmed": true}"#).unwrap();
+        let (record, _) = StateRecord::open(path);
+        record.set_park_record(holding());
+        record.set_watchdog_disarmed(false);
+        assert!(!record.watchdog_disarmed());
+        assert_eq!(record.park_record(), Some(holding()));
+    }
+
+    #[test]
+    fn test_state_record_unparsable_file_reads_the_watchdog_disarmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        std::fs::write(&path, "{not json").unwrap();
+        let (record, _) = StateRecord::open(path);
+        assert!(record.watchdog_disarmed());
     }
 
     #[tokio::test]
