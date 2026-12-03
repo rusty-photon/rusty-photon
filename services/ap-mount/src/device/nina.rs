@@ -7,12 +7,13 @@
 //! the closing alone. The translation follows that sequence and sends none
 //! of it: the opening's `:MS` starts the driver's own `Park` to the pose the
 //! held hour angle and declination match, and the closing's `:KA` answers
-//! that park's outcome, or, after a closing with no opening, runs the
+//! from that park's outcome, or, after a closing with no opening, runs the
 //! driver's park in place. Every string outside the sequence, and every
 //! string out of its place in it, answers `INVALID_VALUE` with nothing
-//! sent, so `CommandString` is no way around the driver's gates. A
-//! client's slew, `Park`, `Unpark` or `AbortSlew` that the driver accepts
-//! drops a translation in progress, so a later closing is Park 0. See
+//! sent, so `CommandString` is no way around the driver's gates. The
+//! closing of a park that ended parked is the driver's park in place,
+//! which sends nothing to a mount still parked; a park that failed, was
+//! aborted or was superseded answers its error, nothing sent. See
 //! `docs/services/ap-mount.md` § N.I.N.A.'s Astro-Physics park through
 //! `CommandString`.
 
@@ -108,22 +109,33 @@ pub(super) enum Outcome {
     Failed(String),
 }
 
+/// What the closing `:KA` of a translated park does.
+#[derive(Debug)]
+enum Closing {
+    /// The park is still on its way: success, nothing sent.
+    Underway,
+    /// The park ended parked: the driver's park in place, which sends
+    /// nothing to a mount still parked and parks one that has moved since.
+    ParkInPlace,
+    /// The park failed, was aborted or was superseded: its error, nothing
+    /// sent, and never a park in place.
+    Refuse(ApMountError),
+}
+
 impl Outcome {
-    /// What the closing `:KA` answers: success once the park has parked or
-    /// while it is still on its way, its error if it failed or was ended.
-    /// Nothing is sent, so a failed park is never followed by a park in
-    /// place.
-    fn answer(&self) -> Result<String, ApMountError> {
+    /// What the closing `:KA` does with the translated park's outcome.
+    fn closing(&self) -> Closing {
         match self {
-            Self::Done => Ok(String::new()),
+            Self::Done => Closing::ParkInPlace,
             Self::Underway(position, end) => match end.ended() {
-                None | Some(SlewEnd::Ended) => Ok(String::new()),
-                Some(why) => Err(ApMountError::Refused(format!(
+                None => Closing::Underway,
+                Some(SlewEnd::Ended) => Closing::ParkInPlace,
+                Some(why) => Closing::Refuse(ApMountError::Refused(format!(
                     "N.I.N.A.'s park to {position} did not park: {}; nothing more is sent",
                     why.message()
                 ))),
             },
-            Self::Failed(why) => Err(ApMountError::Refused(format!(
+            Self::Failed(why) => Closing::Refuse(ApMountError::Refused(format!(
                 "N.I.N.A.'s park failed: {why}; nothing more is sent"
             ))),
         }
@@ -155,8 +167,8 @@ enum Effect {
     Reply(&'static str),
     /// The opening's `:MS`: park to the pose these match.
     StartPark(Declination, HourAngle),
-    /// The closing's `:KA`: answer the translated park's outcome, or with
-    /// none, park in place.
+    /// The closing's `:KA`: answer from the translated park's outcome
+    /// ([`Closing`]), or with none, park in place.
     Close(Option<Outcome>),
     /// Answer `INVALID_VALUE`, naming why; nothing is sent.
     Refuse(&'static str),
@@ -299,18 +311,6 @@ fn matched_position(
 }
 
 impl MountDevice {
-    /// Drops a translation in progress, because a client's `what`, a
-    /// request to move the mount other than the translation's own, has
-    /// been accepted: a closing that follows answers as Park 0, never as
-    /// the end of an opening whose park the request has overtaken.
-    pub(super) async fn drop_nina_translation(&self, what: &str) {
-        let mut translation = self.nina.lock().await;
-        if !matches!(*translation, Translation::Idle) {
-            debug!(what, "N.I.N.A.'s park translation is dropped");
-            *translation = Translation::Idle;
-        }
-    }
-
     /// `CommandString`: one string of N.I.N.A.'s park, translated. The
     /// translation's lock is held for the whole string, the park it starts
     /// included, so strings from several clients are taken one at a time.
@@ -360,10 +360,20 @@ impl MountDevice {
                 };
                 answer
             }
-            Effect::Close(Some(outcome)) => {
-                debug!("N.I.N.A.'s park: the closing :KA answers the translated park");
-                outcome.answer()
-            }
+            Effect::Close(Some(outcome)) => match outcome.closing() {
+                Closing::Underway => {
+                    debug!("N.I.N.A.'s park: the closing :KA finds the park on its way");
+                    Ok(String::new())
+                }
+                Closing::ParkInPlace => {
+                    debug!("N.I.N.A.'s park: the park ended parked; the closing parks in place");
+                    self.park_in_place().await.map(|_| String::new())
+                }
+                Closing::Refuse(e) => {
+                    debug!("N.I.N.A.'s park: the closing :KA answers the park's error");
+                    Err(e)
+                }
+            },
             Effect::Close(None) => {
                 debug!("N.I.N.A.'s park: Park 0, the driver's park in place");
                 self.park_in_place().await.map(|_| String::new())
@@ -652,28 +662,42 @@ mod tests {
     }
 
     #[test]
-    fn test_outcome_underway_answers_success_until_it_fails() {
+    fn test_outcome_underway_until_it_is_aborted() {
         let slot = crate::motion::Slot::new();
         let claim = slot.claim_park(ParkPosition::Park3).unwrap();
         let outcome = Outcome::Underway(ParkPosition::Park3, claim.end_watch());
-        assert_eq!(outcome.answer().unwrap(), "");
+        assert!(matches!(outcome.closing(), Closing::Underway));
         slot.end(claim.id(), SlewEnd::Aborted);
-        let err = outcome.answer().unwrap_err();
+        let Closing::Refuse(err) = outcome.closing() else {
+            panic!("an aborted park does not refuse");
+        };
         assert!(err.to_string().contains("aborted"), "{err}");
     }
 
     #[test]
-    fn test_outcome_underway_answers_success_once_parked() {
+    fn test_outcome_ended_parked_parks_in_place() {
         let slot = crate::motion::Slot::new();
         let claim = slot.claim_park(ParkPosition::Park3).unwrap();
         let outcome = Outcome::Underway(ParkPosition::Park3, claim.end_watch());
         slot.end(claim.id(), SlewEnd::Ended);
-        assert_eq!(outcome.answer().unwrap(), "");
+        assert!(matches!(outcome.closing(), Closing::ParkInPlace));
+        assert!(matches!(Outcome::Done.closing(), Closing::ParkInPlace));
     }
 
     #[test]
-    fn test_outcome_failed_answers_its_error() {
-        let err = Outcome::Failed("refused".to_owned()).answer().unwrap_err();
+    fn test_outcome_superseded_refuses() {
+        let slot = crate::motion::Slot::new();
+        let claim = slot.claim_park(ParkPosition::Park2).unwrap();
+        let outcome = Outcome::Underway(ParkPosition::Park2, claim.end_watch());
+        let _park = slot.claim_park(ParkPosition::Park3).unwrap();
+        assert!(matches!(outcome.closing(), Closing::Refuse(_)));
+    }
+
+    #[test]
+    fn test_outcome_failed_refuses() {
+        let Closing::Refuse(err) = Outcome::Failed("refused".to_owned()).closing() else {
+            panic!("a failed park does not refuse");
+        };
         assert!(err.to_string().contains("refused"), "{err}");
     }
 }
@@ -923,14 +947,67 @@ mod served {
         let rig = rig(json!({}), &patch).await;
         opening(&rig, "+00*00:00.0", "-06:00:00.00").await.unwrap();
         let mark = rig.mark();
-        rig.device.park().await.unwrap();
+        <MountDevice as ascom_alpaca::api::Telescope>::park(&rig.device)
+            .await
+            .unwrap();
         rig.sent_in_order_since(mark, &[":Q#", ":RT9#", ":Sd+89*59:00.0#", ":MS#"]);
         assert_eq!(
             rig.device.motion.slot.park_in_flight(),
             Some(ParkPosition::Park3)
         );
+        let closing_mark = rig.mark();
         let err = closing(&rig).await.unwrap_err();
         assert!(err.to_string().contains("superseded"), "{err}");
+        assert!(!rig.frames_since(closing_mark).iter().any(|f| f == ":KA#"));
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_nina_closing_after_an_abort_answers_it_and_parks_nothing() {
+        let patch = StatePatch {
+            slew_degrees_per_second: Some(1.0),
+            ..tracking()
+        };
+        let rig = rig(json!({}), &patch).await;
+        opening(&rig, "+89*59:59.0", "-06:00:00.00").await.unwrap();
+        <MountDevice as ascom_alpaca::api::Telescope>::abort_slew(&rig.device)
+            .await
+            .unwrap();
+        let mark = rig.mark();
+        let err = closing(&rig).await.unwrap_err();
+        assert!(err.to_string().contains("abort"), "{err}");
+        assert!(!rig.frames_since(mark).iter().any(|f| f == ":KA#"));
+        assert!(!rig.sim.view().parked);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_nina_closing_after_a_hand_unpark_parks_in_place() {
+        let rig = rig(json!({}), &tracking()).await;
+        opening(&rig, "+89*59:59.0", "-06:00:00.00").await.unwrap();
+        rig.until_parked().await;
+        until_no_park_in_flight(&rig).await;
+        rig.sim.apply(&StatePatch {
+            mount: Some(MountSeed::Tracking),
+            ..StatePatch::default()
+        });
+        let mark = rig.mark();
+        assert_eq!(closing(&rig).await.unwrap(), "");
+        rig.sent_in_order_since(mark, &[":RT9#", ":KA#"]);
+        assert!(rig.sim.view().parked);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_nina_closing_of_a_park_that_ended_parked_sends_only_reads() {
+        let rig = rig(json!({}), &tracking()).await;
+        opening(&rig, "+89*59:59.0", "-06:00:00.00").await.unwrap();
+        rig.until_parked().await;
+        until_no_park_in_flight(&rig).await;
+        let mark = rig.mark();
+        assert_eq!(closing(&rig).await.unwrap(), "");
+        rig.sent_only_reads_since(mark);
+        assert!(rig.sim.view().parked);
         rig.shutdown().await;
     }
 
@@ -948,17 +1025,6 @@ mod served {
         assert_eq!(closing(&rig).await.unwrap(), "");
         rig.sent_in_order_since(mark, &[":RT9#", ":KA#"]);
         assert!(rig.sim.view().parked);
-        rig.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn test_nina_drop_translation_leaves_none_in_progress() {
-        let rig = rig(json!({}), &tracking()).await;
-        for command in OPENING {
-            rig.device.translate_nina_park(command).await.unwrap();
-        }
-        rig.device.drop_nina_translation("a slew").await;
-        assert!(matches!(*rig.device.nina.lock().await, Translation::Idle));
         rig.shutdown().await;
     }
 
