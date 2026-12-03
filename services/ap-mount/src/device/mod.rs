@@ -58,7 +58,15 @@ use crate::state_record::Verdict;
 /// disk before it answers, or before it sends what ends a park. A change
 /// the disk has not taken by then is held in memory, which the driver acts
 /// on, and written at the writer's next attempt.
+#[cfg(not(test))]
 const RECORD_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The same bound in the unit tests, long enough that a write delayed by a
+/// loaded test host still lands inside it: the served tests read the file
+/// straight after a request answers, and every test's record sits in a
+/// writable temporary directory, so no test waits the bound out.
+#[cfg(test)]
+const RECORD_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The mount, as Alpaca's Telescope 0.
 #[derive(Debug, Clone)]

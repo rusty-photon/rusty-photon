@@ -2739,8 +2739,10 @@ services/ap-mount/
       park.rs                the park and its watch, the unpark, the resume
                              and the initialization
       pulse.rs               pulses and their chain
-      watchdog.rs            the watchdog's feed, arm and disarm
-      actions.rs             the custom Actions
+      watchdog.rs            the watchdog's feed, once A0 has captured the
+                             watchdog's commands
+      actions.rs             the custom Actions, the watchdog's arm and
+                             disarm among them
       nina.rs                N.I.N.A.'s park through CommandString: the
                              translation's sequence and its pose match
       test_rig.rs            (tests, feature "mock") the device served
