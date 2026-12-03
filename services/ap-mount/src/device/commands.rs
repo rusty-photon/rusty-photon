@@ -254,7 +254,6 @@ impl MountDevice {
             ApMountError::Refused("the service is stopping: no slew is taken".to_owned())
         })?;
         self.motion.pulses.end_all();
-        self.motion.grace.close();
         self.motion.set_target_right_ascension(ra);
         self.motion.set_target_declination(dec);
         let sent = self.send_goto(session, ra_cmd, dec_cmd).await;
@@ -273,6 +272,9 @@ impl MountDevice {
                 match self.confirm_goto(session).await {
                     Ok(Confirmation::Accepted(seen)) => Ok(seen),
                     Ok(Confirmation::Unknown(why)) => {
+                        // The mount may be slewing: the slew has started
+                        // as far as the guard's grace goes.
+                        self.motion.grace.close();
                         self.watch_unconfirmed(claim.id(), accepted_at);
                         return Err(ApMountError::Unconfirmed(format!(
                             "the goto's outcome is unknown: the reads that confirm it did not \
@@ -287,6 +289,10 @@ impl MountDevice {
         };
         match outcome {
             Ok(seen) => {
+                // The grace lasts until a slew starts: an accepted goto,
+                // not one the controller refused or that was never sent;
+                // until here the claim holds the guard off.
+                self.motion.grace.close();
                 self.watch(claim.id(), accepted_at, seen);
                 Ok(Accepted { claim, status })
             }
@@ -629,7 +635,14 @@ impl MountDevice {
         self.refuse_during_park("a tracking write")?;
         let rate = self.motion.choices().rate.unwrap_or_default();
         self.send_rate(session, rate).await?;
-        self.open_grace_past_a_limit();
+        // A grace is for the slew after tracking is turned on; a client
+        // that writes Tracking true to a mount already tracking opens none,
+        // so re-asserting it never holds the guard off.
+        if status.is_tracking() {
+            debug!("Tracking true on a mount already tracking opens no grace");
+        } else {
+            self.open_grace_past_a_limit();
+        }
         Ok(())
     }
 
@@ -1067,6 +1080,63 @@ mod served {
         let err = rig.device.slew_to_target_async().await.unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
         assert!(err.message.contains("no target"), "{err}");
+        rig.shutdown().await;
+    }
+
+    /// A mount at hour angle +0.6 h on the west side: past a west limit
+    /// of 0.5 h, counterweight-up.
+    fn past_the_west_limit(mount: MountSeed) -> StatePatch {
+        StatePatch {
+            mount: Some(mount),
+            hour_angle_hours: Some(0.6),
+            declination_degrees: Some(20.0),
+            pier_side: Some(crate::simulator::state::Side::West),
+            fixed_limit_hours: Some(3.0),
+            slew_degrees_per_second: Some(10.0),
+            ..StatePatch::default()
+        }
+    }
+
+    fn west_limit() -> Value {
+        json!({"guard": {"west_limit_hours": 0.5}})
+    }
+
+    #[tokio::test]
+    async fn test_grace_outlives_a_goto_the_controller_refuses() {
+        let patch = StatePatch {
+            goto_answer: Some(crate::simulator::state::GotoAnswer::RefuseSilently),
+            ..past_the_west_limit(MountSeed::Still)
+        };
+        let rig = rig(west_limit(), &patch).await;
+        rig.device.set_tracking(true).await.unwrap();
+        assert!(rig.device.motion.grace.is_open(Instant::now()));
+        let (ra, dec) = target_at(&rig.device, 20.0).await;
+        let err = rig
+            .device
+            .slew_to_coordinates_async(ra, dec)
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("refused the goto"), "{err}");
+        assert!(sent(&rig.sim, ":MS#"), "the goto reached the controller");
+        assert!(
+            rig.device.motion.grace.is_open(Instant::now()),
+            "a refused goto is no slew: the grace stays open"
+        );
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_tracking_true_on_a_tracking_mount_opens_no_grace() {
+        let rig = rig(west_limit(), &past_the_west_limit(MountSeed::Tracking)).await;
+        // A short grace holds the guard off for the test; re-asserting
+        // Tracking true must not lengthen it.
+        rig.device.motion.grace.open(Duration::from_secs(2));
+        rig.device.set_tracking(true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert!(
+            !rig.device.motion.grace.is_open(Instant::now()),
+            "Tracking true on a tracking mount reopened the grace"
+        );
         rig.shutdown().await;
     }
 

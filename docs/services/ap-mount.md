@@ -1478,10 +1478,15 @@ the operator's or the workflow's.
   a **grace** of `guard.tracking_grace` (60 s by default) for the slew
   that follows: the guard holds off until a slew starts or the grace
   ends. The grace is opened under the motion lock, which the guard takes
-  before its stop, so a stop already waiting on the lock finds it. A slew that starts carries the mount
-  to a target that cleared both checks; with none, the guard stops
-  tracking at the end of the grace. One grace follows each
-  `Tracking = true`.
+  before its stop, so a stop already waiting on the lock finds it. A slew starts when the controller
+  accepts its goto, or when a goto's outcome is left unknown; one the
+  controller refuses, or that is never sent, leaves the grace open, and
+  until the goto's answer the slew's claim holds the guard off. A slew
+  that starts carries the mount to a target that cleared both checks;
+  with none, the guard stops tracking at the end of the grace. One grace
+  follows each `Tracking = true` on a mount that was not tracking; a
+  `Tracking = true` written to a mount already tracking opens none, so a
+  client that re-asserts tracking never holds the guard off.
 - **A slew whose path crosses a limit** is left to run, and its target
   cleared both checks when it was asked.
 
@@ -1749,8 +1754,8 @@ because a write failed or stalls, survives the reload, and every write
 of the process goes through that one writer, which writes what memory
 holds when it writes: no write of the retired server can land after one
 of the new. A record that exists and does not parse is held as the
-closed side, the verdict uninitialized and no park record, and written
-over at its next change.
+closed side, the verdict uninitialized, no park record and the watchdog
+disarmed, and written over at its next change.
 
 ### The park record
 
