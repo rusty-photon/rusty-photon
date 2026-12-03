@@ -11,9 +11,9 @@ stands.
 
 Superseded in part by
 [ADR-030](030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
-(2026-12-02): in decision 2, a guiding train's train lease as a holder
-of the guard, and with it the lease's read of the guider; and decision
-3 whole. The rest stands.
+(2026-12-02): decisions 2 and 3 whole. The train lease keeps other
+workflows off the guiding train, and the guide camera guard retires.
+Decision 1 stands: the guider serves no camera lease.
 
 ## Context
 

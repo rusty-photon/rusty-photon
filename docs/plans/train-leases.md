@@ -190,7 +190,7 @@ it acts as nobody's holder. `release_train_lease` releases a lease by
 its id, as its holder does, or by its handle, which is the operator's
 force release. The holder's next call is refused, naming the release.
 
-### D11: Guiding runs under the lease
+### D11: Guiding runs under the lease, and the guide camera guard retires
 
 `start_guiding`, `dither` and `resume_guiding` carry the lease that
 holds the guiding train and claims the mount, and `pause_guiding` and
@@ -201,15 +201,18 @@ with it.
 
 The guide camera guard
 ([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard))
-stays, with one job. Alpaca gives a camera one exposure, one image slot
-and one set of settings for all its clients, so `rp`'s captures through
-the guide camera and the guider's run must not overlap. Inside a lease,
-the guard keeps the holder's own captures off the guide camera while the
-guider uses it, call by call, as it does today: a capture is refused
-while the guider runs, and a start while a capture is on the camera. A
-lease no longer holds the guard for its whole life: a night could not
-guide under its own lease if it did, and other workflows' starts are
-refused by D6.
+retires. It exists so that a start of guiding cannot land in another
+workflow's use of the guide camera, and the lease now refuses that
+start (D6). Alpaca still gives a camera one exposure, one image slot and
+one set of settings for all its clients, so `rp`'s captures through the
+guide camera and the guider's run must not overlap. Keeping them apart
+is the holder's job: a workflow that captures through the guide camera
+while it guides stops guiding first. `rp` reads the guider's state
+before no capture, and refuses no capture or start for the camera's
+sake. A workflow that captures while its own guiding runs, an operator
+who captures through the guide camera on a train no lease holds while
+the guider runs, and a guide run that outlived its lease are each the
+error of whoever made them, and `rp` does not guard against them.
 
 A refocus of the guiding train stops guiding, captures through the
 guide camera, re-centres and starts guiding again, all under its
@@ -321,10 +324,12 @@ apart (D7).
 ## What each service does
 
 - **`rp`:** the lease above in place of the current one, and the `lease_id`
-  on every actuating tool. The refusals of D6, and the guard without its
-  lease holder (D11). The current lease's `max_duration`, its ten-minute
-  cap, its focuser rule, its own holder's held-still devices, and the
-  wait of a call without the lease retire.
+  on every actuating tool. The refusals of D6. The current lease's
+  `max_duration`, its ten-minute cap, its focuser rule, its own holder's
+  held-still devices, its hold on the guide camera guard and the wait
+  of a call without the lease retire. Once every workflow that guides or
+  captures through the guide camera takes a lease, the guard retires
+  whole (D11).
 - **`focus-model`:** every run takes a lease, on any train, not only the
   guiding train's training runs. A run with no `lease_id` takes its own
   lease, claiming the mount; one given a `lease_id` runs under it. The
@@ -372,12 +377,14 @@ first, BDD second, code third.
 
 | Stage | Work | Status |
 |---|---|---|
-| **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard without its lease holder; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It settles the idle window's default and cap, and how `polar-align` names its train. It rewrites unified-focus.md D3 and D4 against D11 | Not started |
+| **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard's retirement at L6; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It settles the idle window's default and cap, and how `polar-align` names its train. It rewrites unified-focus.md D3 and D4 against D11 | Not started |
 | **L2** | `rp`: the new lease and its refusals, the `lease_id` on every actuating tool, renewal and the listing; `focus-model` moved onto it in the same change, since its BDD drives the lease | Not started |
 | **L3** | `session-runner`: the night's lease from dusk to dawn, a run's own lease outside a night, the id on every call and in the run's record, renewal across waits, re-acquire after an unsafe spell or an `rp` restart | Not started |
 | **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Not started |
 | **L5** | `polar-align`: a run's lease, claiming the mount | Not started |
-| **L6** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../validation/README.md) | Not started |
+| **L6** | `rp`: the guide camera guard retires (D11). Until then a capture and a start of guiding still refuse each other through it, and from L2 no lease holds it | Not started |
+| **L7** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../validation/README.md) | Not started |
 
 L1 comes first and L2 next. L3, L4 and L5 need L2 and run in any order.
-L6 needs L3.
+L6 needs L3 and L4: the guard keeps protecting a dark build and a focus
+run on the guiding train until both take a lease. L7 needs L3.

@@ -4,8 +4,8 @@
 
 Accepted (2026-12-02, by the owner). Supersedes in part
 [ADR-026](026-rp-keeps-its-guide-camera-captures-and-the-guider-apart.md):
-in decision 2, the guiding train's train lease as a holder of the guide
-camera guard; and decision 3 whole. The rest of ADR-026 stands. The
+decisions 2 and 3 whole, the guide camera guard and a lease's step that
+takes it. Its decision 1 stands: the guider serves no camera lease. The
 plan that carries this decision out is
 [`docs/plans/train-leases.md`](../plans/train-leases.md).
 
@@ -65,9 +65,10 @@ most one workflow holds a train at a time.**
 10. An operator lists the live leases, which name each lease by a handle
     and never by its id, and can release any of them by its handle.
 11. Guiding runs under the lease that holds the guiding train and claims
-    the mount. The guide camera guard keeps the holder's own captures
-    and the guider's run apart, call by call, and no lease holds it for
-    its whole life.
+    the mount, and the guide camera guard retires. The lease refuses
+    every other workflow's start of guiding. A workflow that captures
+    through the guide camera while it guides stops guiding first; `rp`
+    guards neither that nor a capture on a train no lease holds.
 12. A night holds one lease from before dusk's first step to after
     dawn's last, around every step and run of the night.
 
@@ -92,8 +93,10 @@ most one workflow holds a train at a time.**
   unsafe transition and takes them back when it resumes, as it does
   after an `rp` restart. Another workflow can take one in between, and
   the night then ends as on any refusal.
-- **The guide camera guard keeps one job:** captures and the guider's
-  run never overlap on the camera.
+- **The guide camera guard retires,** once every workflow that guides or
+  captures through the guide camera takes a lease. Keeping a workflow's
+  own captures off the guide camera while it guides is that workflow's
+  job, and a mistake there costs that workflow's frames.
 
 ## References
 
