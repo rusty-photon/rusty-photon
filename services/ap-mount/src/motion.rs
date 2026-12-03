@@ -142,6 +142,12 @@ impl Claim {
         self.superseded
     }
 
+    /// The means to learn, without waiting, how the claim ended.
+    #[must_use]
+    pub fn end_watch(&self) -> EndWatch {
+        EndWatch(self.end.clone())
+    }
+
     /// Waits until the claim ends, and says why.
     pub async fn ended(&mut self) -> SlewEnd {
         loop {
@@ -154,6 +160,19 @@ impl Claim {
                 return last.unwrap_or(SlewEnd::Stopping);
             }
         }
+    }
+}
+
+/// How a claim ended, read without waiting: `None` while it holds the
+/// slot.
+#[derive(Debug, Clone)]
+pub struct EndWatch(watch::Receiver<Option<SlewEnd>>);
+
+impl EndWatch {
+    /// Why the claim ended, or `None` while it holds.
+    #[must_use]
+    pub fn ended(&self) -> Option<SlewEnd> {
+        *self.0.borrow()
     }
 }
 
@@ -250,6 +269,21 @@ impl Slot {
         let kind = lock(&self.current).as_ref().map(|h| h.kind);
         match kind {
             Some(ClaimKind::Park(position)) => Some(position),
+            _ => None,
+        }
+    }
+
+    /// The pose of the park that holds the slot, if a park does, and the
+    /// means to learn how that park ends.
+    #[must_use]
+    pub fn park_in_flight_end(&self) -> Option<(ParkPosition, EndWatch)> {
+        let current = lock(&self.current);
+        match current.as_ref() {
+            Some(Held {
+                kind: ClaimKind::Park(position),
+                end,
+                ..
+            }) => Some((*position, EndWatch(end.subscribe()))),
             _ => None,
         }
     }
@@ -845,6 +879,25 @@ mod tests {
             slot.try_claim().is_none(),
             "a slew is refused during a park"
         );
+    }
+
+    #[test]
+    fn test_slot_park_in_flight_end_tells_how_the_park_ends() {
+        let slot = Slot::new();
+        assert!(slot.park_in_flight_end().is_none());
+        let park = slot.claim_park(ParkPosition::Park2).unwrap();
+        let (position, end) = slot.park_in_flight_end().unwrap();
+        assert_eq!(position, ParkPosition::Park2);
+        assert_eq!(end.ended(), None);
+        slot.end(park.id(), SlewEnd::Ended);
+        assert_eq!(end.ended(), Some(SlewEnd::Ended));
+    }
+
+    #[test]
+    fn test_slot_slew_has_no_park_in_flight_end() {
+        let slot = Slot::new();
+        let _slew = slot.try_claim().unwrap();
+        assert!(slot.park_in_flight_end().is_none());
     }
 
     #[test]

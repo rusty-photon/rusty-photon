@@ -32,7 +32,6 @@ Feature: The resume after a power cut
     And a running ap-mount service
     And a client is connected
 
-  @wip
   Scenario: The dawn park writes a holding record and ParkMatchesPowerUpPose reads true
     When a client calls Park
     And the park ends

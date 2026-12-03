@@ -63,14 +63,10 @@ Feature: Request order and overlapping motion
       | request                                                                  |
       | a client pulses north for 500 ms                                         |
 
-  @wip
   Scenario: N.I.N.A.'s park joins a park to the configured pose, its own pose unserved
     Given a client calls Park
     And the command log is noted
-    When a client sends the CommandString ":Q"
-    And a client sends the CommandString ":Sd+00*00:00.0"
-    And a client sends the CommandString ":Sh-06:00:00.00"
-    And a client sends the CommandString ":MS"
+    When N.I.N.A. sends its park opening with declination "+00*00:00.0" and hour angle "-06:00:00.00"
     Then the answer is "0"
     And the controller received nothing but reads since the note
     And the service log holds a info line naming "joined"

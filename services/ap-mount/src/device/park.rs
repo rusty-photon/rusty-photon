@@ -8,6 +8,11 @@
 //!   client that leaves ends nothing, follows the goto to its end, keeps
 //!   its claim through a dropped link, and under the lock with a fresh
 //!   reading sends `:KA#` at the pose and writes the park record.
+//!   N.I.N.A.'s park, translated from `CommandString`, runs the same
+//!   sequence to the pose it names, and joins a park to the configured
+//!   pose in flight rather than supersede it.
+//! - **The park in place**, N.I.N.A.'s Park 0, under the motion lock after
+//!   a status read of its own: `:Q#` if anything moves, `:RT9#`, `:KA#`.
 //! - **Unpark** of an initialized parked mount voids the park record, then
 //!   `:Q#` and `:RT9#`; of an uninitialized parked one, the resume where
 //!   the key and the record allow it.
@@ -36,7 +41,7 @@ use super::MountDevice;
 use crate::codec::GtoCodec;
 use crate::config::ParkPosition;
 use crate::error::ApMountError;
-use crate::motion::{blocking_deadline, SlewEnd, WATCH_GAP};
+use crate::motion::{blocking_deadline, ClaimKind, EndWatch, SlewEnd, WATCH_GAP};
 use crate::park::Pose;
 use crate::state_record::Verdict;
 
@@ -89,6 +94,27 @@ pub struct Initialized {
     pub source: InitSource,
     pub pem_playback: bool,
     pub parked: bool,
+}
+
+/// Who asks for a park: a client's `Park`, or N.I.N.A.'s park translated
+/// from `CommandString`, which joins a park to the configured pose in
+/// flight rather than supersede it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ParkAsker {
+    Client,
+    Nina,
+}
+
+/// How a park request was served.
+#[derive(Debug, Clone)]
+pub(super) enum ParkServed {
+    /// Its sequence has ended: a mount already parked at the pose, an
+    /// uninitialized controller that reads parked, or a park in place
+    /// confirmed.
+    Nothing,
+    /// A park is on its way, the request's own or one it joined; the watch
+    /// says how it ends.
+    Underway(EndWatch),
 }
 
 const fn is_parked(s: &StatusString) -> bool {
@@ -163,29 +189,52 @@ impl MountDevice {
     /// `Park`: the gates, the claim and the goto to the configured pose,
     /// returning once the goto is accepted; the watch finishes the park.
     pub(super) async fn park(&self) -> Result<(), ApMountError> {
-        self.run(|this| async move { on_session!(this, session => this.park_on(session)) })
-            .await
+        let position = self.manager.park().position;
+        self.park_to(position, ParkAsker::Client).await.map(|_| ())
     }
 
-    async fn park_on(&self, session: &Session<GtoCodec>) -> Result<(), ApMountError> {
-        let pose = self.configured_pose()?;
+    /// A park to `position` for `asker`: `Park`'s sequence, its gates, its
+    /// claim and its watch, to that pose. Says how it was served.
+    pub(super) async fn park_to(
+        &self,
+        position: ParkPosition,
+        asker: ParkAsker,
+    ) -> Result<ParkServed, ApMountError> {
+        self.run(move |this| async move {
+            on_session!(this, session => this.park_on(session, position, asker))
+        })
+        .await
+    }
+
+    async fn park_on(
+        &self,
+        session: &Session<GtoCodec>,
+        position: ParkPosition,
+        asker: ParkAsker,
+    ) -> Result<ParkServed, ApMountError> {
+        let settings = self.manager.park();
+        let pose = settings
+            .pose(position)
+            .map_err(|e| refused(format!("the park pose {position}: {e}")))?;
+        let configured = settings.position;
         let motion_lock = self.manager.motion_lock().lock().await;
         let status = self.manager.fresh_status(session).await?;
         let parked = is_parked(&status);
         if self.manager.controller().verdict() == Verdict::Uninitialized {
-            return self.park_uninitialized(parked);
+            return self
+                .park_uninitialized(parked)
+                .map(|()| ParkServed::Nothing);
         }
         if parked {
             if let Some(reading) = self.manager.fresh_reading(session).await? {
-                if pose.holds(&reading, &self.manager.park().tolerance) {
+                if pose.holds(&reading, &settings.tolerance) {
                     debug!(%pose, "Park of a mount parked at the pose sends nothing");
-                    return Ok(());
+                    return Ok(ParkServed::Nothing);
                 }
             }
         }
-        if self.motion.slot.park_in_flight() == Some(pose.position) {
-            debug!(%pose, "Park joins the park to the configured pose in flight");
-            return Ok(());
+        if let Some(end) = self.joined_park(position, configured, asker) {
+            return Ok(ParkServed::Underway(end));
         }
         let deadline = blocking_deadline(
             status.slew_rate,
@@ -203,7 +252,11 @@ impl MountDevice {
             close(watch_session).await;
             return Err(refused("the service is stopping: no park is taken"));
         };
+        if let Some(ClaimKind::Park(other)) = claim.superseded() {
+            info!("the park to {position} superseded the park to {other} in flight");
+        }
         let id = claim.id();
+        let end = claim.end_watch();
         self.motion.pulses.end_all();
         let sent = self
             .send_park(session, &pose, &status, claim.superseded().is_some())
@@ -238,7 +291,7 @@ impl MountDevice {
         match outcome {
             Ok(seen) => {
                 self.watch_park(watch_session, id, pose, accepted_at, seen, deadline);
-                Ok(())
+                Ok(ParkServed::Underway(end))
             }
             Err(e) => {
                 self.motion.slot.end(id, SlewEnd::ParkFailed);
@@ -250,6 +303,115 @@ impl MountDevice {
                 Err(e)
             }
         }
+    }
+
+    /// The park in flight a park to `position` for `asker` joins: one to
+    /// the same pose, or for N.I.N.A.'s park, one to the `configured` pose,
+    /// whose pose wins.
+    fn joined_park(
+        &self,
+        position: ParkPosition,
+        configured: ParkPosition,
+        asker: ParkAsker,
+    ) -> Option<EndWatch> {
+        let (in_flight, end) = self.motion.slot.park_in_flight_end()?;
+        if in_flight == position {
+            debug!(%position, "the park joins the park to its pose in flight");
+            return Some(end);
+        }
+        if asker == ParkAsker::Nina && in_flight == configured {
+            info!(
+                "N.I.N.A.'s park to {position} joined the park to the configured pose \
+                 {configured} in flight; {position} is not served"
+            );
+            return Some(end);
+        }
+        None
+    }
+
+    /// The park in place N.I.N.A.'s Park 0 asks for, under the motion lock
+    /// after a status read of its own: a parked mount is sent nothing, and
+    /// a park to the configured pose in flight is joined. Otherwise the
+    /// claim of a slew or of a park to another pose is voided and every
+    /// pulse chain ended, then `:Q#` if anything moves, `:RT9#`, `:KA#`,
+    /// and a status read that shows parked. Refused, nothing sent, on an
+    /// uninitialized controller that is not parked, where a `:KA#` would
+    /// replace the park the controller stored.
+    pub(super) async fn park_in_place(&self) -> Result<ParkServed, ApMountError> {
+        self.run(|this| async move { on_session!(this, session => this.park_in_place_on(session)) })
+            .await
+    }
+
+    async fn park_in_place_on(
+        &self,
+        session: &Session<GtoCodec>,
+    ) -> Result<ParkServed, ApMountError> {
+        let _motion_lock = self.manager.motion_lock().lock().await;
+        let status = self.manager.fresh_status(session).await?;
+        if is_parked(&status) {
+            debug!("the park in place of a parked mount sends nothing");
+            return Ok(ParkServed::Nothing);
+        }
+        if self.manager.controller().verdict() == Verdict::Uninitialized {
+            return self.park_uninitialized(false).map(|()| ParkServed::Nothing);
+        }
+        let settings = self.manager.park();
+        if let Some((in_flight, end)) = self.motion.slot.park_in_flight_end() {
+            if in_flight == settings.position {
+                info!(
+                    "N.I.N.A.'s park in place joined the park to the configured pose \
+                     {in_flight} in flight; the park in place is not served"
+                );
+                return Ok(ParkServed::Underway(end));
+            }
+        }
+        let voided = self.motion.slot.void(SlewEnd::Superseded);
+        if voided {
+            info!("the park in place superseded the slew or park in flight");
+        }
+        self.motion.pulses.end_all();
+        if voided || status.is_slewing() || status.is_moving() {
+            debug!(voided, "the park in place stops the motion in flight");
+            self.manager.ask(session, Command::Stop(Stop::Quit)).await?;
+            let still = self
+                .read_until(session, self.config.park.stop_wait, |s| {
+                    !s.is_slewing() && !s.is_moving()
+                })
+                .await?;
+            if !still {
+                warn!(
+                    "the mount still read moving {:?} after the park in place's quit; the \
+                     park goes on",
+                    self.config.park.stop_wait
+                );
+            }
+        }
+        self.manager
+            .ask(session, Command::Stop(Stop::TrackingOff))
+            .await?;
+        self.manager.ask(session, Command::Park).await?;
+        let shown = self
+            .read_until(session, self.manager.stop_wait(), is_parked)
+            .await?;
+        if !shown {
+            warn!("the park in place failed: the controller did not read parked after :KA#");
+            return Err(refused(
+                "the park in place failed: the controller did not read parked after :KA#",
+            ));
+        }
+        if let (Ok(pose), Ok(Some(reading))) = (
+            settings.configured_pose(),
+            self.manager.fresh_reading(session).await,
+        ) {
+            if pose.holds(&reading, &settings.tolerance) {
+                self.manager
+                    .controller()
+                    .record()
+                    .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+            }
+        }
+        debug!("the park in place parked the mount where it stands");
+        Ok(ParkServed::Nothing)
     }
 
     /// `Park` of a controller judged uninitialized: a success with nothing

@@ -10,7 +10,11 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
   never folded, and the declination within
   nina_park.declination_window_degrees (0.5). The replies are what the
   controller would answer: 1 to :Sd, :Sh and :RD0.00000, 0 to an accepted
-  :MS, an empty string to the rest. Anything outside the plugin's park
+  :MS, an empty string to the rest. An :MS whose park is refused answers
+  the park's error, and the closing :KA answers it again with nothing
+  sent. The strings are the plugin's own: Park 1's hour angle unsigned,
+  Park 4's signed, the declinations of Parks 1, 4 and 5 to the whole
+  arcsecond. Anything outside the plugin's park
   answers INVALID_VALUE with nothing sent. CommandBlind and CommandBool
   answer NOT_IMPLEMENTED.
 
@@ -22,7 +26,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | slew_degrees_per_second | 30.0  |
       | site_latitude_degrees   | 31.5  |
 
-  @wip
   Scenario Outline: Park <n> from an unparked mount becomes the driver's park to park_<n>
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -39,25 +42,24 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | :Sh<ha>    | 1      |
       | :MS        | 0      |
     And the controller received, in order, since the note:
-      | frame       |
-      | :RT9#       |
-      | :Sd         |
-      | :Sh<ha>#    |
-      | :MS#        |
+      | frame            |
+      | :RT9#            |
+      | :Sd              |
+      | :Sh<driver_ha>#  |
+      | :MS#             |
     When the park ends
     And N.I.N.A. sends its park closing
     Then the request succeeds
     And the controller is now "parked"
 
     Examples:
-      | n | dec          | ha           |
-      | 1 | +58*30:00.0  | 11:59:59.80  |
-      | 2 | +00*00:00.0  | -06:00:00.00 |
-      | 3 | +89*59:59.0  | -06:00:00.00 |
-      | 4 | -58*30:00.0  | 00:00:00.20  |
-      | 5 | +58*30:00.0  | -11:59:59.80 |
+      | n | dec          | ha           | driver_ha    |
+      | 1 | +58*30:00    | 11:59:59.80  | +11:59:59.80 |
+      | 2 | +00*00:00.0  | -06:00:00.00 | -06:00:00.00 |
+      | 3 | +89*59:59.0  | -06:00:00.00 | -06:00:00.00 |
+      | 4 | -58*30:00    | +00:00:00.20 | +00:00:00.20 |
+      | 5 | +58*30:00    | -11:59:59.80 | -11:59:59.80 |
 
-  @wip
   Scenario: Park 3 from a mount parked there succeeds with nothing sent
     Given the controller is "parked"
     And a running ap-mount service
@@ -68,7 +70,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the request succeeds
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: Park 0 parks in place
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -82,7 +83,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | :KA#  |
     And the controller is now "parked"
 
-  @wip
   Scenario: Park 0 on an uninitialized controller is refused, nothing sent
     Given the controller is "uninitialized and still"
     And a running ap-mount service
@@ -92,7 +92,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the request fails with INVALID_OPERATION
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: A closing :KA after a refused park answers the park's error and sends no park in place
     Given the controller is seeded with:
       | field       | value           |
@@ -106,7 +105,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the request fails with INVALID_OPERATION
     And the controller did not receive ":KA#" since the note
 
-  @wip
   Scenario: A translated park to another pose is superseded by a Park to the configured pose
     Given the controller is seeded with:
       | field                   | value |
@@ -121,7 +119,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     And the controller received ":Sd+89*59:00.0#" since the note
     And the service log holds a info line naming "superseded"
 
-  @wip
   Scenario: An hour angle outside every pose's window answers INVALID_VALUE, nothing sent
     Given the controller is "unparked and tracking"
     And a running ap-mount service
@@ -131,7 +128,6 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
     Then the last answer was INVALID_VALUE
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario Outline: The string <string> outside the plugin's park answers INVALID_VALUE, nothing sent
     Given the controller is "unparked and tracking"
     And a running ap-mount service
