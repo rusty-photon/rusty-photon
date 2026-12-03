@@ -85,7 +85,7 @@ Feature: N.I.N.A.'s Astro-Physics park through CommandString
       | :KA#  |
     And the controller is now "parked"
 
-  Scenario: Park 0 after an Unpark parks in place, not as the closing of the earlier park
+  Scenario: The closing of a park the mount has left by an Unpark parks it in place again
     Given the controller is "unparked and tracking"
     And a running ap-mount service
     And a client is connected

@@ -54,6 +54,12 @@ use crate::manager::MountManager;
 use crate::motion::Motion;
 use crate::state_record::Verdict;
 
+/// How long a request waits for a change to the state record to reach the
+/// disk before it answers, or before it sends what ends a park. A change
+/// the disk has not taken by then is held in memory, which the driver acts
+/// on, and written at the writer's next attempt.
+const RECORD_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The mount, as Alpaca's Telescope 0.
 #[derive(Debug, Clone)]
 pub struct MountDevice {
@@ -115,6 +121,23 @@ impl MountDevice {
             )));
         }
         Ok(())
+    }
+
+    /// Waits up to [`RECORD_WRITE_WAIT`] for the state record's file to
+    /// hold what memory holds, after `what` changed it.
+    async fn record_written(&self, what: &str) {
+        if !self
+            .manager
+            .controller()
+            .record()
+            .written_within(RECORD_WRITE_WAIT)
+            .await
+        {
+            debug!(
+                what,
+                "the state record's change is not on disk yet; memory holds it"
+            );
+        }
     }
 
     /// The gate of a controller that may not know where it points.

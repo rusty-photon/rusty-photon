@@ -70,6 +70,12 @@ impl Rig {
         }
     }
 
+    /// The state record's file as it stands on disk now.
+    pub fn record_file(&self) -> Value {
+        let text = std::fs::read_to_string(self._dir.path().join("r.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
     pub async fn shutdown(self) {
         self.manager.transport().shutdown().await.unwrap();
     }

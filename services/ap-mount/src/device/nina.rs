@@ -1012,7 +1012,7 @@ mod served {
     }
 
     #[tokio::test]
-    async fn test_nina_park_0_after_an_unpark_parks_in_place() {
+    async fn test_nina_closing_of_a_park_left_by_an_unpark_parks_it_in_place_again() {
         let rig = rig(json!({}), &tracking()).await;
         opening(&rig, "+89*59:59.0", "-06:00:00.00").await.unwrap();
         rig.until_parked().await;

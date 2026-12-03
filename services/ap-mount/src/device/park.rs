@@ -45,11 +45,6 @@ use crate::motion::{blocking_deadline, ClaimKind, EndWatch, SlewEnd, WATCH_GAP};
 use crate::park::Pose;
 use crate::state_record::Verdict;
 
-/// How long a request waits for a park record's void to reach the disk
-/// before it sends what ends a park. A void the disk does not take in time
-/// is still held in memory, which refuses a resume in this process.
-const VOID_WRITE_WAIT: Duration = Duration::from_secs(2);
-
 /// How far the site may read back from what was written, in degrees: one
 /// arcsecond, the long format's resolution.
 const SITE_READBACK_DEGREES: f64 = 1.0 / 3_600.0 + 1e-9;
@@ -174,14 +169,8 @@ impl MountDevice {
     /// Voids the park record, and waits for the void to reach the disk,
     /// before the caller sends what ends a park.
     async fn void_park_record_written(&self, reason: &str) {
-        let record = self.manager.controller().record();
-        record.void_park_record(reason);
-        if !record.written_within(VOID_WRITE_WAIT).await {
-            debug!(
-                reason,
-                "the park record's void is not on disk yet; memory holds it"
-            );
-        }
+        self.manager.controller().record().void_park_record(reason);
+        self.record_written(reason).await;
     }
 
     // --- Park -------------------------------------------------------------
@@ -805,6 +794,7 @@ impl MountDevice {
             )));
         }
         self.manager.controller().clear_verdict();
+        self.record_written("the resume").await;
         info!(
             "the controller was resumed from its park at {}",
             pose.position
@@ -930,6 +920,7 @@ impl MountDevice {
                     .set_park_record(settings.holding_record(&reading, SystemTime::now()));
             }
         }
+        self.record_written("the initialization").await;
         info!("the controller is initialized from {}", request.source);
         Ok(Initialized {
             source: request.source,

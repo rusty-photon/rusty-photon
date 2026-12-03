@@ -48,10 +48,6 @@ pub(super) const SUPPORTED_ACTIONS: [&str; 6] = [
 const FEED_NOT_BUILT: &str = "the servo's watchdog commands are not on record (stage A0), so the \
                               driver does not feed the watchdog";
 
-/// How long the watchdog's Actions wait for the state record to reach the
-/// disk before they answer, as a park record's void waits.
-const RECORD_WRITE_WAIT: Duration = Duration::from_secs(2);
-
 /// `InitializeController`'s parameters.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,7 +160,10 @@ impl MountDevice {
         // controller's: the link may be down because its power was cut
         // while it was not parked.
         let reconnecting = self.manager.transport().is_reconnecting();
-        let matches = settings.resume_after_power_cut && holds && parked && !reconnecting;
+        // So may the status a stalled poll last read.
+        let stalled = self.manager.safety_work_stopped();
+        let matches =
+            settings.resume_after_power_cut && holds && parked && !reconnecting && !stalled;
         let (state, void_reason) = match record.as_ref() {
             None => ("none", None),
             Some(_) if holds => ("holds", None),
@@ -180,6 +179,7 @@ impl MountDevice {
         debug!(
             matches,
             reconnecting,
+            stalled,
             record = state,
             "ParkMatchesPowerUpPose"
         );
@@ -258,19 +258,14 @@ impl MountDevice {
         Ok(self.watchdog_state())
     }
 
-    /// Records the operator's disarm, or its clearing, and waits up to
-    /// [`RECORD_WRITE_WAIT`] for the state record to reach the disk, so
-    /// the Action answers once the file holds it. A disk that has not taken
-    /// it by then leaves it held in memory, written at the next attempt.
+    /// Records the operator's disarm, or its clearing, and answers once the
+    /// state record's file holds it, or once the wait for the disk ends.
     async fn record_disarm(&self, disarmed: bool) {
-        let record = self.manager.controller().record();
-        record.set_watchdog_disarmed(disarmed);
-        if !record.written_within(RECORD_WRITE_WAIT).await {
-            debug!(
-                disarmed,
-                "the watchdog's disarm is not on disk yet; memory holds it"
-            );
-        }
+        self.manager
+            .controller()
+            .record()
+            .set_watchdog_disarmed(disarmed);
+        self.record_written("the operator's watchdog disarm").await;
     }
 
     /// `WatchdogState`: the feed and why it is not armed. The feed is not
@@ -493,6 +488,57 @@ mod served {
         let answer = call(&rig, PARK_MATCHES_POWER_UP_POSE, "").await;
         assert_eq!(answer["matches"], false, "{answer}");
         assert_eq!(answer["record"], "holds", "{answer}");
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_park_matches_power_up_pose_reads_false_while_the_safety_work_stalls() {
+        let rig = rig(json!({"park": {"resume_after_power_cut": true}}), &parked()).await;
+        hold_the_park_record(&rig);
+        assert_eq!(
+            call(&rig, PARK_MATCHES_POWER_UP_POSE, "").await["matches"],
+            true
+        );
+        rig.sim.apply(&StatePatch {
+            garble_reads: Some(true),
+            ..StatePatch::default()
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !rig.manager.safety_work_stopped() {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the safety work did not stall"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let answer = call(&rig, PARK_MATCHES_POWER_UP_POSE, "").await;
+        assert_eq!(answer["matches"], false, "{answer}");
+        assert_eq!(answer["record"], "holds", "{answer}");
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_initialize_controller_answers_once_the_verdict_is_on_disk() {
+        let patch = StatePatch {
+            initialized: Some(false),
+            ..parked()
+        };
+        let rig = rig(json!({}), &patch).await;
+        call(
+            &rig,
+            INITIALIZE_CONTROLLER,
+            r#"{"source": "stored_park", "power_cycled": true, "at_pose": true}"#,
+        )
+        .await;
+        assert_eq!(rig.record_file()["verdict"], "initialized");
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_disarm_watchdog_answers_once_the_disarm_is_on_disk() {
+        let rig = rig(json!({}), &parked()).await;
+        call(&rig, DISARM_WATCHDOG, "").await;
+        assert_eq!(rig.record_file()["watchdog_disarmed"], true);
         rig.shutdown().await;
     }
 

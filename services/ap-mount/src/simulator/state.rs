@@ -183,6 +183,9 @@ pub struct StatePatch {
     /// Every read after the next sync answers a reply that does not
     /// decode, as a noisy line gives one; the link stays up.
     pub garble_reads_after_sync: Option<bool>,
+    /// Every read answers a reply that does not decode from now on, as a
+    /// noisy line gives one; the link stays up. `false` ends it.
+    pub garble_reads: Option<bool>,
     /// Each goto the controller accepts is carried out and its `:MS#`
     /// answers a reply that does not decode, and so do this many `:GOS#` reads after it, as a late
     /// `0` landing in a status reply gives them; `0` ends it.

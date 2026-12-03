@@ -1743,8 +1743,12 @@ it holds in memory meanwhile, so a void it could not write still
 refuses a resume in this process. A void that must be written before
 the driver sends what ends a park waits for the writer up to 2 s, and a
 disk that has not taken it by then leaves it held in memory, where it
-refuses a resume all the same, and the request goes on. Keys the record
-holds that this driver does not read are written back as they were.
+refuses a resume all the same, and the request goes on. The
+initialization and the resume, once they clear the verdict, and the
+watchdog's disarm and re-arm wait the same way before they answer, so a
+request that has answered has, unless the disk stalls, its change in the
+file. Keys the record holds that this driver does not read are written
+back as they were.
 
 **The process opens the record once.** A reload hands its new server the
 record the process already holds, with its one writer thread, rather
@@ -1886,13 +1890,16 @@ nothing, and answers a JSON string:
 
 - `matches` is true only while `park.resume_after_power_cut` is true,
   the park record holds the configured pose, site and transport
-  endpoint, the poll's last status reads the controller parked, and the
-  link is not reconnecting. A record holds only while the controller
+  endpoint, the poll's last status reads the controller parked, the
+  link is not reconnecting, and the safety work has not stopped. A record holds only while the controller
   reads parked, so the status clause is the same fact read from the
   status, and a status not yet read answers false. While the link
   reconnects the last status is from before the drop, and the drop may
   be a cut of a controller that was no longer parked, so `matches`
-  answers false until a status on the new conduit reads it.
+  answers false until a status on the new conduit reads it. A stalled
+  poll's last status may no longer be the controller's either, so
+  `matches` answers false while the safety work counts as stopped
+  ([§ The poll and the safety work](#the-poll-and-the-safety-work)).
 - `record` is `holds`, `void` (with `void_reason`, naming what voided it)
   or `none`. A record written as holding whose pose, site or endpoint is
   not the configured one reads `void`, its `void_reason` saying so,
@@ -2106,7 +2113,7 @@ answers a JSON object.
 | `PemState` | none | Read-only | `{"pem": "playback"}`: `off`, `playback`, `recording`, `encoder` |
 | `InitializeController` | `{"source": "stored_park" or "park_1".."park_5", "power_cycled": true, "at_pose": true}` (`at_pose` from either source) | The initialization ([§ Initialization](#initialization)) | `{"initialized": true, "source": "…", "pem_playback": true, "parked": true}`; a refusal is `INVALID_OPERATION` with the reason, malformed parameters `INVALID_VALUE` |
 | `WatchdogState` | none | Read-only | `{"enabled": true, "armed": true, "disarmed_by_operator": false, "interval": "5m", "action": "in_place_set" or "in_place_confirmed" or "unknown", "last_reset": "…", "not_armed_because": [ … ]}` |
-| `DisarmWatchdog` | none | The operator's disarm ([§ Disarm and re-arm](#disarm-and-re-arm)), written to the state record, voiding the park record; logged at `info!`. It answers once the file holds the change, or after 2 s with the change held in memory, as a void that must be written waits | `WatchdogState`'s answer |
+| `DisarmWatchdog` | none | The operator's disarm ([§ Disarm and re-arm](#disarm-and-re-arm)), written to the state record, voiding the park record; logged at `info!`. It answers once the file holds the change, or after 2 s with the change held in memory ([§ The state record](#the-state-record)) | `WatchdogState`'s answer |
 | `ArmWatchdog` | `{"action_in_place": true}`, required where A0 found no command that sets the action; absent or false is `INVALID_OPERATION` naming it | Clears the operator's disarm, waiting for the state record as `DisarmWatchdog` does; the feed arms at the next tick where every condition holds; logged at `info!` | `WatchdogState`'s answer |
 
 **Until A0 has captured the watchdog's commands** the feed is not built
