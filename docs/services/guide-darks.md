@@ -172,16 +172,19 @@ train.
     exposure it was taking, as a failed capture does, and the cleanup
     puts back what it can.
   - Under its caller's lease, the build ends at the refusal: the
-    refusal fails the exposure it was taking, the cleanup puts back
-    what it can, and the result's `failed` carries the refusal. Taking
-    the lease again is the caller's, and so is the choice to call the
-    tool again.
+    cleanup puts back what it can, and the build answers with a tool
+    error that carries `rp`'s refusal, so the caller learns at once
+    that its lease ended. The masters already sent stay in the
+    guider's library. Taking the lease again is the caller's, and so
+    is the choice to call the tool again.
+  - A lease that ended idle is met as after the unsafe transition.
   - A lease an operator released ends the build, whoever took it: the
     refusal's reason tells a release from the unsafe transition and a
-    restart.
+    restart. The build puts nothing back: the operator holds the
+    devices now.
 - **A put-back on a train another workflow holds.** A put-back refused
-  because the build's lease is no longer held is sent again without the
-  id. On a train no lease holds, it runs as any call does. A reopen
+  because the build's lease is no longer held, after anything but an
+  operator's release, is sent again without the id. On a train no lease holds, it runs as any call does. A reopen
   refused because another workflow's lease now holds the cover (`rp`'s
   `is held by lease <handle> (<holder>)`) leaves the cover to that
   holder: `cover` reads `closed`, and `warnings` names the cover and
@@ -506,7 +509,10 @@ without the `gate` map the two tools come up gated:
 
 The `rp` tools the provider calls are exactly the `requires_tools` list.
 The three lease tools are in it for [the train lease](#the-train-lease),
-which stage L4 builds.
+which stage L4 builds. `rp` refuses to start when a tool a plugin
+requires is missing from its catalog, so a rig's `plugins[]` entry
+lists them once an `rp` build that serves them (stage L2) is installed
+there.
 A guiding train whose cover the build is to close lists its cover
 calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
 

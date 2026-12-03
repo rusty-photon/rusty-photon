@@ -271,5 +271,6 @@ design first, BDD second, code third.
 | U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block, the `guide` metric and the watch's escalation retire; the refocus plan's guide-train step names the guide camera (D1, D5). Each rig's `plugins[]` entry for focus-model drops `auto_focus` before a U4 build is installed on it | Not started |
 | U5 | On sky: a guide refocus on pier1, the EAF through the main camera and the Scops OAG's focuser through the guide camera, guiding stopped, the field re-centred and guiding started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |
 
-U2 lands before U3 and U3 before U4, so no build has a night document
+U2 needs [train-leases.md](train-leases.md)'s L2, whose lease its
+re-centre and start carry. U2 lands before U3 and U3 before U4, so no build has a night document
 calling a tool `rp` no longer serves. U5 needs pier1 at G5.

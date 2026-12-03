@@ -93,8 +93,11 @@ and either `required: true` or a `default`:
 ```
 
 - A document names the optical trains it works with, never a camera
-  or a wheel: `session-runner` leases the trains a run names, and `rp`
-  resolves each train's camera and wheel
+  or a wheel: it names its imaging train in `train_id`, and guides on
+  `rp`'s guiding train through its `guide` parameter. `session-runner`
+  leases that train, the guiding train with it when the run guides,
+  and `rp` resolves each train's camera and wheel; a call on any other
+  train is refused
   ([session-runner.md § The run's lease](../services/session-runner.md#the-runs-lease)).
 - Supplied values (the `POST /runs` body's `params`) are type-checked at
   the start; unknown or missing

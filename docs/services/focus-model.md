@@ -822,8 +822,10 @@ follows.
   as at any failed call, and puts back under the new lease.
 - **A refused re-acquire,** another workflow having taken a train in
   between, ends the run.
-- **The run's own lease, ended any other way,** an operator's force
-  release or an idle end, ends the run, which acquires nothing again.
+- **The run's own lease, ended idle,** is acquired again as after the
+  unsafe transition.
+- **The run's own lease, released by an operator's force release,**
+  ends the run, which acquires nothing again.
 - **A caller's lease, ended any way,** ends the run too: only a lease's
   taker acquires it again. The caller, having acquired its own lease
   again, decides whether to call again.
@@ -974,7 +976,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | A `temperature_sensor` that names a focuser `rp` does not know (the same calls) | `train 'main' names temperature_sensor 'oag-focusr', which rp does not know (focuser not found: oag-focusr); name a focuser in rp's config, or remove trains.main.temperature_sensor from focus-model.json` |
 | A training run on a guiding train whose terminal focuser an imaging train has | `guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it` |
 | `rp` refuses the run's own lease (another workflow's lease holds a device of its trains or claims the mount, an `auto_focus` sweep overlaps) | `rp`'s refusal, relayed, before anything moves, and for `focus_train` after the run is recorded; another lease's carries `is held by lease <handle> (<holder>)` |
-| The lease ended mid-run and the run does not acquire it again (a caller's lease, an operator's force release, an idle end) | the refused call's error, which carries `lease '<id>' is not held: <why>`, after the put-back |
+| The lease ended mid-run and the run does not acquire it again (a caller's lease, an operator's force release) | the refused call's error, which carries `lease '<id>' is not held: <why>`, after the put-back |
 | The run's own lease ended at the unsafe transition or by an `rp` restart, and its re-acquire is refused | `rp`'s refusal of the re-acquire, which carries `is held by lease <handle> (<holder>)`, after the put-back |
 | A put-back on a device another workflow's lease holds | the failure, then `; the focuser could not be restored to 29740: …` carrying `rp`'s refusal, which names the device, its train and `is held by lease <handle> (<holder>)`; an offsets procedure that answers names it in `restored.error` |
 | `reset_focus_model` on a train without a record | `train 'x' has no focus model` |

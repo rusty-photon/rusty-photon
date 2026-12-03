@@ -1530,17 +1530,17 @@ Operators can move any tool across the line with `safety.gate`
 | `get_mount_position` | Ungated | — | ra, dec | Read the mount's current pointing |
 | `get_tracking` | Ungated | — | tracking, can_set_tracking | Read tracking state and `CanSetTracking` capability; fails loud on read error |
 | `set_tracking` | Gated | enabled, lease_id (optional, a held [train lease](#train-lease)) | — | Enable or disable sidereal tracking |
-| `park` | Ungated | — | — | Park the mount (blocks polling `AtPark` every 100 ms until it returns `true`). Bounded by a **predicted deadline**: rp can't read the park position via Alpaca, so it sizes a worst-case full-axis traverse — `predicted = 180° / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 2, MIN_PARK_DEADLINE = 60 s)` (falls back to a 300 s ceiling with no mount configured); `predicted`/`max` ride the `park_started` envelope. `AtPark` is the ASCOM-canonical completion signal — `Slewing` is sticky on `MoveAxis` rate state and unrelated `SlewState` activity, so polling it would be over-conservative. Per ASCOM, a successful park clears `Tracking`. Unlike `slew`, does NOT auto-abort on timeout — call `abort_slew` to interrupt a stuck park. Exempt from the [mount motion gate](#mount-motion-gate): a terminal/emergency action must never queue behind an exposure |
+| `park` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | — | Park the mount (blocks polling `AtPark` every 100 ms until it returns `true`). Bounded by a **predicted deadline**: rp can't read the park position via Alpaca, so it sizes a worst-case full-axis traverse — `predicted = 180° / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 2, MIN_PARK_DEADLINE = 60 s)` (falls back to a 300 s ceiling with no mount configured); `predicted`/`max` ride the `park_started` envelope. `AtPark` is the ASCOM-canonical completion signal — `Slewing` is sticky on `MoveAxis` rate state and unrelated `SlewState` activity, so polling it would be over-conservative. Per ASCOM, a successful park clears `Tracking`. Unlike `slew`, does NOT auto-abort on timeout — call `abort_slew` to interrupt a stuck park. Exempt from the [mount motion gate](#mount-motion-gate): a terminal/emergency action must never queue behind an exposure |
 | `unpark` | Gated | lease_id (optional, a held [train lease](#train-lease)) | — | Clear the mount's `AtPark` flag. Returns immediately. Does NOT auto-enable `Tracking`; call `set_tracking` before slewing |
 | `get_park_state` | Ungated | — | at_park, can_park, can_unpark, park_matches_power_up_pose | Read park state and capabilities; fails loud on `AtPark` read error. `park_matches_power_up_pose` is the mount driver's answer to the read-only `ParkMatchesPowerUpPose` Action when its `SupportedActions` lists it (`star-adventurer-gti`: whether a power cut and power-up seed the mount where it parks); for a mount whose driver does not, it is the mount entry's `power_cut_keeps_pose` when the config sets it, and `null` when it does not. A failed Action read is a tool error ([Power Switching](#power-switching)) |
-| `abort_slew` | Ungated | — | — | Abort an in-progress mount slew or park. Per ASCOM, only valid while `Slewing == true`; the natural Alpaca error propagates otherwise |
+| `abort_slew` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | — | Abort an in-progress mount slew or park. Per ASCOM, only valid while `Slewing == true`; the natural Alpaca error propagates otherwise |
 | `set_filter` | Ungated | filter_wheel_id *or* train_id (exactly one), filter_name, lease_id (optional, a held [train lease](#train-lease)) | filter_wheel_id, filter_name, position | Change filter wheel position: waits out a move already under way, writes the slot, and blocks until the wheel names it, each wait bounded at 60 s (see [Filter Wheel Tool Details](#filter-wheel-tool-details)). `train_id` requires the train to contain exactly one filter wheel — none is an error naming the train, several is ambiguous and also an error (the sole-rotator rule of `move_rotator`, applied to wheels); the result and `filter_switch` event carry the resolved `filter_wheel_id`. Filter changes through one wheel run one at a time; one that names no lease, of a wheel a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_filter` | Ungated | filter_wheel_id | filter_name, position | Read current filter |
 | `get_cover_state` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, cover_state | Read the cover state (`NotPresent` \| `Closed` \| `Moving` \| `Open` \| `Unknown` \| `Error`) without actuating anything — e.g. so an orchestrator can restore the state it found. `train_id` resolves the train's cover calibrator; `trains` lists every train containing it. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
-| `close_cover` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, status | Close the dust cover (blocks until closed). Emits the `close_cover_started` / `close_cover_complete` / `close_cover_failed` triple. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
+| `close_cover` | Ungated | calibrator_id *or* train_id (exactly one), lease_id (optional; a securing call passes every [train lease](#train-lease)) | calibrator_id, trains, status | Close the dust cover (blocks until closed). Emits the `close_cover_started` / `close_cover_complete` / `close_cover_failed` triple. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
 | `open_cover` | Gated | calibrator_id *or* train_id (exactly one), lease_id (optional, a held [train lease](#train-lease)) | calibrator_id, trains, status | Open the dust cover (blocks until open). Emits the `open_cover_started` / `open_cover_complete` / `open_cover_failed` triple. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
 | `calibrator_on` | Ungated | calibrator_id *or* train_id (exactly one), brightness (optional), lease_id (optional, a held [train lease](#train-lease)) | calibrator_id, trains, status, brightness | Turn on flat panel at brightness (0..max_brightness, default max). Blocks until ready |
-| `calibrator_off` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, status | Turn off flat panel. Blocks until off |
+| `calibrator_off` | Ungated | calibrator_id *or* train_id (exactly one), lease_id (optional; a securing call passes every [train lease](#train-lease)) | calibrator_id, trains, status | Turn off flat panel. Blocks until off |
 | `get_train_info` | Ungated | train_id | train_id, purpose, focal_length_mm, camera_id, filter_wheel_id, filters, filter_wavelengths_nm, calibrator_id, focusers, terminal_focuser_id, terminal_focuser_shared_with, rotator_id, devices, optics | Describe an optical train without touching any device: the terminal camera, the sole filter wheel with its configured filter names in position order (`filter_wheel_id`, `filters` and `filter_wavelengths_nm` all `null` when the train has none or several; `filter_wavelengths_nm` maps each name to its configured wavelength or `null`), the cover calibrator (`null` when none), the focusers in optical order plus `terminal_focuser_id`, the last of them — the one a focus sweep of the train moves and whose probe a `temperature_changed` names for this train (`null` when the train has no focuser), `terminal_focuser_shared_with`, the ids of the other trains that terminal focuser is a member of, in config order (empty when no other train has it, or the train has no focuser; a focus provider refuses a guiding train's training run on a focuser an imaging train has), the sole rotator (`null` when none or several), the ordered `devices` list as `{id, kind}`, and `optics` — `{focal_length_mm, aperture_mm, obstruction_mm, obstruction_ratio, focal_ratio, pixel_size_um, pixel_scale_arcsec_per_pixel, microns_per_step}`, each `null` when unknown, `obstruction_ratio` being `0.0` on a train with an aperture and no obstruction (see [Train optics](#train-optics)). An unknown train is an error naming it. See [Optical Trains](#optical-trains) |
 | `get_refocus_plan` | Ungated | train_id | train_id, guide_coupled, steps | The dependency-ordered refocus sequence of a train, as a read: `steps` lists `{focuser_id, run_train_id, camera_id, metric}` in run order — the train's shared focusers upstream-first, each run in the train where it is terminal, then the train's own focuser, a guiding-train step last with `metric` `"guide"` and a `null` `camera_id`; `guide_coupled` says whether a capture step moves a focuser the guiding train shares. Nothing moves. An unknown train, or one without focusers, is an error naming it. See the [`get_refocus_plan` Contract](#get_refocus_plan-contract) |
 | `acquire_train_lease` | Ungated | lease_id, train_ids, claim_mount (optional, default `false`), idle (optional humantime, default `60s`, at most `1h`), holder (optional label) | lease_id, handle, trains, devices, cameras, mount, idle, holder | Take a workflow's lease on the trains it works with, under an id the caller names: every device of those trains, the cameras behind them, and the mount when `claim_mount` is set, all or none. Held until `release_train_lease`, `idle` with no call under it in flight, the unsafe transition or shutdown. An acquire that shares a device or the mount claim with another lease is refused at once, naming that lease's handle and holder. See [Train Lease](#train-lease) |
@@ -1553,16 +1553,16 @@ Operators can move any tool across the line with `safety.gate`
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
 | `start_cooldown` | Ungated | lease_id (optional, a held [train lease](#train-lease)) | cameras | Run the setpoint-ladder cooldown pass for every camera with a `cooler_targets_c` ladder, in the background; returns the camera ids it is driving (empty when no camera has a ladder). Idempotent: a running pass is left alone, a cooler already regulating at a ladder rung is adopted without re-selection, a running warm-up is cancelled and superseded |
-| `start_warmup` | Ungated | — | cameras | Ramp every camera `rp` is cooling warm (+5 °C steps, then cooler off), and every camera with a setpoint ladder whose cooler reads running (`CoolerOn`, or `CoolerPower` above 0) though `rp` holds no record of cooling it, in the background; returns the camera ids it is warming (empty when there are none). Idempotent: a running ramp is left alone |
+| `start_warmup` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | cameras | Ramp every camera `rp` is cooling warm (+5 °C steps, then cooler off), and every camera with a setpoint ladder whose cooler reads running (`CoolerOn`, or `CoolerPower` above 0) though `rp` holds no record of cooling it, in the background; returns the camera ids it is warming (empty when there are none). Idempotent: a running ramp is left alone |
 
 **Guider**
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
 | `start_guiding` | Gated | recalibrate (optional), settle_pixels / settle_time / settle_timeout (optional; per-call > `equipment.mount.guiding` config > service default, field by field), lease_id (optional, a held [train lease](#train-lease)) | state, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, sample_count | Start guiding and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use; what a start keeps of a run it finds is in [guider.md § `guiding/start`](guider.md#post-apiv1guidingstart). Refused when the guider's camera or mount is not the one `rp` holds (§ [Guider Service](#guider-service)), at once without the lease when a [train lease](#train-lease) holds the guiding train or claims the mount, and at once while a capture through the guide camera holds the [guide camera guard](#the-guide-camera-guard), until stage L6 retires it |
-| `stop_guiding` | Ungated | — | state | Stop the guider's run or loop and block until its exposure has ended and no pulse is in flight (idempotent) |
+| `stop_guiding` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | state | Stop the guider's run or loop and block until its exposure has ended and no pulse is in flight (idempotent) |
 | `dither` | Gated | pixels (optional; falls back to the guiding config's `dither_pixels`), unit (optional: `guide_px` default \| `main_px` \| `arcsec`), ra_only (optional), settle_* as in `start_guiding`, lease_id (optional, a held [train lease](#train-lease)) | as `start_guiding` | Move the guider's lock and block until re-settled. `unit` says how the per-call `pixels` amount is read — see the note below. The guider refuses a dither outside `guiding`, a paused or star-lost run included. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
-| `pause_guiding` | Ungated | full (optional) | state | Pause guide corrections (e.g., during readout); `full` also stops the guide frames |
+| `pause_guiding` | Ungated | full (optional), lease_id (optional; a securing call passes every [train lease](#train-lease)) | state | Pause guide corrections (e.g., during readout); `full` also stops the guide frames |
 | `resume_guiding` | Gated | lease_id (optional, a held [train lease](#train-lease)) | state | Resume paused guiding; `state` is `guiding`, or `star_lost` when the run is in it |
 | `get_guiding_stats` | Ungated | — | state, guiding, settling, pixel_scale_arcsec, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, snr, star_mass, star_count, sample_count, last_stop | Read the guider's current statistics (cheap; safe to poll): the fields of [guider.md § `GET /api/v1/guiding/stats`](guider.md#get-apiv1guidingstats) without the running totals |
 
@@ -5344,8 +5344,13 @@ any does (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
   its own. Calls under one lease through one device still run one at a
   time, so a put-back sent while a cancelled move is still being halted
   waits for that move to end.
-- A call that carries the held lease's id on a device outside the lease
-  is refused, naming the device.
+- A call that names a device or a train, a capture, a move, a filter
+  change, a rotation or a cover call, and carries the held lease's id on
+  a device outside the lease is refused, naming the device: a workflow
+  acts on the trains it leased. The tools that reach devices without
+  naming a train, and the mount and guiding tools, are refused only
+  where another lease holds what they reach: a device no lease holds,
+  in a train or in none, is free to them, under a lease or without one.
 - A call whose id is not held is refused with a tool error that contains
   `lease '<lease_id>' is not held: <why>`: the lease was released (by
   its holder, or by an operator's force release), ended idle, ended at
@@ -5353,13 +5358,14 @@ any does (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
   acquired, or was never granted by this process (a restart forgets
   every lease). A caller tells this refusal from the others by that
   phrase, and the why tells it whether to acquire again: its taker
-  does after the unsafe transition and a restart, and not after a
-  release or an idle end, which end the workflow. After an operator's
-  force release the workflow puts nothing back: the operator holds the
+  does after the unsafe transition, a restart or an idle end, and not
+  after a release, which ends the workflow. After an operator's force
+  release the workflow puts nothing back: the operator holds the
   devices now.
-- The mount tools need the lease that claims the mount; a capture and a
-  move through a train's devices need the lease that holds them. A
-  capture still takes the motion gate shared, and a slew or a dither
+- A mount tool, while a lease claims the mount, needs that lease, and a
+  capture or a move through a device a lease holds needs that lease;
+  with no claim, or on a device no lease holds, the call runs under a
+  lease or without one. A capture still takes the motion gate shared, and a slew or a dither
   takes it exclusively, as without a lease
   (§ [Mount Motion Gate](#mount-motion-gate)).
 
@@ -5384,8 +5390,9 @@ the train and the device. It does not wait: a lease can last a night.
   with a setpoint ladder, `set_switch`, `power_up`, `power_down`,
   `connect_device` and `disconnect_device` on the devices their outputs
   and sessions carry, and `restart_service` on the devices its service
-  serves. Each is refused unless it carries the lease that holds them.
-  Powering a device off is not securing.
+  serves. Each is refused where another lease holds a device it
+  reaches, unless it carries that lease, and is free on a device no
+  lease holds. Powering a device off is not securing.
 - **A train no lease holds is free.** A call on it runs as it would with
   no lease anywhere.
 
@@ -5399,8 +5406,11 @@ out, so slews stay free while they run. `park` and `abort_slew` are
 securing, and pass every claim.
 
 **Guiding under the lease.** `start_guiding`, `dither` and
-`resume_guiding` carry the lease that holds the guiding train and claims
-the mount, and the guider exposes on the guide camera under it. A night
+`resume_guiding` act on the guiding train's camera and on the mount. Each
+is refused when a lease other than the one it carries holds the guiding
+train, drains its camera or claims the mount, and runs otherwise: the
+workflow that holds them carries its lease's id, and the guider exposes
+on the guide camera under it. A night
 takes one lease for the main and the guiding train and the mount, and
 calls `start_guiding` with it. Until stage L6, the
 [guide camera guard](#the-guide-camera-guard) still keeps a capture
@@ -5415,13 +5425,14 @@ whether a call under it is in flight. An operator who must recover a
 device a lease holds, a wedged camera's power cycle say, releases the
 lease by its handle first.
 
-**rp's own sweeps.** `auto_focus` captures and moves through the
-internal paths, and meets a lease as a call without its id does: a sweep
-whose train a lease holds is refused at once, naming the lease, before
-it moves anything. An `auto_focus` sweep, the guiding train's metric
-sweep, enters the reservation table for its length, put-back included:
-its train's camera and its focuser. An acquire whose reservation
-overlaps a running sweep's is refused at once, naming the sweep.
+**rp's own sweeps.** `auto_focus`, the guiding train's metric sweep,
+captures and moves through the internal paths. One that carries the
+lease holding its train runs under it, its moves under the lease's
+slots. One without that lease, on a train a lease holds, is refused at
+once, naming the lease, before it moves anything. A sweep under no lease
+enters the reservation table for its length, put-back included: its
+train's camera and its focuser, and an acquire whose reservation
+overlaps it is refused at once, naming the sweep.
 
 The lease emits no events of its own. A workflow learns that its lease
 ended from the refusal of its next call.

@@ -754,7 +754,9 @@ capture that names no panel as its `light_source` (per `rp.md`
 § Safety and § Capture Tool Details). Ungated calls — reads, `park`,
 `close_cover`, a dark-frame or panel-flat `capture` — keep answering,
 and one in flight runs to its end, so a run of darks or panel flats
-carries on through the transition.
+carries on through the transition. The transition ends the run's lease,
+and the run takes it again at its next call, which goes on
+([The run's lease](#the-runs-lease)).
 There is no MCP session to terminate — the transport is session-less
 — so the engine sees a safety stop as two signals: the
 in-flight call fails with `cancelled: safety`, and its next gated call
@@ -773,7 +775,7 @@ error mapping:
 | returns with the MCP `is_error` flag, or with a result violating the one-JSON-text-block convention | `Failed` | a **workflow error** — retryable per the instruction's `retry`, catchable by `try` |
 | is cancelled for safety (the exact text `cancelled: safety`) or refused while unsafe (`SafetyUnsafe`, `McpCallError::SafetyStopped`) | `SafetyStopped` | a **safety pause** — never retried, never caught |
 | fails at the request level — transport loss or a JSON-RPC protocol error (`rp` restarting, the network) | `Unavailable` | an **`rp` outage** — never retried in place, never caught |
-| is refused because the run's lease is not held (a tool error containing `lease '<lease_id>' is not held: <why>`) | `LeaseLost` | never retried, never caught, and by the why: a **safety pause** when the unsafe transition ended the lease; the **end of the run** when it was released, `failed` with the refusal as its error, `finally` blocks run best-effort; otherwise an **`rp` outage** already over: an `rp` restart forgot the lease, or its renewals could not reach `rp` for its whole idle window |
+| is refused because the run's lease is not held (a tool error containing `lease '<lease_id>' is not held: <why>`) | `LeaseLost` | never retried in place, never caught, and by the why: when the unsafe transition ended the lease, an `rp` restart forgot it, or it ended idle because its renewals could not reach `rp` for its whole window, the run takes the lease again with a fresh id and sends the call again, so an ungated call, a dark or a panel flat, goes on, and a gated one meets the safety gate as any does; the **end of the run** when it was released, or when the re-acquire is refused, `failed` with the refusal as its error, `finally` blocks run best-effort |
 
 The last row is designed in
 [docs/plans/train-leases.md](../plans/train-leases.md) and not built
@@ -990,7 +992,10 @@ none of its own. A run started outside a night, by an operator's
 - **When it is taken.** After validation and before `POST /runs`
   answers. The run writes the id into its manifest before it sends the
   acquire, so a resume after a crash in the middle of it still knows the
-  id. A refused acquire answers `409 Conflict` (§ `POST /runs`).
+  id. A refused acquire answers `409 Conflict` (§ `POST /runs`), and an
+  acquire that cannot reach `rp` answers as `rp` being unreachable;
+  either removes the manifest before `POST /runs` answers, so the run
+  never started and nothing resumes it.
 - **When it is released.** When the run ends, complete, failed or
   stopped, once its `finally` blocks have run.
 
@@ -1001,10 +1006,11 @@ Under either lease:
   parameter in `rp`'s catalog, poll triggers' calls included: every
   actuating tool, and the provider tools that act on a train
   (`focus_train`, `determine_filter_offsets`, `train_flats`,
-  `take_flats`, `build_guide_darks`), which then run under it. Reads and
-  the securing calls `rp` lets through every lease (`park`, `abort_slew`,
-  `stop_guiding`, `pause_guiding`, `close_cover`, `calibrator_off`,
-  `start_warmup`) declare none and carry none. A document names no lease,
+  `take_flats`, `build_guide_darks`), which then run under it. Reads
+  declare none. The securing calls `rp` lets through every lease
+  (`park`, `abort_slew`, `stop_guiding`, `pause_guiding`, `close_cover`,
+  `calibrator_off`, `start_warmup`) declare an optional `lease_id` too,
+  and the engine passes it, so the lease stays alive through them. A document names no lease,
   and an `args` that names `lease_id` fails validation
   ([Validation](#validation)).
 - **Renewal.** A call under the lease renews it when it ends. While no
@@ -1338,8 +1344,9 @@ yet: stage L3 builds it.
   through dusk's wait for a running cooler, a document's waits, the wait
   for dawn after the last run, and dawn's waits for the run to end and
   for the coolers to stop.
-- **After an unsafe spell or an `rp` restart.** The unsafe transition
-  ends the lease, and a restart of `rp` forgets it. The night learns of
+- **After an unsafe spell, an idle end or an `rp` restart.** The unsafe
+  transition ends the lease, a restart of `rp` forgets it, and renewals
+  that cannot reach `rp` for the whole idle window let it end idle. The night learns of
   it from the refusal of its next call or renewal
   (`lease '<lease_id>' is not held: <why>`), and takes the lease again,
   with a fresh id, before its next call that needs it: when a run paused

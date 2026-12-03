@@ -180,14 +180,17 @@ lease.
     refused because another workflow took a device of the train in
     between ends the run.
   - Under its caller's lease, the run ends at the refusal: it puts back
-    what it can and answers with the refusal. Taking the lease again is
+    what it can and answers with a tool error that carries `rp`'s
+    refusal, so the caller learns at once that its lease ended. Taking the lease again is
     the caller's, and so is the choice to call the tool again.
+  - A lease that ended idle is met as after the unsafe transition.
   - A lease an operator released ends the run, whoever took it: the
     refusal's reason tells a release from the unsafe transition and a
-    restart.
+    restart. The run puts nothing back: the operator holds the devices
+    now.
 - **A put-back on a train another workflow holds.** A put-back refused
-  because the run's lease is no longer held is sent again without the
-  id. On a train no lease holds, it runs as any call does. A reopen
+  because the run's lease is no longer held, after anything but an
+  operator's release, is sent again without the id. On a train no lease holds, it runs as any call does. A reopen
   refused because another workflow's lease now holds the cover (`rp`'s
   `is held by lease <handle> (<holder>)`) leaves the cover to that
   holder: `cover_restored` is `false`, and the result names the cover
@@ -534,7 +537,10 @@ without the `gate` map the three tools come up gated:
 
 The `rp` tools the provider calls are exactly the `requires_tools` list.
 The three lease tools are in it for [the train lease](#the-train-lease),
-which stage L4 builds.
+which stage L4 builds. `rp` refuses to start when a tool a plugin
+requires is missing from its catalog, so a rig's `plugins[]` entry
+lists them once an `rp` build that serves them (stage L2) is installed
+there.
 A train the tools address must list its cover calibrator first
 ([rp.md § Optical Trains](rp.md#optical-trains)).
 

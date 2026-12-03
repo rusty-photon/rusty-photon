@@ -146,9 +146,10 @@ trains when it resumes.
   night's in `night.json`, beside the schedule's place, and a run's own
   lease in the run's record. Resumed, it goes on under that id while the
   lease is live, and re-acquires with a fresh id once it has ended.
-- **An idle end or an operator's release ends the workflow,** which
-  acquires nothing again. After a release it puts nothing back: the
-  operator holds the devices now.
+- **An operator's release ends the workflow,** which acquires nothing
+  again and puts nothing back: the operator holds the devices now. An
+  idle end is met as the unsafe transition is: the taker acquires again
+  with a fresh id.
 - **A refused re-acquire ends the workflow,** which puts back what it
   can. Calls on a train another workflow took in between are refused
   (D6); the workflow leaves that train to its new holder, and its result
@@ -356,7 +357,7 @@ apart (D7).
   run outside a night: its imaging train, and the guiding train when it
   guides. It passes the id to every call on those trains, the provider
   tools included, renews it across a long wait, and re-acquires after
-  an unsafe spell or an `rp` restart (D7). It keeps a night's id in
+  an unsafe spell, an idle end or an `rp` restart (D7). It keeps a night's id in
   `night.json` and a run's own in the run's record, so a night or a run
   it resumes after its own restart goes on under it. A night with no
   configured run no longer powers up or cools (D12): the night
@@ -402,7 +403,7 @@ first, BDD second, code third.
 |---|---|---|
 | **L1** | The design: rp.md (the Train Lease section rewritten; the tool table's `lease_id` and the four lease tools; the guide camera guard's retirement at L6; the capture, cover, focuser, wheel, rotator, mount, guiding, cooling and power sections' refusals), and the provider and orchestrator docs (focus-model.md, session-runner.md, calibrator-flats.md, guide-darks.md, polar-align.md). It records the idle window's default of 60 s and cap of an hour, and that every workflow names trains, `polar-align`'s configuration and the documents included. It rewrites unified-focus.md D3 and D4 against D11 | In progress |
 | **L2** | `rp`: the new lease and its refusals, the `lease_id` on every actuating tool, renewal and the listing; `focus-model` moved onto it in the same change, since its BDD drives the lease | Not started |
-| **L3** | `session-runner`: the night's lease from dusk to dawn, its id in `night.json`, a run's own lease outside a night with its id in the run's record, the id on every call, renewal across waits, re-acquire after an unsafe spell or an `rp` restart, and a night with no configured run that powers nothing | Not started |
+| **L3** | `session-runner`: the night's lease from dusk to dawn, its id in `night.json`, a run's own lease outside a night with its id in the run's record, the id on every call, renewal across waits, re-acquire after an unsafe spell, an idle end or an `rp` restart, and a night with no configured run that powers nothing | Not started |
 | **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Not started |
 | **L5** | `polar-align`: a run's lease on its train, claiming the mount, and its configuration naming a train | Not started |
 | **L6** | `rp`: the guide camera guard retires (D11). Until then a capture and a start of guiding still refuse each other through it, and from L2 no lease holds it | Not started |
