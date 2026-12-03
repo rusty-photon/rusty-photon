@@ -294,19 +294,21 @@ nothing of `rp`'s.
 
 ### Errors
 
-Tool errors (`isError: true`, one text block) name the cause:
+Tool errors (`isError: true`, one text block) name the cause. An error
+of one of `rp`'s tools is `rp`'s message after the tool's name, as
+`get_train_info: train not found: x`:
 
 | Condition | Message shape |
 |-----------|---------------|
 | `rp` cannot be reached at `mcp_server_url` | `rp at <url> is unreachable: …` |
 | The guider cannot be reached at `guider.url` | `the guider at <url> is unreachable: …` |
-| Unknown train, or a train that is not the guiding train | `train not found: x` (rp's) / `train 'x' is not a guiding train` |
+| Unknown train, or a train that is not the guiding train | `get_train_info: train not found: x` / `train 'x' is not a guiding train` |
 | The guider not idle | `the guider is <state>; darks are taken while it is idle` |
 | The guider has not read its camera | `the guider has not read its camera's sensor type yet` |
 | The guider's camera is not the train's | `the guider's camera is '<id>', and train 'x''s camera 'guide-cam' is '<id>'` / `… reports no unique_id` |
 | An exposure out of range, a duplicate, an empty list, one that is not positive or not a duration | `exposure 500us is below the camera's minimum 1ms` / `exposure 2s is listed twice` / `exposures must name at least one exposure` / `exposure 0s is not positive` / `exposure "soon" is not a duration: …` |
 | `frames` below 3 | `frames must be at least 3` |
-| The cover could not be closed or the panel turned off | the `rp` message, after cleanup |
+| The cover could not be closed or the panel turned off | `close_cover: …` / `calibrator_off: …`, `rp`'s message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
 A JSON-RPC error from the provider (a malformed argument object) is
