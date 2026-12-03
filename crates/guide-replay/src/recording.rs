@@ -10,7 +10,7 @@ use rp_fits::FitsError;
 use rp_guiding::SensorType;
 use serde::Deserialize;
 
-use crate::imagebytes::{self, DecodeError};
+use rp_guiding::imagebytes::{self, DecodeError};
 
 /// Alpaca's `SensorType` for a monochrome sensor.
 const ALPACA_MONOCHROME: i64 = 0;

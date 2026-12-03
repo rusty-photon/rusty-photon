@@ -19,14 +19,24 @@ const CLIP_ROUNDS: usize = 5;
 /// frame. `None` for an empty frame.
 #[must_use]
 pub fn sampled_background(view: &ArrayView2<i32>) -> Option<BackgroundStats> {
-    let stride = sample_stride(view.len());
-    let sample: Vec<f64> = view
-        .rows()
-        .into_iter()
-        .step_by(stride)
-        .flat_map(|row| row.into_iter().step_by(stride).copied())
+    let sample: Vec<f64> = sample_cells(view.dim())
+        .filter_map(|cell| view.get(cell).copied())
         .map(f64::from)
         .collect();
+    clipped(sample)
+}
+
+/// The cells of a frame of `(rows, cols)` that its background's sample
+/// takes, in row-major order.
+pub fn sample_cells((rows, cols): (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
+    let stride = sample_stride(rows.saturating_mul(cols));
+    (0..rows)
+        .step_by(stride)
+        .flat_map(move |row| (0..cols).step_by(stride).map(move |col| (row, col)))
+}
+
+/// The statistics of `sample`, sigma-clipped as a frame's background is.
+pub fn clipped(sample: Vec<f64>) -> Option<BackgroundStats> {
     sigma_clipped_values(sample, CLIP_SIGMA, CLIP_ROUNDS)
 }
 

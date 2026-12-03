@@ -20,7 +20,9 @@ This is test infrastructure: `testonly` in Bazel, a library and the
 - **The recorder:** `record.ps1`, which records a guide camera on a
   Windows rig through its Alpaca driver.
 - **The recording:** the directory the recorder writes.
-- **Decoding a frame:** the `imagebytes` body a camera sends.
+- **Decoding a frame:** the `imagebytes` body a camera sends, with the
+  decoder `rp-guiding` holds, which also decodes the master darks the
+  guider is sent.
 - **The replay:** star selection and measurement over the recording, a
   row for each guide star in each frame.
 - **The report:** what the replay found, held to a tolerance.

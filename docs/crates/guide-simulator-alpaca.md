@@ -120,8 +120,7 @@ what they were asked:
   sensor ([guide-simulator.md § The image](guide-simulator.md#the-image)):
   a frame started while it is covered is a dark. The camera still takes
   only exposures with `Light` true, as a camera with no shutter takes
-  its darks. Designed and not yet built, with the native guider's stage
-  G8.
+  its darks.
 - **The mount.** `slew` moves the pointing over a duration and ends on a
   pier side; `park`, `set_tracking` and `set_can_pulse_guide` change
   what the mount check reads; `set_rate_factors` makes pulses move the
@@ -139,7 +138,8 @@ what they were asked:
   soon as it has fetched a frame, before anything the guider reports
   shows that frame. `last_truth` is the truth of the latest exposure,
   measured or not. `aborts` counts the `AbortExposure` calls the
-  connected camera received, refused ones included.
+  connected camera received, refused ones included. `hot_pixels` lists
+  where the simulated sensor's hot pixels lie, unbinned.
 
 ## Testing
 
@@ -147,7 +147,7 @@ The crate's tests start the devices and drive them through the Alpaca
 client, as the guider does: each device's listing and `UniqueID`, the
 refusals of a device that is not connected, an exposure from start to
 image, an image that waits out the readout, an abort that leaves nothing
-behind, binning and the region, a
+behind, binning and the region, a covered camera's darks, a
 pulse that moves the stars its way in the next frame and lasts its length
 on the wall clock, the mount check's reads after a park and a slew, and
 each scripted fault. A reading that holds only while an exposure, a pulse

@@ -136,6 +136,10 @@ pub struct GuiderWorld {
     /// started, at a step that noted them.
     pub noted_guide_steps: u64,
     pub noted_exposures: usize,
+    /// The master dark the scenario made: its record and its pixels.
+    pub dark: Option<(Value, ndarray::Array2<i32>)>,
+    /// The record of the master the guider last stored, as sent.
+    pub dark_stored: Option<Value>,
     pub tls_auth: TlsAuthState,
     pub doctor_smoke: DoctorSmokeState,
     pub setup_pages: SetupPagesState,
@@ -168,6 +172,8 @@ impl GuiderWorld {
             faults_at: None,
             noted_guide_steps: 0,
             noted_exposures: 0,
+            dark: None,
+            dark_stored: None,
             tls_auth: TlsAuthState::default(),
             doctor_smoke: DoctorSmokeState::default(),
             setup_pages: SetupPagesState::default(),
@@ -324,6 +330,29 @@ impl GuiderWorld {
             .await
             .unwrap_or_else(|e| panic!("POST {path}: {e}"));
         self.answered_at = self.sim.as_ref().map(SimDevices::now);
+        self.answer = Some(answer);
+    }
+
+    /// `PUT path` with `body` of `content_type`, its answer kept as the
+    /// scenario's latest.
+    pub async fn put_bytes(&mut self, path: &str, content_type: &str, body: Vec<u8>) {
+        let request = http()
+            .put(format!("{}{path}", self.base_url()))
+            .timeout(WAIT_BUDGET)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(body);
+        let answer = send(request, None)
+            .await
+            .unwrap_or_else(|e| panic!("PUT {path}: {e}"));
+        self.answer = Some(answer);
+    }
+
+    /// `GET path`, its answer kept as the scenario's latest.
+    pub async fn get_answer(&mut self, path: &str) {
+        let answer = self
+            .request(reqwest::Method::GET, path, None)
+            .await
+            .unwrap_or_else(|e| panic!("GET {e}"));
         self.answer = Some(answer);
     }
 
