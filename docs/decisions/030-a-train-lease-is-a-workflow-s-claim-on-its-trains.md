@@ -70,8 +70,9 @@ most one workflow holds a train at a time.**
     every other workflow's start of guiding. A workflow that captures
     through the guide camera while it guides stops guiding first; `rp`
     guards neither that nor a capture on a train no lease holds.
-12. A night holds one lease from before dusk's first step to after
-    dawn's last, around every step and run of the night. A night with no
+12. A night holds one lease from the end of dusk's wait for safe
+    conditions to after dawn's last step, around every step and run of
+    the night. A night with no
     configured run does nothing, and an operator who runs one by hand
     does so under a lease of their own.
 

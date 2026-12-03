@@ -224,9 +224,11 @@ against this plan.
 
 ### D12: A night holds one lease, dusk to dawn
 
-`session-runner`'s night schedule takes one lease before dusk's first
-step: every train its steps and its runs reach, on a rig all of them,
-and the mount. Dusk's power-up, camera check, cover and cooldown, every
+`session-runner`'s night schedule takes one lease once dusk's wait for
+safe conditions ends, just before the power-up: every train its steps
+and its runs reach, on a rig all of them, and the mount. A night whose
+roof stays shut until dawn takes no lease, so darks and panel flats run
+freely meanwhile. Dusk's power-up, camera check, cover and cooldown, every
 document the night runs, and dawn's warm-up, cover, park and power-down
 all run under it, and the night releases it after dawn's last step. A
 dark build or a flats run started while the night holds the rig is
@@ -295,7 +297,8 @@ apart (D7).
 
 ### A night, by example
 
-1. Before dusk's first step, `session-runner`'s night acquires
+1. Once dusk's wait for safe conditions ends, `session-runner`'s night
+   acquires
    `{lease_id: "<a fresh UUID>", train_ids: ["main", "guide"],
    claim_mount: true, idle: "15m", holder: "session-runner night
    2026-12-02"}`, and keeps the id in `night.json` (D7). The idle window covers
