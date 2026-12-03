@@ -821,9 +821,12 @@ nothing another workflow does lands between two of the run's calls.
   refocus runs inside the night's claim.
 - **A lease of its own.** A call without `lease_id` takes one lease
   before anything moves: `acquire_train_lease {lease_id, train_ids,
-  claim_mount: true, holder: "focus-model"}`, `train_ids` naming
-  every run train of the walk at once — the imaging train and the
-  guiding train for a walk of both — or the procedure's one train. A
+  claim_mount: true, holder: "focus-model"}`, `train_ids` naming at
+  once every run train of the walk, or the procedure's one train, and
+  besides them `rp`'s guiding train whenever the run may pause or stop
+  guiding (`guide_coupled`, or a step through the guide camera), since
+  its `resume_guiding` and `start_guiding` need a lease that holds the
+  guiding train, and the train `center` names. A
   focus run claims the mount: it re-centres the target, and its
   sweeps must not have the field slewed away under them. The id is
   fresh each time, `focus-model-` and 32 hex digits, and the lease
