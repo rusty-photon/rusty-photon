@@ -1629,6 +1629,50 @@ mod tests {
         assert_eq!(measured.frame.pixels(), raw);
     }
 
+    /// The warm cluster of the test above, and a master that maps it.
+    fn warm_and_its_master() -> (ImageArray, Dark) {
+        let cluster: Vec<(usize, usize)> = (59..62)
+            .flat_map(|row| (209..212).map(move |col| (row, col)))
+            .collect();
+        let warm = image_with(&FIELD, 0.0, |pixels| {
+            for &cell in &cluster {
+                pixels[cell] += 400;
+            }
+        });
+        let dark = Dark::with_defects(
+            ndarray::Array2::zeros((240, 320)),
+            rp_guiding::SensorType::Monochrome,
+            cluster,
+        );
+        (warm, dark)
+    }
+
+    /// The loop hands the master it chose to every frame it measures: the
+    /// cluster it maps is no guide star there, as it is one in a loop that
+    /// has chosen none.
+    #[tokio::test]
+    async fn the_loop_takes_the_master_it_chose_from_each_frame_it_measures() {
+        let selected = |took: Took| match took {
+            Took::Measured { selection, .. } => selection,
+            Took::Failed(message) => panic!("the frame failed: {message}"),
+        };
+        let (warm, dark) = warm_and_its_master();
+        let mut cycle = looping_cycle();
+        cycle.dark = DarkChoice::Chosen(Some(Arc::new(dark)));
+        let took = cycle
+            .measure(warm.clone(), &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(selected(took), Some(Ok(3)));
+        let mut cycle = looping_cycle();
+        cycle.dark = DarkChoice::Chosen(None);
+        let took = cycle
+            .measure(warm, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(selected(took), Some(Ok(4)));
+    }
+
     #[test]
     fn a_master_of_another_size_fails_the_frame() {
         let dark = Dark::with_defects(
