@@ -132,7 +132,8 @@ trains when it resumes.
   today.
 - **Only a lease's taker re-acquires it.** A provider running under its
   caller's lease (D3) ends at the refusal of its next call: it puts back
-  what it can and answers with the refusal. The caller, having
+  what it can, unless an operator released the lease, and answers with
+  the refusal. The caller, having
   re-acquired its own lease, decides whether to call it again.
 - **An `rp` restart is met the same way.** A restart forgets every
   lease, and the next call is refused as never granted by this process.
@@ -239,9 +240,10 @@ refused. If another workflow holds a train at dusk, the night waits for
 its release, trying again until dawn.
 
 A night with no configured run does nothing: it powers nothing, cools
-nothing, takes no lease and runs no dawn. An operator who runs a night by hand runs it
-under a lease of their own, and powers up, cools and secures the rig
-through it. A night whose runs are all refused after its power-up keeps
+nothing, takes no lease and runs no dawn. An operator who runs a night by hand
+powers up, cools and secures the rig with direct calls, which need no
+lease on devices no lease holds, and starts each document as a run
+outside a night, which takes its own lease. A night whose runs are all refused after its power-up keeps
 its lease and secures the rig at dawn. A dawn the night reaches without
 a lease, after a roof that stayed shut or a night that ended, takes one
 before its steps, waiting for another workflow's release, if one holds
@@ -353,7 +355,8 @@ apart (D7).
   sizing of a lease against its ten-minute cap retires. A run never
   takes again a lease that ended: both its tools are gated, so the
   unsafe transition cancels the run with its lease, and a lease lost
-  any other way ends the run, which puts back what it can
+  any other way ends the run, which puts back what it can, nothing after
+  an operator's release
   ([focus-model.md § The run's lease](../services/focus-model.md#the-runs-lease)).
 - **`session-runner`:** the night's lease, dusk to dawn, around every
   step and run of the night (D12), and a run's own lease for a document

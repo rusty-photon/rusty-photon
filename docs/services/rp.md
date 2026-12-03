@@ -5282,7 +5282,8 @@ no guider.
   acquires again with a fresh id and goes on: a dark build re-acquires
   at once, and a night when it resumes. A provider running under its
   caller's lease does not re-acquire it: its next call is refused, it
-  puts back what it can and answers with the refusal.
+  puts back what it can and answers with the refusal. After an
+  operator's force release no workflow puts anything back.
 - **A release** by the lease's id is its holder's; by its `handle` it is
   an operator's force release, and the holder's next call is refused,
   naming the release.

@@ -1142,6 +1142,12 @@ decision 12).
 }
 ```
 
+The `sky_flat` run's `train_id` is designed in
+[train-leases.md](../plans/train-leases.md) and not built yet: stage L3
+builds it. Until then the shipped `sky_flat.json` takes `camera_id` and
+`filter_wheel_id`, and a block that passes it `train_id` fails the
+start, naming the run's `params`.
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `dusk_offset` | signed duration | `"0s"` | When dusk starts, from the evening end of civil twilight (`get_twilight`'s `begin_utc`, the Sun sinking below −6°). A leading `-` is earlier: sky flats need dusk before that end |
@@ -1168,9 +1174,11 @@ with no civil darkness that night) is skipped with a `warn!`.
 
 1. **Dusk.** A night with no configured run (an empty `runs`) does
    nothing, at dusk or at dawn: it takes no lease, powers nothing, cools
-   nothing, opens no cover and runs no dawn. An operator who runs a night by hand runs it under a
-   lease of their own, and powers up, cools and secures the rig through
-   it. Otherwise, at dusk the schedule reads `get_safety_status` every
+   nothing, opens no cover and runs no dawn. An operator who runs a night by hand
+   powers up, cools and secures the rig with direct `rp` calls, which
+   need no lease on devices no lease holds, and starts each document
+   with `POST /runs`, whose run takes its own lease
+   ([The run's lease](#the-runs-lease)). Otherwise, at dusk the schedule reads `get_safety_status` every
    `safety_poll_interval`, woken early by a `safety_changed` event, until
    `overall` reads `safe`, and goes no further until then. While a run an
    operator started holds the run slot, it waits for that run to end as
