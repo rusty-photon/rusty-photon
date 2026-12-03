@@ -46,7 +46,7 @@ const CONFIRM_READ_ATTEMPTS: usize = 3;
 
 /// What a silent goto's confirmation found.
 #[derive(Debug)]
-enum Confirmation {
+pub(super) enum Confirmation {
     /// The goto was accepted; a status read showed the slew at this instant,
     /// where one did.
     Accepted(Option<Instant>),
@@ -71,7 +71,9 @@ const fn unreadable(e: &ApMountError) -> bool {
 /// without one matching, or a reply of another command — which the slew
 /// confirms like a silence rather than take as a refusal. A wire error is
 /// returned as it is.
-fn goto_reply(exchange: Result<Reply, ApMountError>) -> Result<Option<SlewReply>, ApMountError> {
+pub(super) fn goto_reply(
+    exchange: Result<Reply, ApMountError>,
+) -> Result<Option<SlewReply>, ApMountError> {
     match exchange {
         Ok(Reply::Slew(reply)) => Ok(Some(reply)),
         Ok(other) => {
@@ -148,27 +150,13 @@ impl Position {
 }
 
 /// What a setter's reply must be: `1`.
-fn accepted_set(reply: &Reply, command: &str) -> Result<(), ApMountError> {
+pub(super) fn accepted_set(reply: &Reply, command: &str) -> Result<(), ApMountError> {
     match reply {
         Reply::Set(SetReply::Accepted) => Ok(()),
         other => Err(ApMountError::Refused(format!(
             "the controller refused {command}: it answered {other:?}"
         ))),
     }
-}
-
-/// Runs `$body` with the connected client's session, and releases the
-/// session's lock once it returns: `NOT_CONNECTED` when no client is.
-macro_rules! on_session {
-    ($this:ident, $session:ident => $body:expr) => {{
-        let guard = $this.session.read().await;
-        let result = match guard.as_ref() {
-            Some($session) => $body.await,
-            None => Err(ApMountError::NotConnected),
-        };
-        drop(guard);
-        result
-    }};
 }
 
 impl MountDevice {
@@ -245,6 +233,7 @@ impl MountDevice {
                 "the mount is parked: Unpark it before a slew".to_owned(),
             ));
         }
+        self.refuse_during_park("a slew")?;
         if !status.is_tracking() {
             debug!("slew refused: tracking is off");
             return Err(ApMountError::Refused(
@@ -389,7 +378,7 @@ impl MountDevice {
     /// neither shows it, and the goto was refused. A read whose reply does
     /// not decode is made again, up to [`CONFIRM_READ_ATTEMPTS`] times; one
     /// that never decodes leaves the outcome unknown, never a refusal.
-    async fn confirm_goto(
+    pub(super) async fn confirm_goto(
         &self,
         session: &Session<GtoCodec>,
     ) -> Result<Confirmation, ApMountError> {
@@ -574,6 +563,7 @@ impl MountDevice {
                 "the mount is parked: Unpark it before a sync".to_owned(),
             ));
         }
+        self.refuse_during_park("a sync")?;
         if status.is_slewing() || self.motion.slot.is_claimed() {
             debug!("sync refused: slewing");
             return Err(ApMountError::Refused(
@@ -628,6 +618,7 @@ impl MountDevice {
                 "the mount is parked: a parked mount does not track".to_owned(),
             ));
         }
+        self.refuse_during_park("a tracking write")?;
         let rate = self.motion.choices().rate.unwrap_or_default();
         self.send_rate(session, rate).await
     }
@@ -665,6 +656,7 @@ impl MountDevice {
             debug!("Tracking false on a parked mount sends nothing");
             return Ok(());
         }
+        self.refuse_during_park("a tracking write")?;
         self.manager
             .ask(session, Command::Stop(Stop::TrackingOff))
             .await?;
@@ -707,7 +699,7 @@ impl MountDevice {
 }
 
 /// `:Sr` and `:Sd` for a target.
-fn target_commands(ra: f64, dec: f64) -> Result<(Command, Command), ApMountError> {
+pub(super) fn target_commands(ra: f64, dec: f64) -> Result<(Command, Command), ApMountError> {
     let ra = RightAscension::from_hours(ra)
         .map_err(|e| ApMountError::InvalidValue(format!("right ascension: {e}")))?;
     let dec = Declination::from_degrees(dec)
@@ -866,7 +858,7 @@ mod served {
         let sim = Simulator::with_state(patch);
         let dir = tempfile::tempdir().unwrap();
         let (record, _) = StateRecord::open(dir.path().join("r.json"));
-        let controller = ControllerCell::new(Arc::new(record), false);
+        let controller = ControllerCell::new(Arc::new(record));
         let factory = Arc::new(SimulatorFactory::new(sim.clone(), Duration::from_secs(2)));
         let manager = MountManager::new(&config, factory, controller);
         manager.transport().start().await.unwrap();

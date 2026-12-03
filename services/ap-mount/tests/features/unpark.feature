@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Unpark
   Unpark of an initialized parked mount voids the park record, written
   before anything is sent, then sends :Q#, which ends the park, and :RT9#,

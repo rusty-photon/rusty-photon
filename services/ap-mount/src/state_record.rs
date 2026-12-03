@@ -1,22 +1,30 @@
 //! The state record: what must outlive the process, beside the
 //! configuration (`ap-mount.state.json` next to `ap-mount.json`).
 //!
-//! It holds the uninitialized verdict. Every write is atomic, and one lock
-//! orders every read and write. It is written only when what it holds
-//! changes, by a writer thread of its own, so a slow or stalled disk never
-//! holds the poll; a write that fails is retried at every tick and logged
-//! once at `warn!`, and the driver acts on what it holds in memory
-//! meanwhile. A
-//! record that exists and does not parse reads as the closed side: the
-//! controller uninitialized. See `docs/services/ap-mount.md` § The state
-//! record.
+//! It holds the uninitialized verdict and the park record, and keeps any
+//! other key the file holds. Every write is atomic, and one lock orders
+//! every read and write. It is written only when what it holds changes, by
+//! a writer thread of its own, so a slow or stalled disk never holds the
+//! poll; a write that fails is retried at every tick and logged once at
+//! `warn!`, and the driver acts on what it holds in memory meanwhile.
+//!
+//! The process opens the record once: a reload keeps the record in memory,
+//! with its one writer thread, so a change not yet written survives the
+//! reload and no write of the old server can land after one of the new.
+//! A record that exists and does not parse reads as the closed side: the
+//! controller uninitialized, no park record. See
+//! `docs/services/ap-mount.md` § The state record.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 use tracing::{debug, warn};
+
+use crate::config::ParkPosition;
 
 /// Whether the controller knows where it points, as the driver judged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,15 +34,75 @@ pub enum Verdict {
     Uninitialized,
 }
 
+/// Whether the park record holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkRecordState {
+    Holds,
+    Void,
+}
+
+/// The configured site a park record was written for.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RecordedSite {
+    pub latitude_degrees: f64,
+    pub longitude_degrees: f64,
+}
+
+/// The reading that confirmed a park's pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordedReading {
+    pub hour_angle_hours: f64,
+    pub declination_degrees: f64,
+    pub pier_side: String,
+}
+
+/// A park of the driver's that ended at the configured pose, or its void.
+/// Every field but the state may be absent; a record without the pose, the
+/// site or the endpoint does not hold.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParkRecord {
+    pub state: ParkRecordState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<ParkPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<RecordedSite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<RecordedReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub void_reason: Option<String>,
+}
+
+impl ParkRecord {
+    /// The record voided for `reason`, its pose and reading kept.
+    #[must_use]
+    pub fn voided(&self, reason: &str) -> Self {
+        Self {
+            state: ParkRecordState::Void,
+            void_reason: Some(reason.to_owned()),
+            ..self.clone()
+        }
+    }
+}
+
 /// The file's contents.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub park_record: Option<ParkRecord>,
+    /// The keys this driver does not read, kept as the file holds them.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What the record held when the service started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Loaded {
     /// No file.
     None,
@@ -58,6 +126,8 @@ struct Held {
 struct Shared {
     path: PathBuf,
     held: Mutex<Held>,
+    /// Woken after every write the writer thread makes, landed or failed.
+    flushed: Notify,
 }
 
 /// The record, the lock that orders its reads and writes, and the writer
@@ -77,7 +147,8 @@ pub fn path_beside(config_path: &Path) -> PathBuf {
 
 impl StateRecord {
     /// Reads the record at `path`, logging a file that does not parse at
-    /// `warn!`.
+    /// `warn!`. A record that does not parse holds the verdict
+    /// uninitialized, to be written over the file at the next change.
     pub fn open(path: PathBuf) -> (Self, Loaded) {
         let loaded = match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Record>(&text) {
@@ -91,12 +162,21 @@ impl StateRecord {
             warn!(
                 path = %path.display(),
                 "the state record does not parse ({why}); the controller is judged \
-                 uninitialized until an initialization or the operator's declaration"
+                 uninitialized until an initialization or the operator's declaration, and no \
+                 park record holds"
             );
         }
         let (record, written) = match &loaded {
             Loaded::Parsed(record) => (record.clone(), true),
-            Loaded::None | Loaded::Unreadable(_) => (Record::default(), false),
+            // No file and an empty record say the same.
+            Loaded::None => (Record::default(), true),
+            Loaded::Unreadable(_) => (
+                Record {
+                    verdict: Some(Verdict::Uninitialized),
+                    ..Record::default()
+                },
+                false,
+            ),
         };
         let held = Held {
             record,
@@ -106,6 +186,7 @@ impl StateRecord {
         let shared = Arc::new(Shared {
             path,
             held: Mutex::new(held),
+            flushed: Notify::new(),
         });
         let (nudge, woken) = mpsc::channel::<()>();
         let writer = Arc::clone(&shared);
@@ -122,19 +203,63 @@ impl StateRecord {
         (Self { shared, nudge }, loaded)
     }
 
+    /// The path the record is written to.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.shared.path
+    }
+
     /// The verdict the record holds.
     #[must_use]
     pub fn verdict(&self) -> Option<Verdict> {
         self.shared.lock().record.verdict
     }
 
+    /// The park record the record holds.
+    #[must_use]
+    pub fn park_record(&self) -> Option<ParkRecord> {
+        self.shared.lock().record.park_record.clone()
+    }
+
     /// Records `verdict`. The writer thread writes the file when it does
     /// not hold what the record holds, so a call while an earlier write
     /// failed retries it.
     pub fn set_verdict(&self, verdict: Verdict) {
+        self.update(|r| r.verdict = Some(verdict));
+    }
+
+    /// Records `record` as the park record.
+    pub fn set_park_record(&self, record: ParkRecord) {
+        self.update(|r| r.park_record = Some(record));
+    }
+
+    /// Voids a park record that holds, for `reason`, and says whether it
+    /// did; one already void, or none, is left as it is.
+    pub fn void_park_record(&self, reason: &str) -> bool {
+        let mut voided = false;
+        self.update(|r| {
+            if let Some(park) = r
+                .park_record
+                .as_ref()
+                .filter(|p| p.state == ParkRecordState::Holds)
+            {
+                r.park_record = Some(park.voided(reason));
+                voided = true;
+            }
+        });
+        if voided {
+            debug!(reason, "the park record is voided");
+        }
+        voided
+    }
+
+    /// Changes the record in memory with `change`, and wakes the writer
+    /// thread while the file does not hold what memory holds.
+    fn update(&self, change: impl FnOnce(&mut Record)) {
         let mut held = self.shared.lock();
-        if held.record.verdict != Some(verdict) {
-            held.record.verdict = Some(verdict);
+        let before = held.record.clone();
+        change(&mut held.record);
+        if held.record != before {
             held.written = false;
         }
         let unwritten = !held.written;
@@ -142,6 +267,26 @@ impl StateRecord {
         if unwritten {
             // The thread ends only when this sender drops.
             let _ = self.nudge.send(());
+        }
+    }
+
+    /// Waits, up to `wait`, until the file holds what memory holds, and
+    /// says whether it does.
+    pub async fn written_within(&self, wait: Duration) -> bool {
+        let deadline = tokio::time::Instant::now().checked_add(wait);
+        loop {
+            let flushed = self.shared.flushed.notified();
+            tokio::pin!(flushed);
+            flushed.as_mut().enable();
+            if self.shared.lock().written {
+                return true;
+            }
+            let Some(deadline) = deadline else {
+                return false;
+            };
+            if tokio::time::timeout_at(deadline, flushed).await.is_err() {
+                return self.shared.lock().written;
+            }
         }
     }
 }
@@ -185,12 +330,13 @@ impl Shared {
             }
         }
         drop(held);
+        self.flushed.notify_waiters();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -207,6 +353,18 @@ mod tests {
                 path.display()
             );
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn holding() -> ParkRecord {
+        ParkRecord {
+            state: ParkRecordState::Holds,
+            pose: Some(ParkPosition::Park3),
+            site: None,
+            endpoint: None,
+            reading: None,
+            confirmed_at: None,
+            void_reason: None,
         }
     }
 
@@ -227,12 +385,14 @@ mod tests {
     }
 
     #[test]
-    fn test_state_record_unparsable_file_loads_as_unreadable() {
+    fn test_state_record_unparsable_file_loads_as_unreadable_and_uninitialized() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("r.json");
         std::fs::write(&path, "{not json").unwrap();
-        let (_, loaded) = StateRecord::open(path);
+        let (record, loaded) = StateRecord::open(path);
         assert!(matches!(loaded, Loaded::Unreadable(_)), "{loaded:?}");
+        assert_eq!(record.verdict(), Some(Verdict::Uninitialized));
+        assert_eq!(record.park_record(), None);
     }
 
     #[test]
@@ -246,7 +406,8 @@ mod tests {
         assert_eq!(
             loaded,
             Loaded::Parsed(Record {
-                verdict: Some(Verdict::Uninitialized)
+                verdict: Some(Verdict::Uninitialized),
+                ..Record::default()
             })
         );
         assert_eq!(reopened.verdict(), Some(Verdict::Uninitialized));
@@ -277,5 +438,73 @@ mod tests {
         std::fs::remove_file(&blocker).unwrap();
         record.set_verdict(Verdict::Uninitialized);
         assert!(written(&path).contains("uninitialized"));
+    }
+
+    #[test]
+    fn test_state_record_minimal_park_record_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        std::fs::write(
+            &path,
+            r#"{"verdict": "initialized", "park_record": {"state": "holds", "pose": "park_3"}}"#,
+        )
+        .unwrap();
+        let (record, _) = StateRecord::open(path);
+        assert_eq!(record.park_record(), Some(holding()));
+    }
+
+    #[test]
+    fn test_state_record_void_writes_the_reason_and_keeps_the_pose() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        let (record, _) = StateRecord::open(path.clone());
+        record.set_park_record(holding());
+        assert!(record.void_park_record("unpark"));
+        assert!(!record.void_park_record("again"), "a void record stays");
+        let park = record.park_record().unwrap();
+        assert_eq!(park.state, ParkRecordState::Void);
+        assert_eq!(park.void_reason.as_deref(), Some("unpark"));
+        assert_eq!(park.pose, Some(ParkPosition::Park3));
+        let text = written(&path);
+        assert!(text.contains("\"void\""), "{text}");
+    }
+
+    #[test]
+    fn test_state_record_keys_it_does_not_read_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        std::fs::write(&path, r#"{"watchdog_disarmed": true}"#).unwrap();
+        let (record, _) = StateRecord::open(path.clone());
+        std::fs::remove_file(&path).unwrap();
+        record.set_verdict(Verdict::Initialized);
+        let text = written(&path);
+        assert!(text.contains("watchdog_disarmed"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn test_state_record_written_within_waits_for_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        let (record, _) = StateRecord::open(path.clone());
+        record.set_park_record(holding());
+        assert!(record.written_within(Duration::from_secs(5)).await);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"holds\""));
+    }
+
+    #[tokio::test]
+    async fn test_state_record_written_within_gives_up_on_a_failing_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("sub");
+        std::fs::write(&blocker, "a file where a directory must be").unwrap();
+        let (record, _) = StateRecord::open(blocker.join("r.json"));
+        record.set_park_record(holding());
+        assert!(!record.written_within(Duration::from_millis(300)).await);
+        assert_eq!(
+            record.park_record().map(|p| p.state),
+            Some(ParkRecordState::Holds),
+            "memory holds what the disk refused"
+        );
     }
 }

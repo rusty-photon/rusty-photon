@@ -12,7 +12,7 @@ use std::time::Duration;
 use rusty_photon_config::ConfigFile;
 pub use rusty_photon_server_config::AlpacaServerConfig;
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The port the service serves on unless the file names another.
 pub const DEFAULT_SERVER_PORT: u16 = 11133;
@@ -285,7 +285,7 @@ impl Default for SlewConfig {
 }
 
 /// One of Astro-Physics' Park 1 to 5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ParkPosition {
     #[serde(rename = "park_1")]
     Park1,
@@ -298,6 +298,26 @@ pub enum ParkPosition {
     Park4,
     #[serde(rename = "park_5")]
     Park5,
+}
+
+impl ParkPosition {
+    /// The name the configuration and the state record write.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Park1 => "park_1",
+            Self::Park2 => "park_2",
+            Self::Park3 => "park_3",
+            Self::Park4 => "park_4",
+            Self::Park5 => "park_5",
+        }
+    }
+}
+
+impl std::fmt::Display for ParkPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// `mount.park`.

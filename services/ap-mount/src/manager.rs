@@ -15,7 +15,12 @@
 //!   the clock every `transport.slow_read_interval`, judges the controller
 //!   again, and runs the safety work: on a controller judged
 //!   uninitialized that is not parked and tracks, `:RT9#` under the motion
-//!   lock after a fresh status read, confirmed by the next tick. A tick
+//!   lock after a fresh status read, confirmed by the next tick; then the
+//!   park record's watch, which voids a holding record on any motion a
+//!   tick shows, or on a reading of an initialized controller away from the
+//!   recorded pose, each confirmed by fresh reads under the motion lock.
+//!   The handshake voids it on the same readings. Voiding writes the state
+//!   record and sends nothing. A tick
 //!   that completes stamps the safety work's heartbeat; with none for
 //!   `mount.safety_work_stall` while the transport serves, the safety work
 //!   counts as stopped, which the device gates motion on.
@@ -46,7 +51,8 @@ use crate::codec::{GtoCodec, GtoError};
 use crate::config::Config;
 use crate::controller::{ControllerCell, Identity};
 use crate::error::ApMountError;
-use crate::state_record::Verdict;
+use crate::park::{ParkSettings, PoseReading};
+use crate::state_record::{ParkRecord, ParkRecordState, Verdict};
 
 /// What every tick reads.
 const TICK_READS: [Read; 7] = [
@@ -85,6 +91,14 @@ const HANDSHAKE_READS: [Read; 12] = [
     Read::UtcOffset,
 ];
 
+/// The reads a pose is judged from.
+const POSE_READS: [Read; 4] = [
+    Read::SiderealTime,
+    Read::RightAscension,
+    Read::Declination,
+    Read::PierSide,
+];
+
 /// The gap between two status reads that wait for a stop to show.
 const CONFIRM_GAP: Duration = Duration::from_millis(200);
 
@@ -111,6 +125,7 @@ impl Wire<'_> {
 struct Context {
     controller: ControllerCell,
     motion: Arc<AsyncMutex<()>>,
+    park: ParkSettings,
     polling_interval: Duration,
     slow_read_interval: Duration,
     start_stop_wait: Duration,
@@ -167,6 +182,49 @@ impl Context {
     fn cached_status(&self) -> Option<StatusString> {
         self.controller.lock().readings.status.get().cloned()
     }
+
+    /// Why what has been read voids the park record, while it holds.
+    fn park_record_void_reason(&self, verdict: Verdict) -> Option<String> {
+        let record = self
+            .controller
+            .record()
+            .park_record()
+            .filter(|r| r.state == ParkRecordState::Holds)?;
+        let (status, reading) = {
+            let c = self.controller.lock();
+            (
+                c.readings.status.get().cloned(),
+                PoseReading::from_readings(&c.readings),
+            )
+        };
+        void_reason(&self.park, &record, &status?, reading.as_ref(), verdict)
+    }
+}
+
+/// Why the readings void a park record that holds: any motion the status
+/// shows, or, on an initialized controller, a reading away from the
+/// recorded pose. `None` while they leave it holding.
+///
+/// Tracking is motion only on a mount that is not parked: a parked
+/// controller's status can name a tracking rate, as rig2's power-up
+/// capture reads `P2…`, and a parked mount does not track.
+fn void_reason(
+    park: &ParkSettings,
+    record: &ParkRecord,
+    status: &StatusString,
+    reading: Option<&PoseReading>,
+    verdict: Verdict,
+) -> Option<String> {
+    if status.park_state() != ParkState::Parked || status.is_slewing() || status.is_moving() {
+        return Some("the mount read not parked, slewing or moving".to_owned());
+    }
+    if verdict == Verdict::Uninitialized {
+        return None;
+    }
+    let pose = record.pose.and_then(|p| park.pose(p).ok())?;
+    let reading = reading?;
+    (!pose.holds(reading, &park.tolerance))
+        .then(|| format!("the mount read away from the recorded pose {pose}: {reading}"))
 }
 
 /// A move with no end of its own: an axis moving with no goto in flight, on
@@ -202,6 +260,7 @@ impl MountManager {
         let context = Arc::new(Context {
             controller: controller.clone(),
             motion: Arc::clone(&motion),
+            park: ParkSettings::from_config(config),
             polling_interval: config.transport.polling_interval,
             slow_read_interval: config.transport.slow_read_interval,
             start_stop_wait: config.mount.start_stop_wait,
@@ -335,6 +394,36 @@ impl MountManager {
     pub const fn motion_lock(&self) -> &Arc<AsyncMutex<()>> {
         &self.motion
     }
+
+    /// What the park and the park record are kept against.
+    #[must_use]
+    pub fn park(&self) -> &ParkSettings {
+        &self.context.park
+    }
+
+    /// `mount.start_stop_wait`, which also bounds how long a request reads
+    /// the status for its own stop to show.
+    #[must_use]
+    pub fn stop_wait(&self) -> Duration {
+        self.context.start_stop_wait
+    }
+
+    /// A fresh reading of where the mount points, on a client's session:
+    /// the sidereal time, the right ascension, the declination and the
+    /// side, each stored.
+    ///
+    /// # Errors
+    ///
+    /// A read's failure.
+    pub async fn fresh_reading(
+        &self,
+        session: &Session<GtoCodec>,
+    ) -> Result<Option<PoseReading>, ApMountError> {
+        for read in POSE_READS {
+            self.ask(session, Command::Read(read)).await?;
+        }
+        Ok(PoseReading::from_readings(&self.controller.lock().readings))
+    }
 }
 
 impl std::fmt::Debug for MountManager {
@@ -406,6 +495,11 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
         features,
     });
     let verdict = context.controller.judge();
+    // Nothing moves the mount between the handshake's reads and this: no
+    // client request is served while the conduit opens.
+    if let Some(why) = context.park_record_void_reason(verdict) {
+        context.controller.record().void_park_record(&why);
+    }
     context.beat();
     debug!(%version, ?verdict, "handshake read the controller");
     Ok(())
@@ -580,7 +674,29 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
     } else {
         memory.stop_sent = false;
     }
+    if context.park_record_void_reason(verdict).is_some() {
+        void_park_record(context, wire).await;
+    }
     true
+}
+
+/// The park record's watch: a tick whose readings void the record reads
+/// them again under the motion lock, where a park, a resume or an
+/// initialization writes a holding record, and voids it only if the fresh
+/// readings still do. A tick's reads taken before a park's `:KA#` so never
+/// void the record that park writes after them.
+async fn void_park_record(context: &Context, wire: Wire<'_>) {
+    let _motion = context.motion.lock().await;
+    for read in std::iter::once(Read::Status).chain(POSE_READS) {
+        if let Err(e) = context.read(wire, read).await {
+            debug!("the park record's fresh read failed: {e}");
+            return;
+        }
+    }
+    let verdict = context.controller.verdict();
+    if let Some(why) = context.park_record_void_reason(verdict) {
+        context.controller.record().void_park_record(&why);
+    }
 }
 
 /// The uninitialized watch: `:RT9#` under the motion lock, after a fresh
@@ -632,7 +748,7 @@ mod tests {
 
     fn manager(sim: &Simulator, dir: &tempfile::TempDir) -> Arc<MountManager> {
         let (record, _) = StateRecord::open(dir.path().join("r.json"));
-        let controller = ControllerCell::new(Arc::new(record), false);
+        let controller = ControllerCell::new(Arc::new(record));
         let factory = Arc::new(SimulatorFactory::new(sim.clone(), Duration::from_secs(2)));
         MountManager::new(&config(), factory, controller)
     }
@@ -763,5 +879,117 @@ mod tests {
         }
         m.transport().shutdown().await.unwrap();
         assert!(frames(&sim).contains(&":RT9#".to_owned()));
+    }
+
+    /// A manager whose state record holds a park record at `park_3` that
+    /// holds for its configuration.
+    fn manager_with_record(sim: &Simulator, dir: &tempfile::TempDir) -> Arc<MountManager> {
+        let settings = ParkSettings::from_config(&config());
+        let reading = PoseReading {
+            hour_angle_hours: -6.0,
+            declination_degrees: 89.98,
+            side: ap_gto_protocol::PierSide::West,
+        };
+        let record = crate::state_record::Record {
+            park_record: Some(settings.holding_record(&reading, std::time::SystemTime::now())),
+            ..crate::state_record::Record::default()
+        };
+        std::fs::write(
+            dir.path().join("r.json"),
+            serde_json::to_string(&record).unwrap(),
+        )
+        .unwrap();
+        manager(sim, dir)
+    }
+
+    fn record_state(m: &MountManager) -> Option<ParkRecordState> {
+        m.controller().record().park_record().map(|r| r.state)
+    }
+
+    #[tokio::test]
+    async fn test_park_record_holds_through_a_start_at_the_pose() {
+        let sim = Simulator::new();
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager_with_record(&sim, &dir);
+        m.transport().start().await.unwrap();
+        sleep(Duration::from_millis(600)).await;
+        assert_eq!(record_state(&m), Some(ParkRecordState::Holds));
+        m.transport().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_park_record_is_voided_by_a_start_away_from_the_pose() {
+        let sim = Simulator::with_state(&StatePatch {
+            mount: Some(MountSeed::Parked),
+            hour_angle_hours: Some(2.0),
+            declination_degrees: Some(30.0),
+            ..StatePatch::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager_with_record(&sim, &dir);
+        m.transport().start().await.unwrap();
+        let record = m.controller().record().park_record().unwrap();
+        assert_eq!(record.state, ParkRecordState::Void);
+        assert!(
+            record.void_reason.unwrap().contains("away from"),
+            "the handshake's reading voided it"
+        );
+        m.transport().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_park_record_is_voided_by_motion_a_tick_shows() {
+        let sim = Simulator::new();
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager_with_record(&sim, &dir);
+        m.transport().start().await.unwrap();
+        sim.apply(&StatePatch {
+            keypad_move: Some(crate::simulator::state::Direction::East),
+            ..StatePatch::default()
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        while record_state(&m) == Some(ParkRecordState::Holds) {
+            assert!(Instant::now() < until, "the tick did not void the record");
+            sleep(Duration::from_millis(50)).await;
+        }
+        m.transport().shutdown().await.unwrap();
+        assert!(
+            frames(&sim).iter().all(|f| {
+                Command::from_wire(f.as_bytes())
+                    .unwrap()
+                    .class()
+                    .changes_nothing_on_the_mount()
+            }),
+            "voiding sends nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_park_record_holds_through_a_power_up_parked_at_the_pose() {
+        let sim = Simulator::new();
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager_with_record(&sim, &dir);
+        m.transport().start().await.unwrap();
+        sim.apply(&StatePatch {
+            power: Some(crate::simulator::state::Power::Cut),
+            ..StatePatch::default()
+        });
+        sim.apply(&StatePatch {
+            power: Some(crate::simulator::state::Power::On),
+            link: Some(crate::simulator::state::Link::Up),
+            ..StatePatch::default()
+        });
+        let until = Instant::now() + Duration::from_secs(20);
+        while m.controller().verdict() == Verdict::Initialized {
+            assert!(Instant::now() < until, "the power-up was not seen");
+            sleep(Duration::from_millis(100)).await;
+        }
+        sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            record_state(&m),
+            Some(ParkRecordState::Holds),
+            "a parked controller's power-up status names a tracking rate and is no motion"
+        );
+        m.transport().shutdown().await.unwrap();
     }
 }

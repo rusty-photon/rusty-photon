@@ -11,8 +11,25 @@
 //! one gate answers the first, in the order
 //! `docs/services/ap-mount.md` § The order of refusals gives.
 
+/// Runs `$body` with the connected client's session, and releases the
+/// session's lock once it returns: `NOT_CONNECTED` when no client is.
+macro_rules! on_session {
+    ($this:ident, $session:ident => $body:expr) => {{
+        let guard = $this.session.read().await;
+        let result = match guard.as_ref() {
+            Some($session) => $body.await,
+            None => Err(ApMountError::NotConnected),
+        };
+        drop(guard);
+        result
+    }};
+}
+
 mod commands;
+mod park;
 mod telescope;
+
+pub use park::{InitRequest, InitSource, Initialized};
 
 use std::future::Future;
 use std::sync::Arc;
@@ -101,6 +118,19 @@ impl MountDevice {
                  initialize it from the controller page or the InitializeController Action"
                     .to_owned(),
             ));
+        }
+        Ok(())
+    }
+
+    /// The gate of a slew, a sync or a tracking write during a park of the
+    /// driver's.
+    fn refuse_during_park(&self, what: &str) -> Result<(), ApMountError> {
+        if let Some(position) = self.motion.slot.park_in_flight() {
+            debug!(what, "refused: a park is in progress");
+            return Err(ApMountError::Refused(format!(
+                "a park to {position} is in progress: {what} is refused until it ends; AbortSlew \
+                 first"
+            )));
         }
         Ok(())
     }

@@ -463,8 +463,11 @@ the transport's shutdown hook asserts nothing for this driver.
 
 Each is kept only when the reload drives the same mount: the transport
 endpoint and `mount.unique_id` unchanged. The uninitialized verdict, the
-park record and the watchdog's disarm are in the state record, so a
-reload, and a restart, read them back.
+park record and the watchdog's disarm are in the state record. A restart
+reads them back from its file; a reload keeps the record as the process
+holds it in memory, whichever mount it drives, so a change the disk has
+not yet taken survives the reload
+([§ The state record](#the-state-record)).
 
 **A park the reload interrupts is not carried.** The controller runs the
 park's goto to its end by itself, and the park sent `:RT9#` before it,
@@ -616,7 +619,8 @@ date half at every handshake and at each slow read, which reads `:GC#`.
   0.1″. A reading of exactly ±90° is therefore the controller's power-up
   value, or a mount another commander drove onto the pole; both are
   refused motion, the safe side. The driver writes a date only in an
-  initialization or a resume, after which it reads back set.
+  initialization or a resume, which fails unless `:GC#` then reads it
+  back set.
 
 The signature is narrowed, to right ascension 0 as well, to an
 hour-angle read, or to a `:GOS#` field, only on a further capture: A6's
@@ -743,8 +747,12 @@ preconditions:
    instead, which gives the controller the same UTC, logged at `info!`.
 2. **The site**: `:St` and `:Sg` from the configuration, to the
    arcsecond ([§ Site and clock](#site-and-clock)), and a read of
-   `:Gt#`, `:Gg#` and `:GS#` that confirms the site within 1″ and takes
-   the controller's sidereal time. The controller keeps its site through
+   `:Gt#`, `:Gg#`, `:GC#` and `:GS#` that confirms the site within 1″,
+   confirms the date reads set, and takes the controller's sidereal
+   time. A date that reads back `0/0/0` fails the step. The read-back
+   also stores the date the poll judges: its ticks read `:GC#` only at a
+   slow read, and a verdict cleared while the stored date is still the
+   power-up's `0/0/0` would latch again at the next tick. The controller keeps its site through
    a power cycle ([CMD]), and Astro-Physics' own GTO Utilities
    initializes with the date, the time and `:PO#` alone ([GTOU]); the
    driver writes the site all the same, so that an initialized
@@ -956,8 +964,9 @@ Park()
   ├─ claim the slew slot: void the claim of a slew in flight, or of a park
   │    to another pose; end every pulse chain
   ├─ parked away from the pose → :Q# (ends the park; the mount tracks)
-  ├─ a goto or a move in flight → :Q#; read the status until no axis
-  │    moves (up to mount.park.stop_wait, 5 s by default)
+  ├─ a goto or a move in flight, or a claim voided above → :Q#; read the
+  │    status until no axis moves (up to mount.park.stop_wait, 5 s by
+  │    default)
   ├─ :RT9#  (tracking off, so the goto ends with the mount still)
   ├─ :Sd <pose declination>, :Sh <pose hour angle>, :MS#
   │    accepted → return: Slewing true, AtPark false
@@ -1073,7 +1082,7 @@ under it. What each may do to the others:
 
 | In flight | Arrives | Outcome |
 |---|---|---|
-| A slew | `Park` | The park supersedes it: the slew's claim is voided, its goto stopped with `:Q#`, and the park proceeds |
+| A slew | `Park` | The park supersedes it: the slew's claim is voided, its goto stopped with `:Q#` whether or not the status yet reads it slewing (a status read can lag an accepted `:MS#`), and the park proceeds |
 | A slew | Another slew | `INVALID_OPERATION`: abort the slew first |
 | A park to the configured pose | `Park` | Joins it: success, nothing sent |
 | A park to the configured pose | A slew, a sync, `Tracking`, `PulseGuide`, N.I.N.A.'s park | Slews, syncs, tracking writes and pulses: `INVALID_OPERATION`. N.I.N.A.'s park joins it, its own pose unserved, logged at `info!` |
@@ -1714,7 +1723,22 @@ It is written only when something in it changes, by a writer thread of
 its own, so a slow or stalled disk never holds the poll or the safety
 work. A write that fails is retried at every tick, logged once at `warn!`; the driver acts on what
 it holds in memory meanwhile, so a void it could not write still
-refuses a resume in this process.
+refuses a resume in this process. A void that must be written before
+the driver sends what ends a park waits for the writer up to 2 s, and a
+disk that has not taken it by then leaves it held in memory, where it
+refuses a resume all the same, and the request goes on. Keys the record
+holds that this driver does not read are written back as they were.
+
+**The process opens the record once.** A reload hands its new server the
+record the process already holds, with its one writer thread, rather
+than reading the file again. Memory is the record and the file its
+copy, so a verdict or a park record held in memory and not yet written,
+because a write failed or stalls, survives the reload, and every write
+of the process goes through that one writer, which writes what memory
+holds when it writes: no write of the retired server can land after one
+of the new. A record that exists and does not parse is held as the
+closed side, the verdict uninitialized and no park record, and written
+over at its next change.
 
 ### The park record
 
@@ -1729,11 +1753,23 @@ transport endpoint, the reading that confirmed it and the time.
 
 - before the driver sends anything that ends a park: an `Unpark`, a
   re-park, the resume, an initialization;
-- when a tick shows the mount not parked, slewing, moving or tracking;
+- when a tick shows the mount not parked, slewing or moving. A parked
+  controller's status can name a tracking rate, as rig2's power-up
+  capture `P29000272O000039` does, and a parked mount does not track, so
+  tracking is motion only on a mount that is not parked, which the first
+  clause already covers;
 - when a reading of an initialized controller, at a start or a
   reconnect or any tick, places the mount away from the recorded pose;
 - when the operator disarms the watchdog, which is how the procedures
   hand the mount to another program.
+
+A tick whose readings void the record reads the status and the position
+again under the motion lock, where a park, a resume and an
+initialization write a holding record, and voids it only if the fresh
+readings still do, so a tick's reads taken before a park's `:KA#` never
+void the record that park writes after them. The handshake judges its
+own reads, with no client request served while the conduit opens.
+Voiding writes the state record and sends nothing.
 
 **It does not hold**, without a write, when the configured pose, the
 configured site or the transport endpoint differs from the record's, or
@@ -2397,7 +2433,9 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
 - a horizon check that refuses a target at or below 0°, the poses on the
   horizon included;
 - a controller that answers `1` to the site's writes and keeps its own
-  site, so an initialization's read-back finds the site unwritten;
+  site, so an initialization's read-back finds the site unwritten, and
+  one that answers `:SC` and keeps its date unwritten, so the read-back
+  finds `0/0/0`;
 - tracking at each rate, a custom rate left set, the side `:pS#` reports
   by hour angle, the fixed counterweight-up limit, at which tracking
   stops and the status reports the limit; an uninitialized controller's
@@ -2624,14 +2662,17 @@ services/ap-mount/
     manager.rs               the handshake, on_cold_start, the poll and the safety
                              work, its heartbeat, the motion lock, a client's exchanges
     controller.rs            the controller's state, the verdict, the fresh read
-    state_record.rs          the state record and its lock
-    motion.rs                the slew slot and its watch, the target, the choices
-                             a reload keeps, the blocking slews' deadline
+    state_record.rs          the state record, its lock and its writer thread
+    park.rs                  the poses, the pose check, what the park record
+                             is kept against
+    motion.rs                the slew slot (slews and parks) and a slew's watch,
+                             the target, the choices and the state record a
+                             reload keeps, the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
       commands.rs            slews, syncs, abort and the tracking writes
-      park.rs                the poses, the park, the unpark, the pose check
-      init.rs                the initialization and the resume
+      park.rs                the park and its watch, the unpark, the resume
+                             and the initialization
       pulse.rs               pulses and their chain
       guard.rs               the guard
       watchdog.rs            the watchdog's feed, arm and disarm

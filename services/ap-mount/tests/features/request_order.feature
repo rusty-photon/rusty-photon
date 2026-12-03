@@ -18,7 +18,6 @@ Feature: Request order and overlapping motion
     And a running ap-mount service
     And a client is connected
 
-  @wip
   Scenario: A park supersedes a slew, stopping its goto with :Q#
     Given a client slews to right ascension 5.0 h and declination 20.0 degrees
     And the command log is noted
@@ -40,7 +39,6 @@ Feature: Request order and overlapping motion
     And the error names "abort"
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: A Park joins a park to the configured pose already in flight, nothing sent
     Given a client calls Park
     And the command log is noted
@@ -48,7 +46,6 @@ Feature: Request order and overlapping motion
     Then the request succeeds
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario Outline: <request> during a park to the configured pose is refused
     Given a client calls Park
     And the command log is noted
@@ -56,11 +53,15 @@ Feature: Request order and overlapping motion
     Then the request fails with INVALID_OPERATION
     And the controller received nothing but reads since the note
 
-    Examples:
+    Examples: Slews, syncs and tracking writes
       | request                                                                  |
       | a client slews to right ascension 5.0 h and declination 20.0 degrees     |
       | a client syncs to right ascension 5.0 h and declination 20.0 degrees     |
       | a client sets Tracking to "true"                                         |
+
+    @wip
+    Examples: Pulses
+      | request                                                                  |
       | a client pulses north for 500 ms                                         |
 
   @wip
@@ -75,7 +76,6 @@ Feature: Request order and overlapping motion
     And the controller received nothing but reads since the note
     And the service log holds a info line naming "joined"
 
-  @wip
   Scenario: AbortSlew cancels a park with :Q#, leaving the mount still and not parked
     Given a client calls Park
     And the command log is noted
@@ -91,7 +91,6 @@ Feature: Request order and overlapping motion
     Then the request succeeds
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: An abort queued before a park is taken first, and the park then proceeds
     Given a client slews to right ascension 5.0 h and declination 20.0 degrees
     And the command log is noted
