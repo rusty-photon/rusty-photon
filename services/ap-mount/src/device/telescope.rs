@@ -190,12 +190,14 @@ impl Telescope for MountDevice {
     async fn park(&self) -> ASCOMResult<()> {
         self.ready().await?;
         Self::park(self).await?;
+        self.drop_nina_translation("Park").await;
         Ok(())
     }
 
     async fn unpark(&self) -> ASCOMResult<()> {
         self.ready().await?;
         Self::unpark(self).await?;
+        self.drop_nina_translation("Unpark").await;
         Ok(())
     }
 
@@ -483,12 +485,14 @@ impl Telescope for MountDevice {
     async fn abort_slew(&self) -> ASCOMResult<()> {
         self.ready().await?;
         self.abort().await?;
+        self.drop_nina_translation("AbortSlew").await;
         Ok(())
     }
 
     async fn slew_to_coordinates(&self, right_ascension: f64, declination: f64) -> ASCOMResult<()> {
         self.ready().await?;
         let accepted = self.slew(Some((right_ascension, declination))).await?;
+        self.drop_nina_translation("a slew").await;
         self.wait_for_slew(accepted).await?;
         Ok(())
     }
@@ -500,12 +504,14 @@ impl Telescope for MountDevice {
     ) -> ASCOMResult<()> {
         self.ready().await?;
         self.slew(Some((right_ascension, declination))).await?;
+        self.drop_nina_translation("a slew").await;
         Ok(())
     }
 
     async fn slew_to_target(&self) -> ASCOMResult<()> {
         self.ready().await?;
         let accepted = self.slew(None).await?;
+        self.drop_nina_translation("a slew").await;
         self.wait_for_slew(accepted).await?;
         Ok(())
     }
@@ -513,6 +519,7 @@ impl Telescope for MountDevice {
     async fn slew_to_target_async(&self) -> ASCOMResult<()> {
         self.ready().await?;
         self.slew(None).await?;
+        self.drop_nina_translation("a slew").await;
         Ok(())
     }
 

@@ -160,7 +160,11 @@ impl MountDevice {
             .status
             .get()
             .is_some_and(|s| s.park_state() == ParkState::Parked);
-        let matches = settings.resume_after_power_cut && holds && parked;
+        // A status cached across a reconnect may no longer be the
+        // controller's: the link may be down because its power was cut
+        // while it was not parked.
+        let reconnecting = self.manager.transport().is_reconnecting();
+        let matches = settings.resume_after_power_cut && holds && parked && !reconnecting;
         let (state, void_reason) = match record.as_ref() {
             None => ("none", None),
             Some(_) if holds => ("holds", None),
@@ -173,7 +177,12 @@ impl MountDevice {
                 ),
             ),
         };
-        debug!(matches, record = state, "ParkMatchesPowerUpPose");
+        debug!(
+            matches,
+            reconnecting,
+            record = state,
+            "ParkMatchesPowerUpPose"
+        );
         let mut value = json!({
             "matches": matches,
             "resume_after_power_cut": settings.resume_after_power_cut,
@@ -365,7 +374,7 @@ mod served {
     use super::super::test_rig::{rig, Rig};
     use super::*;
     use crate::park::PoseReading;
-    use crate::simulator::state::{MountSeed, Pem, StatePatch};
+    use crate::simulator::state::{Link, MountSeed, Pem, StatePatch};
 
     fn parked() -> StatePatch {
         StatePatch {
@@ -465,6 +474,25 @@ mod served {
         assert_eq!(answer["park_pose"], "park_3");
         assert!(answer["confirmed_at"].is_string(), "{answer}");
         rig.sent_only_reads_since(mark);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_park_matches_power_up_pose_reads_false_while_the_link_reconnects() {
+        let rig = rig(json!({"park": {"resume_after_power_cut": true}}), &parked()).await;
+        hold_the_park_record(&rig);
+        rig.sim.apply(&StatePatch {
+            link: Some(Link::Dropped),
+            ..StatePatch::default()
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !rig.manager.transport().is_reconnecting() {
+            assert!(tokio::time::Instant::now() < until, "the link did not drop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let answer = call(&rig, PARK_MATCHES_POWER_UP_POSE, "").await;
+        assert_eq!(answer["matches"], false, "{answer}");
+        assert_eq!(answer["record"], "holds", "{answer}");
         rig.shutdown().await;
     }
 

@@ -1886,10 +1886,13 @@ nothing, and answers a JSON string:
 
 - `matches` is true only while `park.resume_after_power_cut` is true,
   the park record holds the configured pose, site and transport
-  endpoint, and the poll's last status reads the controller parked. A
-  record holds only while the controller reads parked, so the last
-  clause is the same fact read from the status, and a status not yet
-  read answers false.
+  endpoint, the poll's last status reads the controller parked, and the
+  link is not reconnecting. A record holds only while the controller
+  reads parked, so the status clause is the same fact read from the
+  status, and a status not yet read answers false. While the link
+  reconnects the last status is from before the drop, and the drop may
+  be a cut of a controller that was no longer parked, so `matches`
+  answers false until a status on the new conduit reads it.
 - `record` is `holds`, `void` (with `void_reason`, naming what voided it)
   or `none`. A record written as holding whose pose, site or endpoint is
   not the configured one reads `void`, its `void_reason` saying so,
@@ -1954,10 +1957,10 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
 | `:RD0.00000`, `:SM0:00` | Nothing sent. Neither is in the protocol crate's command set (`Command::from_wire` answers `NotInCommandSet`), because the driver never writes a custom rate in its first version, nor a meridian delay at all; the translation recognises these two strings, exactly, as steps of the plugin's opening. What the plugin means by them, a park the meridian delay does not move and a declination axis that does not drift, the driver's park meets another way: its pose check catches a pose the delay moved, and `:RT9#` and `:KA#` stop both axes whatever rate the servo holds ("The tracking stops and the motors are de-energized", [CMD]) |
 | `:RT9` (opening) | Nothing sent; the park turns tracking off itself |
 | `:Sd…`, `:Sh…` | Parsed by `Command::from_wire`, with the `#` the plugin leaves off, and held; nothing sent |
-| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within `nina_park.hour_angle_window_seconds` (1 s of time by default), so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within `nina_park.declination_window_degrees` (0.5° by default) for the configured latitude. A match starts the driver's `Park` to that pose, the driver's own hour angle and declination sent, and answers `0`; a park its gates or the controller refuse at once answers the park's error, and its closing `:KA` answers that error again. No match answers `INVALID_VALUE`, nothing sent |
+| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within `nina_park.hour_angle_window_seconds` (1 s of time by default), so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within `nina_park.declination_window_degrees` (0.5° by default) for the configured latitude. A match starts the driver's `Park` to that pose, the driver's own hour angle and declination sent, and answers `0`; a park its gates or the controller refuse at once answers the park's error, and its closing `:KA` answers that error again. A park whose goto's outcome is unknown answers its error at the `:MS`, and is followed as on its way, since the driver watches it as a park the controller accepted ([§ A goto's reply](#a-gotos-reply)); its closing `:KA` answers how it ends. No match answers `INVALID_VALUE`, nothing sent |
 | The closing `:RT9`, `:Q`, `:Q` | Nothing sent: a quit to the parked mount would unpark it |
 | The closing `:KA` | Answers the translated park's outcome: success once it has parked or while it is still on its way, its error if it failed, was aborted, or was superseded by a `Park` to the configured pose. Nothing sent: never a park in place after a failed one |
-| `:RT9`, `:Q`, `:Q`, `:KA` with no opening before them | Park 0: at the `:KA`, the driver's park in place, under the motion lock after a status read of its own. A parked mount is sent nothing; a park to the configured pose in flight is joined; otherwise the claim of a slew or of a park to another pose is voided and every pulse chain ended, then `:Q#` if anything moves or a claim was voided, with the axes read still as a park waits for them, `:RT9#`, `:KA#`, confirmed by a status read. A reading at the configured pose then writes the park record, as any park of the driver's that ends there does. Refused on an uninitialized controller that is not parked, where a `:KA#` would replace the stored park |
+| `:RT9`, `:Q`, `:Q`, `:KA` with no opening before them | Park 0: at the `:KA`, the driver's park in place, under the motion lock after a status read of its own. A parked mount is sent nothing; a park to the configured pose in flight is joined; otherwise the claim of a slew or of a park to another pose is voided and every pulse chain ended, then `:Q#` if anything moves or a claim was voided, with the axes read still as a park waits for them, `:RT9#`, `:KA#`, confirmed by a status read. A reading at the configured pose then writes the park record, as any park of the driver's that ends there does. An uninitialized controller is answered as `Park` answers it: success with nothing sent where it reads parked, with `Park`'s `warn!`, and refused where it does not, since a `:KA#` would replace the stored park |
 
 - **Replies** are what the controller would answer the same command:
   `1` to `:Sd` and `:Sh` (the latter provisional, as the protocol
@@ -1972,8 +1975,14 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
   window is at most 30 minutes of time and the declination's at most 5°,
   where the poses N.I.N.A. sends lie at least 6 h apart in hour angle
   unfolded, or, at one hour angle, 90° apart in declination.
-  After its `:MS` it waits for its closing however long the park takes,
-  and a new opening drops it. A string out of the plugin's sequence
+  After its `:MS` it waits for its closing however long the park takes.
+  A new opening drops it, and so does any request of a client's to move
+  the mount that the driver accepts: `Unpark` above all, a slew, a
+  `Park` or an `AbortSlew`. A closing that follows is then Park 0, never
+  the closing of a park those requests have overtaken: after an
+  `Unpark`, a closing taken as the old one would answer its park with
+  nothing sent, and leave the mount unparked while N.I.N.A. reports it
+  parked. A string out of the plugin's sequence
   drops the translation and answers `INVALID_VALUE`, nothing sent: each
   string is taken only at its place, so the opening's `:Sd` before its
   `:RD0.00000`, or an `:MS` or a `:KA` with nothing before it, is

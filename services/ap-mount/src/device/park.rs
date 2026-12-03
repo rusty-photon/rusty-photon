@@ -348,12 +348,14 @@ impl MountDevice {
     ) -> Result<ParkServed, ApMountError> {
         let _motion_lock = self.manager.motion_lock().lock().await;
         let status = self.manager.fresh_status(session).await?;
+        if self.manager.controller().verdict() == Verdict::Uninitialized {
+            return self
+                .park_uninitialized(is_parked(&status))
+                .map(|()| ParkServed::Nothing);
+        }
         if is_parked(&status) {
             debug!("the park in place of a parked mount sends nothing");
             return Ok(ParkServed::Nothing);
-        }
-        if self.manager.controller().verdict() == Verdict::Uninitialized {
-            return self.park_uninitialized(false).map(|()| ParkServed::Nothing);
         }
         let settings = self.manager.park();
         if let Some((in_flight, end)) = self.motion.slot.park_in_flight_end() {
