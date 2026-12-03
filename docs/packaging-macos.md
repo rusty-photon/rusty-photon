@@ -89,8 +89,8 @@ it then runs as root, so the config lives under root's home; see
 Configuration below).
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
-`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`) have
-no sensible default config.
+`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
+`guide-darks`) have no sensible default config.
 There is no launchd condition mechanism and none is needed: simply write
 the config first, then `brew services start` it. Started without a
 config they exit immediately and launchd respawn-loops them — harmless,

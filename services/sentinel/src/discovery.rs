@@ -60,6 +60,7 @@ pub const NON_ALPACA_SERVICES: &[&str] = &[
     "session-runner",
     "calibrator-flats",
     "focus-model",
+    "guide-darks",
     "polar-align",
     "ui-htmx",
     "guider",

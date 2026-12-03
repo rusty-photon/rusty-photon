@@ -51,9 +51,9 @@ parity) on every pull request. Run it after any edit here, with
   types); `cargo ci build-msi` suppresses it — the util element cannot
   express the flag, and `cargo ci verify-msi` behaviorally proves the
   combination works.
-- **Every service starts automatically**, the six with no defaultable
+- **Every service starts automatically**, the seven with no defaultable
   config too (sky-survey-camera, plate-solver, calibrator-flats,
-  session-runner, polar-align, focus-model). They do what the Linux units'
+  session-runner, polar-align, focus-model, guide-darks). They do what the Linux units'
   `ConditionPathExists=` does themselves (`ServiceRunner::condition_path_exists`
   in `rusty-photon-service-lifecycle`): without their config they stop at
   once with exit code 0, which the failure actions leave alone. The start

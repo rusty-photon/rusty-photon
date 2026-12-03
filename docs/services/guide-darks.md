@@ -17,8 +17,9 @@ the darks with `rp`'s `capture`, reads their pixels from `rp`, combines
 them and hands each master to the guider. The provider keeps nothing
 of its own: the library is the guider's.
 
-**The service is designed and not yet built.** It is stage G8 of
-[`docs/plans/native-guider.md`](../plans/native-guider.md).
+It is stage G8 of
+[`docs/plans/native-guider.md`](../plans/native-guider.md), whose check
+on rig2 is the rest of the stage.
 [ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)
 records why a provider builds the library, and not the guider.
 
@@ -177,8 +178,10 @@ and hands each one to the guider.
    1. `frames` captures, each
       `capture {train_id, duration, binning: "<b>x<b>", frame_type: "Dark"}`,
       with the `gain` and the `offset` when the guider's configuration
-      sets them. Each frame's pixels are read through
-      `GET /api/images/{document_id}/pixels`.
+      sets them. Each frame is read back as it is taken: its document
+      through `GET /api/documents/{document_id}` and its pixels through
+      `GET /api/images/{document_id}/pixels`. A dark `rp` does not serve
+      back fails its exposure, and the build goes on to the next.
    2. The frames must agree with one another and with the settings asked
       for. Their size is the camera's at the binning, and the binning,
       gain and offset their documents record are the ones asked for,
@@ -218,7 +221,7 @@ Result:
     { "exposure": "2s", "frames": 5, "noise_adu": 3.3, "defects": 212,
       "documents": ["…"] }
   ],
-  "failed": [ { "exposure": "6s", "error": "the guider refused the master: it maps 2.3 % of the frame's pixels, above 1 %" } ],
+  "failed": [ { "exposure": "6s", "error": "the guider refused the master: the master's defect map holds 46904 pixels, 2.23 % of the frame's, more than the 1 % a master may hold: …" } ],
   "cover": "reopened",
   "warnings": []
 }
@@ -230,6 +233,10 @@ Result:
 - `noise_adu` is the darks' noise ([The master](#the-master)), and
   `documents` are `rp`'s exposure documents of the frames, in the order
   they were taken.
+- A `failed` entry's `error` is the cause: `rp`'s message for a failed
+  capture, the guider's for a refused master, a disagreement among the
+  darks naming the dark. An exposure after a failed capture reads
+  `not taken: the build ended when a dark of <exposure> failed`.
 - `cover` is `reopened` when the cover started open and was reopened,
   `closed` when it stays closed (it started closed, or the reopen
   failed, which `warnings` says), and `none` on a train with no cover
@@ -297,7 +304,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | The guider not idle | `the guider is <state>; darks are taken while it is idle` |
 | The guider has not read its camera | `the guider has not read its camera's sensor type yet` |
 | The guider's camera is not the train's | `the guider's camera is '<id>', and train 'x''s camera 'guide-cam' is '<id>'` / `… reports no unique_id` |
-| An exposure out of range, a duplicate, an empty list | `exposure 0.5ms is below the camera's minimum 1ms` / `exposure 2s is listed twice` / `exposures must name at least one exposure` |
+| An exposure out of range, a duplicate, an empty list, one that is not positive or not a duration | `exposure 500us is below the camera's minimum 1ms` / `exposure 2s is listed twice` / `exposures must name at least one exposure` / `exposure 0s is not positive` / `exposure "soon" is not a duration: …` |
 | `frames` below 3 | `frames must be at least 3` |
 | The cover could not be closed or the panel turned off | the `rp` message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
@@ -403,6 +410,13 @@ The `rp` tools the provider calls are exactly the `requires_tools` list.
 A guiding train whose cover the build is to close lists its cover
 calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
 
+`rp` files each dark under its `session.file_naming_pattern`, and a
+pattern that names `{sensor_temp}` fails every capture of a camera that
+reports no temperature
+([rp.md § Capture Tool Details](rp.md#capture-tool-details)). A rig whose
+guide camera has no temperature sensor leaves the token out of the
+pattern.
+
 ## Module Structure
 
 ```
@@ -477,7 +491,7 @@ guider running. `doctor.feature` is the shared doctor smoke.
   rejected, the refusals of `exposures` and `frames`.
 - The master: the mean and its rounding, the noise as the median of the
   frames' noises, frames that do not agree.
-- Workflow, against a `mockall` rig and guider: every refusal before
+- Workflow, against a fake rig and a fake guider: every refusal before
   anything moves, the guider's exposure added to the list, the order of
   exposures, a refused upload that fails one
   exposure and goes on, a failed capture that ends the build, the

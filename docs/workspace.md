@@ -64,7 +64,7 @@ these away, the decision is wrong.
 | [plate-solver](services/plate-solver.md) | — (rp-managed service wrapping ASTAP) | 11131 | `docs/services/plate-solver.md` |
 | [calibrator-flats](services/calibrator-flats.md) | — (tool provider aggregated by rp; MCP client of rp) | 11170 | `docs/services/calibrator-flats.md` |
 | [focus-model](services/focus-model.md) | — (tool provider aggregated by rp; MCP client of rp) | 11173 | `docs/services/focus-model.md` |
-| [guide-darks](services/guide-darks.md) | — (tool provider aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `docs/services/guide-darks.md` (the guide camera's dark library: darks taken through `rp` behind the guiding train's closed cover, their mean sent to the guider for each exposure; designed, not built — the native guider's stage G8; [ADR-029](decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)) |
+| [guide-darks](services/guide-darks.md) | — (tool provider aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `docs/services/guide-darks.md` (the guide camera's dark library: darks taken through `rp` behind the guiding train's closed cover, their mean sent to the guider for each exposure; the native guider's stage G8; [ADR-029](decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)) |
 | [polar-align](services/polar-align.md) | — (orchestrator; MCP client of rp) | 11172 | `docs/services/polar-align.md` |
 | [sky-survey-camera](services/sky-survey-camera.md) | Camera (simulator) | 11116 | `docs/services/sky-survey-camera.md` |
 | [qhy-camera](services/qhy-camera.md) | Camera (+ FilterWheel) — QHYCCD hardware | 11121 | `docs/services/qhy-camera.md` (native QHYCCD SDK dep — links `static=qhyccd` + `libusb-1.0`; **built + tested on GitHub-hosted Linux/macOS/Windows** via the `qhyccd-sdk-install@v4` action, plus the Pi nightly for linux-arm64. Vendored first-party (ADR-009); sanitized under `safety.yml` via the SDK-free `simulation` path (`QHYCCD_SKIP_NATIVE_LINK=1`) — only `bdd-infra` is excluded there) |
@@ -269,7 +269,7 @@ here.
 ## Inter-Service Communication: MCP via `rmcp`
 
 Orchestrators (e.g., `session-runner`, `polar-align`) and tool providers
-(`calibrator-flats`, `focus-model`) drive `rp` over the
+(`calibrator-flats`, `focus-model`, `guide-darks`) drive `rp` over the
 [Model Context Protocol](https://modelcontextprotocol.io/) (MCP); `rp`
 registers, starts and resumes none of the orchestrators (rp.md §
 Orchestration). A tool provider is the one client `rp` does know about:
@@ -300,7 +300,7 @@ rmcp = { version = "3.0", default-features = false }
 
 Service feature selections:
 - `rp`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
-- `calibrator-flats`, `focus-model`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
+- `calibrator-flats`, `focus-model`, `guide-darks`: `features = ["server", "macros", "transport-streamable-http-server", "schemars"]`
   for the tools they serve; the client half comes through `rp-mcp-client`
 - `rp-mcp-client` (every first-party MCP client of `rp`):
   `features = ["client", "transport-streamable-http-client-reqwest"]`
@@ -436,7 +436,7 @@ lib.rs               — ServerBuilder (two-phase: build → start)
 main.rs              — Entry point
 ```
 
-### Tool providers (calibrator-flats, focus-model)
+### Tool providers (calibrator-flats, focus-model, guide-darks)
 
 A tool provider is both an MCP server `rp` aggregates (rp.md § Plugin-
 Provided Tools — `rp` dials it at startup and proxies its tools) and an
@@ -473,6 +473,23 @@ tools.rs       — rmcp ServerHandler: the #[tool]s, progress relay, cancellatio
 routes.rs      — Axum router: GET /health, /mcp
 lib.rs         — ServerBuilder / BoundServer; the MCP Host allowlist
 main.rs        — Entry point
+```
+
+`guide-darks` keeps no store: the library it builds is the guider's,
+and it is an HTTP client of the guider beside its MCP client of `rp` —
+see [guide-darks.md § Module Structure](services/guide-darks.md#module-structure).
+
+```
+config.rs        — Config (server, rp client, guider client, exposures, frames)
+error.rs         — GuideDarksError enum
+mcp_client.rs    — rp-mcp-client wrapper; cancellable calls; rp's image and equipment API; the DarksRig impl
+guider_client.rs — The guider's darks, devices and stats endpoints, and the upload
+master.rs        — The darks agreeing, their mean and their noise
+workflow.rs      — DarksRig and Guider traits, the checks, the build body, the cover guard
+tools.rs         — rmcp ServerHandler: the #[tool]s, progress relay, cancellation
+routes.rs        — Axum router: GET /health, /mcp
+lib.rs           — ServerBuilder / BoundServer; the MCP Host allowlist
+main.rs          — Entry point
 ```
 
 ### Monitoring service (sentinel)

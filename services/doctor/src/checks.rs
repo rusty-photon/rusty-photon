@@ -1980,6 +1980,7 @@ fn client_targets(ctx: &Context) -> Vec<ClientTarget> {
     targets.extend(ui_htmx_targets(ctx));
     targets.extend(rp_targets(ctx));
     targets.extend(guider_targets(ctx));
+    targets.extend(guide_darks_targets(ctx));
     targets.extend(sentinel_targets(ctx));
     targets.extend(mcp_client_targets(ctx));
     targets
@@ -2230,6 +2231,43 @@ fn guider_targets(ctx: &Context) -> Vec<ClientTarget> {
         .collect()
 }
 
+/// guide-darks' client of the guider, `guider.url` with its own
+/// `guider.auth` (docs/services/guide-darks.md § Configuration), trusting
+/// the provider's single top-level `ca_cert`, which its client of rp
+/// trusts too. Both checks are fully fix-eligible, with the same "absent
+/// gets it, present is operator intent" contract as rp's client of the
+/// guider. Its `mcp_server_url` is an MCP client's URL of rp, joined with
+/// the others ([`mcp_client_targets`]).
+fn guide_darks_targets(ctx: &Context) -> Vec<ClientTarget> {
+    let Some(view) = ctx
+        .scan("guide-darks")
+        .and_then(|s| scan::view::<scan::GuideDarksView>(s)?.ok())
+    else {
+        return Vec::new();
+    };
+    let ca_cert_present = view.ca_cert.as_deref().is_some_and(|p| !p.is_empty());
+    let Some(guider) = view.guider else {
+        return Vec::new();
+    };
+    let Some(url) = guider.url else {
+        return Vec::new();
+    };
+    vec![ClientTarget {
+        client: "guide-darks",
+        transport_field: "guider.url".to_string(),
+        locator: TargetLocator::Url {
+            url,
+            pointer: "/guider/url".to_string(),
+        },
+        ca_cert: ("/ca_cert".to_string(), ca_cert_present),
+        auth: Some(AuthTarget {
+            field: "guider.url".to_string(),
+            pointer: "/guider/auth".to_string(),
+            current: guider.auth,
+        }),
+    }]
+}
+
 /// sentinel's other client targets: the operation watchdog's `rp_url`
 /// (scheme, host and CA trust only — its credential is the shared
 /// `service_auth` pair, already covered by `auth.mismatch`) and each
@@ -2289,8 +2327,9 @@ fn sentinel_targets(ctx: &Context) -> Vec<ClientTarget> {
 }
 
 /// The MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`,
-/// the `mcp_server_url` of session-runner, calibrator-flats, focus-model
-/// and polar-align, and session-runner's `events_url` when set — read at
+/// the `mcp_server_url` of session-runner, calibrator-flats, focus-model,
+/// guide-darks and polar-align, and session-runner's `events_url` when
+/// set — read at
 /// the pointers [`crate::provision::rp_url_fields`] derives from
 /// `CLIENT_WIRING`, so the `ca_cert` this join fixes is the one the
 /// provisioning pass writes. Each carries no per-target credential: the
@@ -4566,6 +4605,85 @@ mod tests {
     }
 
     #[test]
+    fn test_guide_darks_guider_auth_absent_is_flagged_and_fixed_at_its_block() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_pki(dir.path(), "s3cret-pw");
+        let hash = rp_auth::credentials::hash_password("s3cret-pw").unwrap();
+        write_json(
+            dir.path(),
+            "guider.json",
+            serde_json::json!({ "server": { "port": 11129,
+                "auth": { "username": "observatory", "password_hash": hash } } }),
+        );
+        write_json(
+            dir.path(),
+            "guide-darks.json",
+            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+                "guider": { "url": "http://localhost:11129" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let auth = checks
+            .iter()
+            .find(|c| c.name == "joins.client-auth" && c.service.as_deref() == Some("guide-darks"))
+            .expect("a missing credential must be reported");
+        assert_eq!(auth.status, Status::Warn);
+        assert!(auth.detail.contains("guider.url"), "{}", auth.detail);
+        match &auth.fixes[..] {
+            [crate::report::FixOp::SetObject {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "guide-darks");
+                assert_eq!(pointer, "/guider/auth");
+                assert_eq!(value["password"], "s3cret-pw");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_guide_darks_guider_url_follows_the_guider_s_tls() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "guider.json",
+            serde_json::json!({ "server": { "port": 11129,
+                "tls": { "cert": "/pki/guider.pem", "key": "/pki/guider-key.pem" } } }),
+        );
+        write_json(
+            dir.path(),
+            "guide-darks.json",
+            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+                "ca_cert": "/pki/ca.pem",
+                "guider": { "url": "http://localhost:11129" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = checks
+            .iter()
+            .find(|c| {
+                c.name == "joins.client-transport"
+                    && c.service.as_deref() == Some("guide-darks")
+                    && c.detail.contains("guider.url")
+            })
+            .expect("an http URL of a TLS guider must be reported");
+        match &transport.fixes[..] {
+            [crate::report::FixOp::SetString {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "guide-darks");
+                assert_eq!(pointer, "/guider/url");
+                assert_eq!(value, "https://localhost:11129");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn test_a_guider_device_with_no_address_joins_nothing() {
         let dir = tempfile::tempdir().unwrap();
         write_json(
@@ -5665,6 +5783,12 @@ mod tests {
             ),
             (
                 "focus-model",
+                serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
+                                    "ca_cert": "/pki/ca.pem" }),
+                "/mcp_server_url",
+            ),
+            (
+                "guide-darks",
                 serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
                                     "ca_cert": "/pki/ca.pem" }),
                 "/mcp_server_url",
