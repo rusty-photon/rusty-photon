@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Initialized and uninitialized
   A controller is judged uninitialized when a long-format :GD# reads
   exactly +90*00:00 or -90*00:00, or when :GC# reads 0/0/0, the date not
@@ -112,6 +112,7 @@ Feature: Initialized and uninitialized
     Then the request fails with INVALID_OPERATION
     And the state record holds "verdict" as "uninitialized"
 
+  @wip
   Scenario: The verdict holds through a reload
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
@@ -143,11 +144,14 @@ Feature: Initialized and uninitialized
     And the error names "initialize"
     And the controller received nothing but reads since the note
 
-    Examples:
+    Examples: Slews and the sync
       | request            |
       | SlewToTargetAsync  |
       | SlewToTarget       |
       | SyncToTarget       |
+
+    Examples: Park
+      | request            |
       | Park               |
 
   Scenario: An uninitialized controller refuses a pulse and Tracking true
@@ -199,6 +203,7 @@ Feature: Initialized and uninitialized
     And the error names "initialize"
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario: The operator's declaration clears a verdict the readings no longer support
     Given the state record holds:
       """
@@ -213,6 +218,7 @@ Feature: Initialized and uninitialized
     And the state record holds "verdict" as "initialized"
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario: The declaration is refused while the controller reads the signature
     Given the controller is "uninitialized and parked"
     And a running ap-mount service

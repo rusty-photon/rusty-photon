@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Tracking
   Tracking reads the status: tracking unless the second character is 9.
   Tracking true sends the selected rate's command (:RT2# sidereal, :RT0#

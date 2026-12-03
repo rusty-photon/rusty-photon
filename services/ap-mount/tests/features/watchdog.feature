@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: The servo's watchdog
   The driver feeds the servo's watchdog as APCC does, with its action In
   Place, where all of these hold: watchdog.enabled is true, the firmware
@@ -17,6 +17,7 @@ Feature: The servo's watchdog
     When the service starts and fails
     Then the start fails, naming "watchdog"
 
+  @wip
   Scenario: WatchdogState reports the feed not armed, and why
     Given a running ap-mount service
     And a client is connected
@@ -28,6 +29,7 @@ Feature: The servo's watchdog
       | armed                | false |
       | disarmed_by_operator | false |
 
+  @wip
   Scenario: The operator's disarm is written to the state record and survives a reload
     Given a running ap-mount service
     And a client is connected
@@ -40,6 +42,7 @@ Feature: The servo's watchdog
     When a setup-page save reloads the service
     Then the state record holds "watchdog_disarmed" as "true"
 
+  @wip
   Scenario: A disarm voids the park record
     Given the configuration sets "mount.park.resume_after_power_cut" to "true"
     And the state record holds:
@@ -52,6 +55,7 @@ Feature: The servo's watchdog
     When a client calls the Action "DisarmWatchdog"
     Then the state record holds "park_record.state" as "void"
 
+  @wip
   Scenario: ArmWatchdog clears the operator's disarm
     Given the state record holds:
       """

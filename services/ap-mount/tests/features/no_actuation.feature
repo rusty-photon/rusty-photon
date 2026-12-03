@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: No actuation on a start, a connect, a reconnect or a reload
   A start, a client's connect, a reconnect and a reload read the
   controller. Beyond the reads (the handshake's and the poll's, the buffer
@@ -64,6 +64,7 @@ Feature: No actuation on a start, a connect, a reconnect or a reload
       | uninitialized and moving   | reconnect | reads, :RT9# if it tracks  |
       | uninitialized and parked   | reconnect | reads                      |
 
+    @wip
     Examples: Reload
       | state                      | event  | cell                                 |
       | parked                     | reload | reads, watchdog                      |

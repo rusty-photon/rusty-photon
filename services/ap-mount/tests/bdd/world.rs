@@ -10,7 +10,8 @@
 //! own parser and classification, so a command the driver gains is held to
 //! the contract by its class.
 //!
-//! Every feature is `@wip` until the driver lands, and the runner skips it.
+//! A scenario or feature is `@wip` until the part of the driver it covers
+//! lands, and the runner skips it.
 
 #![allow(dead_code)]
 
@@ -292,7 +293,9 @@ impl ApMountWorld {
         self.applied_config = Some(self.config.clone().unwrap_or_else(default_config));
     }
 
-    /// Starts the service where a scenario expects the start to fail.
+    /// Starts the service where a scenario expects the start to fail. A
+    /// service that exited is run again to its exit, the same files and
+    /// arguments, so the failure carries what it logged.
     pub async fn try_start_service(&mut self) {
         let args = self.write_start_files();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -301,7 +304,32 @@ impl ApMountWorld {
                 self.mount = Some(acquire_mount(&handle).await);
                 self.service = Some(handle);
             }
+            Err(e) if e.contains("exited without binding") => {
+                let output = bdd_infra::run_once_async(env!("CARGO_PKG_NAME"), &args, None).await;
+                self.start_failure = Some(format!(
+                    "{e}\n{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
             Err(e) => self.start_failure = Some(e),
+        }
+    }
+
+    /// Waits until the driver has seen an outage: a connected client's
+    /// `Connected` reads false while the transport reconnects. Without a
+    /// connected client there is nothing to wait on.
+    pub async fn wait_until_outage_seen(&self) {
+        let Some(mount) = self.mount.as_ref() else {
+            return;
+        };
+        let until = tokio::time::Instant::now() + TICKS_DEADLINE;
+        while mount.connected().await.unwrap_or(false) {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the driver did not see the link drop within {TICKS_DEADLINE:?}"
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
         }
     }
 

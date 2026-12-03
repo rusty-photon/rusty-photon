@@ -41,6 +41,7 @@ pub mod api;
 pub mod calibration_store;
 pub mod camera_loop;
 pub mod config;
+pub mod darks;
 pub mod devices;
 pub mod doctor;
 pub mod error;
@@ -68,6 +69,7 @@ use tracing::{debug, info};
 
 use crate::calibration_store::CalibrationStore;
 use crate::config::Config;
+use crate::darks::DarkLibrary;
 use crate::devices::{DeviceClient, DevicePoll};
 use crate::error::{GuiderError, Result};
 use crate::guider::Guider;
@@ -142,6 +144,7 @@ impl ServerBuilder {
         let server = config.server.clone();
         let config = Arc::new(config);
         let store = Arc::new(CalibrationStore::open(&state_dir));
+        let darks = Arc::new(DarkLibrary::open(&state_dir));
         let guide_log = guide_log::GuideLog::new(&state_dir, config.guide_log);
         let guider = Arc::new(Guider::new(
             Arc::clone(&config),
@@ -149,6 +152,7 @@ impl ServerBuilder {
             mount,
             devices.clone(),
             store,
+            darks,
             guide_log,
         ));
         let router =

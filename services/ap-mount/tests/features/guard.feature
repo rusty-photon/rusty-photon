@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: The guard
   The guard holds two limits: mount.guard.west_limit_hours, the
   counterweight-up excursion in the mechanical hour angle (the zone is
@@ -10,6 +10,9 @@ Feature: The guard
   it, and a stop not confirmed is sent again at each tick. It acts on no
   slew and no park and gates no sync. Tracking true past a limit opens a
   grace of mount.guard.tracking_grace (60 s) for the slew that follows.
+
+  Tracking carries a mount past the meridian on the side it stands on, so
+  a patch that moves a tracking mount's hour angle names the side too.
 
   Background:
     Given the controller is seeded with:
@@ -30,6 +33,7 @@ Feature: The guard
     When the controller changes with:
       | field            | value |
       | hour_angle_hours | 0.6   |
+      | pier_side        | west  |
     Then ":RT9#" reaches the controller after the note
     And the controller is now "unparked and still"
     And the service log holds a warn line naming "west_limit_hours"

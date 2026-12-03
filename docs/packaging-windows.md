@@ -25,7 +25,8 @@ the GitHub Releases page. The installer presents a feature tree:
 - **Drivers** (optional, off by default): one sub-feature per device
   driver.
 - **Automation** (optional): `rp`, `guider`, `session-runner`,
-  `plate-solver`, `calibrator-flats`, `polar-align`, `focus-model`.
+  `plate-solver`, `calibrator-flats`, `polar-align`, `focus-model`,
+  `guide-darks`.
 
 Every selected service installs
 `%ProgramFiles%\rusty-photon\rusty-photon-<svc>.exe` and registers a
@@ -61,6 +62,7 @@ its port:
 | session-runner | 11171 | `SessionRunner` | config-gated |
 | polar-align | 11172 | `PolarAlign` | config-gated |
 | focus-model | 11173 | `FocusModel` | config-gated |
+| guide-darks | 11174 | `GuideDarks` | config-gated |
 
 Alpaca UDP discovery is deliberately not served (as on Linux): point
 clients (N.I.N.A. etc.) at `host:port` directly using the table above.
@@ -90,8 +92,8 @@ finding (the moral equivalent of the Linux packages' accepted lintian
 list). Azure Trusted Signing is the noted post-1.0 path.
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
-`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`) have
-no sensible default config. Each checks for its own when it starts, as
+`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
+`guide-darks`) have no sensible default config. Each checks for its own when it starts, as
 the Linux units' `ConditionPathExists=` does: without
 `%ProgramData%\rusty-photon\<svc>.json` it stops at once with exit code 0,
 which the failure actions leave alone, and its log says the config does

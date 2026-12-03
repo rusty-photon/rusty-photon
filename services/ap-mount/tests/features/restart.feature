@@ -1,4 +1,3 @@
-@wip
 Feature: Restart on request
   The driver restarts when a client asks it to: a POST to
   /service/v1/restart with an empty JSON body is accepted with 202,

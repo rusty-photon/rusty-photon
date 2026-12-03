@@ -103,6 +103,7 @@ impl Stop {
 pub enum ErrorCode {
     InvalidRequest,
     NoFrame,
+    NoDark,
     NotConfigured,
     NotGuiding,
     NotIdle,
@@ -113,6 +114,7 @@ pub enum ErrorCode {
     DitherAborted,
     CameraUnsupported,
     NoStars,
+    DarkRejected,
     CalibrationFailed,
     GuideFailed,
     DeviceUnreachable,
@@ -126,6 +128,7 @@ impl ErrorCode {
         match self {
             Self::InvalidRequest => "invalid_request",
             Self::NoFrame => "no_frame",
+            Self::NoDark => "no_dark",
             Self::NotConfigured => "not_configured",
             Self::NotGuiding => "not_guiding",
             Self::NotIdle => "not_idle",
@@ -136,6 +139,7 @@ impl ErrorCode {
             Self::DitherAborted => "dither_aborted",
             Self::CameraUnsupported => "camera_unsupported",
             Self::NoStars => "no_stars",
+            Self::DarkRejected => "dark_rejected",
             Self::CalibrationFailed => "calibration_failed",
             Self::GuideFailed => "guide_failed",
             Self::DeviceUnreachable => "device_unreachable",
@@ -148,7 +152,7 @@ impl ErrorCode {
     const fn status(self) -> StatusCode {
         match self {
             Self::InvalidRequest => StatusCode::BAD_REQUEST,
-            Self::NoFrame => StatusCode::NOT_FOUND,
+            Self::NoFrame | Self::NoDark => StatusCode::NOT_FOUND,
             Self::NotConfigured
             | Self::NotGuiding
             | Self::NotIdle
@@ -159,6 +163,7 @@ impl ErrorCode {
             | Self::DitherAborted => StatusCode::CONFLICT,
             Self::CameraUnsupported
             | Self::NoStars
+            | Self::DarkRejected
             | Self::CalibrationFailed
             | Self::GuideFailed => StatusCode::UNPROCESSABLE_ENTITY,
             Self::DeviceUnreachable => StatusCode::BAD_GATEWAY,
@@ -593,6 +598,7 @@ mod tests {
         for (code, name, status) in [
             (ErrorCode::InvalidRequest, "invalid_request", 400),
             (ErrorCode::NoFrame, "no_frame", 404),
+            (ErrorCode::NoDark, "no_dark", 404),
             (ErrorCode::NotConfigured, "not_configured", 409),
             (ErrorCode::NotGuiding, "not_guiding", 409),
             (ErrorCode::DitherAborted, "dither_aborted", 409),
@@ -604,6 +610,7 @@ mod tests {
             (ErrorCode::Stopped, "stopped", 409),
             (ErrorCode::CameraUnsupported, "camera_unsupported", 422),
             (ErrorCode::NoStars, "no_stars", 422),
+            (ErrorCode::DarkRejected, "dark_rejected", 422),
             (ErrorCode::CalibrationFailed, "calibration_failed", 422),
             (ErrorCode::GuideFailed, "guide_failed", 422),
             (ErrorCode::DeviceUnreachable, "device_unreachable", 502),

@@ -1,14 +1,21 @@
-//! A frame as Alpaca's `imagebytes` carries it: the body of a camera's
-//! `imagearray` answer to `Accept: application/imagebytes`. See
-//! `docs/crates/guide-replay.md` (Decoding a frame).
+//! A frame as Alpaca's `imagebytes` carries it.
+//!
+//! The body of a camera's `imagearray` answer to `Accept:
+//! application/imagebytes`, and the pixels of a master dark sent to the
+//! guider. See `docs/crates/guide-replay.md` (Decoding a frame) and
+//! `docs/services/guider.md` (`PUT /api/v1/darks/{exposure}`).
 
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2};
 
 /// The metadata's length: eleven little-endian 32-bit integers.
 const HEADER_BYTES: usize = 44;
 
 /// The one metadata version Alpaca defines.
 const METADATA_VERSION: i32 = 1;
+
+/// Alpaca's code for 32-bit signed elements, as an image's and as a
+/// transmission's element type.
+const INT32: i32 = 2;
 
 /// Why a body is no frame.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -153,6 +160,40 @@ pub fn decode(body: &[u8]) -> Result<Array2<i32>, DecodeError> {
         .into_owned())
 }
 
+/// Encodes `pixels`, indexed `[[y, x]]`, as a body of 32-bit signed
+/// elements, width-major as [`decode`] reads it.
+///
+/// # Panics
+///
+/// Never for a frame held in memory: a dimension beyond `i32::MAX` pixels
+/// is held to it.
+#[must_use]
+pub fn encode(pixels: &ArrayView2<'_, i32>) -> Vec<u8> {
+    let (rows, columns) = pixels.dim();
+    let dimension = |len: usize| i32::try_from(len).unwrap_or(i32::MAX);
+    let header = [
+        METADATA_VERSION,
+        0,
+        0,
+        0,
+        i32::try_from(HEADER_BYTES).unwrap_or(i32::MAX),
+        INT32,
+        INT32,
+        2,
+        dimension(columns),
+        dimension(rows),
+        0,
+    ];
+    let mut body = Vec::with_capacity(HEADER_BYTES.saturating_add(pixels.len().saturating_mul(4)));
+    for word in header {
+        body.extend_from_slice(&word.to_le_bytes());
+    }
+    for value in pixels.t() {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    body
+}
+
 fn header(body: &[u8]) -> Result<[i32; 11], DecodeError> {
     let bytes = body.get(..HEADER_BYTES).ok_or(DecodeError::Short {
         len: body.len(),
@@ -169,14 +210,34 @@ fn header(body: &[u8]) -> Result<[i32; 11], DecodeError> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use crate::test_support::{body, encode};
+
+    /// A body with `header` as its metadata and `pixels` after it.
+    fn body(header: [i32; 11], pixels: &[u8]) -> Vec<u8> {
+        let mut body: Vec<u8> = header.iter().flat_map(|word| word.to_le_bytes()).collect();
+        body.extend_from_slice(pixels);
+        body
+    }
 
     #[test]
     fn a_frame_decodes_to_rows_of_its_width() {
-        let pixels = Array2::from_shape_fn((3, 4), |(y, x)| (10 * y + x) as u16);
-        let decoded = decode(&encode(&pixels)).unwrap();
+        let pixels = Array2::from_shape_fn((3, 4), |(y, x)| (10 * y + x) as i32 - 5);
+        let decoded = decode(&encode(&pixels.view())).unwrap();
         assert_eq!(decoded.dim(), (3, 4));
-        assert_eq!(decoded, pixels.mapv(i32::from));
+        assert_eq!(decoded, pixels);
+    }
+
+    #[test]
+    fn an_encoded_frame_is_int32_width_major() {
+        let pixels = ndarray::array![[1, 2], [3, -4]];
+        let encoded = encode(&pixels.view());
+        let pixel_bytes: Vec<u8> = [1_i32, 3, 2, -4]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        assert_eq!(
+            encoded,
+            body([1, 0, 0, 0, 44, 2, 2, 2, 2, 2, 0], &pixel_bytes)
+        );
     }
 
     #[test]

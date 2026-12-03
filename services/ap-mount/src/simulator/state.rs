@@ -177,6 +177,16 @@ pub struct StatePatch {
     /// The controller answers `1` to the site's writes and keeps its own
     /// site, so a read-back after them finds the site unwritten.
     pub ignore_site_writes: Option<bool>,
+    /// The controller answers `:SC` as it does a date it takes and keeps
+    /// its date unwritten, so a read-back after it finds `0/0/0`.
+    pub ignore_date_writes: Option<bool>,
+    /// Every read after the next sync answers a reply that does not
+    /// decode, as a noisy line gives one; the link stays up.
+    pub garble_reads_after_sync: Option<bool>,
+    /// Each goto the controller accepts is carried out and its `:MS#`
+    /// answers a reply that does not decode, and so do this many `:GOS#` reads after it, as a late
+    /// `0` landing in a status reply gives them; `0` ends it.
+    pub garble_after_goto: Option<u32>,
     /// `false` gives the controller a power-up's uninitialized state with
     /// the power left on, its stored park kept; `true` gives an
     /// uninitialized controller back a pointing, the stored park's pose as

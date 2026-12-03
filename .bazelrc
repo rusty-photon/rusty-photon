@@ -57,18 +57,18 @@ test --test_env=PEBBLE_CHALLTESTSRV_PATH
 # workflow that forgets it, or a new runner that can't fetch the release.
 test:ci --test_env=RUSTY_PHOTON_REQUIRE_PEBBLE=1
 
-# The `omnisim` resource pool. Every OmniSim-spawning BDD action (the six
-# suites rp:bdd / calibrator-flats:bdd / focus-model:bdd / session-runner:bdd
-# / polar-align:bdd / operation-watchdog-e2e:bdd, and each shard of a sharded
-# suite) is tagged `resources:omnisim:1` and takes one token. The bdd-infra
+# The `omnisim` resource pool. Every OmniSim-spawning BDD action (the seven
+# suites rp:bdd / calibrator-flats:bdd / focus-model:bdd / guide-darks:bdd /
+# session-runner:bdd / polar-align:bdd / operation-watchdog-e2e:bdd, and each
+# shard of a sharded suite) is tagged `resources:omnisim:1` and takes one token. The bdd-infra
 # harness gives every test process a PRIVATE OmniSim — spawned
 # with the fork's --multi-instance flag (skips upstream's machine-global
 # single-instance mutex) on a dynamically chosen port, with a per-instance
 # OMNISIM_SETTINGS_DIR — so these actions can genuinely run in parallel on
 # every OS and the pool is sized above the worst-case concurrent demand
 # (16 rp:bdd + 12 session-runner:bdd + 4 polar-align:bdd shards, plus the
-# 3 unsharded suites calibrator-flats, focus-model and
-# operation-watchdog-e2e = 35); it exists only as a throttle to grab if
+# 4 unsharded suites calibrator-flats, focus-model, guide-darks and
+# operation-watchdog-e2e = 36); it exists only as a throttle to grab if
 # OmniSim concurrency ever turns flaky. A throttle for one platform cannot
 # live on its platform config (`test:windows --local_resources=omnisim=1`):
 # a plain rc line such as this one outranks a platform config for the same
@@ -97,7 +97,7 @@ test:ci --test_env=RUSTY_PHOTON_REQUIRE_PEBBLE=1
 # and `coverage`), keeping it present for every invocation that can execute
 # a tagged action. --local_resources is a scheduling-only flag, so it does
 # not enter action keys and never perturbs the remote cache.
-build --local_resources=omnisim=35
+build --local_resources=omnisim=36
 
 # --- Rust toolchain --------------------------------------------------------
 

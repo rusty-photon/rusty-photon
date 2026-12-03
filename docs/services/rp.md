@@ -3849,8 +3849,8 @@ guiding again; plus the `focus_tools` declaration (below) that makes
 ```
 
 The packaged `rusty-photon-rp.service` orders itself `After=` the units
-of the two shipped providers, `calibrator-flats` and `focus-model`, so a
-cold boot finds them up before `rp` dials them. It is ordering only,
+of the three shipped providers, `calibrator-flats`, `focus-model` and
+`guide-darks`, so a cold boot finds them up before `rp` dials them. It is ordering only,
 not a requirement: a config that registers no provider starts either
 way.
 
@@ -5160,6 +5160,11 @@ not warn when rp orchestrates a GTi mount whose config enables
 auto-flip.
 
 ### Train Lease
+
+[ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+redefines the lease as a workflow's claim on its trains, and
+[`docs/plans/train-leases.md`](../plans/train-leases.md) stages the
+change. This section describes the lease as built.
 
 A training run on a train is many frames with focuser moves between
 them, and three things can corrupt it in the gaps between two samples:

@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Request order and overlapping motion
   Requests reach the controller in the order they take the motion lock,
   and each one's wire sequence runs to its end under it. A park
@@ -53,13 +53,17 @@ Feature: Request order and overlapping motion
     Then the request fails with INVALID_OPERATION
     And the controller received nothing but reads since the note
 
-    Examples:
+    Examples: Slews, syncs and tracking writes
       | request                                                                  |
       | a client slews to right ascension 5.0 h and declination 20.0 degrees     |
       | a client syncs to right ascension 5.0 h and declination 20.0 degrees     |
       | a client sets Tracking to "true"                                         |
+
+    Examples: Pulses
+      | request                                                                  |
       | a client pulses north for 500 ms                                         |
 
+  @wip
   Scenario: N.I.N.A.'s park joins a park to the configured pose, its own pose unserved
     Given a client calls Park
     And the command log is noted

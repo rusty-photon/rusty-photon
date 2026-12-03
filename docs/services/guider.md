@@ -25,8 +25,8 @@ evidence and orders the work in stages G0 to G8. `rp`'s side of the
 contract below is built, and tested against a double of this API
 and against the service itself
 ([rp.md § Guider Service](rp.md#guider-service)). The dark library
-([Darks](#darks)) is designed and not yet built: it is the plan's stage
-G8.
+([Darks](#darks)) is built, and so is the [`guide-darks`](guide-darks.md)
+provider that builds a library.
 
 Four properties shape the design:
 
@@ -81,7 +81,7 @@ guider serves nothing for it, and refuses no request on its account.
 
 | Piece | Kind | Holds |
 |---|---|---|
-| `rp-guiding` | Library crate | The guiding core: star selection, measurement, calibration, control, dither and settle. Frames and timestamps in, pulse requests and each step's error out. No I/O; time and randomness are passed in, so a whole night runs under test in simulated time |
+| `rp-guiding` | Library crate | The guiding core: star selection, measurement, calibration, control, dither and settle, a master dark's subtraction and defect map, and the Alpaca ImageBytes a master is sent in. Frames and timestamps in, pulse requests and each step's error out. No I/O; time and randomness are passed in, so a whole night runs under test in simulated time |
 | `rp-image-analysis` | Library crate | The image kernels `rp` and the guider share: background, star detection, centroid, half-flux diameter, signal-to-noise ratio |
 | `rp-guider` | Library crate | The HTTP contract of this document: request and response types, the error codes, and the client `rp` uses |
 | `guider` | Service, port 11129 | The Alpaca clients, the loop that drives the core, the states and the statistics, the HTTP API, the setup page, the calibration store and the guide log. The states sequence frames, pulses and requests, which is I/O, and the statistics are a window and running sums over the core's step errors |
@@ -769,6 +769,13 @@ single hot pixel.
   ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
   step 3). Amp glow and a gradient across the sensor are smooth on that
   scale, so they are subtracted and not mapped.
+- **At the frame's edge** the ring is cut, and what is left of it lies
+  inward of the pixel: the dark around a pixel on the edge is read about
+  10 px in. A gradient that climbs toward the edge by more than three
+  tenths of the larger of the darks' noise and the master's scatter a
+  pixel maps pixels along the edge.
+  Those lie inside the edge margin no guide star is selected in, and
+  count towards the 1 % below.
 - **On an `RGGB` sensor** the master, the darks' noise and the ring are
   in the camera's pixels, unsummed, so the ring lies 10 camera pixels
   from the pixel, 5 of the summed frame. The pixel of the summed frame
@@ -815,6 +822,10 @@ temporary file beside it that then takes its name, as
 `calibration.json` is. A file the guider cannot read when it starts is
 set aside as `<file>.unreadable-<UTC time>`, as an unreadable
 `calibration.json` is, and the library goes on without that master.
+The guider reads each master's record and map when it starts, and the
+pixels of the one that serves a loop when the loop starts, so it holds
+one master's pixels at a time. A master whose file cannot be read then
+serves nothing, and the guider logs why at `warn!`.
 
 ### Calibration
 
@@ -1433,11 +1444,13 @@ master's defects and answers with the record as stored:
   `exposure` other than the path's, `frames` below 3, a `noise_adu` that
   is not a positive number, or pixels whose dimensions are not the
   camera's `width` and `height` divided by `binning`, rounded down. A
-  body larger than 128 MiB is refused unread.
+  body larger than 128 MiB is refused with `invalid_request`, and read
+  no further.
 - `dark_rejected` for a master of another camera than the guider's (a
   `unique_id` other than the one the [device poll](#devices-and-connections)
-  last read), and for one whose map holds more than 1 % of the frame's
-  pixels. The library keeps the master it held.
+  last read, or any while the poll has read none), and for one whose map
+  holds more than 1 % of the frame's pixels. The library keeps the master
+  it held.
 - A master that cannot be written is not stored: the answer is
   `internal`, and the library keeps what it held.
 

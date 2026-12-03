@@ -59,11 +59,17 @@ const HORIZON_EPSILON_DEGREES: f64 = 1e-6;
 const RIG2_PARK3_DECLINATION: f64 = 89.0 + 59.0 / 60.0 + 58.9 / 3600.0;
 
 /// A reply and its source, and how long the controller takes to give it.
+///
+/// `delay` holds the line: nothing after the frame is answered until the
+/// reply is written. `late` does not: the reply is written that long after
+/// the frame while the controller goes on answering the frames that follow,
+/// as a goto's `0` that comes after the silence bound does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub reply: Vec<u8>,
     pub source: Source,
     pub delay: Duration,
+    pub late: Duration,
 }
 
 impl Answer {
@@ -72,6 +78,7 @@ impl Answer {
             reply,
             source,
             delay: Duration::ZERO,
+            late: Duration::ZERO,
         }
     }
 
@@ -133,15 +140,19 @@ struct Wire {
     goto_reply_delay: Duration,
     reply_delay: Duration,
     slew_degrees_per_second: f64,
+    garble_reads_after_sync: bool,
+    garbling: bool,
+    garble_after_goto: u32,
+    garbled_statuses_left: u32,
 }
 
-/// What the controller does with `:St` and `:Sg`.
+/// What the controller does with `:St` and `:Sg`, and with `:SC`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SiteWrites {
-    /// Keeps the site written.
+    /// Keeps the value written.
     Applied,
-    /// Answers `1` and keeps its own site, so a read-back finds the site
-    /// unwritten.
+    /// Answers as it does a value it takes and keeps its own, so a
+    /// read-back finds the value unwritten.
     Ignored,
 }
 
@@ -182,6 +193,7 @@ pub struct Model {
     slew_char: u8,
     wire: Wire,
     site_writes: SiteWrites,
+    date_writes: SiteWrites,
     power: Power,
     link: Link,
 }
@@ -237,8 +249,13 @@ impl Default for Model {
                 goto_reply_delay: Duration::ZERO,
                 reply_delay: Duration::ZERO,
                 slew_degrees_per_second: 3.75,
+                garble_reads_after_sync: false,
+                garbling: false,
+                garble_after_goto: 0,
+                garbled_statuses_left: 0,
             },
             site_writes: SiteWrites::Applied,
+            date_writes: SiteWrites::Applied,
             power: Power::On,
             link: Link::Up,
         }
@@ -409,7 +426,14 @@ impl Model {
                 self.finish_pulse(now, pulse);
             }
         }
-        if self.tracking.is_some() && !self.parked && self.goto.is_none() {
+        // The fixed limit is held against the hour angle the controller
+        // believes in. An uninitialized controller believes it points at the
+        // pole from right ascension 0, an hour angle that is the sidereal
+        // time and says nothing of where the mount is; what its limit does
+        // then is not on record, and the model leaves its blind tracking
+        // running, as a controller without Auto-Park "may begin tracking
+        // when next powered up" ([PARK]).
+        if self.tracking.is_some() && !self.parked && self.goto.is_none() && !self.lost {
             let mech = mechanical(self.hour_angle(now), self.side);
             if mech > self.fixed_limit_hours && mech < 12.0 - self.fixed_limit_hours {
                 self.tracking = None;
@@ -703,8 +727,23 @@ impl Model {
                 self.wire.slew_degrees_per_second = v;
             }
         }
+        if let Some(v) = patch.garble_reads_after_sync {
+            self.wire.garble_reads_after_sync = v;
+            self.wire.garbling = false;
+        }
+        if let Some(n) = patch.garble_after_goto {
+            self.wire.garble_after_goto = n;
+            self.wire.garbled_statuses_left = 0;
+        }
         if let Some(v) = patch.ignore_site_writes {
             self.site_writes = if v {
+                SiteWrites::Ignored
+            } else {
+                SiteWrites::Applied
+            };
+        }
+        if let Some(v) = patch.ignore_date_writes {
+            self.date_writes = if v {
                 SiteWrites::Ignored
             } else {
                 SiteWrites::Applied
@@ -973,7 +1012,30 @@ impl Model {
         long: &mut bool,
     ) -> Answer {
         self.advance(now);
-        let mut answer = self.answer(now, frame, long);
+        let answer = self.answer(now, frame, long);
+        let is_read = matches!(frame, Ok(Command::Read(_)));
+        let counted =
+            matches!(frame, Ok(Command::Read(Read::Status))) && self.wire.garbled_statuses_left > 0;
+        if counted {
+            self.wire.garbled_statuses_left = self.wire.garbled_statuses_left.saturating_sub(1);
+        }
+        let goto_garbled = self.wire.garble_after_goto > 0
+            && matches!(frame, Ok(Command::Motion(Motion::Slew)))
+            && answer.reply.first() == Some(&b'0');
+        let mut answer = if (self.wire.garbling && is_read) || counted || goto_garbled {
+            Answer::new(
+                b"?#".to_vec(),
+                Source::Modelled("a garbled reply, as a noisy line gives one"),
+            )
+        } else {
+            answer
+        };
+        if goto_garbled {
+            self.wire.garbled_statuses_left = self.wire.garble_after_goto;
+        }
+        if self.wire.garble_reads_after_sync && matches!(frame, Ok(Command::Sync(_))) {
+            self.wire.garbling = true;
+        }
         if !answer.reply.is_empty() {
             answer.delay = answer.delay.saturating_add(self.wire.reply_delay);
         }
@@ -1283,7 +1345,9 @@ impl Model {
                 one()
             }
             Setting::Date(d) => {
-                self.date = Some(d);
+                if self.date_writes == SiteWrites::Applied {
+                    self.date = Some(d);
+                }
                 Answer::new(
                     replies::date_set(),
                     Source::Documented("[CMD]: 32 spaces and #, twice"),
@@ -1400,7 +1464,8 @@ impl Model {
         Answer {
             reply: replies::goto_accepted(),
             source: Source::Documented("[CMD]: 0, accepted"),
-            delay: self.wire.goto_reply_delay,
+            delay: Duration::ZERO,
+            late: self.wire.goto_reply_delay,
         }
     }
 }
@@ -1613,7 +1678,8 @@ mod tests {
         send(&mut m, T0, b":Sd+45*00:00.0#", &mut long);
         let answer = send(&mut m, T0, b":MS#", &mut long);
         assert_eq!(answer.reply, b"0");
-        assert_eq!(answer.delay, Duration::from_millis(1_100));
+        assert_eq!(answer.late, Duration::from_millis(1_100));
+        assert_eq!(answer.delay, Duration::ZERO);
     }
 
     #[test]
@@ -1738,6 +1804,22 @@ mod tests {
         assert!(!view.parked);
         assert_eq!(view.tracking, Some(Rate::Sidereal));
         assert_eq!(reply(&mut m, secs(30), b":GR#", &mut long), "00:00:00#");
+    }
+
+    #[test]
+    fn test_blind_tracking_is_not_stopped_by_the_fixed_limit() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                initialized: Some(false),
+                auto_park: Some(false),
+                mount: Some(MountSeed::Tracking),
+                ..StatePatch::default()
+            },
+        );
+        m.advance(secs(60));
+        assert_eq!(m.view(secs(60)).tracking, Some(Rate::Sidereal));
     }
 
     #[test]
@@ -2289,6 +2371,23 @@ mod tests {
         );
         assert_eq!(reply(&mut m, T0, b":St+31*32:51#", &mut long), "1");
         assert_eq!(reply(&mut m, T0, b":Gt#", &mut long), "+30*00:00.0#");
+    }
+
+    #[test]
+    fn test_ignored_date_writes_answer_and_keep_the_date_unset() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                date_set: Some(false),
+                ignore_date_writes: Some(true),
+                ..StatePatch::default()
+            },
+        );
+        let answer = send(&mut m, T0, b":SC12/02/26#", &mut long).reply;
+        assert_eq!(answer, replies::date_set());
+        assert_eq!(reply(&mut m, T0, b":GC#", &mut long), "0/0/0#");
     }
 
     #[test]

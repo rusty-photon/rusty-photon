@@ -157,3 +157,22 @@ pub fn calibrate_in(
     let (mut stars, offset) = select(sim);
     calibrate_on(sim, &mut stars, offset, params)
 }
+
+/// A frame of `(rows, cols)` pixels at `level` with Gaussian noise of
+/// `noise` ADU, rounded to whole ADU, drawn from `seed`.
+pub fn gaussian_noise(
+    dim: (usize, usize),
+    level: f64,
+    noise: f64,
+    seed: u64,
+) -> ndarray::Array2<i32> {
+    use rand::rngs::Xoshiro256PlusPlus;
+    use rand::{RngExt, SeedableRng};
+    let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+    ndarray::Array2::from_shape_fn(dim, |_| {
+        // Box–Muller.
+        let (u, v): (f64, f64) = (rng.random(), rng.random());
+        let normal = (-2.0 * (1.0 - u).ln()).sqrt() * (std::f64::consts::TAU * v).cos();
+        noise.mul_add(normal, level).round() as i32
+    })
+}

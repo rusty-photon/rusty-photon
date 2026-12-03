@@ -147,8 +147,8 @@ Three guards keep the catalog honest:
    declared `usb_vendor` equals the `ATTRS{idVendor}` its own rule matches —
    one source of truth for the USB checks, drift-guarded against the rule.
    A third doctor unit test pins `config_gated` against the known set
-   (`calibrator-flats`, `focus-model`, `plate-solver`, `polar-align`,
-   `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
+   (`calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
+   `polar-align`, `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
    is not measured from hardware, so a plain assertion is enough. Another
    pins the declared `state_file`s the same way: `star-adventurer-gti`'s
    mount state record and `pa-falcon-rotator`'s sync-offset record are the
@@ -215,6 +215,7 @@ The catalog (24 packaged services):
 | session-runner | core | 11171 |
 | polar-align | core | 11172 |
 | focus-model | core | 11173 |
+| guide-darks | core | 11174 |
 
 Doctor itself never appears in the catalog: it is a one-shot binary with no
 unit and no port. It also has no `pkg/` directory — the packaging rides
@@ -739,7 +740,7 @@ The catalog gives each service one port, its top-level `server.port`.
 | Check | Status | Trigger |
 |---|---|---|
 | `units.failed` | fail | The service manager is holding a `rusty-photon-*` unit in a failed state — one row per unit, tagged with the catalog service when the unit runs one. Linux reads it from one `systemctl list-units --state=failed` query (a failed unit is loaded, so the listing sees it, and the alternative is an `is-failed` per unit); macOS reads brew's `error` status, which costs nothing extra. Windows leaves the fact ungathered — a Scheduled Task's last result lives outside `Win32_Service` — and the check then emits no row at all rather than a green one it cannot back up. The case that motivates it is the **renewal one-shot**: a daemon that dies is eventually noticed because nothing answers it, but `rusty-photon-renew` failing means only that certificates quietly stop renewing, and sentinel deliberately does not supervise it (supervising a job would restart-loop a failed 3am run), so its row names that consequence explicitly. Suggestion-only: doctor starts and resets no units. |
-| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, and focus-model — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same six services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
+| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, focus-model, and guide-darks — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same seven services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
 | `sentinel.privilege-path` | fail | Sentinel's unit is installed and no rule under `/etc/polkit-1/rules.d/` or `/usr/share/polkit-1/rules.d/` (where the sentinel packages ship theirs) grants the `rusty-photon` user `org.freedesktop.systemd1.manage-units` for `rusty-photon-*` units — the packaged unit runs unprivileged with `NoNewPrivileges=yes`, so every restart sentinel attempts will be denied at the privilege boundary. The suggestion points at the scoped rule the sentinel deb and rpm ship under `/usr/share/polkit-1/rules.d/`, or one added under `/etc/polkit-1/rules.d/`. Detection is a heuristic (scan for the action id, unit prefix, and user literal in the rules files) and the detail says so. |
 
 ### Name joins
@@ -784,11 +785,12 @@ every `equipment.<kind>[].alpaca_url` entry including the singular
 `equipment.mount.alpaca_url`, the URL of each plugin
 registration rp dials — an event plugin's `plugins[].webhook_url`
 and a tool provider's `plugins[].mcp_server_url` — the guider's
-`devices.camera.alpaca_url` and `devices.mount.alpaca_url`, sentinel's
+`devices.camera.alpaca_url` and `devices.mount.alpaca_url`, guide-darks'
+`guider.url`, sentinel's
 `operation_watchdog.rp_url` and each Alpaca `monitors[]` entry, and the
 MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`, the
-`mcp_server_url` of session-runner, calibrator-flats, focus-model and
-polar-align, and session-runner's `events_url` when set —
+`mcp_server_url` of session-runner, calibrator-flats, focus-model,
+guide-darks and polar-align, and session-runner's `events_url` when set —
 against the *target's* `server.tls`/`server.auth`: whether the URL's
 scheme, the client's CA trust and its credential match what the target
 serves. Without the join, a provisioning pass that turns a target TLS-on
@@ -1414,12 +1416,13 @@ can write **both forms everywhere they belong**:
   each client trusts. The blocks are of two kinds:
   - the shared `service_auth` pairs, written by the provisioning pass
     (`CLIENT_WIRING`): sentinel's, the MCP clients' (session-runner,
-    calibrator-flats, focus-model, polar-align) and planetarium-bridge's
-    under its `rp` block;
+    calibrator-flats, focus-model, guide-darks, polar-align) and
+    planetarium-bridge's under its `rp` block;
   - the per-target `auth` blocks beside a client's address of another
     local service, written by `joins.client-auth`'s fix
     (§Client-target joins): rp's equipment entries, plate solver, guider
-    and plugins, ui-htmx's `rp` target, and sentinel's monitors.
+    and plugins, the guider's devices, guide-darks' guider, ui-htmx's
+    `rp` target, and sentinel's monitors.
 
 `rp` has no shared pair. The provisioning pass gives it only the CA path,
 into its own top-level `ca_cert` (rp.md §Configuration), which an
@@ -1485,7 +1488,7 @@ against the rest of the fleet:
    `ca_cert` would disable the platform roots the client needs. The
    client set is the `CLIENT_WIRING` table (`provision/mod.rs`):
    sentinel / session-runner / calibrator-flats / focus-model /
-   polar-align carry the pair top-level, planetarium-bridge nests it
+   guide-darks / polar-align carry the pair top-level, planetarium-bridge nests it
    under its `rp` block (`/rp/service_auth`, `/rp/ca_cert` — planned
    only while that parent object exists, since fix ops never create
    intermediate structure),

@@ -267,7 +267,10 @@ Each stop is confirmed by the next tick's status read.
    at an arm the action set to In Place before it
    ([§ The servo's watchdog](#the-servos-watchdog)).
 
-A tick that completes stamps the safety work's heartbeat. With no
+A tick that completes stamps the safety work's heartbeat, and a tick
+completes only when its `:GOS#` decoded: a tick whose status read failed,
+on the wire or with a reply that does not decode, leaves the safety work
+judging an old status, so it stamps nothing and decides nothing. With no
 completed tick for `mount.safety_work_stall` (10 s by default, and never
 less than three polling intervals) while the transport is serving, the
 safety work counts as stopped: the
@@ -350,7 +353,9 @@ releases a session on it.
    has just read:
    - **A move with no end of its own is stopped.** On a controller that
      does not read parked, an axis that reads moving with no goto in
-     flight is a keypad button held, or another program's `:Mn#`: the
+     flight is a keypad button held, another program's `:Mn#`, or a
+     guide pulse in flight, the driver's own from before a reload or one
+     on the ST-4 port, which the quit merely cuts short: the
      hook reads the status once more, sends `:Q#` only if that read
      still shows the mount unparked and moving, and reads the status
      until no axis moves, for up to `mount.start_stop_wait` (3 s by
@@ -458,8 +463,11 @@ the transport's shutdown hook asserts nothing for this driver.
 
 Each is kept only when the reload drives the same mount: the transport
 endpoint and `mount.unique_id` unchanged. The uninitialized verdict, the
-park record and the watchdog's disarm are in the state record, so a
-reload, and a restart, read them back.
+park record and the watchdog's disarm are in the state record. A restart
+reads them back from its file; a reload keeps the record as the process
+holds it in memory, whichever mount it drives, so a change the disk has
+not yet taken survives the reload
+([§ The state record](#the-state-record)).
 
 **A park the reload interrupts is not carried.** The controller runs the
 park's goto to its end by itself, and the park sent `:RT9#` before it,
@@ -611,7 +619,8 @@ date half at every handshake and at each slow read, which reads `:GC#`.
   0.1″. A reading of exactly ±90° is therefore the controller's power-up
   value, or a mount another commander drove onto the pole; both are
   refused motion, the safe side. The driver writes a date only in an
-  initialization or a resume, after which it reads back set.
+  initialization or a resume, which fails unless `:GC#` then reads it
+  back set.
 
 The signature is narrowed, to right ascension 0 as well, to an
 hour-angle read, or to a `:GOS#` field, only on a further capture: A6's
@@ -738,8 +747,12 @@ preconditions:
    instead, which gives the controller the same UTC, logged at `info!`.
 2. **The site**: `:St` and `:Sg` from the configuration, to the
    arcsecond ([§ Site and clock](#site-and-clock)), and a read of
-   `:Gt#`, `:Gg#` and `:GS#` that confirms the site within 1″ and takes
-   the controller's sidereal time. The controller keeps its site through
+   `:Gt#`, `:Gg#`, `:GC#` and `:GS#` that confirms the site within 1″,
+   confirms the date reads set, and takes the controller's sidereal
+   time. A date that reads back `0/0/0` fails the step. The read-back
+   also stores the date the poll judges: its ticks read `:GC#` only at a
+   slow read, and a verdict cleared while the stored date is still the
+   power-up's `0/0/0` would latch again at the next tick. The controller keeps its site through
    a power cycle ([CMD]), and Astro-Physics' own GTO Utilities
    initializes with the date, the time and `:PO#` alone ([GTOU]); the
    driver writes the site all the same, so that an initialized
@@ -951,8 +964,9 @@ Park()
   ├─ claim the slew slot: void the claim of a slew in flight, or of a park
   │    to another pose; end every pulse chain
   ├─ parked away from the pose → :Q# (ends the park; the mount tracks)
-  ├─ a goto or a move in flight → :Q#; read the status until no axis
-  │    moves (up to mount.park.stop_wait, 5 s by default)
+  ├─ a goto or a move in flight, or a claim voided above → :Q#; read the
+  │    status until no axis moves (up to mount.park.stop_wait, 5 s by
+  │    default)
   ├─ :RT9#  (tracking off, so the goto ends with the mount still)
   ├─ :Sd <pose declination>, :Sh <pose hour angle>, :MS#
   │    accepted → return: Slewing true, AtPark false
@@ -1068,7 +1082,7 @@ under it. What each may do to the others:
 
 | In flight | Arrives | Outcome |
 |---|---|---|
-| A slew | `Park` | The park supersedes it: the slew's claim is voided, its goto stopped with `:Q#`, and the park proceeds |
+| A slew | `Park` | The park supersedes it: the slew's claim is voided, its goto stopped with `:Q#` whether or not the status yet reads it slewing (a status read can lag an accepted `:MS#`), and the park proceeds |
 | A slew | Another slew | `INVALID_OPERATION`: abort the slew first |
 | A park to the configured pose | `Park` | Joins it: success, nothing sent |
 | A park to the configured pose | A slew, a sync, `Tracking`, `PulseGuide`, N.I.N.A.'s park | Slews, syncs, tracking writes and pulses: `INVALID_OPERATION`. N.I.N.A.'s park joins it, its own pose unserved, logged at `info!` |
@@ -1162,7 +1176,7 @@ transport reads its reply under a silence bound, `transport.goto_silence`
 | `0`, in time or late | Accepted. A late `0`, after the bound but within the settle, is a goto the controller accepted after all |
 | `1` and a reason, in time or late | Refused with that reason: `INVALID_OPERATION` naming it |
 | Silence | Refused, once confirmed |
-| Anything else (a first byte no source gives) | A goto of unknown outcome, confirmed as a silence is |
+| Anything else: a first byte no source gives, a reply that does not decode, frames read past without one matching | A goto of unknown outcome, confirmed as a silence is |
 
 **A silence is confirmed before it is a refusal**, because a status read
 can lag an accepted goto and a lost `0` must not leave a slewing mount
@@ -1171,11 +1185,19 @@ true meanwhile, and outside the motion lock it reads the status and the
 position at once and again `goto_silence` later. Either read showing a
 slew or an axis moving, or the position having moved between them by
 more than tracking moves it, makes the goto accepted, and the slew goes
-on as one. Neither, and the goto was refused: the claim is released and
-the request answers `INVALID_OPERATION`, "the controller refused the
-goto without a reason". The status reads expect a reply, so on a link
-that died without a close they fail as a wire failure rather than
-confirm a refusal that never happened. A refusal in silence has no
+on as one. Both reads decoded and neither shows it, and the goto was
+refused: the claim is released and the request answers
+`INVALID_OPERATION`, "the controller refused the goto without a reason".
+A confirming read whose reply does not decode (a late `0` landing inside
+the status reply gives `00290…#`) is made again at once, up to three
+reads in all. One that never decodes leaves the goto's outcome unknown, and an
+unknown outcome is never a refusal, since the mount may be slewing: the
+claim is kept, the watch ends it from the poll's status reads
+([§ When a goto has ended](#when-a-goto-has-ended)), `Slewing` reads
+true meanwhile, and the request answers `INVALID_OPERATION` saying the
+outcome is unknown and the slew is watched. The status reads expect a
+reply, so on a link that died without a close they fail as a wire
+failure rather than confirm a refusal that never happened. A refusal in silence has no
 reason on the wire; the controller's fixed limits ([FW], P01-06) are
 one likely cause.
 
@@ -1246,9 +1268,11 @@ SlewToCoordinates(ra, dec)             SlewToTarget() uses the target
   goes on. The wait watches the slew's claim and its end, nothing on
   the wire.
 - **The held request and the server.** The service bounds a held
-  request by the deadline alone, and the server is not to cut it
-  sooner; A3 checks that the pinned `ascom-alpaca` server and its TLS
-  layer hold a request that long. A
+  request by the deadline alone, and the server does not cut it
+  sooner: neither the pinned `ascom-alpaca` server nor the workspace's
+  TLS layer (`rusty-photon-tls`, plain or TLS) bounds a request, whose
+  drain at a shutdown waits for as long as the handler takes. The
+  slew's wire sequence and its watch run in tasks of their own, so a
   client whose own HTTP timeout is shorter sees that timeout while the
   slew goes on, and a client that hangs up ends nothing: the goto runs
   to its end, watched as an asynchronous slew. A shutdown or a reload
@@ -1263,7 +1287,8 @@ SlewToCoordinates(ra, dec)             SlewToTarget() uses the target
 `AbortSlew` follows [§ Request order](#request-order-and-overlapping-motion):
 on a parked mount `INVALID_WHILE_PARKED` with nothing sent; with a
 slew, a park, a goto or a move in flight, `:Q#`, the claim voided and
-every pulse chain ended; with nothing moving, success with nothing sent.
+every pulse chain ended; with nothing moving, success with nothing sent
+and every pulse chain ended.
 It returns once the quit is written, with `Slewing` true until a status
 read shows the axes still (ITelescopeV4).
 
@@ -1288,8 +1313,9 @@ SyncToCoordinates(ra, dec)             SyncToTarget() uses the target
   │    slewing → INVALID_OPERATION (":CMR# ... is ignored if slewing is in
   │      progress", [CMD])
   ├─ :Sr <ra>, :Sd <dec>, :CMR#
-  │    "Coordinates     matched.        #" → success; the pointing reads
-  │      refreshed at once; TargetRightAscension, TargetDeclination ← (ra, dec)
+  │    "Coordinates     matched.        #" → success;
+  │      TargetRightAscension, TargetDeclination ← (ra, dec); the pointing
+  │      reads refreshed at once, a read that fails left to the next tick
   │    anything else → INVALID_OPERATION, naming the reply
 ```
 
@@ -1355,7 +1381,7 @@ SyncToCoordinates(ra, dec)             SyncToTarget() uses the target
   mislead `rp`'s meridian tools.
 - **`DestinationSideOfPier(ra, dec)`** is the side the controller takes
   for the target: `pierWest` for a target east of its meridian,
-  `pierEast` for one west of it, counterweight down either way, the
+  `pierEast` for one on it or west of it, counterweight down either way, the
   meridian moved by the meridian delay where A0 finds the command that
   reads it, and taken as unmoved otherwise, which the controller page
   says. Coordinates out of range are `INVALID_VALUE`.
@@ -1415,9 +1441,11 @@ configuration:
 
 **What it does.** At every tick, client or none, on a controller that is
 initialized, not parked, tracking and not slewing (no goto of anyone's
-in flight and no park of the driver's), a reading inside the zone or
-below the floor makes the guard take the motion lock, read again, end
-every pulse chain and send `:RT9#`. The next tick confirms tracking
+in flight, and no claim of the driver's on its slew slot: a slew from its
+acceptance, before the status shows it, through its settle, or a park), a
+reading inside the zone or below the floor makes the guard take the
+motion lock, read again (the status, the pointing and the altitude),
+judge the fresh readings, end every pulse chain and send `:RT9#`. The next tick confirms tracking
 stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
 the reading and the value configured. `Tracking` then reads false. The
@@ -1445,13 +1473,20 @@ the operator's or the workflow's.
 - **A mount unparked from a pose on the horizon** (Parks 1, 2, 4 and 5
   sit at altitude 0) is not tracking after `Unpark`, so the guard has
   nothing to stop. A client then turns tracking on before it slews, as
-  ITelescopeV4 requires. `Tracking = true` past a limit opens a
-  **grace** of `guard.tracking_grace` (60 s by default) for the slew
+  ITelescopeV4 requires. `Tracking = true` past a limit, judged on the
+  readings the driver holds when the controller confirms tracking, opens
+  a **grace** of `guard.tracking_grace` (60 s by default) for the slew
   that follows: the guard holds off until a slew starts or the grace
-  ends. A slew that starts carries the mount
-  to a target that cleared both checks; with none, the guard stops
-  tracking at the end of the grace. One grace follows each
-  `Tracking = true`.
+  ends. The grace is opened under the motion lock, which the guard takes
+  before its stop, so a stop already waiting on the lock finds it. A slew starts when the controller
+  accepts its goto, or when a goto's outcome is left unknown; one the
+  controller refuses, or that is never sent, leaves the grace open, and
+  until the goto's answer the slew's claim holds the guard off. A slew
+  that starts carries the mount to a target that cleared both checks;
+  with none, the guard stops tracking at the end of the grace. One grace
+  follows each `Tracking = true` on a mount that was not tracking; a
+  `Tracking = true` written to a mount already tracking opens none, so a
+  client that re-asserts tracking never holds the guard off.
 - **A slew whose path crosses a limit** is left to run, and its target
   cleared both checks when it was asked.
 
@@ -1602,17 +1637,23 @@ true` then fails the load, naming the reason.
   not tracking (`INVALID_OPERATION`, ITelescopeV4), with a pulse already
   in flight on the same axis (`INVALID_OPERATION`), and with a negative
   duration or an unknown direction (`INVALID_VALUE`).
-- **A duration of 0** is a success with nothing sent. The driver never
-  sends a zero duration: "If xxx has a value of zero, motion is
-  continuous and requires a quit command to terminate" ([CMD]).
+- **A duration of 0** is a success with nothing sent, answered once the
+  device is connected and before the gates that follow, since it moves
+  nothing. The driver never sends a zero duration: "If xxx has a value
+  of zero, motion is continuous and requires a quit command to
+  terminate" ([CMD]).
 - **Up to 999 ms** is one timed command (`:Mn`, `:Ms`, `:Me` or `:Mw`
   with three digits, [CMD]), sent after the fresh parked gate.
-- **Longer** is a chain of ⌈duration ÷ 999⌉ segments of equal length, so
-  that no segment is a few milliseconds the controller may not resolve.
-  Each next segment is sent once the previous one's time has passed,
-  counted from its send instant, and only while the chain's claim holds
-  and the latest status shows the mount unparked, tracking and not
-  slewing.
+- **Longer** is a chain of ⌈duration ÷ 999⌉ segments of equal length to
+  the millisecond (2000 ms is 667, 667 and 666), so that no segment is a
+  few milliseconds the controller may not resolve. `PulseGuide` returns
+  once the first segment is written. Each next segment is sent once the
+  previous one's time has passed, counted from the instant its command
+  was written, and only while the chain's claim holds, the link is up,
+  the controller is judged initialized and a status read of its own,
+  under the motion lock, shows the mount unparked, tracking and not
+  slewing: a timed move ends a park, so each segment passes the fresh
+  parked gate the first one does.
 - **Both axes at once** are accepted, one pulse on each, as ITelescopeV4
   allows; A6 checks that the controller runs them together, and the
   driver refuses the overlap, naming the limitation, if it does not.
@@ -1630,9 +1671,10 @@ it has.
 **How closely a chain delivers its length.** The segments sum to the
 duration asked. The motion is short of it by the gaps between them: a
 segment is sent when the previous one's time has passed on the host, so
-each gap is the host's lateness in sending plus the command's time on
-the wire, about 8 ms for `#:Mn999#` at 9600 baud and under a millisecond
-over a LAN. ConformU's 2 s pulse has two gaps. A segment is never sent
+each gap is the host's lateness in sending, the status read of the
+segment's parked gate and the command's time on the wire: about 8 ms
+for `#:Mn999#` at 9600 baud plus the `:GOS#` exchange before it, and a
+few milliseconds over a LAN. ConformU's 2 s pulse has two gaps. A segment is never sent
 early, because whether the controller lengthens a running pulse or
 cuts it on a second command is not on record. A6 measures what a chain
 delivers. INDIGO sends up to five digits to a GTOCP4 and later
@@ -1694,10 +1736,26 @@ Every write is atomic, a temporary file in the same directory synced
 and renamed, and one lock orders every read and write, as
 `star-adventurer-gti`'s mount state record is kept
 ([star-adventurer-gti.md § The mount state record](star-adventurer-gti.md#the-mount-state-record)).
-It is written only when something in it changes. A write that fails is
-retried at every tick, logged once at `warn!`; the driver acts on what
+It is written only when something in it changes, by a writer thread of
+its own, so a slow or stalled disk never holds the poll or the safety
+work. A write that fails is retried at every tick, logged once at `warn!`; the driver acts on what
 it holds in memory meanwhile, so a void it could not write still
-refuses a resume in this process.
+refuses a resume in this process. A void that must be written before
+the driver sends what ends a park waits for the writer up to 2 s, and a
+disk that has not taken it by then leaves it held in memory, where it
+refuses a resume all the same, and the request goes on. Keys the record
+holds that this driver does not read are written back as they were.
+
+**The process opens the record once.** A reload hands its new server the
+record the process already holds, with its one writer thread, rather
+than reading the file again. Memory is the record and the file its
+copy, so a verdict or a park record held in memory and not yet written,
+because a write failed or stalls, survives the reload, and every write
+of the process goes through that one writer, which writes what memory
+holds when it writes: no write of the retired server can land after one
+of the new. A record that exists and does not parse is held as the
+closed side, the verdict uninitialized, no park record and the watchdog
+disarmed, and written over at its next change.
 
 ### The park record
 
@@ -1712,11 +1770,23 @@ transport endpoint, the reading that confirmed it and the time.
 
 - before the driver sends anything that ends a park: an `Unpark`, a
   re-park, the resume, an initialization;
-- when a tick shows the mount not parked, slewing, moving or tracking;
+- when a tick shows the mount not parked, slewing or moving. A parked
+  controller's status can name a tracking rate, as rig2's power-up
+  capture `P29000272O000039` does, and a parked mount does not track, so
+  tracking is motion only on a mount that is not parked, which the first
+  clause already covers;
 - when a reading of an initialized controller, at a start or a
   reconnect or any tick, places the mount away from the recorded pose;
 - when the operator disarms the watchdog, which is how the procedures
   hand the mount to another program.
+
+A tick whose readings void the record reads the status and the position
+again under the motion lock, where a park, a resume and an
+initialization write a holding record, and voids it only if the fresh
+readings still do, so a tick's reads taken before a park's `:KA#` never
+void the record that park writes after them. The handshake judges its
+own reads, with no client request served while the conduit opens.
+Voiding writes the state record and sends nothing.
 
 **It does not hold**, without a write, when the configured pose, the
 configured site or the transport endpoint differs from the record's, or
@@ -1951,7 +2021,7 @@ The device is Telescope 0, at the `InterfaceVersion` the pinned
 | `AtHome` | `false` |
 | `Slewing` | A slew or park of the driver's, its settle and a park's last step included, or the status showing a goto |
 | `Tracking`, `TrackingRate` | The status; [§ Tracking](#tracking) |
-| `RightAscensionRate`, `DeclinationRate` | `:Rr#`, `:Rd#` while the rate is sidereal, 0 otherwise |
+| `RightAscensionRate`, `DeclinationRate` | `:Rr#`, `:Rd#` while the rate is sidereal, 0 otherwise; 0 while A0 has not recorded their reply format, which the driver does not read until then |
 | `GuideRateRightAscension`, `GuideRateDeclination` | The status's guide rate |
 | `IsPulseGuiding` | The driver's pulses |
 | `TargetRightAscension`, `TargetDeclination` | The last slew's, sync's or write's; `INVALID_OPERATION` before any |
@@ -1991,6 +2061,8 @@ A request that fails more than one gate answers the first of:
 `NOT_CONNECTED`; `INVALID_VALUE` for its arguments (range, the pole
 margin); `INVALID_OPERATION` for the safety work stopped;
 `INVALID_OPERATION` for an uninitialized controller;
+`INVALID_OPERATION` for a target not set (`SlewToTargetAsync`,
+`SlewToTarget`, `SyncToTarget` before both target properties are written);
 `INVALID_WHILE_PARKED`; `INVALID_OPERATION` for the state (slewing, not
 tracking, a park in flight, a pulse in flight); `INVALID_VALUE` for a
 limit (the floor). Each message names the gate, and for the
@@ -2022,8 +2094,10 @@ and the operator's way out from an uninitialized verdict only there
 
 JSON, deserialised with `serde` and `humantime-serde` for durations.
 Every block rejects unknown keys (`deny_unknown_fields`), and every field
-with a range or a rule is a type whose `try_from` refuses a bad value at
-load, naming the field
+with a range or a rule is checked as it is deserialized, by a checking
+deserializer of its own or, for the transport whose kind decides what
+its `port` is, by the block's `try_from`, refusing a bad value at load
+and naming the field
 ([development-workflow.md § Parse-don't-validate for config](../skills/development-workflow.md#parse-dont-validate-for-config)),
 so a bad configuration fails at startup, on a reload and in `doctor`,
 never in the night.
@@ -2291,6 +2365,7 @@ of imaging logs its slews and parks at `debug!`.
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
+| A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
 | A stop not confirmed | Sent again at each tick, logged at `warn!` each time |
 | A fault in the status (stall, low supply, servo fault, a fixed limit, the kill function) | Shown on the controller page and logged at `warn!` when it appears; the driver gates nothing on it, since the controller refuses what it cannot do and a slew away from a fixed limit must stay possible |
@@ -2364,7 +2439,8 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   hour angle selects against the meridian a meridian delay moves; a goto
   refused in silence, a goto refused below the horizon with the horizon
   check on, a goto into the fixed limit refused in silence, a `0` that
-  comes late;
+  comes late, the controller answering the frames that follow it, the
+  confirming status reads included, while the `0` waits;
 - timed pulses at the guide rate that a quit does not end, `000` as a
   move with no end of its own, a ceiling of 999 ms; a pulse across a pole
   carries the mount over it, the declination folding back and the hour
@@ -2374,12 +2450,20 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
 - a horizon check that refuses a target at or below 0°, the poses on the
   horizon included;
 - a controller that answers `1` to the site's writes and keeps its own
-  site, so an initialization's read-back finds the site unwritten;
+  site, so an initialization's read-back finds the site unwritten, and
+  one that answers `:SC` and keeps its date unwritten, so the read-back
+  finds `0/0/0`;
 - tracking at each rate, a custom rate left set, the side `:pS#` reports
   by hour angle, the fixed counterweight-up limit, at which tracking
-  stops and the status reports the limit;
+  stops and the status reports the limit; an uninitialized controller's
+  blind tracking, which the limit does not stop, since the limit is held
+  against an hour angle the controller does not know, and what it does
+  then is not on record;
 - the trailing line feed the controller adds over TCP, and a delay on
   every reply long enough to stall the safety work, as knobs;
+- replies that do not decode, as a noisy line gives them, as knobs:
+  every read after the next sync, or a goto's `:MS#` reply and a given
+  number of the `:GOS#` reads after it, the goto carried out;
 - another commander: a goto or a target set on another port, a keypad
   move held, a park made elsewhere;
 - the link dropped, with the controller powered or cut: a drop closes
@@ -2592,16 +2676,25 @@ services/ap-mount/
     units.rs                 the service's pointing frames (MechHa, HourAngle)
     codec.rs                 ap-gto-protocol's shapes onto the transport's reply specs
     transport.rs             the TCP and serial factories
-    manager.rs               the handshake, on_cold_start, the poll and the safety work
+    manager.rs               the handshake, on_cold_start, the poll and the safety
+                             work, its heartbeat, the motion lock, a client's exchanges
     controller.rs            the controller's state, the verdict, the fresh read
-    state_record.rs          the state record and its lock
+    state_record.rs          the state record, its lock and its writer thread
+    park.rs                  the poses, the pose check, what the park record
+                             is kept against
+    guard.rs                 the guard's limits: the mechanical hour angle,
+                             the zone and the floor, and its grace; its
+                             stop runs in manager.rs's safety work
+    motion.rs                the slew slot (slews and parks) and a slew's watch,
+                             the pulse chains' claims, the guard's grace,
+                             the target, the choices and the state record
+                             a reload keeps, the blocking slews' deadline
     device/
       telescope.rs           the ASCOM surface and its gates
-      motion.rs              slews, syncs, abort, the slot and the motion lock
-      park.rs                the poses, the park, the unpark, the pose check
-      init.rs                the initialization and the resume
+      commands.rs            slews, syncs, abort and the tracking writes
+      park.rs                the park and its watch, the unpark, the resume
+                             and the initialization
       pulse.rs               pulses and their chain
-      guard.rs               the guard
       watchdog.rs            the watchdog's feed, arm and disarm
       actions.rs             the custom Actions
       command_string.rs      N.I.N.A.'s park translation
