@@ -57,7 +57,8 @@ most one workflow holds a train at a time.**
    Only a lease's taker re-acquires it, with a fresh id, after the
    unsafe transition or an `rp` restart; a provider under its caller's
    lease ends instead. A workflow that resumes after its own restart
-   keeps its lease's id in its run's record and goes on under it.
+   keeps its lease's id in the state it resumes from and goes on under
+   it.
 8. A lease claims the mount only when its acquire asks to.
 9. Every lease holds its trains' devices against every other caller and
    drains the cameras behind them. The holder moves any device of its
@@ -70,7 +71,9 @@ most one workflow holds a train at a time.**
     through the guide camera while it guides stops guiding first; `rp`
     guards neither that nor a capture on a train no lease holds.
 12. A night holds one lease from before dusk's first step to after
-    dawn's last, around every step and run of the night.
+    dawn's last, around every step and run of the night. A night with no
+    configured run does nothing, and an operator who runs one by hand
+    does so under a lease of their own.
 
 ## Consequences
 
