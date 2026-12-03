@@ -39,27 +39,36 @@ most one workflow holds a train at a time.**
 2. One lease names every train its workflow needs, granted all or
    nothing.
 3. A provider tool takes an optional `lease_id` and runs under its
-   caller's lease; without one, the provider takes its own.
+   caller's lease; without one, the provider takes its own. The id is
+   known only to the taker and the providers it passes it to.
 4. A lease has no fixed duration. A call in flight under it keeps it
    alive until that call's own deadline.
 5. With no call in flight, a lease expires after an idle window its
    caller names at acquire, unless renewed.
 6. An actuating call without the lease, on a device the lease holds, is
-   refused at once, naming the holder. Reads and stop-class commands are
-   always allowed, a train no lease holds is free, and the tools that
-   reach devices without naming a train (coolers, power, device
+   refused at once, naming the holder. Reads and securing calls (what
+   `rp`'s safety transition itself does: aborts, park, stopping and
+   pausing guiding, closing a cover, turning a panel off, a warm-up)
+   are always allowed, a train no lease holds is free, and the tools
+   that reach devices without naming a train (a cooldown, power, device
    sessions, driver restarts) count as actuating on what they reach.
 7. Every lease ends at the unsafe transition, and acquiring stays
    allowed while unsafe. A call in flight runs on as `rp` allows it.
+   Only a lease's taker re-acquires it, with a fresh id, after the
+   unsafe transition or an `rp` restart; a provider under its caller's
+   lease ends instead.
 8. A lease claims the mount only when its acquire asks to.
 9. Every lease holds its trains' devices against every other caller and
    drains the cameras behind them. The holder moves any device of its
    trains.
-10. An operator lists the live leases and can release any of them.
+10. An operator lists the live leases, which name each lease by a handle
+    and never by its id, and can release any of them by its handle.
 11. Guiding runs under the lease that holds the guiding train and claims
     the mount. The guide camera guard keeps the holder's own captures
     and the guider's run apart, call by call, and no lease holds it for
     its whole life.
+12. A night holds one lease from before dusk's first step to after
+    dawn's last, around every step and run of the night.
 
 ## Consequences
 
@@ -75,10 +84,13 @@ most one workflow holds a train at a time.**
 - **An operator's call on a held train is refused.** Recovering a wedged
   device during a night means releasing the night's lease first, and the
   night learns of it at its next call.
+- **A night owns the rig from dusk to dawn.** An operator's dark build
+  or flats run is refused while it holds the rig, and one that holds a
+  train at dusk makes the night wait for it.
 - **A night that pauses for the weather gives its trains up** at the
-  unsafe transition and takes them back when it resumes. Another
-  workflow can take one in between, and the night then ends as on any
-  refusal.
+  unsafe transition and takes them back when it resumes, as it does
+  after an `rp` restart. Another workflow can take one in between, and
+  the night then ends as on any refusal.
 - **The guide camera guard keeps one job:** captures and the guider's
   run never overlap on the camera.
 
