@@ -29,11 +29,17 @@ use crate::equipment::supervisor::{
     connect_entry, disconnect_entry, Close, Supervised, DISCONNECT_DEADLINE,
 };
 use crate::equipment::{power, EntryRef, SwitchEntry};
+use crate::train_lease::Reach;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DeviceIdParams {
     /// The device's roster id, or `mount` for the mount.
     pub device_id: String,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds a device the call
+    /// reaches, the call is refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -55,6 +61,11 @@ pub struct SetSwitchParams {
     pub output: String,
     /// `true` to switch the output on, `false` to switch it off.
     pub on: bool,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds a device the call
+    /// reaches, the call is refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 /// One output a `power_up` or `power_down` names.
@@ -78,6 +89,11 @@ pub struct PowerUpParams {
     /// most `5m`).
     #[serde(default)]
     pub settle: Option<String>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds a device the call
+    /// reaches, the call is refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -86,6 +102,11 @@ pub struct PowerDownParams {
     /// daily; an empty list is no output.
     #[serde(default)]
     pub outputs: Option<Vec<OutputRefParam>>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds a device the call
+    /// reaches, the call is refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -94,7 +115,7 @@ pub struct GetPowerMapParams {}
 #[tool_router(router = tool_router_power, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Take a device out of rp's hands before its power is cut: hold it out of the reconnect supervisor, then send its driver Connected=false within a 10 s deadline. The hold-out stands however the close ends. Returns device_id, kind and close (closed | timed_out | failed, with error | no_session)"
+        description = "Take a device out of rp's hands before its power is cut: hold it out of the reconnect supervisor, then send its driver Connected=false within a 10 s deadline. The hold-out stands however the close ends. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns device_id, kind and close (closed | timed_out | failed, with error | no_session)"
     )]
     pub(crate) async fn disconnect_device(
         &self,
@@ -102,6 +123,14 @@ impl McpHandler {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(entry) = self.equipment.entry(&params.device_id) else {
             return Ok(tool_error!("device not found: {}", params.device_id));
+        };
+        let _call = match self.lease_call(
+            "disconnect_device",
+            params.lease_id.as_deref(),
+            Reach::Devices(&[entry.id()]),
+        ) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         let close = disconnect_entry(entry, &self.event_bus, DISCONNECT_DEADLINE).await;
         let word = close_word(&close);
@@ -120,7 +149,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Give a device disconnect_device held out back to rp and connect it now with the full connect budget. A live session that reads healthy is left as it is, never cycled. Returns device_id, kind and connected"
+        description = "Give a device disconnect_device held out back to rp and connect it now with the full connect budget. A live session that reads healthy is left as it is, never cycled. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns device_id, kind and connected"
     )]
     pub(crate) async fn connect_device(
         &self,
@@ -128,6 +157,14 @@ impl McpHandler {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(entry) = self.equipment.entry(&params.device_id) else {
             return Ok(tool_error!("device not found: {}", params.device_id));
+        };
+        let _call = match self.lease_call(
+            "connect_device",
+            params.lease_id.as_deref(),
+            Reach::Devices(&[entry.id()]),
+        ) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         match connect_entry(&self.equipment, entry, &self.event_bus).await {
             Supervised::Healthy | Supervised::Reestablished { live: true } => {
@@ -213,7 +250,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Switch a power box's output on or off. The output must be in rp's power map; switching off is refused on a protected output and while a device the map puts on it is not held out by disconnect_device. Returns switch_id, output and on, read back after the write"
+        description = "Switch a power box's output on or off. The output must be in rp's power map; switching off is refused on a protected output and while a device the map puts on it is not held out by disconnect_device. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns switch_id, output and on, read back after the write"
     )]
     pub(crate) async fn set_switch(
         &self,
@@ -224,6 +261,19 @@ impl McpHandler {
         };
         let Some(device) = entry.device() else {
             return Ok(tool_error!("switch not connected: {}", params.switch_id));
+        };
+        // It reaches the devices the map puts on the output, on or off.
+        let reached: Vec<&str> = entry
+            .config
+            .output(&params.output)
+            .map_or_else(Vec::new, |m| m.devices.iter().map(String::as_str).collect());
+        let _call = match self.lease_call(
+            "set_switch",
+            params.lease_id.as_deref(),
+            Reach::Devices(&reached),
+        ) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         // Held from the hold-out check through the write, so no
         // connect_device can give a device on the output back to rp in
@@ -283,7 +333,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Have the driver service that serves a device restart, so it meets the device in a fresh process. Every device rp has on the service (the device's alpaca_url scheme, host and port) must be held out by disconnect_device. Waits up to 60 s for the service's new process to answer. Returns device_id, service, devices and restart (restarted | timed_out)"
+        description = "Have the driver service that serves a device restart, so it meets the device in a fresh process. Every device rp has on the service (the device's alpaca_url scheme, host and port) must be held out by disconnect_device. Waits up to 60 s for the service's new process to answer. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns device_id, service, devices and restart (restarted | timed_out)"
     )]
     pub(crate) async fn restart_service(
         &self,
@@ -301,6 +351,15 @@ impl McpHandler {
             .entries()
             .filter(|e| power::service_of(e.alpaca_url()).is_ok_and(|s| s == service))
             .collect();
+        let reached: Vec<&str> = on_service.iter().map(|e| e.id()).collect();
+        let _call = match self.lease_call(
+            "restart_service",
+            params.lease_id.as_deref(),
+            Reach::Devices(&reached),
+        ) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
         let restart = match self.restart_held_out(entry, &service, &on_service).await {
             Ok(restart) => restart,
             Err(e) => return Ok(tool_error!("{}", e)),
@@ -352,7 +411,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Bring a set of outputs' devices up in fresh service processes: switch each output on, wait settle (default 30s, at most 5m) once something went on, hold out and restart once each service with a device on the outputs, then connect every device on those services. Without outputs it takes every output the power map marks daily; an empty list is no output. A failed step is reported and the call goes on. Returns outputs ({switch_id, output, on, switched, error}), services ({service, devices, restart, error}) and devices ({device_id, kind, connected, error})"
+        description = "Bring a set of outputs' devices up in fresh service processes: switch each output on, wait settle (default 30s, at most 5m) once something went on, hold out and restart once each service with a device on the outputs, then connect every device on those services. Without outputs it takes every output the power map marks daily; an empty list is no output. A failed step is reported and the call goes on. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns outputs ({switch_id, output, on, switched, error}), services ({service, devices, restart, error}) and devices ({device_id, kind, connected, error})"
     )]
     pub(crate) async fn power_up(
         &self,
@@ -364,6 +423,18 @@ impl McpHandler {
         };
         let targets = match self.power_targets(params.outputs.as_deref(), false) {
             Ok(targets) => targets,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        // It reaches every device on its outputs and every device on
+        // the services it restarts.
+        let reached = self.powered_up_devices(&targets);
+        let reached: Vec<&str> = reached.iter().map(String::as_str).collect();
+        let _call = match self.lease_call(
+            "power_up",
+            params.lease_id.as_deref(),
+            Reach::Devices(&reached),
+        ) {
+            Ok(call) => call,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
         let _steps = self.equipment.power_steps.lock().await;
@@ -471,7 +542,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Take a set of outputs' devices out of rp's hands and cut the outputs: hold out every device the power map puts on them (each close within 10 s), then switch each output that reads on off. Without outputs it takes every output the power map marks daily; an empty list is no output. Refuses the whole call for an output the map does not list or marks protected. Reads no cooler and no park state: which outputs may go is the caller's decision. Returns outputs ({switch_id, output, on, error}) and devices ({device_id, kind, close})"
+        description = "Take a set of outputs' devices out of rp's hands and cut the outputs: hold out every device the power map puts on them (each close within 10 s), then switch each output that reads on off. Without outputs it takes every output the power map marks daily; an empty list is no output. Refuses the whole call for an output the map does not list or marks protected. Reads no cooler and no park state: which outputs may go is the caller's decision. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns outputs ({switch_id, output, on, error}) and devices ({device_id, kind, close})"
     )]
     pub(crate) async fn power_down(
         &self,
@@ -479,6 +550,19 @@ impl McpHandler {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let targets = match self.power_targets(params.outputs.as_deref(), true) {
             Ok(targets) => targets,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        // It reaches every device on its outputs.
+        let reached: Vec<&str> = targets
+            .iter()
+            .flat_map(|t| t.devices.iter().map(String::as_str))
+            .collect();
+        let _call = match self.lease_call(
+            "power_down",
+            params.lease_id.as_deref(),
+            Reach::Devices(&reached),
+        ) {
+            Ok(call) => call,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
         let _steps = self.equipment.power_steps.lock().await;
@@ -539,6 +623,29 @@ impl SwitchedOutput<'_> {
 }
 
 impl McpHandler {
+    /// Every device a `power_up` of `targets` reaches: the devices on
+    /// its outputs, and every device rp has on the services it restarts.
+    fn powered_up_devices(&self, targets: &[power::PowerTarget]) -> Vec<String> {
+        let services: Vec<String> = targets
+            .iter()
+            .flat_map(|t| t.devices.iter())
+            .filter_map(|id| self.equipment.entry(id))
+            .filter_map(|entry| power::service_of(entry.alpaca_url()).ok())
+            .collect();
+        let mut reached: Vec<String> = targets
+            .iter()
+            .flat_map(|t| t.devices.iter().cloned())
+            .collect();
+        for entry in self.equipment.entries() {
+            if power::service_of(entry.alpaca_url()).is_ok_and(|s| services.contains(&s)) {
+                reached.push(entry.id().to_string());
+            }
+        }
+        reached.sort();
+        reached.dedup();
+        reached
+    }
+
     /// The outputs a `power_up` or `power_down` names, resolved against
     /// the power map (see [`power::resolve_targets`]).
     fn power_targets(

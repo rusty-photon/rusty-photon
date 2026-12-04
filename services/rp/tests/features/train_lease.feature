@@ -19,8 +19,10 @@ Feature: Train lease
   unsafe transition and at rp's shutdown, and a call that carries a
   lease no longer held is refused with "lease '<lease_id>' is not held:
   <why>". list_train_leases names every live lease by its handle.
-  A capture under a lease through the guide camera still reads the
-  guider, in guide_camera_guard.feature.
+  The power tools count as actuating on every device they reach, in
+  power_switching.feature, and start_cooldown on every camera with a
+  ladder. A capture under a lease through the guide camera still reads
+  the guider, in guide_camera_guard.feature.
 
   Scenario: A granted lease names its handle, its trains, devices and cameras, and the default idle window and holder
     Given rp is running with imaging train "main" of a focuser, a filter wheel and a camera on the simulator
@@ -251,3 +253,28 @@ Feature: Train lease
     When the MCP client calls auto_focus with train "guide", step_size 100 and half_width 200
     Then the tool call should return an error
     And the error message should name lease "lease-a" by its handle and holder "night"
+
+  Scenario: start_cooldown without the lease is refused while a lease holds a camera with a ladder, and runs under it
+    Given rp is running with imaging train "main" of a camera with cooler targets "-10, -5, 0" on the simulator
+    And the MCP client holds train lease "lease-a" on train "main" for holder "night"
+    When the MCP client calls "start_cooldown" with the JSON {}
+    Then the tool call should return an error
+    And the error message should contain "start_cooldown: camera 'main-cam' in train 'main' is held by lease"
+    And the error message should name lease "lease-a" by its handle and holder "night"
+    When the MCP client calls "start_cooldown" with the JSON {"lease_id": "lease-a"}
+    Then the tool result at "/cameras" should be the JSON ["main-cam"]
+    When the MCP client calls "start_warmup" with the JSON {}
+    Then the tool call should succeed
+
+  Scenario: A rotation that would bring guiding back is refused before anything is paused while another lease claims the mount
+    Given a running Alpaca simulator
+    And a stub guider in state "idle"
+    And the stub guider's camera is the simulator's camera
+    And rp is running with guiding train "guide" of a rotator and a camera on the simulator and imaging train "side" of an offline camera
+    And the MCP client holds train lease "lease-s" on train "side" claiming the mount for holder "polar-align"
+    When another client starts the stub guider guiding
+    And the MCP client calls "move_rotator" with the JSON {"rotator_id": "main-rotator", "angle": 10.0}
+    Then the tool call should return an error
+    And the error message should contain "move_rotator: the mount is held by lease"
+    And the error message should name lease "lease-s" by its handle and holder "polar-align"
+    And the stub guider should not have received a "/guiding/pause" request

@@ -14805,7 +14805,13 @@ async fn a_wheelless_rig_leaves_the_tie_break_neutral() {
 #[tokio::test]
 async fn cooling_tools_report_not_configured_without_a_controller() {
     let h = test_handler(empty_registry());
-    assert_tool_error(h.start_cooldown().await, "camera cooling is not configured");
+    assert_tool_error(
+        h.start_cooldown(Parameters(
+            super::built_in::cooling::StartCooldownParams::default(),
+        ))
+        .await,
+        "camera cooling is not configured",
+    );
     assert_tool_error(
         h.start_warmup(Parameters(
             super::built_in::cooling::StartWarmupParams::default(),
@@ -14823,7 +14829,12 @@ async fn cooling_tools_answer_with_the_cameras_they_drive() {
     let (cooling, _rx) = controller_for(&stub.url(), &[-10]).await;
     let h = test_handler(empty_registry()).with_cooling(cooling.clone());
 
-    let v = ok_json(h.start_cooldown().await);
+    let v = ok_json(
+        h.start_cooldown(Parameters(
+            super::built_in::cooling::StartCooldownParams::default(),
+        ))
+        .await,
+    );
     assert_eq!(v["cameras"], serde_json::json!(["main-cam"]));
     // The pass commands the rung within its first poll; wait for it so
     // the warm-up below has something commanded to ramp from.
@@ -16172,6 +16183,7 @@ async fn a_write_whose_read_back_fails_still_counts_as_switched_and_settles() {
         .power_up(Parameters(super::built_in::power::PowerUpParams {
             outputs: None,
             settle: Some("20s".to_string()),
+            lease_id: None,
         }))
         .await
         .unwrap();

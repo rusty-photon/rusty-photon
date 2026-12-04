@@ -29,10 +29,17 @@ Feature: Power switching
   protected output, and both refuse one the map does not list.
   get_power_map reads every mapped output of every power box.
 
+  Each of those tools but the two reads counts as actuating on every
+  device it reaches, and is refused at once, before anything is
+  switched, held out or restarted, where a train lease other than the
+  one it carries holds one of them, naming that lease's handle and
+  holder. A device no lease holds is free to them.
+
   Background:
     Given a stub power box with the outputs "Camera Power", "Dew Heater", "Host Power" and "Spare Output", all on
     And a stub Alpaca service hosting a camera
     And rp is configured with a camera on the stub service
+    And the stub camera is the camera of imaging train "main"
     And rp's power map puts "main-cam" on the stub power box's "Camera Power" output
     And rp's power map marks the stub power box's "Camera Power" output daily
     And rp's power map lists the stub power box's "Dew Heater" output with no devices
@@ -204,3 +211,34 @@ Feature: Power switching
     When the MCP client calls "power_up" with the JSON {"settle": "6m"}
     Then the tool call should return an error
     And the error message should contain "longer than"
+
+  Scenario Outline: A <tool> that reaches a device a lease holds is refused without the lease, naming it, and touches nothing
+    Given the MCP client holds train lease "lease-a" on train "main" for holder "night"
+    When the MCP client calls "<tool>" with the JSON <arguments>
+    Then the tool call should return an error
+    And the error message should contain "<tool>: camera 'main-cam' in train 'main' is held by lease"
+    And the error message should name lease "lease-a" by its handle and holder "night"
+    And the stub power box's "Camera Power" output should be on
+    And the stub camera should read connected
+    And the stub camera's service should have been asked to restart 0 times
+
+    Examples:
+      | tool              | arguments                                                         |
+      | disconnect_device | {"device_id": "main-cam"}                                         |
+      | connect_device    | {"device_id": "main-cam"}                                         |
+      | restart_service   | {"device_id": "main-cam"}                                         |
+      | set_switch        | {"switch_id": "power-box", "output": "Camera Power", "on": true}  |
+      | power_down        | {}                                                                |
+      | power_up          | {"settle": "100ms"}                                               |
+
+  Scenario: The calls that reach a device a lease holds run under that lease
+    Given the MCP client holds train lease "lease-a" on train "main" for holder "night"
+    When the MCP client calls "disconnect_device" with the JSON {"device_id": "main-cam", "lease_id": "lease-a"}
+    Then the tool result at "/close" should be the JSON "closed"
+    When the MCP client calls "set_switch" with the JSON {"switch_id": "power-box", "output": "Camera Power", "on": false, "lease_id": "lease-a"}
+    Then the tool result at "/on" should be the JSON false
+    And the stub power box's "Camera Power" output should be off
+    When the MCP client calls "power_up" with the JSON {"settle": "100ms", "lease_id": "lease-a"}
+    Then the tool result at "/devices/0/connected" should be the JSON true
+    And the stub power box's "Camera Power" output should be on
+    And the stub camera's service should have been asked to restart 1 time
