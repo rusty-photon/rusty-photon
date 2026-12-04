@@ -70,6 +70,18 @@ impl Rig {
         }
     }
 
+    /// Puts a file where the state record's directory is, so every later
+    /// write of the record fails.
+    pub fn block_record_writes(&self) {
+        std::fs::remove_dir_all(self._dir.path()).unwrap();
+        std::fs::write(self._dir.path(), "a file where a directory must be").unwrap();
+    }
+
+    /// Removes the file [`Self::block_record_writes`] put in place.
+    pub fn unblock_record_writes(&self) {
+        std::fs::remove_file(self._dir.path()).unwrap();
+    }
+
     /// The state record's file as it stands on disk now.
     pub fn record_file(&self) -> Value {
         let text = std::fs::read_to_string(self._dir.path().join("r.json")).unwrap();

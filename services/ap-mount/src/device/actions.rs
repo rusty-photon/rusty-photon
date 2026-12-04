@@ -535,6 +535,47 @@ mod served {
     }
 
     #[tokio::test]
+    async fn test_initialization_waits_for_the_disk_with_the_motion_lock_released() {
+        let patch = StatePatch {
+            initialized: Some(false),
+            ..parked()
+        };
+        let rig = rig(json!({}), &patch).await;
+        let record = rig.manager.controller().record();
+        assert!(record.written_within(Duration::from_secs(5)).await);
+        rig.block_record_writes();
+        let device = rig.device.clone();
+        let _initializing = tokio::spawn(async move {
+            device
+                .initialize(InitRequest {
+                    source: InitSource::StoredPark,
+                    power_cycled: true,
+                    at_pose: true,
+                })
+                .await
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while rig.manager.controller().verdict() != Verdict::Initialized {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the initialization did not run"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !record.written_within(Duration::ZERO).await,
+            "the record's write fails"
+        );
+        let lock =
+            tokio::time::timeout(Duration::from_secs(5), rig.manager.motion_lock().lock()).await;
+        assert!(
+            lock.is_ok(),
+            "the motion lock is held while the initialization waits for the disk"
+        );
+        rig.unblock_record_writes();
+    }
+
+    #[tokio::test]
     async fn test_disarm_watchdog_answers_once_the_disarm_is_on_disk() {
         let rig = rig(json!({}), &parked()).await;
         call(&rig, DISARM_WATCHDOG, "").await;

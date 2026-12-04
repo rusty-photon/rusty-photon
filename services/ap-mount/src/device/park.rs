@@ -697,7 +697,7 @@ impl MountDevice {
     }
 
     async fn unpark_on(&self, session: &Session<GtoCodec>) -> Result<(), ApMountError> {
-        let _motion_lock = self.manager.motion_lock().lock().await;
+        let motion_lock = self.manager.motion_lock().lock().await;
         self.refuse_unpark_during_park()?;
         let status = self.manager.fresh_status(session).await?;
         if !is_parked(&status) {
@@ -709,7 +709,12 @@ impl MountDevice {
             let record = self.manager.controller().record().park_record();
             let holds = record.as_ref().is_some_and(|r| settings.record_holds(r));
             if settings.resume_after_power_cut && holds {
-                return self.resume(session).await;
+                let resumed = self.resume(session).await;
+                drop(motion_lock);
+                if resumed.is_ok() {
+                    self.record_written("the resume").await;
+                }
+                return resumed;
             }
             let why = if settings.resume_after_power_cut {
                 "no park record holds the configured pose, site and transport"
@@ -745,7 +750,9 @@ impl MountDevice {
 
     /// The resume after a power cut, under the motion lock: the record
     /// voided, the clock and the site, `:PO#` and `:RT9#`, PEM, the check
-    /// against the recorded pose, and then the verdict cleared.
+    /// against the recorded pose, and then the verdict cleared. The caller
+    /// waits for the cleared verdict to reach the disk once it has released
+    /// the lock.
     async fn resume(&self, session: &Session<GtoCodec>) -> Result<(), ApMountError> {
         let pose = self.configured_pose()?;
         self.void_park_record_written("the resume").await;
@@ -794,7 +801,6 @@ impl MountDevice {
             )));
         }
         self.manager.controller().clear_verdict();
-        self.record_written("the resume").await;
         info!(
             "the controller was resumed from its park at {}",
             pose.position
@@ -861,7 +867,7 @@ impl MountDevice {
         session: &Session<GtoCodec>,
         request: InitRequest,
     ) -> Result<Initialized, ApMountError> {
-        let _motion_lock = self.manager.motion_lock().lock().await;
+        let motion_lock = self.manager.motion_lock().lock().await;
         self.refuse_initialization_while_busy()?;
         let status = self.manager.fresh_status(session).await?;
         if request.source == InitSource::StoredPark && !is_parked(&status) {
@@ -920,6 +926,7 @@ impl MountDevice {
                     .set_park_record(settings.holding_record(&reading, SystemTime::now()));
             }
         }
+        drop(motion_lock);
         self.record_written("the initialization").await;
         info!("the controller is initialized from {}", request.source);
         Ok(Initialized {

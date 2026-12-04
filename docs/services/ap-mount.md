@@ -1747,7 +1747,10 @@ refuses a resume all the same, and the request goes on. The
 initialization and the resume, once they clear the verdict, and the
 watchdog's disarm and re-arm wait the same way before they answer, so a
 request that has answered has, unless the disk stalls, its change in the
-file. Keys the record holds that this driver does not read are written
+file. Those waits run with the motion lock released, so a stalled disk
+never holds the safety work or another request; only a void, which must
+reach the disk before what ends a park is sent, is waited for under the
+lock. Keys the record holds that this driver does not read are written
 back as they were.
 
 **The process opens the record once.** A reload hands its new server the
@@ -2003,6 +2006,9 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
   configured pose is in flight joins it, its own pose unserved, logged
   at `info!`
   ([§ Request order](#request-order-and-overlapping-motion)).
+- **`CommandString` never stops the mount.** Its `:Q` and `:RT9` are
+  steps of N.I.N.A.'s park, answered with nothing sent, and a client
+  stops the mount with `AbortSlew`.
 - **Nothing else passes.** A string outside the plugin's park answers
   `INVALID_VALUE` with nothing sent, so `CommandString` is no way around
   the driver's gates. `CommandBlind` and `CommandBool` answer
