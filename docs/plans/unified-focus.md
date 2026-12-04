@@ -163,6 +163,10 @@ conditions are unsafe and the unsafe transition cancels it in flight
 ([rp.md § In-Flight Tool Calls](../services/rp.md#in-flight-tool-calls)).
 The lease claims the mount, so no other workflow slews or starts
 guiding while the walk runs (train-leases.md D8, D11).
+The re-centre's slews take the mount motion gate exclusively, as every
+slew does: a lease takes no motion gate permit, and keeps other callers'
+motion off the mount by refusing it
+([rp.md § Train Lease](../services/rp.md#train-lease)).
 
 The pause the provider takes today around a capture step whose focuser
 the guiding train shares (`pause_guiding`, corrections only) stays: the

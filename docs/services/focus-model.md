@@ -280,10 +280,11 @@ throws measurements away, and the other writes by hand the two fields
 run for half an hour — a hand-entered write landing mid-procedure
 would be replaced, or dropped as a reference the procedure had not
 measured against. The reads answer throughout. The claim
-covers this provider's calls and nothing more: `rp`'s `move_focuser`,
-`set_filter` and `capture` stay callable by any client, and an
-interlock across clients — the kind the cameras have — is `rp`'s to
-own, not something a provider can enforce.
+covers this provider's calls and nothing more. The interlock across
+clients is `rp`'s to own, not something a provider can enforce: the
+run's train lease, under which `rp` refuses every other caller's
+`move_focuser`, `set_filter` and `capture` on the run's trains ([The
+run's lease](#the-runs-lease)).
 
 The provider's call is one `focus_*` triple — `rp`'s bracket around
 the outer call. The result is that of one step, with `steps` beside it
@@ -854,7 +855,9 @@ nothing another workflow does lands between two of the run's calls.
   holds nothing, so the put-back is sent again without the id and
   runs while no other workflow has taken the train; a put-back that
   another workflow's lease refuses is named in the error with the
-  lease that holds the focuser. The provider never takes again a
+  lease that holds the focuser. After an operator's force release, the
+  why `released` by a handle, the run puts nothing back: the operator
+  holds the devices now. The provider never takes again a
   lease that ended: under its caller's lease the caller decides what
   runs next, and its own lease ends at the unsafe transition together
   with the call, since both sweeping tools are gated and the
@@ -1959,8 +1962,9 @@ credential — and that `tools/list` answers with no `rp` running.
   walk and the mount, taken before the first move with a fresh id and
   released on every path, after the re-centre and the start; a refused
   acquire that moves nothing; a lease that ends mid-run stopping the
-  run with its put-back sent again without the id, and a put-back
-  another lease refuses named with that lease's holder; only `rp`'s
+  run with its put-back sent again without the id, none after a force
+  release, and a put-back another lease refuses named with that
+  lease's holder; only `rp`'s
   refusal of this lease read as not held.
 - Offsets, against the same rig — the only place a sweep can be made
   to confirm: the median over rounds and its even-split rounding, the
