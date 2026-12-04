@@ -94,6 +94,13 @@ pub struct FocusTrainArgs {
     /// focuser alone.
     #[serde(default)]
     pub shared: Option<bool>,
+    /// The caller's `rp` train lease: every call of the run carries
+    /// it, and the run takes and releases no lease of its own. Without
+    /// one the run takes a lease of its own on every train it reaches,
+    /// claiming the mount, before anything moves, and releases it when
+    /// it has ended.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -112,6 +119,13 @@ pub struct DetermineFilterOffsetsArgs {
     /// How many times to walk the list; default 2, at most 5.
     #[serde(default)]
     pub rounds: Option<u32>,
+    /// The caller's `rp` train lease: every call of the run carries
+    /// it, and the run takes and releases no lease of its own. Without
+    /// one the run takes a lease of its own on every train it reaches,
+    /// claiming the mount, before anything moves, and releases it when
+    /// it has ended.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -262,7 +276,7 @@ where
 #[tool_router]
 impl FocusHandler {
     #[tool(
-        description = "Focus an optical train: sizes the V-curve sweep from the train's optics and the filter's wavelength, predicts the start from the remembered focus, filter offset and temperature model, moves there, walks the sweep through rp's move_focuser / capture / measure_stars, gates sparse samples, fits, confirms the vertex with a fresh frame and retries a failed fit — the grid shifted toward focus when the samples say it lies past one end of them (a monotonic curve that lost no frames past the end its lowest sample sits nearer, or stars that ran out on one side only while the samples that kept them fall strictly toward the other), centred on the vertex the fit extrapolated past that end, at most three half widths from the centre that failed, or half a width when the fit placed none there; the same grid otherwise. Pauses guide corrections around a guide-coupled focuser and resumes after. A sweep that fails after every attempt puts the focuser back where the call found it. Every run — confirmed, fallback or failed — is recorded with its curve points and an attempts log naming why each failed attempt failed and what the sweep did next. With shared true it walks rp's whole refocus plan for the train, the guiding step last. Without it, on the guiding train it is a training run: it captures through the guide camera under rp's train lease, which rp grants only with the guider idle and under which it starts no guiding, sized from the sweep, taken before anything pauses or moves and released after the put-back, and a guiding train whose terminal focuser an imaging train has is refused, that train's sweep focusing it. Ungated: nothing here moves the mount or exposes the optics."
+        description = "Focus an optical train: sizes the V-curve sweep from the train's optics and the filter's wavelength, predicts the start from the remembered focus, filter offset and temperature model, moves there, walks the sweep through rp's move_focuser / capture / measure_stars, gates sparse samples, fits, confirms the vertex with a fresh frame and retries a failed fit — the grid shifted toward focus when the samples say it lies past one end of them (a monotonic curve that lost no frames past the end its lowest sample sits nearer, or stars that ran out on one side only while the samples that kept them fall strictly toward the other), centred on the vertex the fit extrapolated past that end, at most three half widths from the centre that failed, or half a width when the fit placed none there; the same grid otherwise. Pauses guide corrections around a guide-coupled focuser and resumes after. A sweep that fails after every attempt puts the focuser back where the call found it. Every run — confirmed, fallback or failed — is recorded with its curve points and an attempts log naming why each failed attempt failed and what the sweep did next. With shared true it walks rp's whole refocus plan for the train, the guiding step last. Every run runs under one rp train lease: lease_id, the caller's, which every call carries, or else a lease of its own on every train the run reaches, claiming the mount, taken before anything pauses or moves and released after the put-back; another workflow's lease refuses that acquire before anything moves. Without shared, on the guiding train it is a training run, capturing through the guide camera, which rp refuses while the guider is not idle, and a guiding train whose terminal focuser an imaging train has is refused, that train's sweep focusing it. Ungated: nothing here moves the mount or exposes the optics."
     )]
     async fn focus_train(
         &self,
@@ -279,6 +293,7 @@ impl FocusHandler {
             train_id: args.train_id,
             filter: args.filter,
             shared: args.shared.unwrap_or(false),
+            lease_id: args.lease_id,
         };
         detached("focus_train", async move {
             // Dropped with the task, so the next call waits for the
@@ -305,7 +320,7 @@ impl FocusHandler {
     }
 
     #[tool(
-        description = "Measure a train's per-filter focus offsets: walks the filter list in rounds, focusing the reference filter and then each other filter with the same sweep focus_train runs, and focuses the reference once more after the last round. Each filter's offset is the median of its confirmed positions minus where the reference stood when each was measured, interpolated in time between the confirmed reference sweeps either side, so focus that drifts steadily while the wheel turns does not reach the offsets; the result gives each sweep's time and each difference's drift correction. Every sweep is recorded as a run. Refuses to write an offset it never measured. A temperature coefficient fitted with offsets this run moves is dropped with them, the runs staying for a re-fit. Puts the wheel back on the filter the call found in the path and the focuser on that filter's own measured focus from this run, falling back to the position the call started at when that filter was not swept; a rig that will not go back is reported rather than raised, in the result when the call answers and beside the failure when it does not. Holds the provider's one-focus-run-at-a-time claim for the whole procedure. On the guiding train each sweep takes and releases its own rp train lease, and a guiding train whose terminal focuser an imaging train has is refused. Ungated: nothing here moves the mount or exposes the optics."
+        description = "Measure a train's per-filter focus offsets: walks the filter list in rounds, focusing the reference filter and then each other filter with the same sweep focus_train runs, and focuses the reference once more after the last round. Each filter's offset is the median of its confirmed positions minus where the reference stood when each was measured, interpolated in time between the confirmed reference sweeps either side, so focus that drifts steadily while the wheel turns does not reach the offsets; the result gives each sweep's time and each difference's drift correction. Every sweep is recorded as a run. Refuses to write an offset it never measured. A temperature coefficient fitted with offsets this run moves is dropped with them, the runs staying for a re-fit. Puts the wheel back on the filter the call found in the path and the focuser on that filter's own measured focus from this run, falling back to the position the call started at when that filter was not swept; a rig that will not go back is reported rather than raised, in the result when the call answers and beside the failure when it does not. Holds the provider's one-focus-run-at-a-time claim for the whole procedure. The whole procedure runs under one rp train lease: lease_id, the caller's, or else a lease of its own on the train, claiming the mount, taken before the first sweep and released after the restore. A guiding train whose terminal focuser an imaging train has is refused. Ungated: nothing here moves the mount or exposes the optics."
     )]
     async fn determine_filter_offsets(
         &self,
@@ -323,6 +338,7 @@ impl FocusHandler {
             filters: args.filters,
             reference: args.reference,
             rounds: args.rounds,
+            lease_id: args.lease_id,
         };
         detached("determine_filter_offsets", async move {
             // Dropped with the task, so the next call waits for the

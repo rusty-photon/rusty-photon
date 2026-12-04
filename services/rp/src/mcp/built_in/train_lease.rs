@@ -1,15 +1,13 @@
-//! Train lease tool category: `acquire_train_lease` and
-//! `release_train_lease` (rp.md § Train Lease).
+//! Train lease tool category: `acquire_train_lease`,
+//! `renew_train_lease`, `release_train_lease` and `list_train_leases`
+//! (rp.md § Train Lease).
 //!
-//! The acquire reserves at once in the lease book, then takes the five
-//! things the lease holds, in the contract's order: the train's own
-//! camera's slot, the guide camera guard for a guiding train, the slots
-//! of the devices the lease moves or holds still, the slots of the
-//! cameras it drains, and the motion gate shared. Each wait races the
-//! call's cancellation and the lease's own end (a release, the safety
-//! transition), and every slot and the guard go into the lease as soon
-//! as they are taken, so the lease's keeper gives back whatever the
-//! acquire got whichever way it ends.
+//! The acquire reserves at once in the lease book, then takes the slot
+//! of every camera and device the lease reserves, in id order. Each wait
+//! races the call's cancellation and the lease's own end (a release, the
+//! unsafe transition), and every slot goes into the lease as soon as it
+//! is taken, so the lease's keeper gives back whatever the acquire got
+//! whichever way it ends.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -26,38 +24,58 @@ use tracing::debug;
 use super::super::handler::McpHandler;
 use super::super::inflight::Cancel;
 use super::super::{tool_error, tool_success};
-use crate::equipment::DeviceSlot;
-use crate::guide_camera::User;
-use crate::train_lease::{
-    self, Lease, LeaseEnd, LeasePlan, DEFAULT_MAX_DURATION, MAX_DURATION_CEILING,
-};
+use crate::equipment::trains::TrainDeviceKind;
+use crate::equipment::SlotGuard;
+use crate::train_lease::{self, Lease, LeaseEnd, LeaseListing, LeasePlan, Terms, CAMERA};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AcquireTrainLeaseParams {
-    /// The optical train the training run is on.
-    pub train_id: String,
     /// A fresh id of the caller's choosing, 1 to 128 printable ASCII
-    /// characters without spaces (a UUID will do). Pass it on every
-    /// `capture`, `move_focuser` and `set_filter` of the run, and to
-    /// `release_train_lease`.
+    /// characters without spaces (a UUID will do). Pass it on every call
+    /// the workflow makes on the lease's trains, the provider tools
+    /// included, and to `renew_train_lease` and `release_train_lease`.
     pub lease_id: String,
-    /// The lease's life from its grant, as a humantime string (e.g.
-    /// `"5m"`). Omitted means 5 minutes; at most 10.
+    /// The optical trains the workflow works with, one or more: the
+    /// lease holds them all or none.
+    pub train_ids: Vec<String>,
+    /// Claim the mount too, so no other caller slews, syncs, tracks,
+    /// unparks, centres, guides or dithers. Omitted means `false`.
+    #[serde(default)]
+    pub claim_mount: bool,
+    /// The idle window, as a humantime string (e.g. `"15m"`): the lease
+    /// ends that long after its last call when it is not renewed.
+    /// Omitted means `60s`; at most `1h`.
     #[serde(default, with = "humantime_serde")]
     #[schemars(with = "Option<String>")]
-    pub max_duration: Option<Duration>,
+    pub idle: Option<Duration>,
+    /// A label for refusals and the listing, such as `guide-darks`.
+    /// Omitted reads `unnamed`.
+    #[serde(default)]
+    pub holder: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RenewTrainLeaseParams {
+    /// The id the lease was acquired under.
+    pub lease_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReleaseTrainLeaseParams {
-    /// The id the lease was acquired, or is being acquired, under.
-    pub lease_id: String,
+    /// The id the lease was acquired, or is being acquired, under: its
+    /// holder's release.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+    /// The lease's handle, as `list_train_leases` shows it: an
+    /// operator's force release.
+    #[serde(default)]
+    pub handle: Option<String>,
 }
 
 #[tool_router(router = tool_router_train_lease, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Take a train lease for a training run on an optical train, under a lease_id you name: the train's camera slots (its own camera, and every camera behind a device the lease moves), the slots of the devices the run moves (the terminal focuser, every filter wheel) or must leave still (every other focuser, every rotator), the guide camera guard on a guiding train when a guider is configured (no start_guiding while it lasts), and the mount motion gate shared. Pass lease_id on every capture, move_focuser and set_filter of the run; calls that name no lease wait for it to end, and a slew or dither waits too. Ends at release_train_lease, after 60 s with no call under it, at ends_by (max_duration from the grant, default 5m, at most 10m), on the safety transition, or at rp shutdown. An overlapping lease or auto_focus sweep is refused at once, and so is a guiding train's lease while a start of guiding is in flight or the guider is not idle, before anything moves. See docs/services/rp.md § Train Lease"
+        description = "Take a workflow's train lease on the optical trains it works with, under a lease_id you name: every device of those trains, the cameras behind a device it holds, and the mount when claim_mount is set, granted whole or refused at once. Pass lease_id on every call the workflow makes on them; a call without it on what the lease holds is refused, naming the lease's handle and holder. Securing calls (park, abort_slew, stop_guiding, pause_guiding, close_cover, calibrator_off, start_warmup) pass every lease. Ends at release_train_lease, after its idle window (default 60s, at most 1h) with no call under it, at the unsafe transition, or at rp shutdown. An acquire that shares a device or the mount claim with another lease is refused at once, naming it. See docs/services/rp.md § Train Lease"
     )]
     pub(crate) async fn acquire_train_lease(
         &self,
@@ -79,136 +97,166 @@ impl McpHandler {
         if let Err(e) = train_lease::check_lease_id(&params.lease_id) {
             return Ok(tool_error!("acquire_train_lease: {}", e));
         }
-        let max_duration = params.max_duration.unwrap_or(DEFAULT_MAX_DURATION);
-        if max_duration.is_zero() || max_duration > MAX_DURATION_CEILING {
-            return Ok(tool_error!(
-                "acquire_train_lease: max_duration must be more than 0 s and at most {}, got {}",
-                humantime::format_duration(MAX_DURATION_CEILING),
-                humantime::format_duration(max_duration)
-            ));
+        let idle = params.idle.unwrap_or(train_lease::DEFAULT_IDLE);
+        if let Err(e) = train_lease::check_idle(idle) {
+            return Ok(tool_error!("acquire_train_lease: {}", e));
         }
-        let plan = match LeasePlan::for_train(&self.trains, &params.train_id) {
+        let mount = params.claim_mount && self.equipment.mount.is_some();
+        let plan = match LeasePlan::for_trains(&self.trains, &params.train_ids, mount) {
             Ok(plan) => plan,
             Err(e) => return Ok(tool_error!("acquire_train_lease: {}", e)),
         };
-        let acquiring = match self.leases.reserve(&params.lease_id, plan) {
+        let holder = params
+            .holder
+            .filter(|holder| !holder.trim().is_empty())
+            .unwrap_or_else(|| train_lease::UNNAMED_HOLDER.to_string());
+        let terms = Terms { holder, idle };
+        let acquiring = match self
+            .leases
+            .reserve(&params.lease_id, plan, terms, &self.trains)
+        {
             Ok(acquiring) => acquiring,
             Err(e) => return Ok(tool_error!("acquire_train_lease: {}", e)),
         };
-        if let Err(e) = self.take_lease_holdings(acquiring.lease(), cancel).await {
+        if let Err(e) = self.take_lease_slots(acquiring.lease(), cancel).await {
             acquiring.lease().end(LeaseEnd::AcquireFailed);
             return Ok(tool_error!("acquire_train_lease: {}", e));
         }
-        if let Err(end) = acquiring.lease().grant(max_duration) {
+        if let Err(end) = acquiring.lease().grant() {
             return Ok(tool_error!(
                 "acquire_train_lease: lease '{}' ended before it was granted: {}",
                 acquiring.lease().id,
                 end.why()
             ));
         }
-        let ends_by = chrono::TimeDelta::from_std(max_duration)
-            .ok()
-            .and_then(|life| chrono::Utc::now().checked_add_signed(life))
-            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-        let plan = &acquiring.lease().plan;
-        let granted = tool_success!({
-            "lease_id": acquiring.lease().id,
-            "train_id": plan.train_id,
-            "focuser_id": plan.focuser_id,
-            "filter_wheel_ids": plan.filter_wheel_ids,
-            "held_focuser_ids": plan.held_focuser_ids,
-            "held_rotator_ids": plan.held_rotator_ids,
-            "cameras": plan.cameras().collect::<Vec<_>>(),
-            "ends_by": ends_by,
-        });
+        // Granted: the acquire has returned, and the keeper may give
+        // back whatever the lease holds once it ends.
+        let lease = Arc::clone(acquiring.lease());
         drop(acquiring);
-        Ok(granted)
+        Ok(tool_success!({
+            "lease_id": lease.id,
+            "handle": lease.handle,
+            "trains": lease.plan.train_ids,
+            "devices": lease.plan.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            "cameras": lease.plan.cameras,
+            "mount": lease.plan.mount,
+            "idle": humantime::format_duration(lease.idle).to_string(),
+            "holder": lease.holder,
+        }))
     }
 
     #[tool(
-        description = "End a train lease, or cancel the acquire still waiting for it. Never an error: released is false for an id that holds nothing, and an id rp has not seen is remembered for an hour so a later acquire under it is refused. See docs/services/rp.md § Train Lease"
+        description = "Start a held train lease's idle window again without a call under it, for a workflow that waits between steps. A lease that is not held is refused with \"lease '<lease_id>' is not held: <why>\". See docs/services/rp.md § Train Lease"
+    )]
+    pub(crate) async fn renew_train_lease(
+        &self,
+        Parameters(params): Parameters<RenewTrainLeaseParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        match self.leases.renew(&params.lease_id) {
+            Ok(idle) => Ok(tool_success!({
+                "lease_id": params.lease_id,
+                "idle": humantime::format_duration(idle).to_string(),
+            })),
+            Err(e) => Ok(tool_error!("renew_train_lease: {}", e)),
+        }
+    }
+
+    #[tool(
+        description = "End a train lease, or the acquire still waiting for it: by its lease_id, as its holder does, or by its handle, an operator's force release, after which the holder's next call is refused naming it. Name exactly one. Otherwise never an error: released is false for an id or a handle that holds nothing, and an id rp has not seen is remembered for an hour so a later acquire under it is refused. See docs/services/rp.md § Train Lease"
     )]
     pub(crate) async fn release_train_lease(
         &self,
         Parameters(params): Parameters<ReleaseTrainLeaseParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
-        let released = if train_lease::check_lease_id(&params.lease_id).is_ok() {
-            self.leases.release(&params.lease_id)
-        } else {
-            debug!(lease_id = ?params.lease_id, "release of an id no acquire could have named");
-            false
+        let released = match (params.lease_id, params.handle) {
+            (Some(lease_id), None) => {
+                if train_lease::check_lease_id(&lease_id).is_ok() {
+                    self.leases.release(&lease_id)
+                } else {
+                    debug!(lease_id = ?lease_id, "release of an id no acquire could have named");
+                    false
+                }
+            }
+            (None, Some(handle)) => self.leases.force_release(&handle),
+            (Some(_), Some(_)) | (None, None) => {
+                return Ok(tool_error!(
+                    "release_train_lease: name exactly one of lease_id and handle"
+                ));
+            }
         };
         Ok(tool_success!({ "released": released }))
     }
+
+    #[tool(
+        description = "List every live train lease by its handle, never by its id: its trains, whether it claims the mount, its holder's label, when it was granted (null while its acquire waits), when its last call ended (null before any), and whether a call under it is in flight. See docs/services/rp.md § Train Lease"
+    )]
+    pub(crate) async fn list_train_leases(&self) -> Result<CallToolResult, rmcp::ErrorData> {
+        let leases: Vec<serde_json::Value> = self.leases.list().iter().map(listing_json).collect();
+        Ok(tool_success!({ "leases": leases }))
+    }
+}
+
+/// One lease as `list_train_leases` shows it.
+fn listing_json(lease: &LeaseListing) -> serde_json::Value {
+    let rfc3339 =
+        |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    serde_json::json!({
+        "handle": lease.handle,
+        "trains": lease.trains,
+        "mount": lease.mount,
+        "holder": lease.holder,
+        "granted_at": lease.granted_at.map(rfc3339),
+        "last_call_at": lease.last_call_at.map(rfc3339),
+        "in_flight": lease.in_flight,
+    })
 }
 
 impl McpHandler {
-    /// The acquire's five steps (rp.md § Train Lease).
-    async fn take_lease_holdings(&self, lease: &Arc<Lease>, cancel: &Cancel) -> Result<(), String> {
+    /// The acquire's slot waits (rp.md § Train Lease, "The acquire
+    /// reserves at once"): the capture slot of every camera the lease
+    /// reserves and the slot of every focuser, filter wheel and rotator
+    /// it holds, in id order. A cover calibrator has no slot.
+    async fn take_lease_slots(&self, lease: &Arc<Lease>, cancel: &Cancel) -> Result<(), String> {
         let plan = &lease.plan;
-        let camera = self
-            .equipment
-            .find_camera(&plan.camera_id)
-            .ok_or_else(|| format!("camera not found: {}", plan.camera_id))?;
-
-        // 1. The train's own camera's slot.
-        lease.hold(lease_wait(lease, cancel, camera.capture_slot()).await?);
-
-        // 2. The guide camera guard, before any wait on another camera
-        // or device or on the gate: it is the step that refuses at once.
-        if plan.guiding {
-            self.take_guide_camera_guard_for(lease, cancel).await?;
+        let mut ids: Vec<(&'static str, &str)> = plan
+            .cameras
+            .iter()
+            .map(|id| (CAMERA, id.as_str()))
+            .chain(
+                plan.devices
+                    .iter()
+                    .filter(|d| {
+                        !matches!(
+                            d.kind,
+                            TrainDeviceKind::Camera | TrainDeviceKind::CoverCalibrator
+                        )
+                    })
+                    .map(|d| (d.kind.name(), d.id.as_str())),
+            )
+            .collect();
+        ids.sort_by(|a, b| a.1.cmp(b.1));
+        for (kind, id) in ids {
+            let slot = self.lease_slot(lease, cancel, kind, id).await?;
+            lease.hold(slot);
         }
-
-        // 3. The devices' slots, in device-id order.
-        let mut devices = plan
-            .devices()
-            .map(|(kind, id)| self.device_slot(kind, id).map(|slot| (kind, id, slot)))
-            .collect::<Result<Vec<_>, _>>()?;
-        devices.sort_by(|a, b| a.1.cmp(b.1));
-        for (kind, id, slot) in devices {
-            lease.hold(lease_wait(lease, cancel, slot.take(kind, id)).await?);
-        }
-
-        // 4. The drain: every other camera's slot, in camera-id order.
-        for camera_id in &plan.drained_camera_ids {
-            let drained = self
-                .equipment
-                .find_camera(camera_id)
-                .ok_or_else(|| format!("camera not found: {camera_id}"))?;
-            lease.hold(lease_wait(lease, cancel, drained.capture_slot()).await?);
-        }
-
-        // 5. The mount-motion lease: the gate, shared, after the slots.
-        lease.hold_permit(lease_wait(lease, cancel, self.motion_gate.shared()).await?);
         Ok(())
     }
 
-    /// Step 2 for a guiding train: the guide camera guard, kept only once
-    /// the guider reads `idle` (rp.md § The guide camera guard). With no
-    /// guider configured nothing but rp exposes on the train's camera,
-    /// and the step is skipped.
-    async fn take_guide_camera_guard_for(
+    /// Wait for the slot of one camera or device a lease takes.
+    async fn lease_slot(
         &self,
-        lease: &Arc<Lease>,
+        lease: &Lease,
         cancel: &Cancel,
-    ) -> Result<(), String> {
-        let Some(guider) = self.guide_camera_guider(&lease.plan.camera_id) else {
-            debug!(lease_id = %lease.id, "no guider configured: the lease takes no guide camera guard");
-            return Ok(());
-        };
-        let taken = self.guide_camera.take_for_use(
-            &lease.plan.camera_id,
-            User::Lease(&lease.id),
-            guider.as_ref(),
-            self.guider_defaults.timeout,
-        );
-        lease.hold_guard(lease_wait(lease, cancel, taken).await??);
-        Ok(())
-    }
-
-    /// The slot of a device a lease moves or holds still.
-    fn device_slot(&self, kind: &str, id: &str) -> Result<&DeviceSlot, String> {
+        kind: &'static str,
+        id: &str,
+    ) -> Result<SlotGuard, String> {
+        if kind == CAMERA {
+            let camera = self
+                .equipment
+                .find_camera(id)
+                .ok_or_else(|| format!("camera not found: {id}"))?;
+            return lease_wait(lease, cancel, camera.capture_slot()).await;
+        }
         let slot = match kind {
             "focuser" => self.equipment.find_focuser(id).map(|entry| &entry.slot),
             "filter wheel" => self
@@ -216,8 +264,9 @@ impl McpHandler {
                 .find_filter_wheel(id)
                 .map(|entry| &entry.slot),
             _ => self.equipment.find_rotator(id).map(|entry| &entry.slot),
-        };
-        slot.ok_or_else(|| format!("{kind} not found: {id}"))
+        }
+        .ok_or_else(|| format!("{kind} not found: {id}"))?;
+        lease_wait(lease, cancel, slot.take(kind, id)).await
     }
 }
 

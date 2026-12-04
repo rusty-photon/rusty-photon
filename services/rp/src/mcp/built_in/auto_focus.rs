@@ -48,6 +48,13 @@ pub struct AutoFocusToolParams {
     /// that sample's position. Default 0.25.
     #[serde(default)]
     pub confirmation_tolerance: Option<f64>,
+    /// The train lease the sweep runs under (docs/plans/train-leases.md,
+    /// "The lease"): its moves carry it, and it takes no place in the
+    /// reservation table of its own. Without it, the sweep is
+    /// refused at once while a lease holds the train's camera or
+    /// focuser.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[tool_router(router = tool_router_auto_focus, vis = "pub")]
@@ -146,15 +153,16 @@ impl McpHandler {
                     })
                 })
                 .unwrap_or(imaging::tools::auto_focus::DEFAULT_CONFIRMATION_TOLERANCE),
+            lease_id: params.lease_id,
         };
 
-        // A lease that holds the train's camera or focuser refuses the
-        // sweep, naming the lease, before the guider is read. A guiding
-        // train's lease is granted only with the guider idle and keeps
-        // rp from starting it, so the guiding check would refuse the
-        // sweep too, naming the guider's state and not the lease.
-        let _sweep = match self.enter_guide_sweep(train_id, &focuser_id) {
-            Ok(guard) => guard,
+        // Under a lease the sweep is a call under it on the focuser,
+        // and the lease's reservation is the sweep's. Without one, a
+        // lease that holds the train's camera or focuser refuses the
+        // sweep, naming the lease, before the guider is read.
+        let lease_id = sweep.lease_id.as_deref();
+        let _held = match self.guide_sweep_hold(train_id, &focuser_id, lease_id) {
+            Ok(held) => held,
             Err(e) => return Ok(tool_error!("{}", e)),
         };
         let client = match self.require_active_guiding().await {
@@ -183,7 +191,8 @@ impl McpHandler {
     }
 }
 
-/// Resolved geometry of a guide-train (guider-metric) sweep.
+/// Resolved geometry of a guide-train (guider-metric) sweep, and the
+/// train lease its moves carry.
 #[derive(Debug, Clone)]
 struct GuideSweepParams {
     step_size: i32,
@@ -191,6 +200,7 @@ struct GuideSweepParams {
     frames_per_step: u32,
     min_fit_points: usize,
     confirmation_tolerance: f64,
+    lease_id: Option<String>,
 }
 
 /// Result of a guide-train metric sweep: HFD samples, and no capture
@@ -303,10 +313,38 @@ impl McpHandler {
         }
     }
 
-    /// The guide-train sweep enters the reservation table for its
-    /// length, put-back included, and is refused at once when a train
-    /// lease holds its camera or focuser (rp.md § Train Lease, "rp's own
-    /// sweeps").
+    /// What a guide-train sweep holds for its length: under a lease, the
+    /// call under it on the sweep's focuser; without one, its place in
+    /// the reservation table.
+    fn guide_sweep_hold(
+        &self,
+        train_id: &str,
+        focuser_id: &str,
+        lease_id: Option<&str>,
+    ) -> Result<
+        (
+            Option<crate::train_lease::LeaseCall>,
+            Option<crate::train_lease::SweepGuard>,
+        ),
+        String,
+    > {
+        if lease_id.is_some() {
+            let reach = crate::train_lease::Reach::Device {
+                kind: "focuser",
+                id: focuser_id,
+            };
+            return self
+                .lease_call("auto_focus", lease_id, reach)
+                .map(|call| (call, None));
+        }
+        self.enter_guide_sweep(train_id, focuser_id)
+            .map(|guard| (None, Some(guard)))
+    }
+
+    /// A guide-train sweep without a lease enters the reservation table
+    /// for its length, put-back included, and is refused at once when a
+    /// train lease holds its camera or focuser: the two refuse each
+    /// other.
     fn enter_guide_sweep(
         &self,
         train_id: &str,
@@ -329,7 +367,7 @@ impl McpHandler {
     /// of `frames_per_step` fresh guide frames. The guider keeps
     /// guiding for the whole sweep: its metrics window fills only while
     /// it does. The caller holds the sweep's place in the reservation
-    /// table for as long as this runs.
+    /// table, or the call under `lease_id`, for as long as this runs.
     async fn run_guide_af_sweep(
         &self,
         train_id: &str,
@@ -572,11 +610,12 @@ impl McpHandler {
         emitter: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> Result<GuideAfOutcome, String> {
+        let lease_id = sweep.lease_id.as_deref();
         let mut watermark = 0;
         let mut curve_points = Vec::with_capacity(grid.len());
         let mut fit_samples: Vec<(i32, f64, u32)> = Vec::new();
         for &position in grid {
-            self.do_move_focuser_blocking(focuser_id, position, emitter, cancel)
+            self.do_move_focuser_under(focuser_id, position, lease_id, emitter, cancel)
                 .await?;
             let (sample, frames_used, max_frame) = self
                 .guide_sample_here(client, watermark, sweep.frames_per_step, cancel)
@@ -603,7 +642,7 @@ impl McpHandler {
                 // Best effort, never masking the fit error: the
                 // focuser must not be left at the far end of the grid.
                 if let Err(restore) = self
-                    .do_move_focuser_blocking(focuser_id, starting_position, emitter, cancel)
+                    .do_move_focuser_under(focuser_id, starting_position, lease_id, emitter, cancel)
                     .await
                 {
                     debug!(
@@ -617,7 +656,7 @@ impl McpHandler {
         };
 
         let moved_to = self
-            .do_move_focuser_blocking(focuser_id, stage.best_position, emitter, cancel)
+            .do_move_focuser_under(focuser_id, stage.best_position, lease_id, emitter, cancel)
             .await?
             .position;
         let (sample, frames_used, _) = self
@@ -641,7 +680,7 @@ impl McpHandler {
             (moved_to, hfd)
         } else {
             let position = self
-                .do_move_focuser_blocking(focuser_id, stage.lowest_position, emitter, cancel)
+                .do_move_focuser_under(focuser_id, stage.lowest_position, lease_id, emitter, cancel)
                 .await?
                 .position;
             (position, stage.lowest_hfd)

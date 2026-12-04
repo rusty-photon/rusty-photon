@@ -150,10 +150,12 @@ pub const UNGATED: &[&str] = &[
     // optical trains
     "get_train_info",
     "get_refocus_plan",
-    // train lease: holds the gate shared, but moves and exposes
-    // nothing; the unsafe transition ends every lease
+    // train lease: moves and exposes nothing, and acquiring stays
+    // allowed while unsafe; the unsafe transition ends every lease
     "acquire_train_lease",
+    "renew_train_lease",
     "release_train_lease",
+    "list_train_leases",
     // plan schema / validation
     "get_plan_schema",
     "validate_plan",

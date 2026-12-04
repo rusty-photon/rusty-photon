@@ -53,6 +53,12 @@ pub struct MoveRotatorParams {
     /// (the ASCOM Position frame).
     #[serde(default)]
     pub angle: Option<f64>,
+    /// A held train lease to rotate under (docs/services/rp.md § Train
+    /// Lease): admitted only for a rotator of the lease's trains.
+    /// Omitted, a rotation of a rotator a lease holds is refused at
+    /// once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -113,10 +119,15 @@ impl McpHandler {
         let angle = angle + 0.0;
         let (entry, rot) = resolve_device!(self, find_rotator, &rotator_id, "rotator");
         // One rotation through a rotator at a time, held for the whole
-        // call, ladder included; a rotator a train lease holds still
-        // waits for the lease to end (rp.md § Rotator Tool Details).
+        // call, ladder included; a rotator a train lease holds is
+        // refused without the lease (rp.md § Rotator Tool Details).
         let hold = match self
-            .device_hold(("rotator", &rotator_id), Some(&entry.slot), None, cancel)
+            .device_hold(
+                ("rotator", &rotator_id),
+                Some(&entry.slot),
+                params.lease_id.as_deref(),
+                cancel,
+            )
             .await
         {
             Ok(hold) => hold,

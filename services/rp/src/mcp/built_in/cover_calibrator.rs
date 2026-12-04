@@ -35,6 +35,18 @@ use crate::events::EventEnvelope;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["calibrator_id"]}, {"required": ["train_id"]}]))]
+pub struct CoverStateParams {
+    /// Cover calibrator device ID; mutually exclusive with `train_id`.
+    #[serde(default)]
+    pub calibrator_id: Option<String>,
+    /// Optical train whose cover calibrator (first in its device list)
+    /// is addressed; mutually exclusive with `calibrator_id`.
+    #[serde(default)]
+    pub train_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(extend("oneOf" = [{"required": ["calibrator_id"]}, {"required": ["train_id"]}]))]
 pub struct CalibratorIdParams {
     /// Cover calibrator device ID; mutually exclusive with `train_id`.
     #[serde(default)]
@@ -43,6 +55,12 @@ pub struct CalibratorIdParams {
     /// is addressed; mutually exclusive with `calibrator_id`.
     #[serde(default)]
     pub train_id: Option<String>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). `open_cover` without it, on a cover a lease holds, is
+    /// refused at once, naming the lease; `close_cover` and
+    /// `calibrator_off` are securing calls and pass every lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -59,6 +77,11 @@ pub struct CalibratorOnParams {
     /// reported `max_brightness` is used.
     #[serde(default)]
     pub brightness: Option<u32>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, on a panel a lease holds, the call is
+    /// refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 /// Bound on every blocking wait in this category: a cover motor or a
@@ -72,7 +95,7 @@ impl McpHandler {
     )]
     pub(crate) async fn get_cover_state(
         &self,
-        Parameters(params): Parameters<CalibratorIdParams>,
+        Parameters(params): Parameters<CoverStateParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let calibrator_id = match self.resolve_calibrator_addressing(
             "get_cover_state",
@@ -133,6 +156,9 @@ impl McpHandler {
         let (cc_entry, cc) =
             resolve_device!(self, find_cover_calibrator, &calibrator_id, "calibrator");
         let poll_interval = cc_entry.config.poll_interval;
+        // A securing call: it passes every lease, and keeps alive the
+        // one it carries.
+        let _call = self.securing_call(params.lease_id.as_deref());
 
         let close = close_cover_and_wait(cc.as_ref(), &calibrator_id, poll_interval, cancel);
         Ok(self
@@ -170,7 +196,20 @@ impl McpHandler {
         };
         // A call refused before the device is touched emits no event
         // (see `close_cover_inner`); a gated call refused as
-        // `SafetyUnsafe` never reaches this body at all.
+        // `SafetyUnsafe` never reaches this body at all, and one a lease
+        // refuses stops here.
+        let _hold = match self
+            .cover_hold(
+                "open_cover",
+                &calibrator_id,
+                params.lease_id.as_deref(),
+                cancel,
+            )
+            .await
+        {
+            Ok(hold) => hold,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
         let (cc_entry, cc) =
             resolve_device!(self, find_cover_calibrator, &calibrator_id, "calibrator");
         let poll_interval = cc_entry.config.poll_interval;
@@ -208,6 +247,18 @@ impl McpHandler {
         ) {
             Ok(id) => id,
             Err(e) => return Ok(*e),
+        };
+        let _hold = match self
+            .cover_hold(
+                "calibrator_on",
+                &calibrator_id,
+                params.lease_id.as_deref(),
+                cancel,
+            )
+            .await
+        {
+            Ok(hold) => hold,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         let (cc_entry, cc) =
             resolve_device!(self, find_cover_calibrator, &calibrator_id, "calibrator");
@@ -295,6 +346,9 @@ impl McpHandler {
         let (cc_entry, cc) =
             resolve_device!(self, find_cover_calibrator, &calibrator_id, "calibrator");
         let poll_interval = cc_entry.config.poll_interval;
+        // A securing call: it passes every lease, and keeps alive the
+        // one it carries.
+        let _call = self.securing_call(params.lease_id.as_deref());
 
         debug!(calibrator_id = %calibrator_id, "turning calibrator off");
         if let Err(e) = cc.calibrator_off().await {
