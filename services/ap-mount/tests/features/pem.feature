@@ -8,7 +8,6 @@ Feature: PEM
   off, and the driver never sends :p# or :pR#. rig2's captured power-up
   status reads PEM off (P29000272O000039).
 
-  @wip
   Scenario Outline: PemState reports <pem>
     Given the controller is seeded with:
       | field | value |
@@ -37,7 +36,6 @@ Feature: PEM
     Then the controller did not receive ":pP#" since the note
     And the controller did not receive ":p#" since the note
 
-  @wip
   Scenario: An initialization turns playback on while the mount is unparked, before the park
     Given the controller is "uninitialized and parked"
     And a running ap-mount service

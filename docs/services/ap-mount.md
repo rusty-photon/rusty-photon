@@ -1743,8 +1743,15 @@ it holds in memory meanwhile, so a void it could not write still
 refuses a resume in this process. A void that must be written before
 the driver sends what ends a park waits for the writer up to 2 s, and a
 disk that has not taken it by then leaves it held in memory, where it
-refuses a resume all the same, and the request goes on. Keys the record
-holds that this driver does not read are written back as they were.
+refuses a resume all the same, and the request goes on. The
+initialization and the resume, once they clear the verdict, and the
+watchdog's disarm and re-arm wait the same way before they answer, so a
+request that has answered has, unless the disk stalls, its change in the
+file. Those waits run with the motion lock released, so a stalled disk
+never holds the safety work or another request; only a void, which must
+reach the disk before what ends a park is sent, is waited for under the
+lock. Keys the record holds that this driver does not read are written
+back as they were.
 
 **The process opens the record once.** A reload hands its new server the
 record the process already holds, with its one writer thread, rather
@@ -1884,12 +1891,23 @@ nothing, and answers a JSON string:
  "confirmed_at": "2026-12-01T13:02:11Z"}
 ```
 
-- `matches` is true only while `park.resume_after_power_cut` is true and
-  the park record holds the configured pose and site. A record holds
-  only while the controller reads parked, so `matches` implies parked.
+- `matches` is true only while `park.resume_after_power_cut` is true,
+  the park record holds the configured pose, site and transport
+  endpoint, the poll's last status reads the controller parked, the
+  link is not reconnecting, and the safety work has not stopped. A record holds only while the controller
+  reads parked, so the status clause is the same fact read from the
+  status, and a status not yet read answers false. While the link
+  reconnects the last status is from before the drop, and the drop may
+  be a cut of a controller that was no longer parked, so `matches`
+  answers false until a status on the new conduit reads it. A stalled
+  poll's last status may no longer be the controller's either, so
+  `matches` answers false while the safety work counts as stopped
+  ([§ The poll and the safety work](#the-poll-and-the-safety-work)).
 - `record` is `holds`, `void` (with `void_reason`, naming what voided it)
-  or `none`; `recorded_pose` and `confirmed_at` are `null` without a
-  record.
+  or `none`. A record written as holding whose pose, site or endpoint is
+  not the configured one reads `void`, its `void_reason` saying so,
+  since it does not hold ([§ The park record](#the-park-record)).
+  `recorded_pose` and `confirmed_at` are `null` without a record.
 - It answers `NOT_CONNECTED` while the device is not connected, as
   every Action does.
 
@@ -1932,7 +1950,12 @@ The declination and hour angle are the plugin's for each pose
 (`ParkCommand`): the hour angles of [§ Park poses](#park-poses), Park 2
 at `+00*00:00.0`, Park 3 at `+89*59:59.0`, and Parks 1, 4 and 5 at the
 declinations of that table from N.I.N.A.'s profile latitude; south of
-the equator the declinations mirror and the hour angles stay.
+the equator the declinations mirror and the hour angles stay. The
+strings are the plugin's own: Park 1's hour angle goes without a sign
+(`:Sh11:59:59.80`), Park 4's with one (`:Sh+00:00:00.20`), and the
+declinations of Parks 1, 4 and 5 to the whole arcsecond, as N.I.N.A.'s
+`AstroUtil.DegreesToFitsDMS` writes them (`:Sd+58*30:00` at 31.5° N).
+`Command::from_wire` reads each of these forms.
 
 **What the driver does with them.** `CommandString` translates the
 plugin's park into the driver's own guarded `Park`, limited to Park 0
@@ -1944,10 +1967,10 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
 | `:RD0.00000`, `:SM0:00` | Nothing sent. Neither is in the protocol crate's command set (`Command::from_wire` answers `NotInCommandSet`), because the driver never writes a custom rate in its first version, nor a meridian delay at all; the translation recognises these two strings, exactly, as steps of the plugin's opening. What the plugin means by them, a park the meridian delay does not move and a declination axis that does not drift, the driver's park meets another way: its pose check catches a pose the delay moved, and `:RT9#` and `:KA#` stop both axes whatever rate the servo holds ("The tracking stops and the motors are de-energized", [CMD]) |
 | `:RT9` (opening) | Nothing sent; the park turns tracking off itself |
 | `:Sd…`, `:Sh…` | Parsed by `Command::from_wire`, with the `#` the plugin leaves off, and held; nothing sent |
-| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within `nina_park.hour_angle_window_seconds` (1 s of time by default), so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within `nina_park.declination_window_degrees` (0.5° by default) for the configured latitude. A match starts the driver's `Park` to that pose and answers `0`; no match answers `INVALID_VALUE`, nothing sent |
+| `:MS` | The held hour angle, compared as the signed value sent and never folded into ±12 h, is matched to a pose's within `nina_park.hour_angle_window_seconds` (1 s of time by default), so Park 1 (+11:59:59.80) and Park 5 (−11:59:59.80), 0.4 s apart once folded, never match each other; the held declination is matched to that pose's within `nina_park.declination_window_degrees` (0.5° by default) for the configured latitude. A match starts the driver's `Park` to that pose, the driver's own hour angle and declination sent, and answers `0`; a park its gates or the controller refuse at once answers the park's error, and its closing `:KA` answers that error again. A park whose goto's outcome is unknown answers its error at the `:MS`, and is followed as on its way, since the driver watches it as a park the controller accepted ([§ A goto's reply](#a-gotos-reply)); its closing `:KA` answers how it ends. No match answers `INVALID_VALUE`, nothing sent |
 | The closing `:RT9`, `:Q`, `:Q` | Nothing sent: a quit to the parked mount would unpark it |
-| The closing `:KA` | Answers the translated park's outcome: success once it has parked or while it is still on its way, its error if it failed or was aborted. Nothing sent: never a park in place after a failed one |
-| `:RT9`, `:Q`, `:Q`, `:KA` with no opening before them | Park 0: at the `:KA`, the driver's park in place. A parked mount is sent nothing; a park to the configured pose in flight is joined; otherwise `:Q#` if anything moves, `:RT9#`, `:KA#`, confirmed by a status read. Refused on an uninitialized controller, where a `:KA#` would replace the stored park |
+| The closing `:KA` | Answers from the translated park's outcome. While the park is on its way, success with nothing sent. Once it has ended parked, the driver's park in place, as Park 0 below: nothing sent to a mount still parked, one status read the only cost, and a park where the mount stands if it has moved since. If the park failed, was aborted, or was superseded by a `Park` to the configured pose, or the link or the controller's power ended it, its error with nothing sent: never a park in place after a park that did not park |
+| `:RT9`, `:Q`, `:Q`, `:KA` with no opening before them | Park 0: at the `:KA`, the driver's park in place, under the motion lock after a status read of its own. A parked mount is sent nothing; a park to the configured pose in flight is joined; otherwise the claim of a slew or of a park to another pose is voided and every pulse chain ended, then `:Q#` if anything moves or a claim was voided, with the axes read still as a park waits for them, `:RT9#`, `:KA#`, confirmed by a status read. A reading at the configured pose then writes the park record, as any park of the driver's that ends there does. An uninitialized controller is answered as `Park` answers it: success with nothing sent where it reads parked, with `Park`'s `warn!`, and refused where it does not, since a `:KA#` would replace the stored park |
 
 - **Replies** are what the controller would answer the same command:
   `1` to `:Sd` and `:Sh` (the latter provisional, as the protocol
@@ -1963,16 +1986,29 @@ plugin's park into the driver's own guarded `Park`, limited to Park 0
   where the poses N.I.N.A. sends lie at least 6 h apart in hour angle
   unfolded, or, at one hour angle, 90° apart in declination.
   After its `:MS` it waits for its closing however long the park takes,
-  and a new opening drops it. A string out of the plugin's sequence
-  drops the translation and answers `INVALID_VALUE`, nothing sent.
+  and a new opening drops it. The closing of a park that ended parked is
+  the driver's park in place, which sends nothing to a mount still
+  parked and parks one that has moved since, by an `Unpark`, the hand
+  controller or another program; a park that failed, was aborted or was
+  superseded answers its error with nothing sent, and never parks in
+  place. A string out of the plugin's sequence
+  drops the translation and answers `INVALID_VALUE`, nothing sent: each
+  string is taken only at its place, so the opening's `:Sd` before its
+  `:RD0.00000`, or an `:MS` or a `:KA` with nothing before it, is
+  refused. One translation is held for the device, whichever client
+  sends the strings.
 - **It is a `Park` in every other way**: refused where `Park` is (an
   uninitialized controller that is not parked), and superseding a slew
   in flight, as any park does.
 - **`rp`'s park ends at the configured pose whatever N.I.N.A. asked.** A
-  translated park to another pose in flight is superseded by a `Park`;
-  a translated park arriving while a park to the configured pose is in
-  flight joins it, its own pose unserved, logged at `info!`
+  translated park to another pose in flight is superseded by a `Park`,
+  logged at `info!`; a translated park arriving while a park to the
+  configured pose is in flight joins it, its own pose unserved, logged
+  at `info!`
   ([§ Request order](#request-order-and-overlapping-motion)).
+- **`CommandString` never stops the mount.** Its `:Q` and `:RT9` are
+  steps of N.I.N.A.'s park, answered with nothing sent, and a client
+  stops the mount with `AbortSlew`.
 - **Nothing else passes.** A string outside the plugin's park answers
   `INVALID_VALUE` with nothing sent, so `CommandString` is no way around
   the driver's gates. `CommandBlind` and `CommandBool` answer
@@ -2071,8 +2107,11 @@ uninitialized controller the way back.
 ## Custom Actions
 
 `SupportedActions` lists six names, matched without regard to case.
-Each answers `NOT_CONNECTED` while the device is not connected, and
-takes its parameters, where it has any, as a JSON object.
+A name not among them answers `ACTION_NOT_IMPLEMENTED`, connected or
+not. Each of the six answers `NOT_CONNECTED` while the device is not
+connected, takes its parameters, where it has any, as a JSON object (an
+empty string read as `{}`, a key it does not take `INVALID_VALUE`), and
+answers a JSON object.
 
 | Action | Parameters | Effect | Answers |
 |---|---|---|---|
@@ -2080,8 +2119,19 @@ takes its parameters, where it has any, as a JSON object.
 | `PemState` | none | Read-only | `{"pem": "playback"}`: `off`, `playback`, `recording`, `encoder` |
 | `InitializeController` | `{"source": "stored_park" or "park_1".."park_5", "power_cycled": true, "at_pose": true}` (`at_pose` from either source) | The initialization ([§ Initialization](#initialization)) | `{"initialized": true, "source": "…", "pem_playback": true, "parked": true}`; a refusal is `INVALID_OPERATION` with the reason, malformed parameters `INVALID_VALUE` |
 | `WatchdogState` | none | Read-only | `{"enabled": true, "armed": true, "disarmed_by_operator": false, "interval": "5m", "action": "in_place_set" or "in_place_confirmed" or "unknown", "last_reset": "…", "not_armed_because": [ … ]}` |
-| `DisarmWatchdog` | none | The operator's disarm ([§ Disarm and re-arm](#disarm-and-re-arm)) | `WatchdogState`'s answer |
-| `ArmWatchdog` | `{"action_in_place": true}`, required where A0 found no command that sets the action | Clears the operator's disarm; the feed arms at the next tick where every condition holds | `WatchdogState`'s answer |
+| `DisarmWatchdog` | none | The operator's disarm ([§ Disarm and re-arm](#disarm-and-re-arm)), written to the state record, voiding the park record; logged at `info!`. It answers once the file holds the change, or after 2 s with the change held in memory ([§ The state record](#the-state-record)) | `WatchdogState`'s answer |
+| `ArmWatchdog` | `{"action_in_place": true}`, required where A0 found no command that sets the action; absent or false is `INVALID_OPERATION` naming it | Clears the operator's disarm, waiting for the state record as `DisarmWatchdog` does; the feed arms at the next tick where every condition holds; logged at `info!` | `WatchdogState`'s answer |
+
+**Until A0 has captured the watchdog's commands** the feed is not built
+([§ Pending A0: the commands](#pending-a0-the-commands)), so the three
+watchdog Actions serve the operator's disarm and nothing on the wire:
+`WatchdogState` reads `armed` false, `action` `unknown` and
+`last_reset` `null`, and its first reason not to arm is that the
+commands are not on record, followed by each condition of
+[§ When the feed is armed](#when-the-feed-is-armed) that fails.
+`ArmWatchdog` requires `action_in_place`, since no command that sets
+the action is known, and keeps no confirmation while there is no feed
+for it to arm.
 
 None of them moves the mount but the initialization, an operator's act
 whose assertions are its input, and none carries configuration
@@ -2695,9 +2745,14 @@ services/ap-mount/
       park.rs                the park and its watch, the unpark, the resume
                              and the initialization
       pulse.rs               pulses and their chain
-      watchdog.rs            the watchdog's feed, arm and disarm
-      actions.rs             the custom Actions
-      command_string.rs      N.I.N.A.'s park translation
+      watchdog.rs            the watchdog's feed, once A0 has captured the
+                             watchdog's commands
+      actions.rs             the custom Actions, the watchdog's arm and
+                             disarm among them
+      nina.rs                N.I.N.A.'s park through CommandString: the
+                             translation's sequence and its pose match
+      test_rig.rs            (tests, feature "mock") the device served
+                             against the simulator in process
     simulator/               (feature "mock") the controller in software:
                              mod.rs (the connections, the log,
                              SimulatorFactory), model.rs, replies.rs (the

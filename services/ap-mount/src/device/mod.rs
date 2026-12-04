@@ -25,10 +25,14 @@ macro_rules! on_session {
     }};
 }
 
+mod actions;
 mod commands;
+mod nina;
 mod park;
 mod pulse;
 mod telescope;
+#[cfg(all(test, feature = "mock"))]
+mod test_rig;
 
 pub use park::{InitRequest, InitSource, Initialized};
 
@@ -50,6 +54,20 @@ use crate::manager::MountManager;
 use crate::motion::Motion;
 use crate::state_record::Verdict;
 
+/// How long a request waits for a change to the state record to reach the
+/// disk before it answers, or before it sends what ends a park. A change
+/// the disk has not taken by then is held in memory, which the driver acts
+/// on, and written at the writer's next attempt.
+#[cfg(not(test))]
+const RECORD_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The same bound in the unit tests, long enough that a write delayed by a
+/// loaded test host still lands inside it: the served tests read the file
+/// straight after a request answers, and every test's record sits in a
+/// writable temporary directory, so no test waits the bound out.
+#[cfg(test)]
+const RECORD_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The mount, as Alpaca's Telescope 0.
 #[derive(Debug, Clone)]
 pub struct MountDevice {
@@ -58,6 +76,8 @@ pub struct MountDevice {
     /// The connected state: a session while a client is connected.
     session: Arc<RwLock<Option<Session<GtoCodec>>>>,
     motion: Arc<Motion>,
+    /// Where N.I.N.A.'s park, arriving through `CommandString`, stands.
+    nina: Arc<tokio::sync::Mutex<nina::Translation>>,
 }
 
 impl MountDevice {
@@ -68,6 +88,7 @@ impl MountDevice {
             manager,
             session: Arc::new(RwLock::new(None)),
             motion,
+            nina: Arc::new(tokio::sync::Mutex::new(nina::Translation::default())),
         }
     }
 
@@ -108,6 +129,23 @@ impl MountDevice {
             )));
         }
         Ok(())
+    }
+
+    /// Waits up to [`RECORD_WRITE_WAIT`] for the state record's file to
+    /// hold what memory holds, after `what` changed it.
+    async fn record_written(&self, what: &str) {
+        if !self
+            .manager
+            .controller()
+            .record()
+            .written_within(RECORD_WRITE_WAIT)
+            .await
+        {
+            debug!(
+                what,
+                "the state record's change is not on disk yet; memory holds it"
+            );
+        }
     }
 
     /// The gate of a controller that may not know where it points.
@@ -196,6 +234,30 @@ impl Device for MountDevice {
         drop(slot);
         debug!(connected, "set_connected");
         Ok(())
+    }
+
+    /// The six custom Actions ([`actions`]), matched without regard to
+    /// case.
+    async fn supported_actions(&self) -> ASCOMResult<Vec<String>> {
+        Ok(actions::SUPPORTED_ACTIONS
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect())
+    }
+
+    /// One of the six custom Actions; `ACTION_NOT_IMPLEMENTED` for any
+    /// other name.
+    async fn action(&self, action: String, parameters: String) -> ASCOMResult<String> {
+        self.custom_action(&action, &parameters).await
+    }
+
+    /// N.I.N.A.'s Astro-Physics park, translated into the driver's own
+    /// park ([`nina`]); every other string `INVALID_VALUE`, nothing sent.
+    /// `CommandBlind` and `CommandBool` answer the trait's
+    /// `NOT_IMPLEMENTED`.
+    async fn command_string(&self, command: String, _raw: String) -> ASCOMResult<String> {
+        self.ready().await?;
+        Ok(self.translate_nina_park(&command).await?)
     }
 
     async fn driver_info(&self) -> ASCOMResult<String> {

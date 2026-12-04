@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Custom Actions
   SupportedActions lists six names, matched without regard to case:
   ParkMatchesPowerUpPose, PemState, InitializeController, WatchdogState,

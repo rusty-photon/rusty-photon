@@ -3,8 +3,8 @@
 //! writes and the target and settle writes over [`super::commands`],
 //! `Park` and `Unpark` over [`super::park`], and `PulseGuide` and
 //! `IsPulseGuiding` over [`super::pulse`]. The Actions and `CommandString`
-//! answer `NOT_IMPLEMENTED`, the trait's default, until the driver serves
-//! them. The alt/az members, `MoveAxis`, `FindHome`, `SetPark` and the
+//! are the device's members ([`super::actions`], [`super::nina`]). The
+//! alt/az members, `MoveAxis`, `FindHome`, `SetPark` and the
 //! site, clock, rate, guide rate, pier-side and refraction writes answer
 //! `NOT_IMPLEMENTED`, their `Can*` flags false
 //! (`docs/services/ap-mount.md` § ASCOM Telescope Mapping).

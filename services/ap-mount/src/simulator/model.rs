@@ -731,6 +731,9 @@ impl Model {
             self.wire.garble_reads_after_sync = v;
             self.wire.garbling = false;
         }
+        if let Some(v) = patch.garble_reads {
+            self.wire.garbling = v;
+        }
         if let Some(n) = patch.garble_after_goto {
             self.wire.garble_after_goto = n;
             self.wire.garbled_statuses_left = 0;

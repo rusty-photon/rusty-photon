@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: Initialization
   Initialization is an operator's act, never a connect's: the controller
   page and the InitializeController Action, each taking the operator's
@@ -148,6 +148,7 @@ Feature: Initialization
     And the error names "parked"
     And the controller received nothing but reads since the note
 
+  @wip
   Scenario: The controller page initializes with its boxes ticked and redirects to the outcome
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
@@ -162,6 +163,7 @@ Feature: Initialization
     And the controller is now "parked"
     And the state record holds "verdict" as "initialized"
 
+  @wip
   Scenario: The controller page refuses an unticked box with 422
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
