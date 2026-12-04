@@ -16,7 +16,8 @@ addition, not a replacement.
 When its configuration carries a `night` block, `session-runner` also
 runs the rig's night: it powers the rig up through `rp` at dusk, starts
 the configured documents one after another, and at dawn ends whatever
-run is active and powers the rig down ([Night Schedule](#night-schedule)).
+run is active and powers the rig down, all under one train lease on
+every train and the mount ([Night Schedule](#night-schedule)).
 
 ### Tenets
 
@@ -51,7 +52,8 @@ run is active and powers the rig down ([Night Schedule](#night-schedule)).
 client of `rp`. An operator, `ui-htmx`, or a scheduler starts a
 run with `POST /runs`, and the service's own night schedule starts the
 night's runs the same way; the engine connects to `rp`'s MCP server, drives
-the session with tool calls, and owns the run end to end — it pauses on
+the session with tool calls under a train lease
+([The run's lease](#the-runs-lease)), and owns the run end to end — it pauses on
 a safety stop or an `rp` outage, resumes in-process, and records the
 outcome where it started (`GET /runs/{id}`). Nothing is posted back to
 `rp`, which has no notion of a session. In addition, `session-runner`
@@ -146,6 +148,10 @@ validation error — misspellings must not silently no-op.
   integer-typed (a panel brightness, a camera gain), and a `127.0`
   would fail their deserialization where `127` succeeds. Fractional
   and out-of-range results pass through unchanged.
+- A document names no train lease. The engine adds the run's lease id
+  as `lease_id` to every call whose tool declares that parameter, and
+  an `args` that names `lease_id` is a validation error
+  ([The run's lease](#the-runs-lease)).
 - The tool's structured result becomes `result` for the instructions that
   follow (see [`result` scoping](#result-scoping)).
 - Optional `retry`: on tool error, retry up to `max_attempts` total attempts
@@ -670,8 +676,10 @@ this session's state on resume.
 
 Next to the blackboard lives the **run manifest**,
 `<state_dir>/<session_id>.run.json` — `run_id`, `session_id`, `workflow`,
-the raw `params`, `started_at` — the record a restarted `session-runner`
-resumes from (§ Runs → Self-resume on startup). It is written (with the
+the raw `params`, `started_at`, and for a run started outside a night
+its own lease's `lease_id` (§ Runs → The run's lease) — the record a
+restarted `session-runner` resumes from (§ Runs → Self-resume on
+startup). It is written (with the
 same atomic-write pattern) before the first instruction runs and, when
 the run ends, unlinked **before** the blackboard: the manifest is the one
 marker self-resume acts on, so a crash between the two unlinks leaves an
@@ -719,31 +727,40 @@ Resume behavior — on every in-process resume (a safety pause lifting,
 
 1. Confirm safe conditions (`get_safety_status`) — a resume never
    re-executes into a closed gate (§ Safety Behavior).
-2. Reload the blackboard for `session_id`. A missing blackboard file is not
+2. Hold the run's lease ([The run's lease](#the-runs-lease), which stage
+   L3 builds): renew it, and take it again with a fresh id when `rp`
+   reads it not held. The unsafe transition ended it, an `rp` restart
+   forgot it, and a `session-runner` restart finds it live until its
+   idle window has passed. A lease `rp` reads `released`, or a re-acquire
+   it refuses, ends the run as `failed` instead.
+3. Reload the blackboard for `session_id`. A missing blackboard file is not
    an error — the document starts with an empty `session.*` (first-run
    equivalent), because a crash can predate the first `set`.
-3. Re-validate the document against the live tool catalog (equipment may
+4. Re-validate the document against the live tool catalog (equipment may
    have changed across the outage).
-4. Log the reason at `info!` and expose it as `params._recovery.reason`
+5. Log the reason at `info!` and expose it as `params._recovery.reason`
    — `"safety_interruption"`, `"rp_outage"`, or `"engine_restart"` — so a
    document *may* branch on it (e.g. re-run `center_on_target` after any
    interruption) — but a correct document does not need to.
-5. Execute from the root.
+6. Execute from the root.
 
 ## Safety Behavior
 
 On an unsafe transition `rp` — not `session-runner` — cancels the run's
 in-flight *gated* tool call (a `slew` aborts its motion, a `capture` of
 a frame that needs the sky aborts its exposure, and either answers the
-tool error `cancelled: safety`), stops guiding, parks the mount, and
-answers the run's further gated calls with the `SafetyUnsafe` JSON-RPC
-error while conditions stay unsafe. A `capture` of a frame that needs
+tool error `cancelled: safety`), stops guiding, parks the mount, ends
+every train lease, the run's among them, and answers the run's further
+gated calls with the `SafetyUnsafe` JSON-RPC error while conditions stay
+unsafe. A `capture` of a frame that needs
 the sky is gated for its call: a `Light`, and a `Flat` or an untyped
 capture that names no panel as its `light_source` (per `rp.md`
 § Safety and § Capture Tool Details). Ungated calls — reads, `park`,
 `close_cover`, a dark-frame or panel-flat `capture` — keep answering,
 and one in flight runs to its end, so a run of darks or panel flats
-carries on through the transition.
+carries on through the transition. The transition ends the run's lease,
+and the run takes it again at its next call, which goes on
+([The run's lease](#the-runs-lease)).
 There is no MCP session to terminate — the transport is session-less
 — so the engine sees a safety stop as two signals: the
 in-flight call fails with `cancelled: safety`, and its next gated call
@@ -762,6 +779,14 @@ error mapping:
 | returns with the MCP `is_error` flag, or with a result violating the one-JSON-text-block convention | `Failed` | a **workflow error** — retryable per the instruction's `retry`, catchable by `try` |
 | is cancelled for safety (the exact text `cancelled: safety`) or refused while unsafe (`SafetyUnsafe`, `McpCallError::SafetyStopped`) | `SafetyStopped` | a **safety pause** — never retried, never caught |
 | fails at the request level — transport loss or a JSON-RPC protocol error (`rp` restarting, the network) | `Unavailable` | an **`rp` outage** — never retried in place, never caught |
+| is refused because the run's lease is not held (a tool error containing `lease '<lease_id>' is not held: <why>`) | `LeaseLost` | never retried in place, never caught, and by the why: when the unsafe transition ended the lease, an `rp` restart forgot it, or it ended idle because its renewals could not reach `rp` for its whole window, the run takes the lease again with a fresh id and sends the call again, so an ungated call, a dark or a panel flat, goes on, and a gated one meets the safety gate as any does; the **end of the run** when it was released, or when the re-acquire is refused, `failed` with the refusal as its error, `finally` blocks run best-effort |
+
+The last row is designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L3 builds it, with [the run's lease](#the-runs-lease). A call
+refused because another workflow's lease holds its device (a tool error
+containing `is held by lease <handle> (<holder>)`) is an ordinary
+`Failed`: a workflow error, retryable and catchable.
 
 `rp` reports ordinary tool failures via `is_error` results, so a
 protocol error means `rp` itself is unhealthy. Tool results arrive as
@@ -784,6 +809,7 @@ On a safety pause the engine:
    `new_state: "safe"` on the SSE stream. `GET /runs/{id}` reports
    `state: "paused"`, `paused_reason: "safety"` meanwhile.
 5. Resumes through the [re-entrancy contract](#re-entrancy-contract):
+   takes the run's lease again, which the unsafe transition ended,
    reloads the blackboard, re-validates the document against the live
    catalog, sets `params._recovery.reason = "safety_interruption"`, and
    re-executes from the root.
@@ -795,7 +821,8 @@ bounded by `rp_outage_grace` (default 10 m), after which the run
 any failed run's); and the resume reason is `"rp_outage"`. A
 reconnected `rp` is checked for safe conditions before the run
 re-executes, so an outage that ends unsafe simply becomes a safety
-pause. `GET /runs/{id}` reports `paused_reason: "rp_outage"` during the
+pause, and the run's lease is renewed, or taken again when a restart of
+`rp` forgot it. `GET /runs/{id}` reports `paused_reason: "rp_outage"` during the
 wait.
 
 Both waits happen in this process: `rp` keeps no session registry and
@@ -899,6 +926,13 @@ server, nothing more.
   unreachable `rp` is `502`, and any validation failure (unknown document,
   schema violation, unknown tool, bad parameters) is `400` carrying the
   issues — the run fails to start loudly, before any hardware moves.
+- **The run's own lease** is taken after validation and before the
+  response ([The run's lease](#the-runs-lease)). An acquire `rp`
+  refuses, because another workflow holds one of the run's trains or the
+  mount, answers `409 Conflict` carrying `rp`'s refusal, which names that
+  lease's handle and holder, and nothing runs. A night's lease holds
+  every train, so a `POST /runs` while a night holds its lease is
+  refused this way.
 - **One run at a time.** A `POST /runs` while a run is `running` or
   `paused` answers `409 Conflict` naming the active run, and so does one
   while the night schedule holds the slot for its own steps
@@ -940,6 +974,77 @@ exposure), then enclosing `finally` blocks run best-effort, and the run
 ends as `stopped`. A paused run stops at once, without `finally` blocks
 (§ Safety Behavior). The blackboard and manifest are deleted either way.
 
+### The run's lease
+
+A run's lease is designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L3 builds it, on `rp`'s lease as
+[rp.md § Train Lease](rp.md#train-lease) defines it.
+
+Every run works under a train lease, so that no other workflow acts on
+its trains between two of its calls. A run the night starts works under
+the night's lease ([The night's lease](#the-nights-lease)) and takes
+none of its own. A run started outside a night, by an operator's
+`POST /runs`, takes a lease of its own:
+
+- **What it holds.** The imaging train its `train_id` parameter names,
+  `rp`'s guiding train with it when its `guide` parameter is `true`, and
+  the mount. The acquire is `{lease_id, train_ids, claim_mount: true,
+  idle: "5m", holder: "session-runner run <session_id>"}`, `lease_id`
+  being a fresh UUID. Both shipped documents name their imaging train in
+  `train_id`.
+- **When it is taken.** After validation and before `POST /runs`
+  answers. The run writes the id into its manifest before it sends the
+  acquire, so a resume after a crash in the middle of it still knows the
+  id. A refused acquire answers `409 Conflict` (§ `POST /runs`), and an
+  acquire that cannot reach `rp` answers as `rp` being unreachable;
+  either removes the manifest before `POST /runs` answers, so the run
+  never started and nothing resumes it.
+- **When it is released.** When the run ends, complete, failed or
+  stopped, once its `finally` blocks have run.
+
+Under either lease:
+
+- **The engine passes the lease on every call.** It adds the lease's id
+  as `lease_id` to every tool call of the run whose tool declares that
+  parameter in `rp`'s catalog, poll triggers' calls included: every
+  actuating tool, and the provider tools that act on a train
+  (`focus_train`, `determine_filter_offsets`, `train_flats`,
+  `take_flats`, `build_guide_darks`), which then run under it. Reads
+  declare none. The securing calls `rp` lets through every lease
+  (`park`, `abort_slew`, `stop_guiding`, `pause_guiding`, `close_cover`,
+  `calibrator_off`, `start_warmup`) declare an optional `lease_id` too,
+  and the engine passes it, so the lease stays alive through them. A document names no lease,
+  and an `args` that names `lease_id` fails validation
+  ([Validation](#validation)).
+- **Renewal.** A call under the lease renews it when it ends. While no
+  call under it is in flight, as through a document's `wait`
+  (`deep_sky.json` waits five minutes at a time for a target to rise),
+  `session-runner` renews it every minute (`renew_train_lease`).
+  The window holds five renewals, so a renewal or two that does not
+  reach `rp` costs nothing, and a `session-runner` that died frees the
+  trains five minutes after its last call. A renewal refused as not
+  held stops the renewals until the lease is taken again.
+- **Losing it.** The unsafe transition ends the lease, a restart of
+  `rp` forgets it, renewals that cannot reach `rp` for the whole window
+  let it end idle, and an operator can release it by its handle. The run
+  learns of it from the refusal of its next call
+  (`lease '<lease_id>' is not held: <why>`), as
+  [Safety Behavior](#safety-behavior) tabulates. After any end but a
+  release, the lease's taker takes it again with a fresh id and the
+  refused call is sent again under it: the night takes the night's
+  lease again, and a run outside a night takes its own, writing the new
+  id into its manifest. The call sent again goes on when it is
+  ungated, a dark or a panel flat, and meets the safety gate, which
+  pauses the run, when it is gated and conditions are unsafe. A lease
+  `rp` reads `released`, or a re-acquire `rp` refuses because another
+  workflow took a train in between, ends the run as `failed` with the
+  refusal as its error, and a run of the night's ends the night with
+  it.
+- **The id stays the holder's.** It is kept in the run's manifest and
+  in `night.json` alone. `GET /runs` and `GET /night` never show it,
+  since whoever presents the id acts as the lease's holder.
+
 ### Self-resume on startup
 
 A run is operator-started, so a `session-runner` restart — a crash, a
@@ -953,6 +1058,15 @@ safe conditions, then re-executes the document from the root with
 `params._recovery.reason = "engine_restart"`, under the run's original
 `run_id` and `session_id`. With `resume_on_start: false` the manifests
 are left in place and logged.
+
+A resumed run goes on under its lease ([The run's lease](#the-runs-lease),
+which stage L3 builds): a run of the night's under the night's lease,
+whose id `night.json` keeps ([Night Schedule → Restarts](#restarts)),
+and a run started outside a night under its own, whose id its manifest
+keeps. A restart of `session-runner` leaves the lease live in `rp` until
+its idle window has passed, so the resume renews it before the document
+re-executes, and takes it again with a fresh id only once it has ended
+([Re-entrancy Contract](#re-entrancy-contract), step 2).
 
 This is the carve-out workspace tenet 3 grants, not an exception to it:
 the tenet forbids actuation on a service start *without* an operator or
@@ -977,6 +1091,7 @@ POST /runs ─► running ──(safety: cancelled / SafetyUnsafe)──► paus
                 └── re-execute from the root, params._recovery.reason set ◄─────────────────┘
               running ──(tree completes)──► complete
               running ──(uncaught workflow error)──► failed
+              running / paused ──(lease released, or not taken again)──► failed
               running / paused ──(POST /runs/{id}/stop)──► stopped
 ```
 
@@ -987,8 +1102,16 @@ rig's night itself. At dusk it has `rp` power the rig up, checks each
 camera for a wedge, opens the covers and starts the cooldown, then
 starts the configured runs one after another. At dawn it ends whatever run is active, warms
 the cameras, parks the mount, closes the covers and has `rp` power the
-rig down. Without a `night` block nothing is scheduled, and a run starts
-only on `POST /runs`.
+rig down. All of it runs under one train lease on every train and the
+mount, taken once dusk's wait for safe conditions ends and released
+after dawn's last step ([The night's lease](#the-nights-lease)). A night
+with no configured run does nothing at dusk. Without a `night` block
+nothing is scheduled, and a run starts only on `POST /runs`.
+
+The night's lease, and what a night does with it and without a
+configured run, are designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L3 builds them.
 
 The schedule is code in this service, an MCP client of `rp` beside the
 run engine, not a document. One document runs at a time, so a dawn
@@ -1012,12 +1135,18 @@ decision 12).
   "warmup_timeout": "45m",
   "runs": [
     { "workflow": "sky_flat",
-      "params": { "camera_id": "main-cam", "filter_wheel_id": "main-fw", "site_latitude_degrees": 47.6,
+      "params": { "train_id": "main", "site_latitude_degrees": 47.6,
                   "filters": [ { "name": "L", "count": 20 } ] } },
     { "workflow": "deep_sky", "params": { "train_id": "main" } }
   ]
 }
 ```
+
+The `sky_flat` run's `train_id` is designed in
+[train-leases.md](../plans/train-leases.md) and not built yet: stage L3
+builds it. Until then the shipped `sky_flat.json` takes `camera_id` and
+`filter_wheel_id`, and a block that passes it `train_id` fails the
+start, naming the run's `params`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1025,7 +1154,7 @@ decision 12).
 | `dawn_offset` | signed duration | `"0s"` | When dawn starts, from the morning end of civil twilight (`get_twilight`'s `end_utc`) |
 | `settle` | duration | `"30s"` | Passed to `power_up`: the time the devices get between their outputs going on and their services restarting |
 | `warmup_timeout` | duration | `"45m"` | How long dawn waits for the cameras' coolers to stop before it applies the cut rules, how long an output whose camera cannot be read stays on after dawn's `start_warmup`, and how long dusk waits for a cooler left running to stop before its power-up |
-| `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body |
+| `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body. With none, dusk does nothing ([A night](#a-night), step 1) |
 
 The block is checked at load as far as `session-runner` can check it
 without `rp`: each offset lies within ±6 h, `settle` is at most `5m`
@@ -1043,20 +1172,30 @@ The schedule works one night at a time. It reads `get_twilight` with
 two ends plus their offsets. A night whose window lacks an end (a site
 with no civil darkness that night) is skipped with a `warn!`.
 
-1. **Dusk.** At dusk the schedule reads `get_safety_status` every
+1. **Dusk.** A night with no configured run (an empty `runs`) does
+   nothing, at dusk or at dawn: it takes no lease, powers nothing, cools
+   nothing, opens no cover and runs no dawn. An operator who runs a night by hand
+   powers up, cools and secures the rig with direct `rp` calls, which
+   need no lease on devices no lease holds, and starts each document
+   with `POST /runs`, whose run takes its own lease
+   ([The run's lease](#the-runs-lease)). Otherwise, at dusk the schedule reads `get_safety_status` every
    `safety_poll_interval`, woken early by a `safety_changed` event, until
    `overall` reads `safe`, and goes no further until then. While a run an
    operator started holds the run slot, it waits for that run to end as
    well, since the power-up restarts the services the run's devices are
-   on. It waits until dawn at most: a night whose roof stays shut, or
-   whose slot an operator's run holds all night, powers nothing and starts
-   no run, and the schedule logs at `info!` that it did not.
+   on. It then takes the night's lease
+   ([The night's lease](#the-nights-lease)), trying again every minute
+   while another workflow holds one of its trains or the mount. It waits
+   until dawn at most: a night whose roof stays shut, whose slot an
+   operator's run holds all night, or whose trains another workflow
+   holds all night, takes no lease, powers nothing and starts no run, and
+   the schedule logs at `info!` that it did not.
 2. **Power-up.** From here until its first run starts, the schedule
    holds the run slot itself, so that no run starts under the power-up,
    the camera check or a wedge retry, and it hands the slot straight to
-   that run. With no run to start (an empty `runs`, every run refused, a
-   `power_up` refused as a whole), it lets the slot go once the cooldown
-   has begun, so that an operator can run the night by hand. It reads
+   that run. With no run to start (every run refused, a `power_up`
+   refused as a whole), it keeps the slot and the lease until dawn,
+   which secures the rig under the lease. It reads
    `get_power_map` and records in `night.json` the daily outputs that do
    not read on, those whose box it cannot read among them: those are the
    outputs this dusk powers up, whatever a later `power_up` reports after
@@ -1098,13 +1237,15 @@ with no civil darkness that night) is skipped with a `warn!`.
 5. **Cooldown.** `start_cooldown`.
 6. **Runs.** Each `runs` entry starts in turn, as a `POST /runs` with its
    `workflow` and `params` would start it, under the session id
-   `night-<date>-<n>`, which carries its index in the list. The next
+   `night-<date>-<n>`, which carries its index in the list, and under
+   the night's lease, taking none of its own. The next
    starts once it has ended, however it ended. A start that fails at the
    request level, `rp` unreachable, is retried as § Errors retries any
    step, until dawn; a run `rp` refuses (the catalog layer) is logged at
-   `warn!`, and the next starts. While a run an
-   operator started holds the slot, the schedule waits for it to end.
-   Once the list is done, the schedule waits for dawn.
+   `warn!`, and the next starts. No run an operator starts can begin
+   in between: its own lease would name trains the night's holds.
+   Once the list is done, the schedule waits for dawn, renewing the
+   lease.
 7. **Dawn.** At dawn the schedule ends the active run as
    `POST /runs/{id}/stop` ends it, the operator's included: a running run
    at its next safe point with its `finally` blocks, a paused one at once.
@@ -1112,7 +1253,9 @@ with no civil darkness that night) is skipped with a `warn!`.
    then is left to end, and dawn goes on. From the moment that run lets
    the slot go until dawn's `power_down` returns, or step 5 skips it, the
    schedule holds the run slot itself, so that no run starts under
-   dawn. Every
+   dawn. Dawn runs under the night's lease, which a night that lost it
+   while it waited for dawn takes again first
+   ([The night's lease](#the-nights-lease)). Every
    step of dawn is an ungated tool, so dawn runs whatever the weather:
    1. `start_warmup`, which returns without waiting for a ramp and ramps
       in the background;
@@ -1133,12 +1276,24 @@ with no civil darkness that night) is skipped with a `warn!`.
       `power_down` reports with an `error`, joins the outputs dawn left
       on with that reason, and the after-dawn checks try it again.
 
-   Dawn runs every morning, whether or not dusk powered anything: a
-   daily output that reads on at dawn goes back to the rig's daytime
-   state.
-8. **After dawn**, the schedule checks every output dawn left on each
+   The night releases its lease once step 5 has returned, or once the
+   cut rules allowed no output.
+
+   Dawn runs every morning of a night with a configured run, whether
+   or not dusk powered anything: a daily output that reads on at dawn
+   goes back to the rig's daytime state. A dawn the night reaches
+   without a lease, after a roof that stayed shut or a night that
+   ended, takes one first, on the same trains and the mount, under a
+   fresh id. While another workflow holds a train, dawn waits for its
+   release, trying again every minute until the next dusk, and secures
+   the rig once it holds the lease.
+8. **After dawn**, with the lease released, the schedule checks every
+   output dawn left on each
    5 minutes until the next dusk, and cuts each once its reason has
-   cleared, through `power_down` with that output. A check of an output
+   cleared, through `power_down` with that output. The checks carry no
+   lease: a check refused because another workflow's lease holds a
+   device on the output is tried again at the next check, as any check
+   that fails is. A check of an output
    the mount holds calls `park` again first while the mount does not read
    parked, three times in all at most, since a park that failed at dawn
    (the mount briefly unreachable, a park that timed out) otherwise holds
@@ -1164,6 +1319,78 @@ with no civil darkness that night) is skipped with a `warn!`.
 
 The schedule learns the daily outputs and the devices on them from
 `get_power_map`.
+
+### The night's lease
+
+The night holds one train lease ([rp.md § Train Lease](rp.md#train-lease))
+from the end of dusk's wait for safe conditions to after dawn's last
+step, so that no other workflow acts on the rig in between: a dark
+build, a flats run or an operator's run started meanwhile is refused at
+once, naming the night. The lease is designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L3 builds it.
+
+- **What it holds.** Every train the night's steps and runs reach, and
+  the mount. Its steps reach every device on a daily output, every
+  camera and every cover the power map lists, and its runs slew, guide
+  and capture through the imaging and the guiding train, so on a rig the
+  lease names every train `rp` has, as `get_target_context` lists them
+  with each train's purpose. The acquire is
+  `{lease_id, train_ids, claim_mount: true, idle: "5m", holder:
+  "session-runner night <date>"}`, `<date>` being the night's date as
+  `GET /night` names it, and `lease_id` a fresh UUID.
+- **When it is taken.** Once dusk's wait for safe conditions ends, just
+  before the power-up ([A night](#a-night), step 1). A night whose roof
+  stays shut until dawn takes none, so darks and panel flats run freely
+  meanwhile. While another workflow holds one of the trains or the
+  mount, `rp` refuses the acquire, naming that lease, and the night
+  tries again every minute, each attempt under a fresh id, until it is
+  granted or dawn comes.
+- **Every call carries it.** Each call the night makes on what the lease
+  holds carries its id: `power_up`, `check_camera`, the wedge retry's
+  `power_down` and `power_up`, `open_cover` and its retries,
+  `start_cooldown`, and dawn's `power_down`. The night's runs work under
+  it, and the engine passes its id on every call of theirs that takes
+  one, the provider tools included, which then run under it
+  ([The run's lease](#the-runs-lease)). Dawn's warm-up, park and cover
+  closing are securing calls, which pass every lease; they carry its
+  id, so the lease stays alive through them.
+- **Renewal.** A call under the lease renews it when it ends. While no
+  call under it is in flight, `session-runner` renews it every minute:
+  through dusk's wait for a running cooler, a document's waits, the wait
+  for dawn after the last run, and dawn's waits for the run to end and
+  for the coolers to stop.
+- **After an unsafe spell, an idle end or an `rp` restart.** The unsafe
+  transition ends the lease, a restart of `rp` forgets it, and renewals
+  that cannot reach `rp` for the whole idle window let it end idle. The night learns of
+  it from the refusal of its next call or renewal
+  (`lease '<lease_id>' is not held: <why>`), and takes the lease again,
+  with a fresh id, before its next call that needs it: when a run paused
+  for safety resumes ([Re-entrancy Contract](#re-entrancy-contract)), at
+  once in the middle of dusk's steps, and at dawn for a night waiting for
+  it. A re-acquire that `rp` refuses, because another workflow took a
+  train in between, ends the night.
+- **An operator's release ends the night.** A refusal whose why is
+  `released` is an operator's force release, made to recover a device by
+  hand.
+- **A night that ends** ends its active run as `failed`, with the
+  refusal as its error, starts no other, stops its covers' retries, and
+  logs the refusal at `warn!`; a refused re-acquire's names the lease
+  that holds the train. `night.json` records no lease and no run left to
+  start. Dawn
+  still runs at its time, under a lease it takes then ([A night](#a-night),
+  step 7).
+- **The release.** After dawn's last step; the after-dawn checks run
+  without the lease.
+- **The id in `night.json`.** The night writes each id to `night.json`
+  before it sends the acquire, so a crash in the middle of one still
+  knows it, and removes it once the release has answered
+  ([Restarts](#restarts)).
+
+The idle window is 5 minutes: it holds five renewals, so a renewal or
+two that does not reach `rp` costs the night nothing, and a
+`session-runner` that died frees the rig five minutes after its last
+call, while a restart that takes less finds the lease live.
 
 ### The cut rules
 
@@ -1226,7 +1453,9 @@ and the cooldown, and `runs` is written once the cooldown has begun),
 the daily outputs that did not read on before
 dusk's first `power_up`, the index of the next run to start (moved on as each run ends), the
 covers still to open, the cameras it gave up, the
-time of dawn's `start_warmup`, and the outputs dawn left on. A start reads it and
+time of dawn's `start_warmup`, the outputs dawn left on, and the id of
+the night's lease from just before its acquire until its release
+([The night's lease](#the-nights-lease)). A start reads it and
 carries on, at any time of day. A start whose offsets or site move the
 night's dusk or dawn keeps its place in that night, with the new times.
 A configured night is the operator's standing decision to run every night, power, cooling, runs and dawn
@@ -1252,8 +1481,8 @@ taken in order, and the first that matches decides:
    idempotent.
 2. **Between a dusk and its dawn, with no file, an earlier night's, or
    this night's still in phase `day`:**
-   the schedule takes up this night at dusk's safety wait and powers the
-   rig up once the roof reads open.
+   the schedule takes up this night at dusk's safety wait, and takes its
+   lease and powers the rig up once the roof reads open.
 3. **`day`, or `after_dawn`:** the schedule waits for dusk, running the
    after-dawn checks meanwhile.
 4. **`dusk`:** back to the safety wait.
@@ -1280,6 +1509,19 @@ taken in order, and the first that matches decides:
    run's manifest stays where it is, and the schedule goes on with the
    run after the one the manifest names. The retries of the covers
    `night.json` records as still to open go on.
+
+**The lease across a restart.** A restart of `session-runner` leaves the
+night's lease live in `rp` until its idle window has passed, so a start
+that finds a lease id in `night.json` renews it before its first call
+under it. While the lease is held, the night goes on under it, its
+run's resume included ([Self-resume on startup](#self-resume-on-startup)).
+Once it has ended, at the unsafe transition, idle or with a restart of
+`rp`, the night takes it again with a fresh id, as after an unsafe
+spell. A re-acquire `rp` refuses ends the night, and so does a lease
+`rp` reads `released` ([The night's lease](#the-nights-lease)). In phase
+`dusk` the id is that of an acquire the last process sent: if it is not
+held, the night releases it and goes back to its attempts with a fresh
+id.
 
 `resume_on_start: false` keeps a start passive for runs, and does not
 hold the schedule: an operator who wants no night removes the `night`
@@ -1315,6 +1557,11 @@ twilight.
   on. A `power_up` refused as a whole leaves the night without its runs.
   Dawn still runs. A power map `rp` cannot read leaves every output as
   it is, and is logged at `warn!`.
+- **The lease.** An acquire at dusk that `rp` refuses is tried again
+  every minute until dawn. A call refused because the lease is not held
+  sends the night to take it again; a re-acquire `rp` refuses, or a
+  lease an operator released, ends the night
+  ([The night's lease](#the-nights-lease)).
 - **`get_twilight` answered with a tool error** (`rp` has no site
   configured, for one): the schedule logs it at `warn!` once, asks again
   every hour, and runs no dusk and no dawn it does not already know
@@ -1337,7 +1584,9 @@ Three layers, all sharing one implementation:
 
 1. **Schema validation** — the document against the rules published in
    `schema/workflow-v1.schema.json`: structure, discriminant keys, unknown
-   keys, reserved names (`_`-prefixed parameters, `session._*` writes),
+   keys, reserved names (`_`-prefixed parameters, `session._*` writes,
+   a `lease_id` tool argument, which the engine passes:
+   [The run's lease](#the-runs-lease)),
    unique trigger `id`s / `once` keys, loop-bound requirements,
    expression fields parse-checked (including the namespace-scope rule
    above), `$expr` placement, non-overlapping `set` keys, and duration
@@ -1554,7 +1803,10 @@ target's filter is already in the path when `focus_train` runs
 (`set_filter` comes first in the pass), so the provider focuses that
 filter and starts from its stored offset. The document takes no device
 ids and no sweep geometry (rp's tools keep device-id addressing for
-direct callers). `focus_min_area` / `focus_max_area`
+direct callers), and names no lease: the engine passes the run's lease,
+the night's or the run's own, on every call that takes one,
+`focus_train` and `start_guiding` among them
+([The run's lease](#the-runs-lease)). `focus_min_area` / `focus_max_area`
 are parameters because they are **measurement policy**, not
 sweep geometry: the HFR-degradation trigger's `measure_basic` call
 requires them (rp.md § `measure_basic` Contract — callers own that
@@ -1589,7 +1841,9 @@ stop and restart guiding around their mount motion the same way.
 Failed stops are logged, not fatal — and `session.guiding` clears only
 on a **successful** stop, so the blackboard never claims a stopped
 loop the guider still runs and the next handshake point retries the
-stop.
+stop. A run started outside a night with `guide` on leases `rp`'s
+guiding train beside its imaging train
+([The run's lease](#the-runs-lease)).
 
 Every `focus_train` the document makes — the acquisition's focus, the
 three refocus rules of the imaging train and `guide-af-on-degraded` —
@@ -1910,6 +2164,17 @@ dims continuously, so there is no separate search: every pass is
 capture → measure → keep-if-in-band → rescale regardless. The full
 document lives in `workflows/sky_flat.json`; the load-bearing decisions:
 
+- **The document is train-addressed.** It takes a required `train_id`,
+  as `deep_sky.json` does, and passes it to `capture` and `set_filter`:
+  `rp` resolves the train's camera and sole filter wheel
+  (rp.md § Optical Trains). The camera's limits come from
+  `get_camera_info` on the camera `get_train_info` names for the train.
+  The train it names is the train a run's own lease names
+  ([The run's lease](#the-runs-lease)), and the document names no lease.
+  The train-addressed parameter is designed in
+  [docs/plans/train-leases.md](../plans/train-leases.md) and not built
+  yet: stage L3 builds it, and until then the document takes `camera_id`
+  and `filter_wheel_id`.
 - **Pointing is computed, not configured.** Zenith right ascension is
   the local sidereal time (`get_local_sidereal_time`, plus an optional
   `ra_offset_hours`, normalized with the
@@ -1995,6 +2260,7 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Document fails schema/catalog/parameter validation | `POST /runs` returns the error; nothing executes. |
 | `POST /runs` while a run is running or paused | `409 Conflict`; the active run is unaffected. |
 | `POST /runs` while the night schedule holds the run slot | `409 Conflict`, with `active_run_id` `null` and an error naming the night schedule. |
+| `POST /runs` whose lease `rp` refuses (another workflow, or the night, holds one of its trains or the mount) | `409 Conflict` carrying `rp`'s refusal, which names that lease's handle and holder; nothing runs (§ The run's lease). |
 | Tool call errors (after `retry`) | Workflow error → nearest `catch`, `finally` blocks run; uncaught → the run ends `failed`, `GET /runs/{id}` carrying `outcome: "failed"` and the error. |
 | Tool result carries a correction | Synthetic `correction_requested` trigger; not an error. |
 | Expression error (null arithmetic, division by zero) | Workflow error at that instruction, same propagation as tool errors. |
@@ -2006,12 +2272,15 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Poll-trigger tool call fails | `debug!` log, skip cycle. |
 | `rp` cancelled or refused the run's call for safety | Safety pause: no `finally`, blackboard kept, wait for safe conditions in-process, then re-execute from the root with `_recovery.reason = "safety_interruption"` (§ Safety Behavior). |
 | `rp` unreachable (request-level failure) | Outage pause: reconnect with backoff up to `rp_outage_grace`, confirm safe conditions, re-execute from the root with `_recovery.reason = "rp_outage"`; grace spent → the run fails. |
+| `rp` refused the run's call because its lease is not held | After the unsafe transition, an `rp` restart or an idle end, the lease is taken again with a fresh id and the call is sent again under it: an ungated call goes on, and a gated one meets the safety gate, a safety pause while conditions stay unsafe. A release, or a re-acquire `rp` refuses, ends the run `failed`, and a run of the night's ends the night (§ The run's lease). |
 | `POST /runs/{id}/stop` | Next safe point (in-flight call completes), `finally` best-effort, run ends `stopped`; a paused run ends at once. |
 | Engine crash / power failure | Blackboard reflects every completed `set`; on restart the run manifest is resumed by itself (`_recovery.reason = "engine_restart"`) per the re-entrancy contract. |
 | Blackboard write fails | Workflow error (fail loud — continuing with unpersistable state would silently break resume). |
 | Night schedule: `rp` unreachable at a step | Retried with backoff (1 s → 30 s) until the phase's deadline: dusk's steps until dawn, dawn's until the next dusk (§ Night Schedule → Errors). |
 | Night schedule: a tool error at a step | Logged at `warn!`; the night goes on with its next step, and dawn runs whatever happened at dusk. |
-| Night schedule: `session-runner` restarts | `night.json` carries the night on from its phase, at any time of day (§ Night Schedule → Restarts). |
+| Night schedule: `session-runner` restarts | `night.json` carries the night on from its phase, at any time of day (§ Night Schedule → Restarts), under the lease whose id it keeps while that lease is live. |
+| Night schedule: another workflow holds a train or the mount at dusk | The acquire is tried again every minute until dawn; a night that never gets its lease powers nothing and starts no run (§ Night Schedule → The night's lease). |
+| Night schedule: another workflow holds a train or the mount at a dawn without a lease | Dawn's acquire is tried again every minute until the next dusk, and dawn secures the rig once it holds the lease (§ Night Schedule → A night, step 7). |
 
 ## Limits of format version 1
 

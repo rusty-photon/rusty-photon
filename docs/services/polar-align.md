@@ -39,7 +39,7 @@ the axis; plate solves measure that circle absolutely.
 4. **The operator finishes the session.** Adjustment is interactive by
    nature; the loop runs until the operator posts
    `/adjust/finish` — bounded by `adjustment.max_duration` so an
-   abandoned session cannot hold the mount and camera forever.
+   abandoned session cannot hold the mount and its train forever.
 
 ## Architecture
 
@@ -70,6 +70,56 @@ session.
 The solved images stay on the shared filesystem (`rp.md` §"File
 Accessibility"); `/status` carries their paths, never pixels.
 
+### The train lease
+
+The lease below is designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L5 builds it.
+
+A run holds its train and the mount under a
+[train lease](rp.md#train-lease) from its first call to `rp` to its
+last. While it holds them, `rp` refuses at once every other workflow's
+capture through the train's camera, move of its devices and motion of
+the mount, a start of guiding included, so nothing moves the field
+between two of the run's solves but the operator's adjusters.
+
+- **The acquire.** The run's first call to `rp` takes the lease:
+  `acquire_train_lease {lease_id: "<a fresh UUID>", train_ids: ["<train_id>"], claim_mount: true, holder: "polar-align"}`,
+  with the default idle window. Another workflow's lease on a device of
+  the train, or its claim of the mount, refuses it at once: the run
+  moves to `phase: "error"` with `rp`'s refusal, which names that
+  lease, and nothing has moved.
+- **Calls under it.** Every call of the run that acts on the train or
+  the mount carries the lease's id: `unpark`, `set_tracking`, `slew`
+  and `capture`. The reads need none. The cleanup's `abort_slew` is a
+  securing call, which `rp` admits past every lease, so it stops a slew
+  in flight whether the lease is still held or not.
+- **Kept alive.** A call in flight keeps the lease alive. Between two
+  calls the run renews it with `renew_train_lease`: through a plate
+  solve and a star detection, which act on no device and carry no id,
+  through `measurement.settle` and `adjustment.interval`, and through
+  `manual_rotation`'s wait for `POST /measure/continue`, which can last
+  `measurement.manual_timeout`.
+- **The unsafe transition and a restart of `rp`.** The unsafe
+  transition ends every lease, and a restart of `rp` forgets every
+  lease. Either way the run's next call is refused with
+  `lease '<lease_id>' is not held: <why>`. The run acquires again under
+  a fresh UUID, sends the refused call again under it, and goes on;
+  `rp`'s safety gate still refuses whatever needs the sky while
+  conditions are unsafe. A
+  re-acquire refused because another workflow took the train or the
+  mount in between ends the run in `phase: "error"`, as a failed step
+  does, and so does a lease an operator released: the refusal's reason
+  tells a release from the unsafe transition and a restart.
+- **The release.** The run releases its lease when it ends: at
+  `/adjust/finish` or `adjustment.max_duration`, and after a failure's
+  cleanup, an acquire that was refused included, so that a lease `rp`
+  granted after the run stopped waiting goes too. The mount stays
+  tracking where it stands, and the session that follows takes the
+  mount under a lease of its own. A release that fails is logged, not
+  raised: the lease ends on its own one idle window after the run's last
+  call.
+
 ### Port
 
 11172 (configurable) — in the orchestrator-plugin range next to
@@ -86,15 +136,18 @@ Accessibility"); `/status` carries their paths, never pixels.
 | `get_tracking` | Read tracking state and `can_set_tracking` |
 | `set_tracking` | Enable sidereal tracking (required by `slew`; keeps the field quasi-static during adjustment) |
 | `slew` | Move to each measurement point (equal-dec, one pier side) |
-| `abort_slew` | Cleanup only: stop an in-flight slew on failure |
-| `capture` | Take the measurement and adjustment exposures |
+| `abort_slew` | Cleanup only: stop an in-flight slew on failure. A securing call, which `rp` admits past every lease |
+| `capture` | Take the measurement and adjustment exposures, naming the configured `train_id`; `rp` resolves the train's camera |
+| `get_train_info` | Read the train's `camera_id`, for `get_camera_info` (preflight) |
 | `get_camera_info` | Read the sensor bounds the overlay's `in_frame` flag is computed against (preflight) |
+| `acquire_train_lease`, `renew_train_lease`, `release_train_lease` | Take, keep and give back the run's [train lease](#the-train-lease) |
 | `plate_solve` | Solve each capture (hinted with the commanded pointing; blind in manual-rotation mode) |
 | `detect_stars` | Locate the brightest stars in each adjustment frame for the target-circle overlay |
 
 `manual_rotation` mode calls **no mount tool at all** — a manual-only
 rig needs only `get_site` (when the plugin config carries no site),
-`capture`, `get_camera_info`, `plate_solve`, and `detect_stars`.
+`capture`, `get_train_info`, `get_camera_info`, `plate_solve`,
+`detect_stars` and the three lease tools.
 
 ## Runs
 
@@ -103,15 +156,19 @@ rig needs only `get_site` (when the plugin config carries no site),
 Starts a polar-alignment run. Answers `202 Accepted` with
 `{ "run_id": "run-…" }` once the workflow slot is reserved and the run
 spawned; `409 Conflict` while a workflow is measuring or adjusting (the
-plugin drives a single mount and camera; two concurrent alignments are
+plugin drives a single mount and train; two concurrent alignments are
 meaningless); `400 Bad Request` when the config carries no
 `mcp_server_url`. The MCP connection is made on the run task, so an
-unreachable `rp` surfaces on `/status` as `phase: "error"`. The run's
+unreachable `rp` surfaces on `/status` as `phase: "error"`, and so does
+a [train lease](#the-train-lease) `rp` refuses. The run's
 outcome is `/status` — there is no completion callback.
 
 ## Behavioral Contracts
 
 ### Measurement phase
+
+Every step of both phases runs under the run's
+[train lease](#the-train-lease).
 
 0. Resolve the observer site: the config's `site` block when
    present, else rp's `get_site` tool. rp-sourced coordinates pass
@@ -198,7 +255,9 @@ message naming the step, after stop-class cleanup (tenet 3):
 `abort_slew` if and only if a slew was in flight.
 `manual_rotation` skips the `abort_slew` — the plugin never
 commanded motion, so there is nothing stop-class to stop (and a
-manual-only rig may register no mount tools at all).
+manual-only rig may register no mount tools at all). `abort_slew` is a
+securing call, which `rp` admits past every lease, and the release of
+the run's lease follows the cleanup.
 
 ### Adjustment phase
 
@@ -227,8 +286,8 @@ have clouded over.
 `/adjust/finish` (or the deadline) moves `/status.phase` to
 `complete`, preserving the final measurement for display; the next run
 resets it. Tracking is
-left on, mount in place — the operator typically proceeds straight
-into a normal imaging session.
+left on, mount in place, and the run's lease released — the operator
+typically proceeds straight into a normal imaging session.
 
 ### `GET /status`
 
@@ -344,13 +403,16 @@ The service reads a single JSON config file; `--config` names it,
 otherwise the platform default
 (`~/.config/rusty-photon/polar-align.json` on Linux,
 `%PROGRAMDATA%\rusty-photon\polar-align.json` on Windows) via
-`rusty-photon-config`. Camera and mount ids are mandatory, so the
+`rusty-photon-config`. The train and mount ids are mandatory, so the
 packaged systemd unit gates on the file with `ConditionPathExists` (no
 built-in default config). Run by the Windows SCM without the file, the
 service stops at once with exit code 0, which the failure actions leave
 alone (`ServiceRunner::condition_path_exists`;
 [ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)).
-`deny_unknown_fields` throughout.
+`deny_unknown_fields` throughout. `train_id` is designed with
+[the train lease](#the-train-lease) and not built yet: stage L5 builds
+it, and until then the field is `camera_id`, which names the camera
+itself.
 
 ```json
 {
@@ -358,7 +420,7 @@ alone (`ServiceRunner::condition_path_exists`;
   "mcp_server_url": "http://localhost:11115/mcp",
   "service_auth": null,
   "ca_cert": null,
-  "camera_id": "main-cam",
+  "train_id": "main",
   "mount_id": "mount",
   "site": { "latitude_deg": 48.1, "longitude_deg": -122.8 },
   "measurement": {
@@ -388,7 +450,7 @@ alone (`ServiceRunner::condition_path_exists`;
 | `server` | object | `{ "port": 11172 }` | Shared `ServerConfig` (`rusty-photon-server-config`) for `/runs`, `/status`, `/health` and the operator routes |
 | `mcp_server_url` | string or null | null | `rp`'s MCP endpoint, used by every `POST /runs` run; without it `/runs` answers `400`. Doctor `--fix` moves it to `https://` once `rp` serves TLS, exactly as calibrator-flats' |
 | `service_auth` / `ca_cert` | — | null | Credentials/CA toward rp, exactly as calibrator-flats |
-| `camera_id` | string | required | Camera on the imaging train used for alignment exposures |
+| `train_id` | string | required | The optical train whose camera takes the alignment exposures, and that the run's [train lease](#the-train-lease) holds; `rp` resolves the train's camera |
 | `mount_id` | string | required | The mount (informational; rp's mount tools address the singular configured mount) |
 | `site` | object | optional | Observer site. When absent, resolved per workflow from rp's `get_site` tool (rp's configured, mount-validated site); an explicit block wins |
 | `site.latitude_deg` | float | — | Geodetic latitude, degrees, north positive. Range ±90; `abs(latitude) < 1°` is rejected (no meaningful pole altitude). rp-sourced values pass the same rules |
@@ -422,13 +484,15 @@ switches back to `near_pole`.
 There is no rp-side registration: `rp` serves this service like any
 other MCP client and refuses a `type: "orchestrator"` plugin entry
 ([rp.md § Plugin Types](rp.md#plugin-types)). The `rp` tools it calls
-are `capture`, `get_camera_info`, `plate_solve`, `detect_stars`, `slew`,
-`abort_slew`, `set_tracking`, `get_tracking`, `unpark`, `get_park_state`,
-`get_mount_position` and `get_site`.
+are `capture`, `get_train_info`, `get_camera_info`, `plate_solve`,
+`detect_stars`, `slew`, `abort_slew`, `set_tracking`, `get_tracking`,
+`unpark`, `get_park_state`, `get_mount_position`, `get_site`,
+`acquire_train_lease`, `renew_train_lease` and `release_train_lease`.
 
 A `manual_rotation`-only rig (no GoTo, no rp mount) trims the list to
-`capture`, `get_camera_info`, `plate_solve`, `detect_stars`, and —
-when the plugin config carries no `site` block — `get_site`.
+`capture`, `get_train_info`, `get_camera_info`, `plate_solve`,
+`detect_stars`, the three lease tools, and — when the plugin config
+carries no `site` block — `get_site`.
 
 `polar-align doctor [--config <file>] [--json]` diagnoses the config
 read-only without starting the service, per
@@ -543,7 +607,11 @@ Per `docs/skills/testing.md`.
   scenario runs a site-less plugin config against an rp whose `site`
   block matches OmniSim's default mount site (rp validates the two
   against each other on connect). The preview endpoint is asserted
-  on the real FITS frames rp captures from the simulator.
+  on the real FITS frames rp captures from the simulator. With
+  [the train lease](#the-train-lease), which stage L5 builds, the
+  scenarios add a run that another workflow's lease on its train or
+  the mount ends on `/status` with nothing moved, and a slew from
+  another client that `rp` refuses while a run holds the mount.
 - **Preview unit tests** render synthetic FITS written through
   `rp-fits` and decode the PNG back: dimensions follow the width
   clamp, the stretch spans the output range, a constant frame is

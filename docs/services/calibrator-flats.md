@@ -11,7 +11,8 @@ through `rp`'s catalog — `train_flats`, `take_flats`,
 `get_flat_training` — backed by a [redb](https://crates.io/crates/redb)
 store keyed by train and filter, and drives the rig by calling `rp`'s
 own primitive tools as an MCP client. A night document takes flats with
-one `take_flats` call and a `train_id`.
+one `take_flats` call, a `train_id` and its night's
+[train lease](#the-train-lease).
 
 The service has no run surface of its own: MCP is the only way in, and
 `/health` serves systemd, sentinel and `doctor`.
@@ -68,6 +69,7 @@ verbatim, with progress relayed and cancellation forwarded.
                                    │ get_train_info        │◄───────────────────────┘
                                    │ get_camera_info       │   set_filter, capture, compute_image_stats,
                                    │ close_cover, open_cover, calibrator_on, calibrator_off, get_cover_state
+                                   │ acquire_train_lease, renew_train_lease, release_train_lease
                                    └───────────────────────┘
 ```
 
@@ -128,18 +130,91 @@ error naming it and listing what the wheel has. On a filterless train
 (a one-shot-color camera), `filters` must be absent — passing it is an
 error — and the single capture group stores under the train id alone.
 
-### `train_flats {train_id, filters?, brightness?}`
+### The train lease
+
+The lease below is designed in
+[docs/plans/train-leases.md](../plans/train-leases.md) and not built
+yet: stage L4 builds it.
+
+`train_flats` and `take_flats` run under a
+[train lease](rp.md#train-lease) on their train, from their first call
+to `rp` to the end of their cleanup. While the lease holds the train,
+`rp` refuses at once every other workflow's capture through its camera,
+move of its filter wheel and `open_cover` of its cover, so nothing lands
+between two of the run's frames, and the cover state the run read is
+the one it puts back. `get_flat_training` moves nothing and takes no
+lease.
+
+- **The caller's lease.** Both tools take an optional `lease_id`. Given
+  one, the run makes every call that acts on the train under it: each
+  `set_filter`, `calibrator_on` and `capture`, and the closing
+  `open_cover`, carries the id. A night document passes its night's
+  lease this way.
+- **A lease of its own.** Without a `lease_id`, the run's first call
+  takes one:
+  `acquire_train_lease {lease_id: "<a fresh UUID>", train_ids: ["<train_id>"], holder: "calibrator-flats"}`,
+  which claims no mount, so slews stay free while flats run, and keeps
+  the default idle window. Another workflow's lease on a device of the
+  train, the night's or a dark build's on a guiding train behind the
+  same cover, refuses the acquire at once, and the tool answers with
+  `rp`'s refusal, which names that lease, before anything moves. The
+  run releases its lease after the cleanup on every exit, an acquire
+  that was refused or cancelled included, so that a lease `rp` granted
+  after the provider stopped waiting goes too. The release runs on the
+  client a cancellation cannot reach. One that fails is logged, not
+  raised: the lease ends on its own one idle window after the run's
+  last call.
+- **Kept alive.** A call in flight keeps the lease alive, so a frame of
+  any length holds it. Between two calls, while `compute_image_stats`
+  measures a probe, the run renews the lease it runs under with
+  `renew_train_lease`.
+- **The unsafe transition and a restart of `rp`.** Flats are taken
+  while conditions are unsafe, and the unsafe transition ends every
+  lease. The frame in flight runs to its end
+  ([Cleanup and cancellation](#cleanup-and-cancellation)), and the
+  run's next call is refused with `lease '<lease_id>' is not held:
+  <why>`. So is its next call after a restart of `rp`, which forgets
+  every lease.
+  - With a lease of its own, the run acquires again under a fresh UUID,
+    sends the refused call again under it, and goes on. A re-acquire
+    refused because another workflow took a device of the train in
+    between ends the run.
+  - Under its caller's lease, the run ends at the refusal: it puts back
+    what it can and answers with a tool error that carries `rp`'s
+    refusal, so the caller learns at once that its lease ended. Taking the lease again is
+    the caller's, and so is the choice to call the tool again.
+  - A lease that ended idle is met as after the unsafe transition.
+  - A lease an operator released ends the run, whoever took it: the
+    refusal's reason tells a release from the unsafe transition and a
+    restart. The run puts nothing back: the operator holds the devices
+    now.
+- **A put-back on a train another workflow holds.** A put-back refused
+  because the run's lease is no longer held, after anything but an
+  operator's release, is sent again without the id. On a train no lease holds, it runs as any call does. A reopen
+  refused because another workflow's lease now holds the cover (`rp`'s
+  `is held by lease <handle> (<holder>)`) leaves the cover to that
+  holder: `cover_restored` is `false`, and the result names the cover
+  and that lease, in `warnings`, or after the cause of a tool error.
+  The opening `close_cover` and the cleanup's `calibrator_off` are
+  securing calls, which `rp` admits past every lease, so the panel goes
+  off whoever holds the train.
+
+### `train_flats {train_id, filters?, brightness?, lease_id?}`
 
 Learns the flat timing for a train. `brightness` is the ladder's
 starting level; default the device maximum (whatever `calibrator_on`
-reports when asked for none).
+reports when asked for none). `lease_id` is the caller's train lease,
+which the run makes its calls under
+([The train lease](#the-train-lease)). Every step runs under the run's
+lease, its caller's or its own.
 
 1. Reads the cover state, closes the cover, lights the panel.
 2. Per filter: moves the wheel, runs the [exposure search](#exposure-search)
    with the brightness ladder from `initial_duration`, and **writes a
    record when it converges**. An unconverged search writes nothing and
    leaves any earlier record for that filter in place.
-3. Turns the panel off; reopens the cover only if it started open.
+3. Turns the panel off; reopens the cover only if it started open;
+   releases a lease of its own.
 
 Result:
 
@@ -166,9 +241,12 @@ iteration, `progress` counting iterations across filters, `total`
 absent (the ladder makes it unknowable), message naming the filter, the
 exposure and the measured median.
 
-### `take_flats {train_id, count, filters?}`
+### `take_flats {train_id, count, filters?, lease_id?}`
 
-Captures `count` flats per filter at the trained timing.
+Captures `count` flats per filter at the trained timing. `lease_id` is
+the caller's train lease, as for `train_flats`. Every step runs under
+the run's lease, its caller's or its own, so the camera facts the check
+reads are the ones the flats are taken at.
 
 1. **Checks the store before touching anything.** Every requested filter
    must have a record, and that record must match the live camera facts
@@ -180,7 +258,8 @@ Captures `count` flats per filter at the trained timing.
 3. Per filter: moves the wheel, `calibrator_on` at the record's
    `brightness`, captures `count` frames as `frame_type: "Flat"`,
    `light_source: "panel"` at the record's `duration`.
-4. Turns the panel off; reopens the cover only if it started open.
+4. Turns the panel off; reopens the cover only if it started open;
+   releases a lease of its own.
 
 Every frame is verified per [Verification](#verification) without
 holding up the next exposure: the statistics of frame *n* are computed
@@ -245,6 +324,8 @@ Tool errors (`isError: true`, one text block) name the cause:
 | A wheel with no configured names, or an empty `filters` list | `the filter wheel 'main-fw' of train 'x' has no configured filters` / `filters must name at least one filter` |
 | `count` of 0 | `count must be at least 1` |
 | `take_flats` on untrained / stale filters | `train 'x' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 100 to 120) — run train_flats first` |
+| Another workflow's lease holds a device of the train when the run takes its own ([The train lease](#the-train-lease)) | `rp`'s refusal, naming that lease; nothing has moved |
+| The run's lease ended and the run cannot go on: an operator released it, it was the caller's, or the re-acquire was refused | the refused call's error, which carries `lease '<lease_id>' is not held: <why>`, or `rp`'s refusal of the re-acquire, after cleanup |
 | An `rp` tool failed mid-run (device error, aborted exposure) | the `rp` message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
@@ -257,6 +338,8 @@ Both actuating tools wrap their body in the same guard: read the cover
 state before anything moves (a failed read aborts with nothing to clean
 up), close the cover, run the body, then — **on every exit** —
 `calibrator_off` and, only if the cover started `Open`, `open_cover`.
+A lease of its own is released after that, on every exit
+([The train lease](#the-train-lease)).
 `cover_restored` in the result is `true` exactly when the cover started
 open and was reopened; a cover that started closed has nothing to
 restore.
@@ -270,7 +353,10 @@ transition lands *during* an exposure, the exposure runs to its end:
 `rp` neither cancels a panel-lit capture nor aborts its camera
 (`rp.md` § SafetyMonitor Polling), so `train_flats` and `take_flats`
 carry on through the transition, and only that closing `open_cover`
-is refused.
+is refused. The transition also ends the run's lease: a run with a
+lease of its own takes it again and carries on, and a run under its
+caller's lease ends at its next call
+([The train lease](#the-train-lease)).
 
 A client cancellation (a stopped document, an operator cancel, the
 caller's connection dropping) reaches the provider as
@@ -279,7 +365,8 @@ its request token: the in-flight `rp` call is cancelled with its own
 `notifications/cancelled` (so `rp` aborts the exposure instead of
 finishing it into the void), the body returns `cancelled: <reason>`,
 and cleanup runs on a client whose token the cancellation cannot reach —
-panel off, cover restored if it started open. The body runs on its own
+panel off, cover restored if it started open, a lease of its own
+released. The body runs on its own
 task, so cleanup completes even if the transport has stopped waiting
 for the answer.
 
@@ -442,12 +529,18 @@ without the `gate` map the three tools come up gated:
   "requires_tools": [
     "get_train_info", "get_camera_info", "capture", "compute_image_stats",
     "set_filter", "get_cover_state", "close_cover", "open_cover",
-    "calibrator_on", "calibrator_off"
+    "calibrator_on", "calibrator_off",
+    "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
 ```
 
 The `rp` tools the provider calls are exactly the `requires_tools` list.
+The three lease tools are in it for [the train lease](#the-train-lease),
+which stage L4 builds. `rp` refuses to start when a tool a plugin
+requires is missing from its catalog, so a rig's `plugins[]` entry
+lists them once an `rp` build that serves them (stage L2) is installed
+there.
 A train the tools address must list its cover calibrator first
 ([rp.md § Optical Trains](rp.md#optical-trains)).
 
@@ -487,7 +580,13 @@ captures the requested frames and warns on an out-of-range median; a
 cancelled `take_flats` turns the panel off and restores an open cover; a
 refused `open_cover` after an unsafe transition is a warning, not a
 failure — the flats themselves are trained while unsafe, which pins
-that every capture names the panel as its light source.
+that every capture names the panel as its light source. With
+[the train lease](#the-train-lease), which stage L4 builds, the
+scenarios add: a run that takes a lease of its own and gives it back; a
+run refused at once while another workflow's lease holds the train,
+moving nothing; a run under its caller's lease that ends when that
+lease ends, putting the cover back; and a run of its own lease that
+takes the lease again after the unsafe transition and goes on.
 
 `auth.feature` spawns only calibrator-flats with `server.tls` and
 `server.auth` and proves `/health` and `/mcp` both require the
