@@ -11,10 +11,14 @@
 //! `amount_arcsec`, and `main_px` is multiplied by the imaging train's
 //! pixel scale (rp.md § Optical Trains) and goes out as arcseconds.
 //!
-//! Before a start, `rp` checks that the guider's devices are its own
-//! ([`McpHandler::check_guider_devices`], rp.md § Guider Service), and
-//! then takes the guide camera guard, which refuses the start at once
-//! while a capture through the guide camera or a guiding train's lease
+//! `start_guiding`, `dither` and `resume_guiding` are refused at once
+//! while a train lease other than the one they carry holds the guiding
+//! train, drains its camera or claims the mount; `stop_guiding` and
+//! `pause_guiding` are securing calls and pass every lease (rp.md
+//! § Train Lease). Before a start, `rp` checks that the guider's
+//! devices are its own ([`McpHandler::check_guider_devices`], rp.md
+//! § Guider Service), and then takes the guide camera guard, which
+//! refuses the start at once while a capture through the guide camera
 //! holds it (rp.md § The guide camera guard).
 //!
 //! The settle-blocking operations emit operation-event triples that
@@ -64,10 +68,22 @@ pub struct StartGuidingParams {
     #[serde(default, with = "humantime_serde::option")]
     #[schemars(with = "Option<String>")]
     pub settle_timeout: Option<Duration>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds the guiding train, drains
+    /// its camera or claims the mount, the call is refused at once,
+    /// naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct StopGuidingParams {}
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct StopGuidingParams {
+    /// The caller's train lease, if it holds one (docs/services/rp.md
+    /// § Train Lease): a securing call passes every lease, and keeps
+    /// alive the one it carries.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
 
 /// Unit of a `dither` amount.
 ///
@@ -127,6 +143,12 @@ pub struct DitherParams {
     #[serde(default, with = "humantime_serde::option")]
     #[schemars(with = "Option<String>")]
     pub settle_timeout: Option<Duration>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds the guiding train, drains
+    /// its camera or claims the mount, the call is refused at once,
+    /// naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -136,10 +158,22 @@ pub struct PauseGuidingParams {
     /// Defaults to false.
     #[serde(default)]
     pub full: Option<bool>,
+    /// The caller's train lease, if it holds one (docs/services/rp.md
+    /// § Train Lease): a securing call passes every lease, and keeps
+    /// alive the one it carries.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ResumeGuidingParams {}
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ResumeGuidingParams {
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease holds the guiding train, drains
+    /// its camera or claims the mount, the call is refused at once,
+    /// naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetGuidingStatsParams {}
@@ -147,7 +181,7 @@ pub struct GetGuidingStatsParams {}
 #[tool_router(router = tool_router_guider, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Start guiding via the guider service and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use. Settle overrides (settle_pixels, settle_time, settle_timeout) fall back to rp's guiding config, then to the guider's own defaults. Refused when the guider's camera or mount is not the one rp holds, and at once while a capture through the guide camera or a guiding train's lease is under way. Returns the guider's state and the rolling RMS in guide-camera pixels and in arcseconds."
+        description = "Start guiding via the guider service and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use. Settle overrides (settle_pixels, settle_time, settle_timeout) fall back to rp's guiding config, then to the guider's own defaults. Refused at once while a train lease other than the one it carries (lease_id) holds the guiding train, drains its camera or claims the mount, when the guider's camera or mount is not the one rp holds, and at once while a capture through the guide camera is under way. Returns the guider's state and the rolling RMS in guide-camera pixels and in arcseconds."
     )]
     pub(crate) async fn start_guiding(
         &self,
@@ -168,6 +202,14 @@ impl McpHandler {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(client) = self.guider.clone() else {
             return Ok(tool_error!("start_guiding: guider not configured"));
+        };
+        let _call = match self.lease_call(
+            "start_guiding",
+            params.lease_id.as_deref(),
+            self.guiding_reach(),
+        ) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         let request = rp_guider::StartGuidingRequest {
             recalibrate: params.recalibrate.unwrap_or(false),
@@ -191,11 +233,12 @@ impl McpHandler {
     )]
     pub(crate) async fn stop_guiding(
         &self,
-        Parameters(_params): Parameters<StopGuidingParams>,
+        Parameters(params): Parameters<StopGuidingParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(client) = self.guider.clone() else {
             return Ok(tool_error!("stop_guiding: guider not configured"));
         };
+        let _call = self.securing_call(params.lease_id.as_deref());
         match self.stop_guiding_run(client.as_ref()).await {
             Ok(state) => Ok(tool_success!({ "state": state })),
             Err(e) => Ok(tool_error!("{}", guider_error_text("stop_guiding", &e))),
@@ -235,6 +278,11 @@ impl McpHandler {
             params.settle_timeout,
         );
         let ra_only = params.ra_only.unwrap_or(false);
+        let _call =
+            match self.lease_call("dither", params.lease_id.as_deref(), self.guiding_reach()) {
+                Ok(call) => call,
+                Err(e) => return Ok(tool_error!("{}", e)),
+            };
 
         // Mount motion (rp.md § Mount Motion Gate): exclusive acquire
         // after parameter resolution (invalid calls fail fast above
@@ -340,6 +388,7 @@ impl McpHandler {
         let Some(client) = self.guider.clone() else {
             return Ok(tool_error!("pause_guiding: guider not configured"));
         };
+        let _call = self.securing_call(params.lease_id.as_deref());
         match client.pause_guiding(params.full.unwrap_or(false)).await {
             Ok(state) => Ok(tool_success!({ "state": state })),
             Err(e) => Ok(tool_error!("{}", guider_error_text("pause_guiding", &e))),
@@ -363,11 +412,19 @@ impl McpHandler {
     /// rmcp `RequestContext`.
     pub(crate) async fn resume_guiding_inner(
         &self,
-        _params: ResumeGuidingParams,
+        params: ResumeGuidingParams,
         cancel: &Cancel,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(client) = self.guider.clone() else {
             return Ok(tool_error!("resume_guiding: guider not configured"));
+        };
+        let _call = match self.lease_call(
+            "resume_guiding",
+            params.lease_id.as_deref(),
+            self.guiding_reach(),
+        ) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
         };
         let outcome = tokio::select! {
             biased;

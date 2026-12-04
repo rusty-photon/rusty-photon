@@ -217,6 +217,10 @@ pub struct RpWorld {
     pub last_image_pixels_body: Option<Vec<u8>>,
     /// Last tool call result
     pub last_tool_result: Option<Result<Value, String>>,
+    /// The handle rp gave each train lease the scenario was granted, by
+    /// the lease's id (`train_lease.feature`): refusals and the listing
+    /// name a lease by its handle.
+    pub lease_handles: std::collections::HashMap<String, String>,
     /// The ASCOM error code the last cover-calibrator tool call relayed
     /// from its device, if it failed with one.
     pub last_ascom_error_code: Option<u16>,

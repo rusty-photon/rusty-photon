@@ -1,29 +1,24 @@
 @serial
-Feature: Training runs on a guiding train
+Feature: Training runs on a guiding train, and the run's train lease
   A training run is focus_train without shared, or
   determine_filter_offsets, addressed to the guiding train. It sweeps
   the guiding train's own focuser and captures through the guide
-  camera under rp's train lease, which holds rp's guide camera guard:
-  rp grants the lease only with the guider idle, reads the guider's
-  state again before every capture through the guide camera, and
-  starts no guiding while the lease lasts. The provider sizes the
-  lease from the sweep and takes it before the guiding handshake and
-  the first move, so a guider in any state but idle refuses the run at
-  the acquire before anything pauses or moves, and the provider relays
-  rp's refusal after it has recorded the run. A run whose estimate is
-  longer than a lease may last is refused before the lease is asked
-  for. Under the lease the guider is idle, so the handshake pauses
-  nothing and the guider is sent nothing but reads. The lease is
-  released after the put-back on every path, before the call answers,
-  so a start of guiding sent after the answer goes through.
-  focus_train takes one lease for the whole run, its retries included;
-  determine_filter_offsets takes one for each sweep, and gives it back
-  before the next sweep asks for its own: rp lets one lease hold a
-  camera at a time, so a lease not given back would refuse the next
-  sweep's. A guiding train whose
-  terminal focuser an imaging train also has is focused by that
-  train's sweep, so a training run on it is refused before anything
-  moves.
+  camera. Every run, on any train, runs under one rp train lease,
+  which holds its trains' devices and the mount against every other
+  caller. A call that carries lease_id runs every call under the
+  caller's lease and takes and releases no lease of its own. A call
+  without one takes one lease before anything moves, on every train
+  the run reaches, claiming the mount, and releases it after the
+  put-back on every path, before the call answers, so a start of
+  guiding sent after the answer goes through. A lease another
+  workflow holds refuses that acquire at once, and the call fails with
+  rp's refusal, naming that lease's holder, before anything moves.
+  The offsets procedure holds one lease across every sweep. rp reads
+  the guider's state before every capture through the guide camera,
+  so a run while the guider is not idle is refused at its first such
+  capture, and puts the focuser back. A guiding train whose terminal
+  focuser an imaging train also has is focused by that train's sweep,
+  so a training run on it is refused before anything moves.
 
   The guiding train's camera here is the simulator's camera, a roster
   camera of rp's like any other, so the sweep takes real frames. They
@@ -67,10 +62,12 @@ Feature: Training runs on a guiding train
     And the focuser should be back at position 25000 within 60 seconds
     And the stub guider should have received state reads and no other request
     And a focus run should be recorded for train "guide" within 10 seconds
+    When the MCP client calls "list_train_leases" with {}
+    Then the tool result "/leases" should have 0 entries
     When the MCP client calls "start_guiding" with {}
     Then the tool result at "/state" should be the JSON "guiding"
 
-  Scenario: A training run is refused at the lease while the guider is guiding, with rp's refusal, before anything pauses or moves
+  Scenario: A training run while the guider is guiding is refused at its first capture through the guide camera, and puts the focuser back
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "guiding"
@@ -80,29 +77,45 @@ Feature: Training runs on a guiding train
     And the focuser is at position 25000
     When the MCP client calls "focus_train" with {"train_id": "guide"}
     Then the tool call should return an error
-    And the error message should contain "acquire_train_lease: the guider is guiding; rp uses the guide camera 'guide-cam' only while the guider is idle"
-    And the focuser should still be at position 25000
+    And the error message should contain "the guider is guiding; rp uses the guide camera 'guide-cam' only while the guider is idle"
+    And the focuser should be back at position 25000 within 60 seconds
     And the stub guider should have received state reads and no other request
     And a focus run should be recorded for train "guide" within 10 seconds
 
-  Scenario: A training run too long for one lease is refused naming the numbers before the lease is asked for
+  Scenario: A run under the caller's lease runs every call under it, and leaves that lease held
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "idle"
     And the stub guider's camera is the simulator's camera
-    And the focus provider is configured for train "guide" with duration "60s"
-    And the focus provider is configured for train "guide" with frames_per_step "5"
-    And the focus provider is configured for train "guide" with max_attempts "5"
     And rp is running with a guiding train on its own focuser behind the simulator's camera and focus-model registered as a tool provider
     And an MCP client connected to rp
     And the focuser is at position 25000
+    And the MCP client holds rp's train lease "night-lease" on train "guide" claiming the mount for holder "night"
+    When the MCP client calls "focus_train" with {"train_id": "guide", "lease_id": "night-lease"}
+    Then the tool call should return an error
+    And the error message should contain "not enough stars"
+    And the focuser should be back at position 25000 within 60 seconds
+    When the MCP client calls "list_train_leases" with {}
+    Then the tool result "/leases" should have 1 entries
+    And the tool result at "/leases/0/holder" should be the JSON "night"
+
+  Scenario: A run without a lease is refused while another workflow's lease holds its train, naming that lease, before anything moves
+    Given rp's data_directory is pinned to a fresh tempdir
+    And a running Alpaca simulator
+    And a stub guider in state "idle"
+    And the stub guider's camera is the simulator's camera
+    And rp is running with a guiding train on its own focuser behind the simulator's camera and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    And the focuser is at position 25000
+    And the MCP client holds rp's train lease "dark-lease" on train "guide" for holder "guide-darks"
     When the MCP client calls "focus_train" with {"train_id": "guide"}
     Then the tool call should return an error
-    And the error message should contain "longer than the 10m a lease may last"
+    And the error message should contain "acquire_train_lease: "
+    And the error message should contain "is held by lease"
+    And the error message should contain "(guide-darks)"
     And the focuser should still be at position 25000
-    And the stub guider should have received no request
 
-  Scenario: The offsets procedure gives each sweep's train lease back before the next sweep, sends the guider nothing but reads, and leaves the wheel back and the guide camera free
+  Scenario: The offsets procedure holds one train lease across every sweep, sends the guider nothing but reads, and leaves the wheel back and the guide camera free
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "idle"

@@ -26,9 +26,10 @@ use crate::sizing::plan_sweep;
 use crate::store::{filter_sets_differ, fmt_filters, FocusRecord, FocusStore};
 use crate::sweep::check_span;
 use crate::workflow::{
-    append_note, append_store_note, focus_one, lower_middle, model_label, record_for_write,
-    resolve_train, stale_fields, within_travel, FocusRig, FocusTrainParams, Guiding, NoProgress,
-    Outstanding, Progress, Rig, Session, TrainContext, GUIDING_NOT_RESUMED, RUN_NOT_RECORDED,
+    append_note, append_store_note, focus_one, lower_middle, model_label, put_back_move,
+    record_for_write, release_lease, resolve_train, resume_under, run_trains, stale_fields,
+    take_lease, within_travel, FocusRig, FocusTrainParams, Guiding, NoProgress, Outstanding,
+    Progress, Rig, RunLease, Session, TrainContext, GUIDING_NOT_RESUMED, RUN_NOT_RECORDED,
 };
 
 /// Rounds a call makes when it does not say.
@@ -51,6 +52,9 @@ pub struct OffsetsParams {
     pub reference: Option<String>,
     /// How many times to walk the list; default 2, at most 5.
     pub rounds: Option<u32>,
+    /// The caller's train lease; `None` takes one of the procedure's
+    /// own.
+    pub lease_id: Option<String>,
 }
 
 /// One sweep of the procedure, as the result reports it.
@@ -412,8 +416,38 @@ pub async fn determine_filter_offsets(
 ) -> Result<OffsetsView> {
     let plan = resolve(rig.active, store, config, params).await?;
     let started = started_state(rig.active, &plan).await?;
+    // One lease for the whole procedure, taken once its refusals are
+    // behind it, before the first sweep, and released after the
+    // restore on every path (focus-model.md § The run's lease).
+    let own = match params.lease_id {
+        Some(_) => None,
+        None => Some(take_lease(rig, run_trains(&plan.ctx)).await?),
+    };
+    let lease_id = params
+        .lease_id
+        .as_deref()
+        .or(own.as_deref())
+        .unwrap_or_default();
     let session = Session { rig, store, config };
-    let (mut measured, fatal, outstanding) = run_rounds(session, &plan, progress).await;
+    let answered = offsets_under(session, &plan, &started, progress, lease_id).await;
+    if let Some(own) = &own {
+        release_lease(rig.cleanup, own).await;
+    }
+    answered
+}
+
+/// The procedure under its lease: the rounds, the write and the
+/// restore.
+async fn offsets_under(
+    session: Session<'_>,
+    plan: &Plan,
+    started: &Started,
+    progress: &dyn Progress,
+    lease_id: &str,
+) -> Result<OffsetsView> {
+    let rig = session.rig;
+    let store = session.store;
+    let (mut measured, fatal, outstanding) = run_rounds(session, plan, progress, lease_id).await;
     measured.difference(&plan.reference);
     let offsets = offsets_from(&measured, &plan.reference);
     // A cancellation that lands after the last sweep still ends the
@@ -431,7 +465,7 @@ pub async fn determine_filter_offsets(
     // caller may be gone, and the wheel is not left on whichever
     // filter the rounds swept last.
     if fatal.is_some() || offsets.len() <= 1 {
-        let mut restored = restore(rig, &plan, &started, &measured).await;
+        let mut restored = restore(rig, plan, started, &measured, lease_id).await;
         // Every sweep resumes the guiding it paused, and the sweeps
         // say when one of them could not: that pause is this call's to
         // undo, and the last chance to do it is here, on the client a
@@ -439,7 +473,7 @@ pub async fn determine_filter_offsets(
         // rather than what their errors read like, so no guider this
         // call never paused is pulsed by a phrase in a message.
         if outstanding.guiding_paused {
-            if let Err(error) = rig.cleanup.resume_guiding().await {
+            if let Err(error) = resume_under(rig.cleanup, Some(lease_id)).await {
                 note(
                     &mut restored,
                     format!("{GUIDING_NOT_RESUMED}: {}", error.tool_message()),
@@ -464,9 +498,9 @@ pub async fn determine_filter_offsets(
     // Something was measured, so it goes to the record before the rig
     // is touched again: half an hour of sweeps must not be lost to a
     // put-back that hangs.
-    let unmeasured = unmeasured(&plan, &offsets, &measured);
-    let (offsets, recorded, model) = write_offsets(store, &plan, offsets).await;
-    let restored = restore(rig, &plan, &started, &measured).await;
+    let unmeasured = unmeasured(plan, &offsets, &measured);
+    let (offsets, recorded, model) = write_offsets(store, plan, offsets).await;
+    let restored = restore(rig, plan, started, &measured, lease_id).await;
     Ok(OffsetsView {
         train_id: plan.ctx.train_id.clone(),
         reference: plan.reference.clone(),
@@ -541,11 +575,6 @@ async fn resolve(
         // run's to find.
         check_span(plan.half_width, plan.step_size)
             .map_err(|failure| FocusModelError::Workflow(failure.to_string()))?;
-        // So is a sweep too long for one train lease, on the guiding
-        // train where every sweep takes one.
-        if ctx.guiding {
-            lease::lease_duration(&ctx.train_id, &train, &plan)?;
-        }
     }
     Ok(Plan {
         ctx,
@@ -645,6 +674,7 @@ async fn run_rounds(
     session: Session<'_>,
     plan: &Plan,
     progress: &dyn Progress,
+    lease_id: &str,
 ) -> (Measured, Option<FocusModelError>, Outstanding) {
     let mut measured = Measured::default();
     let mut outstanding = Outstanding::default();
@@ -652,7 +682,15 @@ async fn run_rounds(
     let began = Instant::now();
     let mut done: u32 = 0;
     for (round, filter) in plan.walk() {
-        let sweep = match one_sweep(session, plan, round, filter, began, &mut outstanding).await {
+        let sweep = match one_sweep(
+            session,
+            plan,
+            (round, filter, lease_id),
+            began,
+            &mut outstanding,
+        )
+        .await
+        {
             Ok(sweep) => sweep,
             Err(error) => return (measured, Some(error), outstanding),
         };
@@ -737,8 +775,7 @@ fn tenths(elapsed: std::time::Duration) -> f64 {
 async fn one_sweep(
     session: Session<'_>,
     plan: &Plan,
-    round: u32,
-    filter: &str,
+    (round, filter, lease_id): (u32, &str, &str),
     began: Instant,
     outstanding: &mut Outstanding,
 ) -> Result<OffsetSweep> {
@@ -747,8 +784,16 @@ async fn one_sweep(
         train_id: plan.ctx.train_id.clone(),
         filter: Some(filter.to_owned()),
         shared: false,
+        lease_id: None,
     };
-    let outcome = focus_one(session, &params, &NoProgress, Guiding::Own, outstanding).await;
+    let outcome = focus_one(
+        session,
+        &params,
+        &NoProgress,
+        (Guiding::Own, RunLease::Under(lease_id)),
+        outstanding,
+    )
+    .await;
     // The sweep is placed at its end: that stands as far from the
     // samples its focus was fitted to whichever attempt held, and
     // however long the wheel took to turn first.
@@ -947,14 +992,24 @@ async fn write_offsets(
 /// the path, at that filter's measured position from the last sweep
 /// that placed it, else where the focuser was when the call arrived.
 /// Runs on the client a cancellation cannot reach.
-async fn restore(rig: Rig<'_>, plan: &Plan, started: &Started, measured: &Measured) -> Restored {
+async fn restore(
+    rig: Rig<'_>,
+    plan: &Plan,
+    started: &Started,
+    measured: &Measured,
+    lease_id: &str,
+) -> Restored {
     let mut restored = Restored {
         filter: started.filter.clone(),
         position: None,
         error: None,
     };
     if let Some(name) = &started.filter {
-        if let Err(error) = rig.cleanup.set_filter(&plan.wheel, name, None).await {
+        let set = lease::put_back_under(Some(lease_id), "the wheel's put-back", |lease_id| {
+            rig.cleanup.set_filter(&plan.wheel, name, lease_id)
+        })
+        .await;
+        if let Err(error) = set {
             note(&mut restored, error.tool_message());
             // The wheel is wherever the last sweep left it, so naming
             // the call's own filter would pair the reported position
@@ -978,7 +1033,8 @@ async fn restore(rig: Rig<'_>, plan: &Plan, started: &Started, measured: &Measur
         .and_then(|name| measured.last_measured(name))
         .or_else(|| restorable.then_some(started.position));
     if let Some(target) = target {
-        let (reached, failed) = settle_at(rig.cleanup, &plan.ctx.focuser_id, target).await;
+        let (reached, failed) =
+            settle_at(rig.cleanup, &plan.ctx.focuser_id, target, lease_id).await;
         restored.position = reached;
         if let Some(failed) = failed {
             note(&mut restored, failed);
@@ -1037,10 +1093,11 @@ async fn settle_at(
     rig: &dyn FocusRig,
     focuser_id: &str,
     target: i32,
+    lease_id: &str,
 ) -> (Option<i32>, Option<String>) {
     let mut last = None;
     for _ in 0..2 {
-        match rig.move_focuser(focuser_id, target, None).await {
+        match put_back_move(rig, focuser_id, target, Some(lease_id)).await {
             Ok(reached) if reached == target => return (Some(reached), None),
             Ok(reached) => last = Some(reached),
             // A move that failed may have travelled before it did,
@@ -1383,7 +1440,7 @@ mod tests {
             rig.expect_guiding_active()
                 .returning(|| Box::pin(async { Ok(true) }));
             rig.expect_pause_guiding()
-                .returning(|| Box::pin(async { Ok(()) }));
+                .returning(|_| Box::pin(async { Ok(()) }));
             rig.expect_get_focuser_temperature()
                 .returning(|_| Box::pin(async { Ok(Some(11.0)) }));
             let reads = Arc::clone(&self.train_reads);
@@ -1401,7 +1458,7 @@ mod tests {
             });
             let log = Arc::clone(&self.log);
             rig.expect_acquire_train_lease()
-                .returning(move |_, lease_id, _| {
+                .returning(move |lease_id, _| {
                     log.lock().unwrap().push(format!("acquire {lease_id}"));
                     Box::pin(async { Ok(()) })
                 });
@@ -1425,7 +1482,7 @@ mod tests {
             });
             let resumes = Arc::clone(&self.resumes);
             let loses_first = Arc::clone(&self.first_resume_fails);
-            rig.expect_resume_guiding().returning(move || {
+            rig.expect_resume_guiding().returning(move |_| {
                 let mut seen = resumes.lock().unwrap();
                 *seen = seen.saturating_add(1);
                 let lost = *seen == 1 && *loses_first.lock().unwrap();
@@ -1886,6 +1943,9 @@ mod tests {
         let bench = Bench::new(25_000, &[]);
         let active = bench.rig();
         let mut cleanup = MockFocusRig::new();
+        cleanup
+            .expect_release_train_lease()
+            .returning(|_| Box::pin(async { Ok(true) }));
         cleanup
             .expect_get_filter()
             .returning(|_| Box::pin(async { Ok(Some("Luminance".to_owned())) }));
@@ -2555,6 +2615,9 @@ mod tests {
         let active = bench.rig();
         let mut cleanup = MockFocusRig::new();
         cleanup
+            .expect_release_train_lease()
+            .returning(|_| Box::pin(async { Ok(true) }));
+        cleanup
             .expect_set_filter()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
         cleanup
@@ -2832,11 +2895,11 @@ mod tests {
 
     // --- the guiding train ------------------------------------------------
 
-    /// Each sweep on the guiding train takes a lease of its own and
-    /// gives it back before the next one starts; the procedure's own
-    /// put-back, after the last of them, runs under none.
+    /// One lease holds the whole procedure: taken before the first
+    /// sweep, every move and filter change of every sweep under it, the
+    /// restore too, and released last.
     #[tokio::test]
-    async fn every_sweep_on_the_guiding_train_has_its_own_lease() {
+    async fn one_lease_holds_the_procedure_from_its_first_sweep_to_its_restore() {
         let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.guides(&[]);
@@ -2849,49 +2912,50 @@ mod tests {
 
         assert_eq!(view.offsets.get("Ha"), Some(&30));
         let log = bench.log();
-        let leases: Vec<(usize, &str)> = log
+        let acquires: Vec<&str> = log
             .iter()
-            .enumerate()
-            .filter_map(|(at, entry)| entry.strip_prefix("acquire ").map(|id| (at, id)))
+            .filter_map(|entry| entry.strip_prefix("acquire "))
             .collect();
-        assert_eq!(
-            leases.len(),
-            3,
-            "one lease per sweep, the closing one too: {log:?}"
-        );
-        assert_ne!(leases[0].1, leases[1].1, "a fresh id each time");
-        for (n, (at, id)) in leases.iter().enumerate() {
-            let release = log
-                .iter()
-                .position(|entry| *entry == format!("release {id}"))
-                .unwrap_or_else(|| panic!("lease {id} was never released: {log:?}"));
-            let next = leases.get(n + 1).map_or(log.len(), |(next, _)| *next);
-            assert!(release < next, "lease {id} outlived its sweep: {log:?}");
-            for entry in &log[at + 1..release] {
-                assert!(
-                    entry.ends_with(&format!(" {id}")),
-                    "{entry} ran outside {id}"
-                );
-            }
-        }
-        let last_release = log
-            .iter()
-            .rposition(|entry| entry.starts_with("release "))
-            .unwrap();
-        let put_back = &log[last_release + 1..];
-        assert!(
-            !put_back.is_empty(),
-            "the procedure put the rig back: {log:?}"
-        );
-        for entry in put_back {
-            assert!(entry.ends_with(" -"), "{entry} ran under a lease");
+        assert_eq!(acquires.len(), 1, "one lease for the procedure: {log:?}");
+        let id = acquires[0];
+        assert_eq!(log.first(), Some(&format!("acquire {id}")), "{log:?}");
+        assert_eq!(log.last(), Some(&format!("release {id}")), "{log:?}");
+        for entry in &log[1..log.len() - 1] {
+            assert!(
+                entry.ends_with(&format!(" {id}")),
+                "{entry} ran outside {id}: {log:?}"
+            );
         }
     }
 
-    /// The guard and the lease's size are facts about the train, so
-    /// the procedure refuses on them before its first sweep.
+    /// A caller's lease is carried on every call, and the procedure
+    /// takes and releases none of its own.
     #[tokio::test]
-    async fn the_guiding_train_is_refused_up_front_on_a_shared_focuser_or_an_oversize_lease() {
+    async fn a_procedure_under_the_callers_lease_takes_none_of_its_own() {
+        let store = FocusStore::in_memory();
+        let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
+        let params = OffsetsParams {
+            filters: Some(vec!["Luminance".to_owned(), "Ha".to_owned()]),
+            lease_id: Some("night".to_owned()),
+            ..params(1)
+        };
+
+        run(&bench, &store, &params).await.unwrap();
+
+        let log = bench.log();
+        assert!(!log.is_empty(), "nothing moved");
+        for entry in &log {
+            assert!(
+                entry.ends_with(" night"),
+                "{entry} ran outside the caller's lease"
+            );
+        }
+    }
+
+    /// The guard is a fact about the train, so the procedure refuses on
+    /// it before its first sweep.
+    #[tokio::test]
+    async fn the_guiding_train_is_refused_up_front_on_a_shared_focuser() {
         let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         bench.guides(&["main-imaging"]);
@@ -2905,26 +2969,6 @@ mod tests {
             "{err}"
         );
 
-        bench.guides(&[]);
-        let long = crate::config::parse_config(
-            r#"{
-                "mcp_server_url": "http://127.0.0.1:1/mcp",
-                "trains": {
-                    "main": {
-                        "duration": "60s", "step_size": 10, "half_width": 60,
-                        "frames_per_step": 5, "max_attempts": 5
-                    }
-                }
-            }"#,
-            "test",
-        )
-        .unwrap();
-        let err = resolve(&rig, &store, &long, &params(1)).await.unwrap_err();
-        assert!(
-            err.tool_message()
-                .contains("longer than the 10m a lease may last"),
-            "{err}"
-        );
         assert_eq!(bench.at(), 25_000, "nothing moved");
         assert!(bench.log().is_empty(), "{:?}", bench.log());
     }

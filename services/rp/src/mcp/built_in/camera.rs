@@ -16,6 +16,7 @@ use super::super::internals::CaptureRequest;
 use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{tool_error, tool_success};
 use crate::persistence::LightSource;
+use crate::train_lease::{Reach, CAMERA};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["camera_id"]}, {"required": ["train_id"]}]))]
@@ -83,10 +84,10 @@ pub struct CaptureParams {
     #[serde(default)]
     pub light_source: Option<LightSource>,
     /// A held train lease to capture under (docs/services/rp.md § Train
-    /// Lease): the capture runs under the lease's slot for the camera
-    /// and its gate permit, and is refused when the lease is not held
-    /// or does not hold the camera. Omitted, a capture through a camera
-    /// a lease reserves waits for the lease to end.
+    /// Lease): the capture runs under the lease's slot for the camera,
+    /// and is refused when the lease is not held or the camera is not
+    /// one of its cameras. Omitted, a capture through a camera a lease
+    /// holds or drains is refused at once, naming the lease.
     #[serde(default)]
     pub lease_id: Option<String>,
 }
@@ -112,6 +113,10 @@ pub struct CheckCameraParams {
     /// The dark test exposure, as a humantime duration (default `1s`).
     #[serde(default)]
     pub duration: Option<String>,
+    /// The train lease the check runs under, when the camera is one a
+    /// held lease holds or drains (rp.md § Train Lease).
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 /// The error for a `light_source` on a frame no light source can
@@ -162,8 +167,27 @@ impl McpHandler {
         if self.equipment.find_camera(&params.camera_id).is_none() {
             return Ok(tool_error!("camera not found: {}", params.camera_id));
         }
+        // A lease's refusal is the caller's error, not a verdict on the
+        // camera: a wedge the night answers with a power cycle must not
+        // be read into it.
+        let reach = Reach::Device {
+            kind: CAMERA,
+            id: &params.camera_id,
+        };
+        let _call = match self
+            .leases
+            .admit(params.lease_id.as_deref(), reach, &self.trains)
+        {
+            Ok(admission) => admission,
+            Err(e) => return Ok(tool_error!("check_camera: {}", e)),
+        };
         let check = self
-            .do_check_camera(&params.camera_id, duration, cancel)
+            .do_check_camera(
+                &params.camera_id,
+                params.lease_id.as_deref(),
+                duration,
+                cancel,
+            )
             .await;
         let mut result = serde_json::Map::new();
         result.insert("camera_id".into(), serde_json::json!(params.camera_id));

@@ -897,7 +897,7 @@ struct MockFocuser {
     /// test stops a halted focuser that `stuck_moving` kept going.
     idle_now: std::sync::atomic::AtomicBool,
     /// `halt` calls seen — the stop-class counterpart a cancelled
-    /// `do_move_focuser_blocking` must issue.
+    /// `do_move_focuser_under` must issue.
     halt_calls: std::sync::atomic::AtomicU32,
     temperature_value: f64,
     position_value: i32,
@@ -2392,6 +2392,7 @@ async fn test_close_cover_command_fails() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2411,6 +2412,7 @@ async fn test_close_cover_polling_error() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2430,6 +2432,7 @@ async fn test_open_cover_command_fails() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2450,6 +2453,7 @@ async fn test_calibrator_on_max_brightness_fails() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2470,6 +2474,7 @@ async fn test_calibrator_on_command_fails() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2490,6 +2495,7 @@ async fn test_calibrator_on_refusal_relays_the_device_code() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: Some(1),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2520,6 +2526,7 @@ async fn test_calibrator_off_command_fails() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2539,6 +2546,7 @@ fn calibrator_params(calibrator_id: &str) -> CalibratorIdParams {
     CalibratorIdParams {
         calibrator_id: Some(calibrator_id.into()),
         train_id: None,
+        lease_id: None,
     }
 }
 
@@ -2571,6 +2579,7 @@ async fn close_cover_emits_started_then_complete_naming_the_resolved_calibrator(
             CalibratorIdParams {
                 calibrator_id: None,
                 train_id: Some("guide".into()),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2725,6 +2734,7 @@ async fn a_cover_call_refused_before_the_device_is_touched_emits_no_event() {
             CalibratorIdParams {
                 calibrator_id: None,
                 train_id: Some("bare".into()),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -3591,6 +3601,7 @@ async fn center_on_target_rejects_both_camera_and_train_addressing() {
                 duration: Some(Duration::from_millis(100)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(3),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -3619,6 +3630,7 @@ async fn center_on_target_addressed_by_train_resolves_before_mount_checks() {
                 duration: Some(Duration::from_millis(100)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(3),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -4412,7 +4424,7 @@ async fn get_cover_state_addressed_by_train_resolves_the_calibrator_and_lists_it
     ))
     .with_trains(calibrator_trains());
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: None,
             train_id: Some("guide".into()),
         }))
@@ -4436,6 +4448,7 @@ async fn close_cover_by_calibrator_id_still_reports_the_trains_containing_it() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4459,6 +4472,7 @@ async fn calibrator_outside_every_train_reports_an_empty_trains_list() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4480,6 +4494,7 @@ async fn calibrator_tools_reject_both_or_neither_address() {
                 calibrator_id: Some("cc".into()),
                 train_id: Some("main".into()),
                 brightness: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4494,6 +4509,7 @@ async fn calibrator_tools_reject_both_or_neither_address() {
             CalibratorIdParams {
                 calibrator_id: None,
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4511,7 +4527,7 @@ async fn calibrator_tools_name_an_unknown_train_and_a_train_without_a_calibrator
     ))
     .with_trains(calibrator_trains());
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: None,
             train_id: Some("nope".into()),
         }))
@@ -4519,7 +4535,7 @@ async fn calibrator_tools_name_an_unknown_train_and_a_train_without_a_calibrator
     assert_tool_error(result, "train not found: nope");
 
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: None,
             train_id: Some("bare".into()),
         }))
@@ -5150,6 +5166,7 @@ async fn test_close_cover_timeout() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5169,6 +5186,7 @@ async fn test_open_cover_timeout() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5188,6 +5206,7 @@ async fn test_open_cover_polling_error() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5208,6 +5227,7 @@ async fn test_calibrator_on_timeout() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: Some(100),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5228,6 +5248,7 @@ async fn test_calibrator_on_polling_error() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: Some(100),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5247,6 +5268,7 @@ async fn test_calibrator_off_timeout() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5266,6 +5288,7 @@ async fn test_calibrator_off_polling_error() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5495,6 +5518,7 @@ async fn test_close_cover_success() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5508,7 +5532,7 @@ async fn test_get_cover_state_reports_the_state_name() {
     let cc = MockCoverCalibrator::default(); // cover_state returns Closed
     let handler = test_handler(calibrator_registry(Arc::new(cc)));
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: Some("cc".into()),
             train_id: None,
         }))
@@ -5525,7 +5549,7 @@ async fn test_get_cover_state_reports_a_moving_cover() {
     };
     let handler = test_handler(calibrator_registry(Arc::new(cc)));
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: Some("cc".into()),
             train_id: None,
         }))
@@ -5542,7 +5566,7 @@ async fn test_get_cover_state_read_error() {
     };
     let handler = test_handler(calibrator_registry(Arc::new(cc)));
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: Some("cc".into()),
             train_id: None,
         }))
@@ -6047,6 +6071,7 @@ async fn test_slew_success() {
                 ra: Some(10.6847),
                 dec: Some(41.2689),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6067,6 +6092,7 @@ async fn test_slew_no_mount_configured() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6084,6 +6110,7 @@ async fn test_slew_mount_not_connected() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6101,6 +6128,7 @@ async fn test_slew_missing_ra() {
                 ra: None,
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6118,6 +6146,7 @@ async fn test_slew_missing_dec() {
                 ra: Some(0.0),
                 dec: None,
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6135,6 +6164,7 @@ async fn test_slew_ra_out_of_range() {
                 ra: Some(25.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6152,6 +6182,7 @@ async fn test_slew_dec_out_of_range() {
                 ra: Some(0.0),
                 dec: Some(91.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6177,6 +6208,7 @@ async fn test_slew_alpaca_error_propagates() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6207,6 +6239,7 @@ async fn test_slew_timeout_returns_error_after_abort() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6238,6 +6271,7 @@ async fn test_slew_per_call_settle_overrides_config() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: Some(Duration::ZERO),
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6255,6 +6289,7 @@ async fn test_sync_mount_success() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(0.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await
         .unwrap();
@@ -6268,6 +6303,7 @@ async fn test_sync_mount_no_mount_configured() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(0.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await;
     assert_tool_error(result, "no mount configured");
@@ -6284,6 +6320,7 @@ async fn test_sync_mount_alpaca_error() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(0.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await;
     assert_tool_error(result, "failed to sync mount");
@@ -6296,6 +6333,7 @@ async fn test_sync_mount_ra_out_of_range() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(-1.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await;
     assert_tool_error(result, "ra -1 is outside [0, 24)");
@@ -6395,7 +6433,13 @@ async fn test_set_tracking_enables() {
     let mount = MockTelescope::default();
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: true }, &Cancel::never())
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: true,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6406,7 +6450,13 @@ async fn test_set_tracking_disables() {
     let mount = MockTelescope::default();
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: false }, &Cancel::never())
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: false,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6423,7 +6473,13 @@ async fn test_set_tracking_alpaca_error() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: true }, &Cancel::never())
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: true,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
         .await;
     assert_tool_error(result, "failed to set tracking");
 }
@@ -6443,7 +6499,7 @@ async fn test_park_success() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6453,7 +6509,7 @@ async fn test_park_success() {
 async fn test_park_no_mount_configured() {
     let handler = test_handler(empty_registry());
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "no mount configured");
 }
@@ -6462,7 +6518,7 @@ async fn test_park_no_mount_configured() {
 async fn test_park_mount_not_connected() {
     let handler = test_handler(disconnected_mount_registry());
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "mount not connected");
 }
@@ -6475,7 +6531,7 @@ async fn test_park_alpaca_error_propagates() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "failed to park");
 }
@@ -6495,7 +6551,7 @@ async fn test_park_timeout_does_not_auto_abort() {
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let started_at = tokio::time::Instant::now();
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     let elapsed = started_at.elapsed();
     assert_tool_error(result, "timeout waiting for mount to park");
@@ -6514,7 +6570,7 @@ async fn test_unpark_success() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6524,7 +6580,7 @@ async fn test_unpark_success() {
 async fn test_unpark_no_mount_configured() {
     let handler = test_handler(empty_registry());
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await;
     assert_tool_error(result, "no mount configured");
 }
@@ -6537,7 +6593,7 @@ async fn test_unpark_alpaca_error() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await;
     assert_tool_error(result, "failed to unpark");
 }
@@ -6612,7 +6668,7 @@ async fn test_park_at_park_poll_fails() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "error polling mount at_park");
 }
@@ -6635,6 +6691,7 @@ async fn test_slew_polling_error_propagates() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6671,7 +6728,7 @@ async fn test_abort_slew_success() {
     let mount = MockTelescope::default();
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .abort_slew(Parameters(AbortSlewParams {}))
+        .abort_slew(Parameters(AbortSlewParams { lease_id: None }))
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6680,7 +6737,9 @@ async fn test_abort_slew_success() {
 #[tokio::test]
 async fn test_abort_slew_no_mount_configured() {
     let handler = test_handler(empty_registry());
-    let result = handler.abort_slew(Parameters(AbortSlewParams {})).await;
+    let result = handler
+        .abort_slew(Parameters(AbortSlewParams { lease_id: None }))
+        .await;
     assert_tool_error(result, "no mount configured");
 }
 
@@ -6694,7 +6753,9 @@ async fn test_abort_slew_alpaca_error() {
         ..Default::default()
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
-    let result = handler.abort_slew(Parameters(AbortSlewParams {})).await;
+    let result = handler
+        .abort_slew(Parameters(AbortSlewParams { lease_id: None }))
+        .await;
     assert_tool_error(result, "failed to abort slew");
 }
 
@@ -8307,6 +8368,7 @@ fn af_params_with_train(train_id: &str) -> AutoFocusToolParams {
         half_width: None,
         min_fit_points: None,
         confirmation_tolerance: None,
+        lease_id: None,
     }
 }
 
@@ -8510,6 +8572,7 @@ fn move_rot_params(angle: f64) -> MoveRotatorParams {
         rotator_id: Some("rot".to_string()),
         train_id: None,
         angle: Some(angle),
+        lease_id: None,
     }
 }
 
@@ -9875,6 +9938,7 @@ fn move_rotator_params(
         rotator_id: rotator_id.map(str::to_string),
         train_id: train_id.map(str::to_string),
         angle,
+        lease_id: None,
     }
 }
 
@@ -10229,7 +10293,7 @@ async fn do_capture_emits_exposing_phase_before_readout() {
     );
 }
 
-/// `do_move_focuser_blocking` against a focuser that reports
+/// `do_move_focuser_under` against a focuser that reports
 /// `is_moving == true` for ~12 s and then `false` must fire at least two
 /// progress notifications (5 s + 10 s marks) tagged `"focuser_moving"`
 /// during the settle poll — the focuser counterpart to the slew/park/
@@ -10247,7 +10311,7 @@ async fn do_move_focuser_blocking_emits_progress_during_move() {
     let handler = test_handler(focuser_registry(Arc::new(foc), None, None));
     let emitter = super::progress::test_support::CountingProgressEmitter::default();
     let outcome = handler
-        .do_move_focuser_blocking("foc", 10000, Some(&emitter), &Cancel::never())
+        .do_move_focuser_under("foc", 10000, None, Some(&emitter), &Cancel::never())
         .await
         .expect("move completes when the focuser reports idle");
     assert_eq!(outcome.position, 10000);
@@ -10699,7 +10763,7 @@ async fn move_focuser_emits_started_complete_triple() {
     let mut rx = handler.event_bus.subscribe();
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 4321, None, &Cancel::never())
+        .do_move_focuser_under("foc", 4321, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 4321);
@@ -10736,7 +10800,7 @@ async fn move_focuser_started_carries_distance_scaled_deadline() {
     let mut rx = handler.event_bus.subscribe();
 
     handler
-        .do_move_focuser_blocking("foc", 10000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 10000, None, None, &Cancel::never())
         .await
         .unwrap();
 
@@ -10769,7 +10833,7 @@ async fn move_focuser_started_omits_deadline_when_position_read_fails() {
     let mut rx = handler.event_bus.subscribe();
 
     let _ = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await;
 
     let started = next_event(&mut rx).await;
@@ -10794,7 +10858,7 @@ async fn move_focuser_failure_emits_started_then_failed() {
     let mut rx = handler.event_bus.subscribe();
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .unwrap_err();
     assert!(err.contains("failed to move focuser"));
@@ -10907,7 +10971,7 @@ async fn do_move_focuser_blocking_compensates_a_move_against_the_approach() {
     let mut rx = handler.event_bus.subscribe();
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(
@@ -10949,7 +11013,7 @@ async fn do_move_focuser_blocking_in_the_approach_direction_is_a_single_leg() {
     let mut rx = handler.event_bus.subscribe();
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 1500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(
@@ -10982,7 +11046,7 @@ async fn do_move_focuser_blocking_clamps_the_overshoot_at_zero_without_configure
     ));
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 50, None, &Cancel::never())
+        .do_move_focuser_under("foc", 50, None, None, &Cancel::never())
         .await
         .unwrap();
     assert!(outcome.backlash_compensated);
@@ -11001,7 +11065,7 @@ async fn do_move_focuser_blocking_waits_for_the_position_to_catch_up() {
     });
     let handler = test_handler(focuser_registry(foc, None, None));
     let outcome = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 1000);
@@ -11025,7 +11089,7 @@ async fn do_move_focuser_blocking_settles_every_leg_of_a_compensated_move() {
         Some(backlash(BacklashApproach::Out, 100)),
     ));
     let outcome = handler
-        .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 500);
@@ -11059,7 +11123,7 @@ async fn do_move_focuser_blocking_gives_each_leg_its_own_deadline() {
     ));
     let started_at = tokio::time::Instant::now();
     let outcome = handler
-        .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 1000);
@@ -11084,7 +11148,7 @@ async fn do_move_focuser_blocking_reports_the_read_back_when_the_focuser_stops_s
     let handler = test_handler(focuser_registry(foc, None, None));
     let started_at = tokio::time::Instant::now();
     let outcome = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 0);
@@ -11912,6 +11976,7 @@ async fn center_on_target_rejects_a_binning_the_camera_cannot_do_before_any_moti
                 duration: Some(Duration::from_millis(10)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(3),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -12064,6 +12129,7 @@ async fn centering_started_carries_outer_loop_deadline() {
                 duration: Some(Duration::from_millis(100)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(5),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -12085,7 +12151,7 @@ async fn unpark_emits_started_complete_triple() {
     let mut rx = handler.event_bus.subscribe();
 
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -12109,7 +12175,7 @@ async fn unpark_failure_emits_started_then_failed() {
     let mut rx = handler.event_bus.subscribe();
 
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
     assert!(result.is_error.unwrap_or(false));
@@ -12165,6 +12231,7 @@ fn start_params_empty() -> StartGuidingParams {
         settle_pixels: None,
         settle_time: None,
         settle_timeout: None,
+        lease_id: None,
     }
 }
 
@@ -12176,6 +12243,7 @@ fn dither_params_empty() -> DitherParams {
         settle_pixels: None,
         settle_time: None,
         settle_timeout: None,
+        lease_id: None,
     }
 }
 
@@ -12255,6 +12323,7 @@ async fn slew_takes_the_gate_exclusively_before_resolving_the_mount() {
                         ra: Some(10.0),
                         dec: Some(45.0),
                         settle_after: None,
+                        lease_id: None,
                     },
                     None,
                     &Cancel::never(),
@@ -12893,6 +12962,7 @@ async fn start_guiding_per_call_settle_overrides_config_field_by_field() {
                 settle_pixels: Some(1.5),
                 settle_time: None,
                 settle_timeout: Some(Duration::from_secs(20)),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -13429,7 +13499,7 @@ async fn stop_guiding_emits_guide_stopped_with_reason_requested() {
     let mut rx = handler.event_bus.subscribe();
 
     let result = handler
-        .stop_guiding(Parameters(StopGuidingParams {}))
+        .stop_guiding(Parameters(StopGuidingParams { lease_id: None }))
         .await
         .unwrap();
     let json = ok_text(result);
@@ -13459,7 +13529,9 @@ async fn stop_guiding_failure_errors_without_the_stopped_event() {
     );
     let mut rx = handler.event_bus.subscribe();
 
-    let result = handler.stop_guiding(Parameters(StopGuidingParams {})).await;
+    let result = handler
+        .stop_guiding(Parameters(StopGuidingParams { lease_id: None }))
+        .await;
     assert_tool_error(result, "stop_timeout");
     assert_no_more_events(&mut rx).await;
 }
@@ -13475,7 +13547,10 @@ async fn pause_guiding_forwards_full() {
         GuiderDefaults::default(),
     );
     let result = handler
-        .pause_guiding(Parameters(PauseGuidingParams { full: Some(true) }))
+        .pause_guiding(Parameters(PauseGuidingParams {
+            full: Some(true),
+            lease_id: None,
+        }))
         .await
         .unwrap();
     let json = ok_text(result);
@@ -13495,7 +13570,7 @@ async fn resume_guiding_answers_the_state_the_guider_resumed_into() {
             GuiderDefaults::default(),
         );
         let result = handler
-            .resume_guiding_inner(ResumeGuidingParams {}, &Cancel::never())
+            .resume_guiding_inner(ResumeGuidingParams { lease_id: None }, &Cancel::never())
             .await
             .unwrap();
         let json = ok_text(result);
@@ -13521,13 +13596,16 @@ async fn pause_and_resume_failures_carry_the_guiders_refusal() {
     );
     assert_tool_error(
         handler
-            .pause_guiding(Parameters(PauseGuidingParams { full: None }))
+            .pause_guiding(Parameters(PauseGuidingParams {
+                full: None,
+                lease_id: None,
+            }))
             .await,
         "pause_guiding: not_guiding: no run to pause",
     );
     assert_tool_error(
         handler
-            .resume_guiding_inner(ResumeGuidingParams {}, &Cancel::never())
+            .resume_guiding_inner(ResumeGuidingParams { lease_id: None }, &Cancel::never())
             .await,
         "resume_guiding: not_guiding: no run to pause",
     );
@@ -13599,7 +13677,9 @@ async fn every_guider_tool_reports_not_configured_without_a_guider_block() {
         "start_guiding: guider not configured",
     );
     assert_tool_error(
-        handler.stop_guiding(Parameters(StopGuidingParams {})).await,
+        handler
+            .stop_guiding(Parameters(StopGuidingParams { lease_id: None }))
+            .await,
         "stop_guiding: guider not configured",
     );
     assert_tool_error(
@@ -13616,13 +13696,16 @@ async fn every_guider_tool_reports_not_configured_without_a_guider_block() {
     );
     assert_tool_error(
         handler
-            .pause_guiding(Parameters(PauseGuidingParams { full: None }))
+            .pause_guiding(Parameters(PauseGuidingParams {
+                full: None,
+                lease_id: None,
+            }))
             .await,
         "pause_guiding: guider not configured",
     );
     assert_tool_error(
         handler
-            .resume_guiding_inner(ResumeGuidingParams {}, &Cancel::never())
+            .resume_guiding_inner(ResumeGuidingParams { lease_id: None }, &Cancel::never())
             .await,
         "resume_guiding: guider not configured",
     );
@@ -13826,7 +13909,7 @@ async fn do_move_focuser_blocking_cancelled_halts_the_focuser_within_one_tick() 
     let started = tokio::time::Instant::now();
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &cancel)
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
         .await
         .expect_err("a cancelled focuser move must fail");
 
@@ -13846,7 +13929,7 @@ async fn do_move_focuser_blocking_with_a_cancelled_handle_never_moves() {
     cancel.cancel(super::inflight::CancelReason::Safety);
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &cancel)
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
         .await
         .expect_err("an already-cancelled focuser move must fail");
 
@@ -13875,7 +13958,7 @@ async fn do_move_focuser_blocking_cancelled_between_legs_commands_no_second_leg(
     ));
 
     let err = handler
-        .do_move_focuser_blocking("foc", 500, None, &cancel)
+        .do_move_focuser_under("foc", 500, None, None, &cancel)
         .await
         .expect_err("a move cancelled between its legs must fail");
 
@@ -13904,7 +13987,7 @@ async fn a_move_cancelled_between_its_legs_reports_the_overshoot_as_where_it_sta
     let mut rx = handler.event_bus.subscribe();
 
     handler
-        .do_move_focuser_blocking("foc", 500, None, &cancel)
+        .do_move_focuser_under("foc", 500, None, None, &cancel)
         .await
         .expect_err("a move cancelled between its legs must fail");
 
@@ -13929,7 +14012,7 @@ async fn a_move_queued_behind_a_cancelled_one_is_commanded_once_the_focuser_stop
     let cancel = Cancel::never();
     cancel_later(&cancel, super::inflight::CancelReason::ClientDisconnected);
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &cancel)
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
         .await
         .expect_err("a cancelled focuser move must fail");
     assert_eq!(err, "cancelled: client disconnected");
@@ -13938,7 +14021,7 @@ async fn a_move_queued_behind_a_cancelled_one_is_commanded_once_the_focuser_stop
         let handler = handler.clone();
         tokio::spawn(async move {
             handler
-                .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+                .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
                 .await
         })
     };
@@ -13978,7 +14061,7 @@ async fn a_cancelled_moves_failed_event_follows_the_stop_and_carries_where_it_ca
     let cancel = Cancel::never();
     cancel_later(&cancel, super::inflight::CancelReason::Safety);
     handler
-        .do_move_focuser_blocking("foc", 1000, None, &cancel)
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
         .await
         .expect_err("a cancelled focuser move must fail");
 
@@ -14015,7 +14098,7 @@ async fn a_cancelled_move_whose_focuser_never_stops_gives_its_slot_back_at_the_c
     let cancel = Cancel::never();
     cancel_later(&cancel, super::inflight::CancelReason::Safety);
     handler
-        .do_move_focuser_blocking("foc", 5000, None, &cancel)
+        .do_move_focuser_under("foc", 5000, None, None, &cancel)
         .await
         .expect_err("a cancelled focuser move must fail");
 
@@ -14056,7 +14139,7 @@ async fn a_focuser_still_moving_at_its_deadline_is_halted_and_kept_until_it_stop
     let mut rx = handler.event_bus.subscribe();
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .expect_err("a move still moving at its deadline must fail");
     assert_eq!(err, "timeout waiting for focuser to settle");
@@ -14101,7 +14184,7 @@ async fn a_focuser_move_whose_is_moving_read_fails_keeps_its_slot_until_its_boun
     let mut rx = handler.event_bus.subscribe();
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .expect_err("a move whose IsMoving read fails must fail");
     assert!(
@@ -14305,7 +14388,9 @@ async fn unpark_inner_with_a_cancelled_handle_never_unparks() {
     let cancel = Cancel::never();
     cancel.cancel(super::inflight::CancelReason::Safety);
 
-    let result = handler.unpark_inner(UnparkParams {}, &cancel).await;
+    let result = handler
+        .unpark_inner(UnparkParams { lease_id: None }, &cancel)
+        .await;
 
     assert_tool_error(result, "cancelled: safety");
     assert_eq!(
@@ -14332,7 +14417,13 @@ async fn set_tracking_inner_with_a_cancelled_handle_never_touches_the_drive() {
     cancel.cancel(super::inflight::CancelReason::ClientDisconnected);
 
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: true }, &cancel)
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: true,
+                lease_id: None,
+            },
+            &cancel,
+        )
         .await;
 
     assert_tool_error(result, "cancelled: client disconnected");
@@ -14715,7 +14806,13 @@ async fn a_wheelless_rig_leaves_the_tie_break_neutral() {
 async fn cooling_tools_report_not_configured_without_a_controller() {
     let h = test_handler(empty_registry());
     assert_tool_error(h.start_cooldown().await, "camera cooling is not configured");
-    assert_tool_error(h.start_warmup().await, "camera cooling is not configured");
+    assert_tool_error(
+        h.start_warmup(Parameters(
+            super::built_in::cooling::StartWarmupParams::default(),
+        ))
+        .await,
+        "camera cooling is not configured",
+    );
 }
 
 #[tokio::test]
@@ -14738,7 +14835,12 @@ async fn cooling_tools_answer_with_the_cameras_they_drive() {
     }
     assert_eq!(cooling.rung_for("main-cam"), Some(-10));
 
-    let v = ok_json(h.start_warmup().await);
+    let v = ok_json(
+        h.start_warmup(Parameters(
+            super::built_in::cooling::StartWarmupParams::default(),
+        ))
+        .await,
+    );
     assert_eq!(v["cameras"], serde_json::json!(["main-cam"]));
     assert_eq!(
         cooling.rung_for("main-cam"),
@@ -14772,31 +14874,43 @@ fn lease_handler(cam: Arc<dyn ascom_alpaca::api::Camera>, purpose: &str) -> McpH
     test_handler(registry).with_trains(lease_trains(purpose))
 }
 
-async fn acquire_lease(handler: &McpHandler, lease_id: &str) -> CallToolResult {
+fn lease_params(lease_id: &str) -> super::built_in::train_lease::AcquireTrainLeaseParams {
+    super::built_in::train_lease::AcquireTrainLeaseParams {
+        lease_id: lease_id.into(),
+        train_ids: vec!["main".into()],
+        claim_mount: false,
+        idle: None,
+        holder: None,
+    }
+}
+
+async fn acquire_with(
+    handler: &McpHandler,
+    params: super::built_in::train_lease::AcquireTrainLeaseParams,
+) -> CallToolResult {
     handler
-        .acquire_train_lease_inner(
-            super::built_in::train_lease::AcquireTrainLeaseParams {
-                train_id: "main".into(),
-                lease_id: lease_id.into(),
-                max_duration: None,
-            },
-            &Cancel::never(),
-        )
+        .acquire_train_lease_inner(params, &Cancel::never())
         .await
         .unwrap()
 }
 
-async fn release_lease(handler: &McpHandler, lease_id: &str) -> serde_json::Value {
-    ok_text(
-        handler
-            .release_train_lease(Parameters(
-                super::built_in::train_lease::ReleaseTrainLeaseParams {
-                    lease_id: lease_id.into(),
-                },
-            ))
-            .await
-            .unwrap(),
-    )
+async fn acquire_lease(handler: &McpHandler, lease_id: &str) -> CallToolResult {
+    acquire_with(handler, lease_params(lease_id)).await
+}
+
+async fn release_with(
+    handler: &McpHandler,
+    lease_id: Option<&str>,
+    handle: Option<&str>,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    handler
+        .release_train_lease(Parameters(
+            super::built_in::train_lease::ReleaseTrainLeaseParams {
+                lease_id: lease_id.map(str::to_string),
+                handle: handle.map(str::to_string),
+            },
+        ))
+        .await
 }
 
 fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
@@ -14830,44 +14944,109 @@ async fn auto_focus_over_a_leased_guiding_train_is_refused_naming_the_lease() {
                 half_width: Some(200),
                 min_fit_points: None,
                 confirmation_tolerance: None,
+                lease_id: None,
             },
             None,
             Cancel::never(),
         )
         .await;
 
-    assert_tool_error(result, "lease 'a' on train 'main' reserves camera 'cam'");
+    assert_tool_error(result, "camera 'cam' is held by lease lease-");
 }
 
 #[tokio::test]
-async fn an_imaging_trains_lease_answers_what_it_holds_and_holds_the_gate() {
+async fn an_acquire_answers_what_the_lease_holds_and_takes_no_gate_permit() {
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
 
     let json = ok_text(acquire_lease(&handler, "a").await);
     assert_eq!(json["lease_id"], "a");
-    assert_eq!(json["train_id"], "main");
-    assert_eq!(json["focuser_id"], "foc");
+    assert!(json["handle"].as_str().unwrap().starts_with("lease-"));
+    assert_eq!(json["trains"], serde_json::json!(["main"]));
+    assert_eq!(json["devices"], serde_json::json!(["foc", "cam"]));
     assert_eq!(json["cameras"], serde_json::json!(["cam"]));
-    chrono::DateTime::parse_from_rfc3339(json["ends_by"].as_str().unwrap()).unwrap();
+    assert_eq!(json["mount"], false, "an acquire that claims nothing");
+    assert_eq!(json["idle"], "1m");
+    assert_eq!(json["holder"], "unnamed");
 
-    let slew = tokio::time::timeout(
-        Duration::from_millis(100),
-        handler.motion_gate.exclusive("slew"),
-    );
-    assert!(slew.await.is_err(), "a slew ran under a granted lease");
-
-    assert_eq!(release_lease(&handler, "a").await["released"], true);
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_millis(100),
         handler.motion_gate.exclusive("slew"),
     )
     .await
-    .expect("the lease kept the gate after its release");
+    .expect("a lease held the motion gate");
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_capture_under_the_lease_runs_and_one_naming_none_waits_for_its_end() {
+#[tokio::test]
+async fn an_acquire_that_claims_the_mount_reads_true_and_one_with_no_mount_false() {
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    let mut params = lease_params("a");
+    params.claim_mount = true;
+    // The fixture registry has no mount: the claim claims nothing.
+    let json = ok_text(acquire_with(&handler, params).await);
+    assert_eq!(json["mount"], false);
+}
+
+#[tokio::test]
+async fn an_acquire_with_an_idle_window_out_of_range_is_refused() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    for idle in [Duration::ZERO, Duration::from_secs(3601)] {
+        let mut params = lease_params("a");
+        params.idle = Some(idle);
+        assert_tool_error(
+            Ok(acquire_with(&handler, params).await),
+            "acquire_train_lease: idle must be more than 0 s and at most 1h",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_release_names_exactly_one_of_the_id_and_the_handle() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    for (lease_id, handle) in [(None, None), (Some("a"), Some("lease-00000000"))] {
+        assert_tool_error(
+            release_with(&handler, lease_id, handle).await,
+            "release_train_lease: name exactly one of lease_id and handle",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_force_release_by_the_handle_ends_the_lease_and_the_listing_forgets_it() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    let granted = ok_text(acquire_lease(&handler, "a").await);
+    let handle = granted["handle"].as_str().unwrap();
+
+    let listed = ok_text(handler.list_train_leases().await.unwrap());
+    assert_eq!(listed["leases"][0]["handle"], handle);
+    assert!(
+        !listed.to_string().contains("\"a\""),
+        "the listing names the id"
+    );
+
+    let released = ok_text(release_with(&handler, None, Some(handle)).await.unwrap());
+    assert_eq!(released["released"], true);
+    let listed = ok_text(handler.list_train_leases().await.unwrap());
+    assert_eq!(listed["leases"], serde_json::json!([]));
+    assert_tool_error(
+        handler
+            .move_focuser_inner(
+                MoveFocuserParams {
+                    focuser_id: "foc".into(),
+                    position: 1000,
+                    lease_id: Some("a".into()),
+                },
+                None,
+                &Cancel::never(),
+            )
+            .await,
+        "move_focuser: lease 'a' is not held: released by an operator, by its handle",
+    );
+}
+
+#[tokio::test]
+async fn a_capture_under_the_lease_runs_and_one_naming_none_is_refused_at_once() {
+    let cam = Arc::new(MockCamera::default());
+    let handler = lease_handler(cam.clone(), "imaging");
     ok_text(acquire_lease(&handler, "a").await);
 
     let under = handler
@@ -14875,27 +15054,47 @@ async fn a_capture_under_the_lease_runs_and_one_naming_none_waits_for_its_end() 
         .await
         .unwrap();
     ok_text(under);
+    let exposures = calls(&cam.start_exposure_calls);
 
-    let ordinary = {
-        let handler = handler.clone();
-        tokio::spawn(async move {
-            handler
-                .capture_inner(lease_capture(None), None, &Cancel::never())
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !ordinary.is_finished(),
-        "a capture naming no lease ran through a leased camera"
+    assert_tool_error(
+        handler
+            .capture_inner(lease_capture(None), None, &Cancel::never())
+            .await,
+        "capture: camera 'cam' in train 'main' is held by lease lease-",
     );
-
-    release_lease(&handler, "a").await;
-    ok_text(ordinary.await.unwrap().unwrap());
+    assert_eq!(
+        calls(&cam.start_exposure_calls),
+        exposures,
+        "a refused capture exposed"
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_move_naming_no_lease_waits_for_the_lease_on_its_focuser() {
+async fn a_capture_under_the_lease_waits_for_mount_motion_as_any_capture() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    ok_text(acquire_lease(&handler, "a").await);
+    let exclusive = handler.motion_gate.exclusive("test").await;
+
+    let capture = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            handler
+                .capture_inner(lease_capture(Some("a")), None, &Cancel::never())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !capture.is_finished(),
+        "a capture under a lease ran under a mount motion"
+    );
+
+    drop(exclusive);
+    ok_text(capture.await.unwrap().unwrap());
+}
+
+#[tokio::test]
+async fn a_move_naming_no_lease_is_refused_at_once_naming_the_lease() {
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
     ok_text(acquire_lease(&handler, "a").await);
     let move_to = |lease_id: Option<&str>| MoveFocuserParams {
@@ -14910,24 +15109,32 @@ async fn a_move_naming_no_lease_waits_for_the_lease_on_its_focuser() {
             .await
             .unwrap(),
     );
-
-    let ordinary = {
-        let handler = handler.clone();
-        let params = move_to(None);
-        tokio::spawn(async move {
-            handler
-                .move_focuser_inner(params, None, &Cancel::never())
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !ordinary.is_finished(),
-        "a move naming no lease ran through a leased focuser"
+    assert_tool_error(
+        handler
+            .move_focuser_inner(move_to(None), None, &Cancel::never())
+            .await,
+        "move_focuser: focuser 'foc' in train 'main' is held by lease lease-",
     );
+}
 
-    release_lease(&handler, "a").await;
-    ok_text(ordinary.await.unwrap().unwrap());
+#[tokio::test]
+async fn a_check_of_a_leased_camera_without_the_lease_is_a_tool_error_not_a_verdict() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    ok_text(acquire_lease(&handler, "a").await);
+
+    assert_tool_error(
+        handler
+            .check_camera_inner(
+                CheckCameraParams {
+                    camera_id: "cam".into(),
+                    duration: None,
+                    lease_id: None,
+                },
+                &Cancel::never(),
+            )
+            .await,
+        "check_camera: camera 'cam' in train 'main' is held by lease lease-",
+    );
 }
 
 /// A fake guider, idle, whose camera is the fixture camera "cam".
@@ -14981,77 +15188,42 @@ async fn guard_given_back(handler: &McpHandler) {
 }
 
 #[tokio::test]
-async fn a_guiding_trains_lease_takes_no_guard_with_no_guider_configured() {
-    let handler = lease_handler(Arc::new(MockCamera::default()), "guiding");
-
-    ok_text(acquire_lease(&handler, "a").await);
-
-    assert!(guard_is_free(&handler));
-}
-
-#[tokio::test]
-async fn a_guiding_trains_lease_holds_the_guard_after_an_idle_read_and_gives_it_back_with_the_lease(
-) {
-    let guider = lease_guider();
-    let handler = guided_lease_handler(&guider);
-
-    ok_text(acquire_lease(&handler, "a").await);
-    assert_eq!(guider.stats_reads(), 1);
-    assert_eq!(
-        handler
-            .guide_camera
-            .take_for_start("cam", "start_guiding")
-            .unwrap_err(),
-        "the guide camera 'cam' is in use by train lease 'a'"
-    );
-
-    release_lease(&handler, "a").await;
-    guard_given_back(&handler).await;
-}
-
-#[tokio::test]
-async fn a_guiding_trains_lease_checks_none_of_the_guiders_devices() {
-    let guider = lease_guider();
-    *guider.devices.lock().unwrap() = None;
-    let handler = guided_lease_handler(&guider);
-
-    ok_text(acquire_lease(&handler, "a").await);
-}
-
-#[tokio::test]
-async fn a_guider_that_is_not_idle_refuses_a_guiding_trains_lease_which_gives_back_what_it_took() {
+async fn a_guiding_trains_lease_takes_no_guard_and_reads_no_guider() {
     use crate::guide_camera::test_support::Stats;
     let guider = lease_guider();
     set_guider_stats(&guider, Stats::In(rp_guider::GuiderState::Looping));
     let handler = guided_lease_handler(&guider);
 
-    assert_tool_error(
-        Ok(acquire_lease(&handler, "a").await),
-        "acquire_train_lease: the guider is looping; rp uses the guide camera 'cam' only while the guider is idle",
-    );
+    ok_text(acquire_lease(&handler, "a").await);
 
-    let entry = handler.equipment.find_camera("cam").unwrap();
-    tokio::time::timeout(Duration::from_secs(5), entry.capture_slot())
-        .await
-        .expect("a refused acquire kept the camera's slot");
-    guard_given_back(&handler).await;
+    assert!(guard_is_free(&handler), "a lease took the guard");
+    assert_eq!(guider.stats_reads(), 0, "a lease read the guider");
 }
 
 #[tokio::test]
-async fn a_guiding_trains_lease_is_refused_at_once_while_a_start_holds_the_guard() {
+async fn a_start_of_guiding_without_the_lease_is_refused_while_a_lease_holds_the_guiding_train() {
     let guider = lease_guider();
     let handler = guided_lease_handler(&guider);
-    let start = handler
-        .guide_camera
-        .take_for_start("cam", "start_guiding")
-        .unwrap();
+    ok_text(acquire_lease(&handler, "a").await);
+
+    let result = handler
+        .start_guiding_inner(
+            StartGuidingParams {
+                recalibrate: None,
+                settle_pixels: None,
+                settle_time: None,
+                settle_timeout: None,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
+        .await;
 
     assert_tool_error(
-        Ok(acquire_lease(&handler, "a").await),
-        "acquire_train_lease: the guide camera 'cam' is in use by start_guiding",
+        result,
+        "start_guiding: camera 'cam' in train 'main' is held by lease lease-",
     );
-    assert_eq!(guider.stats_reads(), 0, "a refused acquire read the guider");
-    drop(start);
+    assert!(guard_is_free(&handler), "a refused start took the guard");
 }
 
 #[tokio::test]
@@ -15288,10 +15460,10 @@ async fn a_cancelled_capture_whose_camera_never_idles_gives_its_slot_back_at_the
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_move_of_a_reserved_focuser_waits_from_the_reservation_on() {
+async fn a_move_of_a_reserved_focuser_is_refused_from_the_reservation_on() {
     // The acquire reserves the focuser before it waits on anything: a
-    // move naming no lease waits even while the acquire is still held up
-    // at the camera, with the focuser's own slot free.
+    // move naming no lease is refused even while the acquire is still
+    // held up at the camera, with the focuser's own slot free.
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
     let camera_held = handler
         .equipment
@@ -15304,32 +15476,28 @@ async fn a_move_of_a_reserved_focuser_waits_from_the_reservation_on() {
         tokio::spawn(async move { acquire_lease(&handler, "a").await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let ordinary = {
-        let handler = handler.clone();
-        tokio::spawn(async move {
-            handler
-                .move_focuser_inner(
-                    MoveFocuserParams {
-                        focuser_id: "foc".into(),
-                        position: 1000,
-                        lease_id: None,
-                    },
-                    None,
-                    &Cancel::never(),
-                )
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert_tool_error(
+        handler
+            .move_focuser_inner(
+                MoveFocuserParams {
+                    focuser_id: "foc".into(),
+                    position: 1000,
+                    lease_id: None,
+                },
+                None,
+                &Cancel::never(),
+            )
+            .await,
+        "move_focuser: focuser 'foc' in train 'main' is held by lease lease-",
+    );
     assert!(
-        !ordinary.is_finished(),
-        "a move ran through a focuser an acquire had reserved"
+        !acquire.is_finished(),
+        "the acquire did not wait for the camera"
     );
 
     drop(camera_held);
     ok_text(acquire.await.unwrap());
-    release_lease(&handler, "a").await;
-    ok_text(ordinary.await.unwrap().unwrap());
 }
 
 // -----------------------------------------------------------------------
@@ -15779,6 +15947,7 @@ async fn check(handler: &McpHandler, duration: &str) -> serde_json::Value {
                 CheckCameraParams {
                     camera_id: "cam".to_string(),
                     duration: Some(duration.to_string()),
+                    lease_id: None,
                 },
                 &Cancel::never(),
             )
@@ -15885,6 +16054,7 @@ async fn check_camera_refuses_a_camera_rp_does_not_know() {
             CheckCameraParams {
                 camera_id: "no-such-cam".to_string(),
                 duration: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )

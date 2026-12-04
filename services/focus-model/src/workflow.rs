@@ -189,8 +189,9 @@ pub struct GuideFocusResult {
 /// The `rp` tools the workflow drives, behind a trait so the bodies can
 /// be tested against a mock rig.
 ///
-/// A move, a filter change and a capture take the train lease a
-/// training run holds (`lease_id`), and `None` everywhere else.
+/// A move, a filter change, a capture and the guiding calls carry the
+/// run's train lease (`lease_id`); a put-back sends one again with
+/// `None` once the lease has ended (focus-model.md § The run's lease).
 #[async_trait]
 #[cfg_attr(test, mockall::automock)]
 pub trait FocusRig: Send + Sync {
@@ -232,18 +233,17 @@ pub trait FocusRig: Send + Sync {
     /// Whether the guider reports an active loop; a failed read is an
     /// error the caller turns into a skipped handshake.
     async fn guiding_active(&self) -> Result<bool>;
-    async fn pause_guiding(&self) -> Result<()>;
-    async fn resume_guiding(&self) -> Result<()>;
+    async fn pause_guiding(&self, lease_id: Option<String>) -> Result<()>;
+    async fn resume_guiding(&self, lease_id: Option<String>) -> Result<()>;
     /// `rp`'s guide-metric sweep on the guiding train.
-    async fn auto_focus_guide_train(&self, train_id: &str) -> Result<GuideFocusResult>;
-    /// Take `rp`'s train lease on `train_id` under `lease_id`, for at
-    /// most `max_duration` from its grant; answers once it is granted.
-    async fn acquire_train_lease(
+    async fn auto_focus_guide_train(
         &self,
         train_id: &str,
-        lease_id: &str,
-        max_duration: Duration,
-    ) -> Result<()>;
+        lease_id: Option<String>,
+    ) -> Result<GuideFocusResult>;
+    /// Take `rp`'s train lease on `train_ids` under `lease_id`, claiming
+    /// the mount; answers once it is granted.
+    async fn acquire_train_lease(&self, lease_id: &str, train_ids: Vec<String>) -> Result<()>;
     /// Release the train lease `lease_id`; whether `rp` held it.
     async fn release_train_lease(&self, lease_id: &str) -> Result<bool>;
     /// Whether the caller has cancelled, checked between calls.
@@ -283,6 +283,20 @@ pub struct FocusTrainParams {
     pub train_id: String,
     pub filter: Option<String>,
     pub shared: bool,
+    /// The caller's train lease; `None` takes one of the run's own.
+    pub lease_id: Option<String>,
+}
+
+/// Which train lease a run's calls carry (focus-model.md § The run's
+/// lease).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RunLease<'a> {
+    /// The caller's lease, or the walk's or the procedure's the run is
+    /// one sweep of: the run takes and releases none.
+    Under(&'a str),
+    /// A lease of the run's own, taken once its refusals are behind it
+    /// and released when it has ended.
+    Own,
 }
 
 /// One step of a `shared: true` walk, as the result reports it.
@@ -426,8 +440,7 @@ pub struct TrainContext {
     pub filters: Option<Vec<String>>,
     pub wavelengths: BTreeMap<String, Option<f64>>,
     pub optics: Optics,
-    /// Whether this is the guiding train, whose training run takes
-    /// `rp`'s train lease.
+    /// Whether this is the guiding train.
     pub guiding: bool,
     /// The other trains the terminal focuser is a member of.
     pub focuser_shared_with: Vec<String>,
@@ -767,9 +780,9 @@ struct Guard {
     focuser_id: String,
     started_at: i32,
     guiding_paused: bool,
-    /// The training run's train lease, which the put-back's move runs
-    /// under while `rp` still holds it.
-    lease_id: Option<String>,
+    /// The run's train lease, which the put-back runs under while `rp`
+    /// still holds it.
+    lease_id: String,
 }
 
 impl Guard {
@@ -795,7 +808,7 @@ impl Guard {
             }
         }
         if self.guiding_paused {
-            if let Err(e) = rig.resume_guiding().await {
+            if let Err(e) = resume_under(rig, Some(&self.lease_id)).await {
                 warn!(error = %e, "could not resume guiding after the failed sweep");
                 outstanding.guiding_paused = true;
                 note = Some(note.map_or_else(
@@ -819,13 +832,7 @@ impl Guard {
     /// somewhere else is named rather than assumed home.
     async fn restore(&self, rig: &dyn FocusRig) -> Result<()> {
         for attempt in 0..2 {
-            put_back_move(
-                rig,
-                &self.focuser_id,
-                self.started_at,
-                self.lease_id.as_deref(),
-            )
-            .await?;
+            put_back_move(rig, &self.focuser_id, self.started_at, Some(&self.lease_id)).await?;
             let seen = rig.get_focuser_position(&self.focuser_id).await?.position;
             if seen == self.started_at {
                 return Ok(());
@@ -845,32 +852,29 @@ impl Guard {
     }
 }
 
-/// A put-back's move, under the run's lease. `rp` refuses a call under a
-/// lease it no longer holds (one that ended idle, at its
-/// `max_duration`, or on the safety transition), and the put-back is
-/// then sent again without the lease, as an ordinary move that waits
-/// its turn.
-async fn put_back_move(
+/// A put-back's move, under the run's lease, and sent again without it
+/// once `rp` no longer holds the lease, but not after an operator's
+/// force release ([`lease::put_back_under`]).
+pub(crate) async fn put_back_move(
     rig: &dyn FocusRig,
     focuser_id: &str,
     position: i32,
     lease_id: Option<&str>,
 ) -> Result<i32> {
-    match rig
-        .move_focuser(focuser_id, position, lease_id.map(str::to_owned))
-        .await
-    {
-        Err(e) if lease_id.is_some_and(|id| lease::is_not_held(&e, id)) => {
-            debug!(
-                focuser_id,
-                position,
-                error = %e,
-                "the train lease is no longer held; putting the focuser back without it"
-            );
-            rig.move_focuser(focuser_id, position, None).await
-        }
-        moved => moved,
-    }
+    lease::put_back_under(lease_id, "the focuser's put-back", |lease_id| {
+        rig.move_focuser(focuser_id, position, lease_id)
+    })
+    .await
+}
+
+/// A resume of the guiding a run paused, under the run's lease, and
+/// sent again without it once `rp` no longer holds the lease, but not
+/// after an operator's force release ([`lease::put_back_under`]).
+pub(crate) async fn resume_under(rig: &dyn FocusRig, lease_id: Option<&str>) -> Result<()> {
+    lease::put_back_under(lease_id, "the guiding resume", |lease_id| {
+        rig.resume_guiding(lease_id)
+    })
+    .await
 }
 
 /// The state a sweep starts from: where the focuser is, how warm, and
@@ -993,13 +997,14 @@ fn names_unknown_focuser(error: &FocusModelError, focuser_id: &str) -> bool {
 /// shares this focuser, and sweeping one it does share while
 /// corrections run is what the handshake exists to prevent. A failed
 /// guider read is the documented skip; a failed plan read is not.
-async fn pause_for_sweep(rig: &dyn FocusRig, ctx: &TrainContext) -> Result<bool> {
+async fn pause_for_sweep(rig: &dyn FocusRig, ctx: &TrainContext, lease_id: &str) -> Result<bool> {
     let plan = rig.get_refocus_plan(&ctx.train_id).await?;
-    pause_if_coupled(rig, plan.guide_coupled).await
+    pause_if_coupled(rig, plan.guide_coupled, lease_id).await
 }
 
 /// The handshake itself, for a coupling the caller has already read.
-async fn pause_if_coupled(rig: &dyn FocusRig, guide_coupled: bool) -> Result<bool> {
+/// The pause carries the run's lease, which it keeps alive.
+async fn pause_if_coupled(rig: &dyn FocusRig, guide_coupled: bool, lease_id: &str) -> Result<bool> {
     if !guide_coupled {
         return Ok(false);
     }
@@ -1017,7 +1022,7 @@ async fn pause_if_coupled(rig: &dyn FocusRig, guide_coupled: bool) -> Result<boo
             return Ok(false);
         }
     }
-    rig.pause_guiding().await?;
+    rig.pause_guiding(Some(lease_id.to_owned())).await?;
     Ok(true)
 }
 
@@ -1202,11 +1207,15 @@ pub async fn focus_train(
 ) -> Result<FocusTrainOutcome> {
     // One sweep, and its caller reads the failure rather than acting
     // on it, so nothing here has a pause to inherit.
+    let lease = params
+        .lease_id
+        .as_deref()
+        .map_or(RunLease::Own, RunLease::Under);
     focus_one(
         Session { rig, store, config },
         params,
         progress,
-        Guiding::Own,
+        (Guiding::Own, lease),
         &mut Outstanding::default(),
     )
     .await
@@ -1219,7 +1228,7 @@ pub(crate) async fn focus_one(
     session: Session<'_>,
     params: &FocusTrainParams,
     progress: &dyn Progress,
-    guiding: Guiding,
+    (guiding, lease): (Guiding, RunLease<'_>),
     outstanding: &mut Outstanding,
 ) -> Result<FocusTrainOutcome> {
     let prepared = prepare(session.rig.active, session.store, session.config, params).await?;
@@ -1250,12 +1259,20 @@ pub(crate) async fn focus_one(
         let e = FocusModelError::Sweep(failure.to_string());
         return Err(refuse(session, &prepared, run_base, e).await);
     }
-    // A training run on the guiding train takes the train lease before
-    // the handshake and the first move, so a guider that is guiding
-    // refuses it here, before anything pauses or moves.
-    let lease_id = match take_lease(session, &prepared).await {
-        Ok(lease_id) => lease_id,
-        Err(e) => return Err(refuse(session, &prepared, run_base, e).await),
+    // A run without a lease takes one of its own once the refusals
+    // that need no device are behind it, before the handshake and the
+    // first move, so another workflow's lease refuses it here, before
+    // anything pauses or moves.
+    let own: String;
+    let lease_id = match lease {
+        RunLease::Under(lease_id) => lease_id,
+        RunLease::Own => {
+            own = match take_lease(session.rig, run_trains(&prepared.ctx)).await {
+                Ok(lease_id) => lease_id,
+                Err(e) => return Err(refuse(session, &prepared, run_base, e).await),
+            };
+            own.as_str()
+        }
     };
     let swept = sweep_prepared(
         session,
@@ -1264,26 +1281,26 @@ pub(crate) async fn focus_one(
         Under {
             params,
             guiding,
-            lease_id: lease_id.as_deref(),
+            lease_id,
         },
         progress,
         outstanding,
     )
     .await;
     // After the put-back, whatever the sweep did.
-    if let Some(lease_id) = &lease_id {
+    if matches!(lease, RunLease::Own) {
         release_lease(session.rig.cleanup, lease_id).await;
     }
     swept
 }
 
 /// What a prepared sweep runs under: its grid, who owns the guiding
-/// handshake, and the training run's train lease.
+/// handshake, and the run's train lease.
 #[derive(Clone, Copy)]
 struct Under<'a> {
     params: SweepParams,
     guiding: Guiding,
-    lease_id: Option<&'a str>,
+    lease_id: &'a str,
 }
 
 /// The sweep after its refusals and its lease: the handshake, the
@@ -1302,7 +1319,7 @@ async fn sweep_prepared(
         lease_id,
     } = under;
     let guiding_paused = match guiding {
-        Guiding::Own => match pause_for_sweep(session.rig.active, &prepared.ctx).await {
+        Guiding::Own => match pause_for_sweep(session.rig.active, &prepared.ctx, lease_id).await {
             Ok(paused) => paused,
             // Nothing has moved and nothing was paused, so there is
             // nothing to put back — only the attempt to record.
@@ -1314,7 +1331,7 @@ async fn sweep_prepared(
         focuser_id: prepared.ctx.focuser_id.clone(),
         started_at: prepared.start.position.position,
         guiding_paused: guiding_paused && matches!(guiding, Guiding::Own),
-        lease_id: lease_id.map(str::to_owned),
+        lease_id: lease_id.to_owned(),
     };
 
     let centre = match approach(session.rig, &prepared, lease_id).await {
@@ -1326,7 +1343,7 @@ async fn sweep_prepared(
         rig: session.rig.active,
         train_id: prepared.ctx.train_id.clone(),
         focuser_id: prepared.ctx.focuser_id.clone(),
-        lease_id: lease_id.map(str::to_owned),
+        lease_id: Some(lease_id.to_owned()),
         train: prepared.train.clone(),
         progress,
         frames: Mutex::new(0.0),
@@ -1356,47 +1373,45 @@ async fn sweep_prepared(
     }
 }
 
-/// Take `rp`'s train lease for a training run on the guiding train,
-/// sized from its sweep: `None` for an imaging train, which takes none
-/// (focus-model.md § Training runs on a guiding train).
+/// The trains a run's own lease names: its train, and every other
+/// train its terminal focuser is a member of, the guiding train among
+/// them when the run may pause guiding (focus-model.md § The run's
+/// lease).
+pub(crate) fn run_trains(ctx: &TrainContext) -> Vec<String> {
+    let mut trains = vec![ctx.train_id.clone()];
+    for train_id in &ctx.focuser_shared_with {
+        if !trains.contains(train_id) {
+            trains.push(train_id.clone());
+        }
+    }
+    trains
+}
+
+/// Take a train lease of the run's own on `train_ids`, claiming the
+/// mount, under a fresh id.
 ///
 /// An acquire that fails is released all the same: one the caller gave
 /// up on may have been granted after it stopped waiting.
-async fn take_lease(session: Session<'_>, prepared: &Prepared) -> Result<Option<String>> {
-    if !prepared.ctx.guiding {
-        return Ok(None);
-    }
-    let train_id = &prepared.ctx.train_id;
-    let max_duration = lease::lease_duration(train_id, &prepared.train, &prepared.plan)?;
+pub(crate) async fn take_lease(rig: Rig<'_>, train_ids: Vec<String>) -> Result<String> {
     let lease_id = lease::fresh_id();
-    debug!(
-        train_id = %train_id,
-        lease_id = %lease_id,
-        max_duration = %humantime::format_duration(max_duration),
-        "taking the train lease for a training run"
-    );
-    if let Err(e) = session
-        .rig
-        .active
-        .acquire_train_lease(train_id, &lease_id, max_duration)
-        .await
-    {
-        release_lease(session.rig.cleanup, &lease_id).await;
+    debug!(lease_id = %lease_id, trains = ?train_ids, "taking the run's train lease");
+    if let Err(e) = rig.active.acquire_train_lease(&lease_id, train_ids).await {
+        release_lease(rig.cleanup, &lease_id).await;
         return Err(e);
     }
-    Ok(Some(lease_id))
+    Ok(lease_id)
 }
 
-/// Release a training run's train lease, on the cleanup rig. A release
-/// that fails is logged, not raised: the lease ends on its own 60 s
-/// after its last call.
+/// Release a lease of the run's own, on the cleanup rig. A release
+/// that fails is logged, not raised: the lease ends on its own one idle
+/// window after its last call.
 pub(crate) async fn release_lease(rig: &dyn FocusRig, lease_id: &str) {
     match rig.release_train_lease(lease_id).await {
         Ok(released) => debug!(lease_id, released, "released the train lease"),
         Err(e) => warn!(
             lease_id,
             error = %e,
-            "could not release the train lease; it ends 60 s after its last call"
+            "could not release the train lease; it ends one idle window after its last call"
         ),
     }
 }
@@ -1428,12 +1443,12 @@ pub(crate) fn within_travel(position: &FocuserPosition) -> Result<()> {
 
 /// Move to the predicted start and put the requested filter in the
 /// path: everything between the reads and the walk.
-async fn approach(rig: Rig<'_>, prepared: &Prepared, lease_id: Option<&str>) -> Result<i32> {
+async fn approach(rig: Rig<'_>, prepared: &Prepared, lease_id: &str) -> Result<i32> {
     let ctx = &prepared.ctx;
     let centre = match (prepared.prediction.moved, prepared.prediction.start) {
         (true, Some(start)) => {
             rig.active
-                .move_focuser(&ctx.focuser_id, start, lease_id.map(str::to_owned))
+                .move_focuser(&ctx.focuser_id, start, Some(lease_id.to_owned()))
                 .await?
         }
         _ => prepared.start.position.position,
@@ -1441,7 +1456,7 @@ async fn approach(rig: Rig<'_>, prepared: &Prepared, lease_id: Option<&str>) -> 
     if let (Some(wheel), Some(name)) = (&ctx.filter_wheel_id, prepared.filter.as_deref()) {
         if prepared.start.filter.as_deref() != Some(name) {
             rig.active
-                .set_filter(wheel, name, lease_id.map(str::to_owned))
+                .set_filter(wheel, name, Some(lease_id.to_owned()))
                 .await?;
         }
     }
@@ -1529,12 +1544,14 @@ async fn resume_after(rig: Rig<'_>, guard: &Guard, position: i32) -> Result<()> 
     // drive it again must stop rather than sweep through it. The
     // variant sets the class and not the text: `tool_message` returns
     // a `ToolCall`'s message bare, as it does a `Workflow`'s.
-    rig.cleanup.resume_guiding().await.map_err(|e| {
-        FocusModelError::ToolCall(format!(
-            "the sweep finished at {position} but {GUIDING_NOT_RESUMED}: {}",
-            e.tool_message()
-        ))
-    })
+    resume_under(rig.cleanup, Some(&guard.lease_id))
+        .await
+        .map_err(|e| {
+            FocusModelError::ToolCall(format!(
+                "the sweep finished at {position} but {GUIDING_NOT_RESUMED}: {}",
+                e.tool_message()
+            ))
+        })
 }
 
 /// A call that failed before the sweep: mark the run, put back, record.
@@ -1868,11 +1885,50 @@ pub async fn focus_shared(
         return Err(no_capture_step(&params.train_id));
     }
     check_capture_steps(rig.active, &params.train_id, &plan).await?;
-    let mut paused = pause_if_coupled(rig.active, plan.guide_coupled).await?;
+    // One lease for the whole walk, every run train of it, taken once
+    // the refusals that need no device are behind it.
+    let own = match params.lease_id {
+        Some(_) => None,
+        None => Some(take_lease(rig, walk_trains(&params.train_id, &plan)).await?),
+    };
+    let lease_id = params
+        .lease_id
+        .as_deref()
+        .or(own.as_deref())
+        .unwrap_or_default();
+    let walked = walk_under(session, &plan, params, progress, lease_id).await;
+    if let Some(own) = &own {
+        release_lease(rig.cleanup, own).await;
+    }
+    walked
+}
+
+/// Every train a walk reaches: the train it was asked for and each
+/// step's run train, each once.
+fn walk_trains(train_id: &str, plan: &RefocusPlan) -> Vec<String> {
+    let mut trains = vec![train_id.to_owned()];
+    for step in &plan.steps {
+        if !trains.contains(&step.run_train_id) {
+            trains.push(step.run_train_id.clone());
+        }
+    }
+    trains
+}
+
+/// The walk under its lease: the pause, the steps, the resume.
+async fn walk_under(
+    session: Session<'_>,
+    plan: &RefocusPlan,
+    params: &FocusTrainParams,
+    progress: &dyn Progress,
+    lease_id: &str,
+) -> Result<FocusTrainOutcome> {
+    let rig = session.rig;
+    let mut paused = pause_if_coupled(rig.active, plan.guide_coupled, lease_id).await?;
     let walked_paused = paused;
 
-    let walked = walk_plan(session, &plan, params, progress, &mut paused).await;
-    let resumed = release_guiding(rig, &mut paused, "after the shared walk").await;
+    let walked = walk_plan(session, plan, params, progress, (&mut paused, lease_id)).await;
+    let resumed = release_guiding(rig, &mut paused, "after the shared walk", lease_id).await;
 
     let (steps, mut outcome) = match walked {
         Ok(walked) => walked,
@@ -1896,17 +1952,17 @@ async fn walk_plan(
     plan: &RefocusPlan,
     params: &FocusTrainParams,
     progress: &dyn Progress,
-    paused: &mut bool,
+    (paused, lease_id): (&mut bool, &str),
 ) -> Result<(Vec<StepOutcome>, FocusTrainOutcome)> {
     let mut steps = Vec::new();
     let mut last: Option<FocusTrainOutcome> = None;
     for step in &plan.steps {
         if step.is_guide() {
-            release_guiding(session.rig, paused, "before the guide step").await?;
+            release_guiding(session.rig, paused, "before the guide step", lease_id).await?;
             let guide = session
                 .rig
                 .active
-                .auto_focus_guide_train(&step.run_train_id)
+                .auto_focus_guide_train(&step.run_train_id, Some(lease_id.to_owned()))
                 .await?;
             steps.push(StepOutcome {
                 focuser_id: step.focuser_id.clone(),
@@ -1922,14 +1978,16 @@ async fn walk_plan(
             train_id: step.run_train_id.clone(),
             filter: params.filter.clone(),
             shared: false,
+            lease_id: None,
         };
-        // The walk holds the pause and resumes it after the last
-        // step, so a step never has one of its own to leave behind.
+        // The walk holds the pause and the lease, and resumes the pause
+        // after the last step, so a step never has one of its own to
+        // leave behind.
         let outcome = focus_one(
             session,
             &step_params,
             progress,
-            Guiding::Held { paused: *paused },
+            (Guiding::Held { paused: *paused }, RunLease::Under(lease_id)),
             &mut Outstanding::default(),
         )
         .await?;
@@ -1950,11 +2008,16 @@ async fn walk_plan(
 /// Resume the walk's guiding pause, once, on the cleanup rig. The
 /// pause is only cleared when the resume lands, so a walk whose first
 /// attempt failed tries once more on its way out.
-async fn release_guiding(rig: Rig<'_>, paused: &mut bool, when: &str) -> Result<()> {
+async fn release_guiding(
+    rig: Rig<'_>,
+    paused: &mut bool,
+    when: &str,
+    lease_id: &str,
+) -> Result<()> {
     if !*paused {
         return Ok(());
     }
-    let resumed = rig.cleanup.resume_guiding().await;
+    let resumed = resume_under(rig.cleanup, Some(lease_id)).await;
     *paused = resumed.is_err();
     resumed.map_err(|e| {
         FocusModelError::ToolCall(format!(
@@ -2446,6 +2509,22 @@ mod tests {
                 })
             })
         });
+        // Every run takes a train lease of its own.
+        rig.expect_acquire_train_lease()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        rig
+    }
+
+    /// A cleanup rig that expects nothing but the release of the run's
+    /// own lease.
+    fn releasing_rig() -> MockFocusRig {
+        releases(MockFocusRig::new())
+    }
+
+    /// `rig`, answering the release of the run's own lease.
+    fn releases(mut rig: MockFocusRig) -> MockFocusRig {
+        rig.expect_release_train_lease()
+            .returning(|_| Box::pin(async { Ok(true) }));
         rig
     }
 
@@ -2488,7 +2567,7 @@ mod tests {
                 })
             })
         });
-        rig
+        releases(rig)
     }
 
     fn params(filter: Option<&str>) -> FocusTrainParams {
@@ -2496,6 +2575,7 @@ mod tests {
             train_id: "main".to_owned(),
             filter: filter.map(str::to_owned),
             shared: false,
+            lease_id: None,
         }
     }
 
@@ -2555,7 +2635,7 @@ mod tests {
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 25_010);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -2618,7 +2698,7 @@ mod tests {
                 });
                 Box::pin(async move { Ok(rp_frame(Some(hfr), 3, drifted)) })
             });
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -2673,7 +2753,7 @@ mod tests {
                 let hfr = (!clouded).then(|| (f64::from(at.get() - 25_010) / 10.0).hypot(1.0));
                 Box::pin(async move { Ok(rp_frame(hfr, 100, stars)) })
             });
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
         let two_frames = config(&CONFIGURED.replace(
             r#""max_attempts": 1"#,
             r#""max_attempts": 1, "frames_per_step": 2"#,
@@ -2714,7 +2794,7 @@ mod tests {
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 25_010);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -2754,7 +2834,7 @@ mod tests {
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 25_100);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -3005,7 +3085,7 @@ mod tests {
         let position = Position::new(25_000);
         let mut active = rig(&position);
         starless_then_a_v(&mut active, &position, 25_010);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -3122,6 +3202,9 @@ mod tests {
         // The caller goes away before the first move.
         active.expect_is_cancelled().returning(|| true);
         active.expect_move_focuser().times(0);
+        active
+            .expect_acquire_train_lease()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
         let mut cleanup = cleanup_rig(&position, 25_000);
 
         let err = focus_train(
@@ -3154,7 +3237,7 @@ mod tests {
             .withf(|wheel, filter, _| wheel == "main-fw" && filter == "Ha")
             .times(1)
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -3196,7 +3279,7 @@ mod tests {
         let position = Position::new(25_000);
         let mut active = rig(&position);
         measures_a_v(&mut active, &position, 25_010);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -3245,13 +3328,13 @@ mod tests {
         active
             .expect_pause_guiding()
             .times(1)
-            .returning(|| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
         active.expect_resume_guiding().times(0);
-        let mut cleanup = MockFocusRig::new();
+        let mut cleanup = releasing_rig();
         cleanup
             .expect_resume_guiding()
             .times(1)
-            .returning(|| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
 
         let outcome = focus_train(
             Rig {
@@ -3294,7 +3377,7 @@ mod tests {
             });
             active.expect_pause_guiding().times(0);
             active.expect_resume_guiding().times(0);
-            let cleanup = MockFocusRig::new();
+            let cleanup = releasing_rig();
 
             let outcome = focus_train(
                 Rig {
@@ -3332,7 +3415,7 @@ mod tests {
             },
         );
         measures_a_v(&mut active, &position, 25_010);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_shared(
             Rig {
@@ -3345,6 +3428,7 @@ mod tests {
                 train_id: "main".to_owned(),
                 filter: None,
                 shared: true,
+                lease_id: None,
             },
             &NoProgress,
         )
@@ -3398,6 +3482,7 @@ mod tests {
                 train_id: "main".to_owned(),
                 filter: None,
                 shared: true,
+                lease_id: None,
             },
             &NoProgress,
         )
@@ -3687,7 +3772,7 @@ mod tests {
         let position = Position::new(25_000);
         let mut active = rig_without_a_plan(&position);
         active.expect_measure_stars().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_train(
             Rig {
@@ -3786,10 +3871,10 @@ mod tests {
         active
             .expect_pause_guiding()
             .times(1)
-            .returning(|| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
         active.expect_resume_guiding().times(0);
-        let mut cleanup = MockFocusRig::new();
-        cleanup.expect_resume_guiding().times(1).returning(|| {
+        let mut cleanup = releasing_rig();
+        cleanup.expect_resume_guiding().times(1).returning(|_| {
             Box::pin(async { Err(FocusModelError::ToolCall("the guider is gone".to_owned())) })
         });
 
@@ -3869,6 +3954,15 @@ mod tests {
             let plan = plan.clone();
             Box::pin(async move { Ok(plan) })
         });
+        // One lease for the walk: every train it reaches, the guide
+        // step's among them.
+        active
+            .expect_acquire_train_lease()
+            .withf(|lease_id, trains| {
+                lease_id.starts_with("focus-model-") && trains == &["main", "upper", "guide"]
+            })
+            .times(1)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
         let mut active = base_rig(active, &position);
         measures_a_v(&mut active, &position, 25_010);
         active
@@ -3876,13 +3970,15 @@ mod tests {
             .returning(|| Box::pin(async { Ok(true) }));
         active
             .expect_pause_guiding()
+            .withf(Option::is_some)
             .times(1)
-            .returning(|| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
         active.expect_resume_guiding().times(0);
         active
             .expect_auto_focus_guide_train()
+            .withf(|train_id, lease_id| train_id == "guide" && lease_id.is_some())
             .times(1)
-            .returning(|_| {
+            .returning(|_, _| {
                 Box::pin(async {
                     Ok(GuideFocusResult {
                         final_position: Some(9_000),
@@ -3894,8 +3990,13 @@ mod tests {
         let mut cleanup = MockFocusRig::new();
         cleanup
             .expect_resume_guiding()
+            .withf(Option::is_some)
             .times(1)
-            .returning(|| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
+        cleanup
+            .expect_release_train_lease()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(true) }));
 
         let outcome = focus_shared(
             Rig {
@@ -3922,6 +4023,7 @@ mod tests {
                 train_id: "main".to_owned(),
                 filter: None,
                 shared: true,
+                lease_id: None,
             },
             &NoProgress,
         )
@@ -3934,6 +4036,59 @@ mod tests {
         assert_eq!(steps[2].metric, "guide");
         assert_eq!(steps[2].position, Some(9_000));
         assert!(outcome.guiding_paused, "the walk held the pause");
+        active.checkpoint();
+        cleanup.checkpoint();
+    }
+
+    /// A run under its caller's lease carries it on every call and
+    /// takes and releases no lease of its own.
+    #[tokio::test]
+    async fn a_run_under_the_callers_lease_takes_no_lease_of_its_own() {
+        let store = FocusStore::in_memory();
+        let position = Position::new(25_000);
+        let mut active = MockFocusRig::new();
+        active.expect_acquire_train_lease().times(0);
+        let at = position.clone();
+        active
+            .expect_move_focuser()
+            .withf(|_, _, lease_id| lease_id.as_deref() == Some("night"))
+            .returning(move |_, to, _| {
+                at.set(to);
+                Box::pin(async move { Ok(to) })
+            });
+        active
+            .expect_capture()
+            .withf(|_, _, lease_id| lease_id.as_deref() == Some("night"))
+            .returning(|_, _, _| {
+                Box::pin(async {
+                    Ok(CaptureResult {
+                        document_id: "doc".to_owned(),
+                    })
+                })
+            });
+        active
+            .expect_get_refocus_plan()
+            .returning(|_| Box::pin(async { Ok(RefocusPlan::default()) }));
+        let mut active = base_rig(active, &position);
+        measures_a_v(&mut active, &position, 25_010);
+        let mut cleanup = MockFocusRig::new();
+        cleanup.expect_release_train_lease().times(0);
+
+        focus_train(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config(CONFIGURED),
+            &FocusTrainParams {
+                lease_id: Some("night".to_owned()),
+                ..params(None)
+            },
+            &NoProgress,
+        )
+        .await
+        .unwrap();
         active.checkpoint();
         cleanup.checkpoint();
     }
@@ -3968,7 +4123,7 @@ mod tests {
         );
         active.expect_pause_guiding().times(0);
         active.expect_auto_focus_guide_train().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_shared(
             Rig {
@@ -3981,6 +4136,7 @@ mod tests {
                 train_id: "guide".to_owned(),
                 filter: None,
                 shared: true,
+                lease_id: None,
             },
             &NoProgress,
         )
@@ -4015,7 +4171,7 @@ mod tests {
             },
         );
         active.expect_auto_focus_guide_train().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_shared(
             Rig {
@@ -4028,6 +4184,7 @@ mod tests {
                 train_id: "guide".to_owned(),
                 filter: None,
                 shared: true,
+                lease_id: None,
             },
             &NoProgress,
         )
@@ -4247,7 +4404,7 @@ mod tests {
         );
         let mut active = rig(&position);
         active.expect_measure_stars().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_train(
             Rig {
@@ -4290,7 +4447,7 @@ mod tests {
             .expect_get_refocus_plan()
             .returning(|_| Box::pin(async { Ok(RefocusPlan::default()) }));
         active.expect_measure_stars().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_train(
             Rig {
@@ -4341,7 +4498,7 @@ mod tests {
         });
         active.expect_pause_guiding().times(0);
         active.expect_measure_stars().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_train(
             Rig {
@@ -4383,7 +4540,7 @@ mod tests {
         active
             .expect_guiding_active()
             .returning(|| Box::pin(async { Ok(true) }));
-        active.expect_pause_guiding().returning(|| {
+        active.expect_pause_guiding().returning(|_| {
             Box::pin(async {
                 Err(FocusModelError::ToolCall(
                     "the guider will not pause".to_owned(),
@@ -4391,7 +4548,7 @@ mod tests {
             })
         });
         active.expect_measure_stars().times(0);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let err = focus_train(
             Rig {
@@ -4435,7 +4592,7 @@ mod tests {
         let mut active = rig(&position);
         measures_nothing(&mut active);
 
-        let mut cleanup = MockFocusRig::new();
+        let mut cleanup = releasing_rig();
         let at = position.clone();
         let moves = Arc::new(Mutex::new(0_u32));
         let counted = Arc::clone(&moves);
@@ -4493,7 +4650,7 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(RefocusPlan::default()) }));
         let mut active = base_rig(active, &position);
         measures_a_v(&mut active, &position, 25_010);
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
 
         let outcome = focus_train(
             Rig {
@@ -4558,7 +4715,7 @@ mod tests {
         focus_train(
             Rig {
                 active,
-                cleanup: &MockFocusRig::new(),
+                cleanup: &releasing_rig(),
             },
             store,
             &config(STAND_IN),
@@ -4845,23 +5002,26 @@ mod tests {
             .returning(|| Box::pin(async { Ok(true) }));
         active
             .expect_pause_guiding()
-            .returning(|| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
         active.expect_auto_focus_guide_train().times(0);
-        let mut cleanup = MockFocusRig::new();
+        let mut cleanup = releasing_rig();
         let attempts = Arc::new(Mutex::new(0_u32));
         let seen = Arc::clone(&attempts);
-        cleanup.expect_resume_guiding().times(2).returning(move || {
-            let mut count = seen.lock().unwrap();
-            *count += 1;
-            let first = *count == 1;
-            Box::pin(async move {
-                if first {
-                    Err(FocusModelError::ToolCall("the guider said no".to_owned()))
-                } else {
-                    Ok(())
-                }
-            })
-        });
+        cleanup
+            .expect_resume_guiding()
+            .times(2)
+            .returning(move |_| {
+                let mut count = seen.lock().unwrap();
+                *count += 1;
+                let first = *count == 1;
+                Box::pin(async move {
+                    if first {
+                        Err(FocusModelError::ToolCall("the guider said no".to_owned()))
+                    } else {
+                        Ok(())
+                    }
+                })
+            });
 
         let err = focus_shared(
             Rig {
@@ -4874,6 +5034,7 @@ mod tests {
                 train_id: "main".to_owned(),
                 filter: None,
                 shared: true,
+                lease_id: None,
             },
             &NoProgress,
         )
@@ -4954,10 +5115,6 @@ mod tests {
         }
     }"#;
 
-    /// The lease `GUIDING`'s sweep asks for: 11 frames at 10 ms + 2 s
-    /// and 13 moves at 2 s is 49 s, and half again is 74 s.
-    const GUIDING_LEASE: &str = "1m 14s";
-
     fn guiding_info(shared_with: &[&str]) -> TrainInfo {
         TrainInfo {
             purpose: Some("guiding".to_owned()),
@@ -4971,6 +5128,7 @@ mod tests {
             train_id: "guide".to_owned(),
             filter: None,
             shared: false,
+            lease_id: None,
         }
     }
 
@@ -4998,6 +5156,9 @@ mod tests {
         }
     }
 
+    /// The why of a lease the unsafe transition ended.
+    const ENDED: &str = "ended at the unsafe transition";
+
     fn lease_name(lease_id: Option<String>) -> String {
         lease_id.unwrap_or_else(|| "-".to_owned())
     }
@@ -5005,8 +5166,7 @@ mod tests {
     /// The guiding train's active client, logging the acquire, the
     /// guider read, and each move and capture with the lease it ran
     /// under. Its plan is guide-coupled, so the handshake reads the
-    /// guider, which reports no loop: `rp` grants a guiding train's
-    /// lease only with the guider idle.
+    /// guider, which reports no loop.
     /// An answer `rig` already holds keeps winning.
     fn guiding_rig(
         mut rig: MockFocusRig,
@@ -5031,11 +5191,8 @@ mod tests {
         });
         let seen = log.clone();
         rig.expect_acquire_train_lease()
-            .returning(move |train_id, lease_id, max_duration| {
-                seen.push(format!(
-                    "acquire {train_id} {lease_id} {}",
-                    humantime::format_duration(max_duration)
-                ));
+            .returning(move |lease_id, train_ids| {
+                seen.push(format!("acquire {} {lease_id}", train_ids.join(",")));
                 Box::pin(async move {
                     match refusal {
                         Some(text) => Err(FocusModelError::ToolCall(text.to_owned())),
@@ -5062,16 +5219,19 @@ mod tests {
     }
 
     /// The put-back client, logging each move with its lease and the
-    /// release. With `held` false `rp` has ended the lease, and refuses
-    /// a move under it.
-    fn guiding_cleanup(position: &Position, log: &Log, held: bool) -> MockFocusRig {
+    /// release. With `ended` `rp` has ended the lease for that reason,
+    /// and refuses a move under it.
+    fn guiding_cleanup(
+        position: &Position,
+        log: &Log,
+        ended: Option<&'static str>,
+    ) -> MockFocusRig {
         let mut rig = MockFocusRig::new();
         let (seen, at) = (log.clone(), position.clone());
         rig.expect_move_focuser().returning(move |_, to, lease_id| {
             seen.push(format!("put back {to} {}", lease_name(lease_id.clone())));
-            if let (false, Some(id)) = (held, lease_id) {
-                let text =
-                    format!("move_focuser: lease '{id}' is not held: it reached its max_duration");
+            if let (Some(why), Some(id)) = (ended, lease_id) {
+                let text = format!("move_focuser: lease '{id}' is not held: {why}");
                 return Box::pin(async move { Err(FocusModelError::ToolCall(text)) });
             }
             at.set(to);
@@ -5120,7 +5280,7 @@ mod tests {
         active
             .expect_get_train_info()
             .returning(|_| Box::pin(async { Ok(guiding_info(&["main"])) }));
-        let cleanup = MockFocusRig::new();
+        let cleanup = releasing_rig();
         let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
@@ -5182,7 +5342,7 @@ mod tests {
         let log = Log::default();
         let mut active = guiding_rig(MockFocusRig::new(), &position, &log, None);
         measures_nothing(&mut active);
-        let cleanup = guiding_cleanup(&position, &log, true);
+        let cleanup = guiding_cleanup(&position, &log, None);
         let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
@@ -5196,10 +5356,7 @@ mod tests {
         let (head, rest) = entries.split_at(2);
         assert_eq!(
             head,
-            [
-                format!("acquire guide {id} {GUIDING_LEASE}"),
-                "guiding?".to_owned()
-            ],
+            [format!("acquire guide {id}"), "guiding?".to_owned()],
             "the lease comes before the handshake"
         );
         let (walk, tail) = rest.split_at(rest.len() - 2);
@@ -5227,10 +5384,10 @@ mod tests {
     async fn a_refused_lease_moves_nothing_is_released_and_is_recorded() {
         let position = Position::new(25_000);
         let log = Log::default();
-        let refusal = "acquire_train_lease: the guider is guiding; rp uses the guide camera \
-                       'guide-cam' only while the guider is idle";
+        let refusal = "acquire_train_lease: focuser 'guide-focuser' in train 'guide' is held \
+                       by lease lease-1a2b3c4d (guide-darks)";
         let active = guiding_rig(MockFocusRig::new(), &position, &log, Some(refusal));
-        let cleanup = guiding_cleanup(&position, &log, true);
+        let cleanup = guiding_cleanup(&position, &log, None);
         let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
@@ -5241,10 +5398,7 @@ mod tests {
         let id = log.lease_id();
         assert_eq!(
             log.entries(),
-            [
-                format!("acquire guide {id} {GUIDING_LEASE}"),
-                format!("release {id}")
-            ]
+            [format!("acquire guide {id}"), format!("release {id}")]
         );
         assert_eq!(position.get(), 25_000);
         let record = store.get("guide").await.unwrap().unwrap();
@@ -5253,7 +5407,7 @@ mod tests {
             record.runs[0]
                 .error
                 .as_deref()
-                .is_some_and(|e| e.contains("the guider is guiding")),
+                .is_some_and(|e| e.contains("is held by lease lease-1a2b3c4d (guide-darks)")),
             "{:?}",
             record.runs[0].error
         );
@@ -5270,11 +5424,11 @@ mod tests {
         active.expect_capture().returning(move |_, _, lease_id| {
             let lease = lease_name(lease_id);
             seen.push(format!("capture {lease}"));
-            let text = format!("capture: lease '{lease}' is not held: it reached its max_duration");
+            let text = format!("capture: lease '{lease}' is not held: {ENDED}");
             Box::pin(async move { Err(FocusModelError::ToolCall(text)) })
         });
         let active = guiding_rig(active, &position, &log, None);
-        let cleanup = guiding_cleanup(&position, &log, false);
+        let cleanup = guiding_cleanup(&position, &log, Some(ENDED));
         let store = FocusStore::in_memory();
 
         let err = train_guide(&active, &cleanup, GUIDING, &store)
@@ -5283,7 +5437,7 @@ mod tests {
 
         assert!(
             err.tool_message()
-                .contains("is not held: it reached its max_duration"),
+                .contains(&format!("is not held: {ENDED}")),
             "{err}"
         );
         let id = log.lease_id();
@@ -5299,36 +5453,41 @@ mod tests {
         assert_eq!(position.get(), 25_000);
     }
 
-    /// A run that cannot finish inside the longest lease is refused
-    /// before the lease is asked for, and recorded.
+    /// An operator who released the run's lease by its handle holds the
+    /// devices now: the put-back `rp` refuses under the lease is not
+    /// sent again, and the error names it.
     #[tokio::test]
-    async fn a_run_longer_than_a_lease_is_refused_before_the_acquire() {
+    async fn a_run_whose_lease_an_operator_released_puts_nothing_back() {
+        const FORCED: &str = "released by an operator, by its handle";
         let position = Position::new(25_000);
         let log = Log::default();
-        let active = guiding_rig(MockFocusRig::new(), &position, &log, None);
-        let cleanup = MockFocusRig::new();
+        let mut active = MockFocusRig::new();
+        let seen = log.clone();
+        active.expect_capture().returning(move |_, _, lease_id| {
+            let lease = lease_name(lease_id);
+            seen.push(format!("capture {lease}"));
+            let text = format!("capture: lease '{lease}' is not held: {FORCED}");
+            Box::pin(async move { Err(FocusModelError::ToolCall(text)) })
+        });
+        let active = guiding_rig(active, &position, &log, None);
+        let cleanup = guiding_cleanup(&position, &log, Some(FORCED));
         let store = FocusStore::in_memory();
-        let long = r#"{
-            "mcp_server_url": "http://127.0.0.1:1/mcp",
-            "trains": {
-                "guide": {
-                    "duration": "60s", "step_size": 10, "half_width": 40,
-                    "frames_per_step": 5, "max_attempts": 5
-                }
-            }
-        }"#;
 
-        let err = train_guide(&active, &cleanup, long, &store)
+        let err = train_guide(&active, &cleanup, GUIDING, &store)
             .await
             .unwrap_err();
 
+        let id = log.lease_id();
+        assert!(err.tool_message().contains(FORCED), "{err}");
+        let entries = log.entries();
         assert!(
-            err.tool_message()
-                .contains("longer than the 10m a lease may last"),
-            "{err}"
+            !entries.iter().any(|entry| entry.ends_with(" -")),
+            "a put-back went out without the lease: {entries:?}"
         );
-        assert!(log.entries().is_empty(), "{:?}", log.entries());
-        assert_eq!(store.get("guide").await.unwrap().unwrap().runs.len(), 1);
+        assert_eq!(
+            entries[entries.len() - 2..],
+            [format!("put back 25000 {id}"), format!("release {id}")]
+        );
     }
 
     /// A plan whose critical focus zone is `cfz_steps`.

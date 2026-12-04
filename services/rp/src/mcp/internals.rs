@@ -30,13 +30,13 @@ use crate::equipment::camera::{optional_read, CameraInvariants};
 use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
-use crate::guide_camera::{GuardHold, User};
+use crate::guide_camera::GuardHold;
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
 use crate::persistence::fits_header;
 use crate::persistence::{
     self, CachedImage, CachedPixels, ExposureDocument, MountPointing, ResolvedDocument,
 };
-use crate::train_lease::{CallKind, LeaseCall};
+use crate::train_lease::{Admission, LeaseCall, Reach, CAMERA};
 
 use super::gate;
 use super::handler::McpHandler;
@@ -51,6 +51,17 @@ use super::rig_state::{self, Framing, GuidingStartRead, RigState};
 pub(crate) struct DeviceHold {
     _slot: Option<SlotGuard>,
     _call: Option<LeaseCall>,
+}
+
+/// The tool that moves a device of `kind`, which leads a lease's
+/// refusal of the move.
+fn device_tool(kind: &str) -> &'static str {
+    match kind {
+        "focuser" => "move_focuser",
+        "filter wheel" => "set_filter",
+        "rotator" => "move_rotator",
+        _ => "the call",
+    }
 }
 
 /// Backstop grace added to the requested exposure `duration` to bound
@@ -811,8 +822,7 @@ type Abandoned = (
 /// a start of guiding: the guide camera guard is kept as long as the
 /// slot. `Idle` and `Error` both mean the camera is not exposing.
 /// Under a train lease the call under it is kept too, so the lease
-/// keeps the camera until then, but no longer keeps an ending lease's
-/// permit.
+/// keeps the camera, and lives, until then.
 fn wind_down(
     cam: &Arc<dyn Camera>,
     camera_id: &str,
@@ -820,11 +830,8 @@ fn wind_down(
     started: Instant,
     duration: Duration,
 ) {
-    let (mut hold, permit, mut lease_call) = abandoned;
+    let (mut hold, permit, lease_call) = abandoned;
     drop(permit);
-    if let Some(call) = lease_call.as_mut() {
-        call.mark_cancelled();
-    }
     let backstop = started
         .checked_add(duration.saturating_add(CAPTURE_READOUT_GRACE))
         .unwrap_or(started);
@@ -1996,12 +2003,13 @@ impl McpHandler {
     pub(crate) async fn do_check_camera(
         &self,
         camera_id: &str,
+        lease_id: Option<&str>,
         duration: Duration,
         cancel: &Cancel,
     ) -> CameraCheck {
         let mut hold = CameraHold::default();
         let check = self
-            .check_holding(camera_id, duration, &mut hold, cancel)
+            .check_holding(camera_id, lease_id, duration, &mut hold, cancel)
             .await;
         hold.release();
         drop(hold);
@@ -2014,6 +2022,7 @@ impl McpHandler {
     async fn check_holding(
         &self,
         camera_id: &str,
+        lease_id: Option<&str>,
         duration: Duration,
         hold: &mut CameraHold,
         cancel: &Cancel,
@@ -2026,7 +2035,7 @@ impl McpHandler {
             lease_call: _lease_call,
             indoor_slot: _indoor_slot,
         } = match self
-            .claim_camera(camera_id, None, false, cancel, hold)
+            .claim_camera(camera_id, lease_id, false, cancel, hold)
             .await
         {
             Ok(claim) => claim,
@@ -2738,12 +2747,13 @@ impl McpHandler {
     /// cancelled in either returns `Err` without touching the camera. A
     /// camera that has never connected is refused before either wait.
     ///
-    /// Under a train lease (`lease_id`), the call is admitted first —
-    /// refused when the lease is not held or does not hold the camera —
-    /// and then takes the lease's slot for the camera and no permit: the
-    /// lease holds the camera's slot and the gate (rp.md § Train Lease).
-    /// Without one, a capture through a camera a lease reserves waits
-    /// for the lease to end before it takes the slot.
+    /// The lease book decides the call first, at once (rp.md § Train
+    /// Lease): under the train lease it carries (`lease_id`), refused
+    /// when the lease is not held or the camera is not the lease's, the
+    /// capture takes the lease's slot for the camera, since the lease
+    /// holds the camera's own; without one, a capture through a camera
+    /// a lease holds or drains is refused, naming the lease. Either way
+    /// it takes the motion-gate permit as any capture does.
     ///
     /// The slot goes into `hold` as soon as the capture has it, and so
     /// does the guide camera guard, which a capture through the guide
@@ -2784,33 +2794,37 @@ impl McpHandler {
             .equipment
             .find_camera(camera_id)
             .ok_or_else(|| format!("camera not found: {camera_id}"))?;
-        let lease_call = lease_id
-            .map(|lease_id| self.leases.admit(lease_id, CallKind::Capture { camera_id }))
-            .transpose()?;
+        let lease_call = self
+            .leases
+            .admit(
+                lease_id,
+                Reach::Device {
+                    kind: CAMERA,
+                    id: camera_id,
+                },
+                &self.trains,
+            )
+            .map_err(|e| format!("capture: {e}"))?
+            .into_call();
         let not_connected = || format!("camera not connected: {camera_id}");
         if cam_entry.device().is_none() {
             return Err(not_connected());
         }
-        if let Some(call) = &lease_call {
-            hold.slot = Some(tokio::select! {
+        hold.slot = Some(if let Some(call) = &lease_call {
+            tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
-                slot = call.slot() => slot,
-            });
+                slot = call.slot() => slot.ok_or_else(|| format!("camera '{camera_id}' has no slot in its lease"))?,
+            }
         } else {
-            self.wait_out_leases(&[camera_id], cancel).await?;
-            hold.slot = Some(tokio::select! {
+            tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
                 slot = cam_entry.capture_slot() => slot,
-            });
-        }
+            }
+        });
         hold.guard = self.take_guide_camera_guard(camera_id, cancel).await?;
-        let motion_permit = if lease_call.is_some() {
-            None
-        } else {
-            self.train_permit(camera_id, cancel).await?
-        };
+        let motion_permit = self.train_permit(camera_id, cancel).await?;
         let indoor_slot = if needs_the_sky {
             None
         } else {
@@ -2852,7 +2866,6 @@ impl McpHandler {
         debug!(%camera_id, "a capture through the guide camera takes the guide camera guard");
         let taken = self.guide_camera.take_for_use(
             camera_id,
-            User::Capture,
             guider.as_ref(),
             self.guider_defaults.timeout,
         );
@@ -2885,36 +2898,79 @@ impl McpHandler {
             .and_then(|train| train.camera_id())
     }
 
-    /// Wait until no train lease reserves any of `ids` (rp.md § Train
-    /// Lease, "Calls under the lease"): an ordinary call through a
-    /// camera or device a lease reserves waits for the lease to give
-    /// everything back, then takes its slot as usual. The wait is
-    /// raced against `cancel`.
-    pub(crate) async fn wait_out_leases(
+    /// Decide an actuating call that reaches `reach` (rp.md § Train
+    /// Lease): the call under the lease it carries, `None` for one that
+    /// runs free, or the refusal led by `tool`'s name.
+    pub(crate) fn lease_call(
         &self,
-        ids: &[&str],
+        tool: &str,
+        lease_id: Option<&str>,
+        reach: Reach<'_>,
+    ) -> std::result::Result<Option<LeaseCall>, String> {
+        self.leases
+            .admit(lease_id, reach, &self.trains)
+            .map(Admission::into_call)
+            .map_err(|e| format!("{tool}: {e}"))
+    }
+
+    /// What a start of guiding, a dither or a resume reaches (rp.md
+    /// § Train Lease, "Guiding under the lease"): the guiding train's
+    /// camera, when there is one, and the mount.
+    pub(crate) fn guiding_reach(&self) -> Reach<'_> {
+        Reach::Guiding {
+            camera_id: self.trains.guiding_train().and_then(|t| t.camera_id()),
+        }
+    }
+
+    /// A securing call's admission (rp.md § Train Lease, "Calls without
+    /// the lease"): never refused, and under the lease it carries while
+    /// that lease is held, so the call keeps it alive.
+    pub(crate) fn securing_call(&self, lease_id: Option<&str>) -> Option<LeaseCall> {
+        self.leases
+            .admit(lease_id, Reach::Securing, &self.trains)
+            .ok()
+            .and_then(Admission::into_call)
+    }
+
+    /// What `open_cover` or `calibrator_on` holds for its whole run:
+    /// under a held train lease, the lease's slot for the cover and the
+    /// call under the lease; without one, nothing, since a cover
+    /// calibrator has no slot of its own (rp.md § Train Lease, "The
+    /// acquire reserves at once"). One without a lease, on a cover a
+    /// lease holds, is refused at once, naming the lease.
+    pub(crate) async fn cover_hold(
+        &self,
+        tool: &str,
+        calibrator_id: &str,
+        lease_id: Option<&str>,
         cancel: &Cancel,
-    ) -> std::result::Result<(), String> {
-        while let Some((lease_id, released)) = self.leases.reserving(ids) {
-            debug!(
-                ?ids,
-                lease_id, "waiting for the train lease that reserves this device to end"
-            );
-            tokio::select! {
+    ) -> std::result::Result<DeviceHold, String> {
+        let reach = Reach::Device {
+            kind: "cover calibrator",
+            id: calibrator_id,
+        };
+        let call = self.lease_call(tool, lease_id, reach)?;
+        let slot = match &call {
+            Some(call) => tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
-                () = released.cancelled() => {}
-            }
-        }
-        Ok(())
+                slot = call.slot() => slot,
+            },
+            None => None,
+        };
+        Ok(DeviceHold {
+            _slot: slot,
+            _call: call,
+        })
     }
 
     /// What a move, rotation or filter change holds for its whole run:
     /// its device's slot, or, under a held train lease, the lease's
     /// slot for the device and the call under the lease (rp.md § Train
-    /// Lease). Without a lease it first waits out any lease that
-    /// reserves the device. A device rp has no entry for takes no slot:
-    /// the call fails on its own lookup.
+    /// Lease). The lease book decides the call first, at once: one
+    /// without a lease, of a device a lease holds, is refused, naming
+    /// the lease. A device rp has no entry for takes no slot: the call
+    /// fails on its own lookup.
     pub(crate) async fn device_hold(
         &self,
         device: (&'static str, &str),
@@ -2923,20 +2979,25 @@ impl McpHandler {
         cancel: &Cancel,
     ) -> std::result::Result<DeviceHold, String> {
         let (kind, device_id) = device;
-        let call = lease_id
-            .map(|lease_id| {
-                self.leases
-                    .admit(lease_id, CallKind::Move { kind, device_id })
-            })
-            .transpose()?;
+        let call = self
+            .leases
+            .admit(
+                lease_id,
+                Reach::Device {
+                    kind,
+                    id: device_id,
+                },
+                &self.trains,
+            )
+            .map_err(|e| format!("{}: {e}", device_tool(kind)))?
+            .into_call();
         let slot = if let Some(call) = &call {
-            Some(tokio::select! {
+            tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
                 slot = call.slot() => slot,
-            })
+            }
         } else {
-            self.wait_out_leases(&[device_id], cancel).await?;
             match slot {
                 Some(slot) => Some(tokio::select! {
                     biased;
@@ -3399,19 +3460,9 @@ impl McpHandler {
     /// clients without `progressToken`) makes the emission a no-op.
     /// `cancel` halts the focuser and ends the call (rp.md § In-Flight
     /// Tool Calls).
-    pub(crate) async fn do_move_focuser_blocking(
-        &self,
-        focuser_id: &str,
-        position: i32,
-        progress: Option<&dyn ProgressEmitter>,
-        cancel: &Cancel,
-    ) -> std::result::Result<FocuserMoveOutcome, String> {
-        self.do_move_focuser_under(focuser_id, position, None, progress, cancel)
-            .await
-    }
-
-    /// [`Self::do_move_focuser_blocking`], under the train lease
-    /// `lease_id` names when it is `Some` (rp.md § Train Lease). The move
+    ///
+    /// The move runs under the train lease `lease_id` names when it is
+    /// `Some` (rp.md § Train Lease). The move
     /// holds the focuser's slot, or the lease's slot for it, from its
     /// plan to its last leg's settle (§ Focuser Tool Details), so a
     /// lease refusal or a cancelled wait is a plain error before any
@@ -3584,7 +3635,7 @@ impl McpHandler {
         })
     }
 
-    /// Inner body of [`Self::do_move_focuser_blocking`]: resolve and
+    /// Inner body of [`Self::do_move_focuser_under`]: resolve and
     /// bounds-check, command one leg, then poll until the device reports
     /// idle *and* reads back the leg's target, or the deadline passes.
     /// Split out so the public method wraps the legs in the
@@ -3791,7 +3842,7 @@ impl McpHandler {
     /// than focuser runaways (cables, hard stops, sun in a flat
     /// workflow).
     ///
-    /// Mirrors `do_move_focuser_blocking`'s shape; same pass-through
+    /// Mirrors `do_move_focuser_under`'s shape; same pass-through
     /// error mapping. Does NOT touch `Tracking` (per `mount.feature`
     /// + ASCOM contract — Tracking must already be on for
     ///   `slew_to_coordinates_async`).
