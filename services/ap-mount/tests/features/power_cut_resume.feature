@@ -66,7 +66,6 @@ Feature: The resume after a power cut
     And the state record holds "verdict" as "initialized"
     And the state record holds "park_record.state" as "void"
 
-  @wip
   Scenario: A start after a cut does not resume
     Given a client calls Park
     And the park ends
@@ -93,7 +92,6 @@ Feature: The resume after a power cut
     Then the request fails with INVALID_OPERATION
     And the error names "initialize"
 
-  @wip
   Scenario: A record does not hold once the configured pose changes
     Given a client calls Park
     And the park ends
@@ -118,7 +116,6 @@ Feature: The resume after a power cut
     And the state record holds "verdict" as "uninitialized"
     And the service log holds a warn line naming "recorded pose"
 
-  @wip
   Scenario: With the key unset ParkMatchesPowerUpPose reads false and a cut needs the operator
     Given the configuration sets "mount.park.resume_after_power_cut" to "false"
     And a setup-page save reloads the service

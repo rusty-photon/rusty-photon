@@ -54,6 +54,7 @@ pub mod guard;
 pub mod manager;
 pub mod motion;
 pub mod park;
+pub mod setup;
 #[cfg(feature = "mock")]
 pub mod simulator;
 pub mod state_record;
@@ -66,16 +67,18 @@ use std::sync::Arc;
 
 use ascom_alpaca::api::CargoServerInfo;
 use ascom_alpaca::Server;
-use rusty_photon_service_lifecycle::Restart;
+use rusty_photon_service_lifecycle::{ReloadSignal, Restart};
+use rusty_photon_setup::SetupPages;
 use rusty_photon_shared_transport::TransportFactory;
 use rusty_photon_tls::config::TlsConfig;
 use tracing::{debug, info, warn};
 
-use crate::config::Config;
+use crate::config::{CliOverrides, Config};
 use crate::controller::ControllerCell;
-use crate::device::MountDevice;
+use crate::device::{ControllerPages, MountDevice};
 use crate::manager::MountManager;
 use crate::motion::{Carried, Choices, Motion};
+use crate::setup::ApMountDriver;
 use crate::state_record::StateRecord;
 use crate::transport::LinkFactory;
 
@@ -93,6 +96,15 @@ pub struct ServerBuilder {
     restart: Option<Restart>,
     extra_routes: Option<axum::Router>,
     carried: Option<Arc<Carried>>,
+    pages: Option<PagesSource>,
+}
+
+/// What the setup pages need beyond the configuration: the file a save
+/// writes, the reload it fires, and the overrides the command line pins.
+struct PagesSource {
+    config_path: PathBuf,
+    reload: ReloadSignal,
+    overrides: CliOverrides,
 }
 
 impl ServerBuilder {
@@ -107,7 +119,45 @@ impl ServerBuilder {
             restart: None,
             extra_routes: None,
             carried: None,
+            pages: None,
         }
+    }
+
+    /// Serves the setup pages, whose save writes `config_path` and fires
+    /// `reload` once its answer has flushed, showing the fields `overrides`
+    /// pins as the running service has them. Without it no setup page is
+    /// served.
+    #[must_use]
+    pub fn with_setup_pages(
+        mut self,
+        config_path: PathBuf,
+        reload: ReloadSignal,
+        overrides: CliOverrides,
+    ) -> Self {
+        self.pages = Some(PagesSource {
+            config_path,
+            reload,
+            overrides,
+        });
+        self
+    }
+
+    /// The setup pages: one handler behind the server page, the mount's
+    /// page and its controller page.
+    fn setup_pages(&self) -> Option<Arc<SetupPages<ApMountDriver>>> {
+        self.pages.as_ref().map(|source| {
+            Arc::new(
+                SetupPages::<ApMountDriver>::new(
+                    "ap-mount",
+                    self.config.clone(),
+                    source.config_path.clone(),
+                    source.overrides.clone(),
+                )
+                .with_reload(source.reload.clone())
+                .with_https(self.config.server.tls.is_some())
+                .with_driver_pages(Arc::new(ControllerPages)),
+            )
+        })
     }
 
     /// What a reload keeps: the client's choices for the same mount, and
@@ -204,12 +254,22 @@ impl ServerBuilder {
         let mut server = Server::new(CargoServerInfo!());
         server.listen_addr = self.config.server.socket_addr();
         let motion = Arc::clone(manager.driver_motion());
+        let pages = self.setup_pages();
+        if let Some(pages) = &pages {
+            server.setup = Some(Arc::new(rusty_photon_driver::ServerPages(Arc::clone(
+                pages,
+            ))));
+        }
         if self.config.mount.enabled {
-            server.devices.register(MountDevice::new(
+            let mut device = MountDevice::new(
                 self.config.mount.clone(),
                 Arc::clone(manager),
                 Arc::clone(&motion),
-            ));
+            );
+            if let Some(pages) = pages {
+                device = device.with_setup_pages(pages, self.config.transport.link.to_string());
+            }
+            server.devices.register(device);
             debug!(name = %self.config.mount.name, "registered Telescope 0");
         }
         let mut router = rusty_photon_driver::restart::router(self.restart.clone());

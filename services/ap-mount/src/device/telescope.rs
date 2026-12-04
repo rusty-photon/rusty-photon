@@ -251,7 +251,7 @@ impl Telescope for MountDevice {
     /// on either axis.
     async fn is_pulse_guiding(&self) -> ASCOMResult<bool> {
         self.ready().await?;
-        Ok(self.motion.pulses.any_busy(tokio::time::Instant::now()))
+        Ok(self.pulse_guiding().await?)
     }
 
     async fn pulse_guide(&self, direction: GuideDirection, duration: Duration) -> ASCOMResult<()> {

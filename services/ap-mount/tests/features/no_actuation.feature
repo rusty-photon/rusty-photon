@@ -64,7 +64,6 @@ Feature: No actuation on a start, a connect, a reconnect or a reload
       | uninitialized and moving   | reconnect | reads, :RT9# if it tracks  |
       | uninitialized and parked   | reconnect | reads                      |
 
-    @wip
     Examples: Reload
       | state                      | event  | cell                                 |
       | parked                     | reload | reads, watchdog                      |

@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: The controller page
   The mount's setup page has a controller view at
   /setup/v1/telescope/0/setup?controller. Its GET shows the link, the
@@ -48,3 +48,64 @@ Feature: The controller page
     When the operator runs "stop" on the controller page from the origin "http://elsewhere.invalid"
     Then the controller page answers 403
     And the controller received nothing but reads since the note
+
+  Scenario: The page shows a command's outcome once, and a refresh shows none
+    When the operator runs "stop" on the controller page
+    And the operator opens the page the redirect names
+    Then the controller page shows "Stopped"
+    When the operator opens the page the redirect names
+    Then the controller page does not show "Stopped"
+
+  Scenario: Initializing an initialized controller is 409, nothing sent
+    Given the command log is noted
+    When the operator runs "initialize" on the controller page with:
+      | field        | value  |
+      | source       | park_3 |
+      | power_cycled | on     |
+      | at_pose      | on     |
+    Then the controller page answers 409
+    And the controller page shows "the controller is initialized"
+    And the controller received nothing but reads since the note
+
+  Scenario: Declaring an initialized controller is 409, nothing sent
+    Given the command log is noted
+    When the operator runs "declare_initialized" on the controller page with:
+      | field     | value |
+      | confirmed | on    |
+    Then the controller page answers 409
+    And the controller page shows "there is no verdict to clear"
+    And the controller received nothing but reads since the note
+
+  Scenario: A declaration without its box ticked is 422, nothing sent
+    Given the command log is noted
+    When the operator runs "declare_initialized" on the controller page
+    Then the controller page answers 422
+    And the controller received nothing but reads since the note
+
+  Scenario: A source the page does not offer is 422, nothing sent
+    Given the command log is noted
+    When the operator runs "initialize" on the controller page with:
+      | field        | value  |
+      | source       | park_9 |
+      | power_cycled | on     |
+      | at_pose      | on     |
+    Then the controller page answers 422
+    And the controller received nothing but reads since the note
+
+  Scenario: The page's disarm and arm are written to the state record, nothing sent
+    Given the command log is noted
+    When the operator runs "disarm_watchdog" on the controller page
+    Then the controller page answers 303
+    And the state record holds "watchdog_disarmed" as "true"
+    When the operator runs "arm_watchdog" on the controller page with:
+      | field           | value |
+      | action_in_place | on    |
+    Then the controller page answers 303
+    And the state record holds "watchdog_disarmed" as "false"
+    And the controller received nothing but reads since the note
+
+  Scenario: The arm without its box ticked is 422, the disarm kept
+    When the operator runs "disarm_watchdog" on the controller page
+    And the operator runs "arm_watchdog" on the controller page
+    Then the controller page answers 422
+    And the state record holds "watchdog_disarmed" as "true"

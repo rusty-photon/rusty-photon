@@ -14,9 +14,17 @@ default = []
 # serves in place of its configured link, answering with the replies
 # `ap-gto-protocol` holds as fixtures.
 mock = ["ap-gto-protocol/fixtures"]
+# The in-tree conformu_integration test, against the simulator.
+conformu = ["mock"]
 
 [lints]
 workspace = true
+
+# ConformU's full test set against the controller simulator, in the nightly
+# rotation (.github/workflows/conformu.yml); `bdd_infra::run_conformu`
+# skips it where CONFORMU_PATH is not set.
+[package.metadata.conformu]
+command = "cargo test -p ap-mount --features conformu --test conformu_integration -- --nocapture"
 
 [dependencies]
 ap-gto-protocol = { workspace = true }
@@ -26,13 +34,17 @@ axum = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 humantime-serde = { workspace = true }
+# The controller page, drawn as the shared setup pages are.
+maud = { workspace = true }
 rp-auth = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-driver = { workspace = true }
 rusty-photon-server-config = { workspace = true }
+rusty-photon-setup = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 rusty-photon-shared-transport = { workspace = true }
 rusty-photon-tls = { workspace = true }
+schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -53,7 +65,7 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 ap-mount = { path = ".", features = ["mock"] }
 ap-gto-protocol = { workspace = true }
 ascom-alpaca = { workspace = true, features = ["client", "telescope"] }
-bdd-infra = { workspace = true, features = ["tls-auth", "setup-pages"] }
+bdd-infra = { workspace = true, features = ["conformu", "tls-auth", "setup-pages"] }
 cargo-husky = { workspace = true }
 cucumber = { workspace = true }
 reqwest = { workspace = true }

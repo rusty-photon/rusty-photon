@@ -28,20 +28,23 @@ macro_rules! on_session {
 mod actions;
 mod commands;
 mod nina;
+mod page;
 mod park;
 mod pulse;
 mod telescope;
 #[cfg(all(test, feature = "mock"))]
 mod test_rig;
 
+pub use page::{is_controller_page, ControllerPages, CONTROLLER};
 pub use park::{InitRequest, InitSource, Initialized};
 
 use std::future::Future;
 use std::sync::Arc;
 
 use ascom_alpaca::api::Device;
-use ascom_alpaca::{ASCOMError, ASCOMResult};
+use ascom_alpaca::{ASCOMError, ASCOMResult, SetupRequest, SetupResponse};
 use async_trait::async_trait;
+use rusty_photon_setup::SetupPages;
 use rusty_photon_shared_transport::Session;
 use tokio::sync::RwLock;
 use tracing::debug;
@@ -52,6 +55,7 @@ use crate::controller::Controller;
 use crate::error::ApMountError;
 use crate::manager::MountManager;
 use crate::motion::Motion;
+use crate::setup::{ApMountDriver, DEVICE_TYPE};
 use crate::state_record::Verdict;
 
 /// How long a request waits for a change to the state record to reach the
@@ -78,6 +82,15 @@ pub struct MountDevice {
     motion: Arc<Motion>,
     /// Where N.I.N.A.'s park, arriving through `CommandString`, stands.
     nina: Arc<tokio::sync::Mutex<nina::Translation>>,
+    /// The setup pages, which the mount's page is one of; none in a device
+    /// built without them.
+    pages: Option<Arc<SetupPages<ApMountDriver>>>,
+    /// The link as the controller page names it.
+    link: String,
+    /// The controller page's last command, until a page shows its result.
+    page_results: Arc<std::sync::Mutex<page::PageResults>>,
+    /// The outcome of the last initialization, resume or declaration.
+    last_outcome: Arc<page::LastOutcome>,
 }
 
 impl MountDevice {
@@ -89,7 +102,20 @@ impl MountDevice {
             session: Arc::new(RwLock::new(None)),
             motion,
             nina: Arc::new(tokio::sync::Mutex::new(nina::Translation::default())),
+            pages: None,
+            link: String::new(),
+            page_results: Arc::new(std::sync::Mutex::new(page::PageResults::default())),
+            last_outcome: Arc::new(page::LastOutcome::default()),
         }
+    }
+
+    /// Serves the mount's setup page through `pages`, and the controller
+    /// page beside it, which names the controller's link as `link`.
+    #[must_use]
+    pub fn with_setup_pages(mut self, pages: Arc<SetupPages<ApMountDriver>>, link: String) -> Self {
+        self.pages = Some(pages);
+        self.link = link;
+        self
     }
 
     /// The gate every read passes: a connected client, and a link that is
@@ -228,6 +254,7 @@ impl Device for MountDevice {
             *slot = Some(session);
         } else if !connected {
             if let Some(session) = slot.take() {
+                self.motion.clear_targets();
                 session.close().await.map_err(ApMountError::from)?;
             }
         }
@@ -266,5 +293,28 @@ impl Device for MountDevice {
 
     async fn driver_version(&self) -> ASCOMResult<String> {
         Ok(env!("CARGO_PKG_VERSION").to_owned())
+    }
+
+    /// The mount's setup page, `/setup/v1/telescope/0/setup`, through the
+    /// shared handler; with `?controller`, the controller page
+    /// ([`page`]). A device built without the pages has neither.
+    fn setup_request(
+        &self,
+        request: SetupRequest,
+    ) -> std::pin::Pin<Box<dyn Future<Output = SetupResponse> + Send + '_>> {
+        match &self.pages {
+            Some(pages) if is_controller_page(&request.query) => {
+                Box::pin(async move { self.controller_request(pages, request).await })
+            }
+            Some(pages) => {
+                rusty_photon_driver::device_setup_request(pages, DEVICE_TYPE, 0, request)
+            }
+            None => Box::pin(async {
+                SetupResponse::text(
+                    axum::http::StatusCode::NOT_FOUND,
+                    "This device was built without its setup pages",
+                )
+            }),
+        }
     }
 }

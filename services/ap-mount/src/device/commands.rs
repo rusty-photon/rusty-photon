@@ -1075,6 +1075,20 @@ mod served {
     }
 
     #[tokio::test]
+    async fn test_a_client_that_connects_after_a_disconnect_finds_no_target() {
+        let rig = rig(json!({}), &tracking()).await;
+        rig.device.set_target_right_ascension(5.0).await.unwrap();
+        rig.device.set_target_declination(12.5).await.unwrap();
+        rig.device.set_connected(false).await.unwrap();
+        rig.device.set_connected(true).await.unwrap();
+        let err = rig.device.target_right_ascension().await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        let err = rig.device.target_declination().await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn test_slew_to_target_before_a_target_is_refused() {
         let rig = rig(json!({}), &tracking()).await;
         let err = rig.device.slew_to_target_async().await.unwrap_err();

@@ -3,14 +3,18 @@
 //! Every block rejects unknown keys, and every field with a range or a rule
 //! is checked as it is deserialized, the error naming the field, so a bad
 //! file fails the start, a reload and `doctor` rather than the night. The
-//! rules that span fields are [`ConfigFile::check`]'s. See
+//! rules that span fields are [`ConfigFile::check`]'s. Each type also
+//! serializes as the file holds it and describes itself as a JSON Schema,
+//! from which the setup pages draw their forms (`crate::setup`). See
 //! `docs/services/ap-mount.md` § Configuration.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
 
 use rusty_photon_config::ConfigFile;
 pub use rusty_photon_server_config::AlpacaServerConfig;
+use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -22,7 +26,7 @@ pub const DEFAULT_SERVER_PORT: u16 = 11133;
 pub const IDENTITY_POINTERS: &[&str] = &["/mount/unique_id"];
 
 /// The whole file.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub transport: TransportConfig,
@@ -35,29 +39,50 @@ const fn default_server() -> AlpacaServerConfig {
     AlpacaServerConfig::new(DEFAULT_SERVER_PORT)
 }
 
-impl ConfigFile for Config {
-    fn check(&self) -> Result<(), String> {
+impl Config {
+    /// The rules that span fields, each broken one with the field it names
+    /// and why: what [`ConfigFile::check`] refuses at load, and what the
+    /// setup pages' save refuses beside the field.
+    #[must_use]
+    pub fn spanning_errors(&self) -> Vec<(&'static str, String)> {
+        let mut errors = Vec::new();
         let polling = self.transport.polling_interval;
+        let fmt = humantime_serde::re::humantime::format_duration;
         if self.mount.safety_work_stall < polling.saturating_mul(3) {
-            return Err(format!(
-                "mount.safety_work_stall ({}) must be at least three transport.polling_interval ({})",
-                humantime_serde::re::humantime::format_duration(self.mount.safety_work_stall),
-                humantime_serde::re::humantime::format_duration(polling),
+            errors.push((
+                "mount.safety_work_stall",
+                format!(
+                    "mount.safety_work_stall ({}) must be at least three \
+                     transport.polling_interval ({})",
+                    fmt(self.mount.safety_work_stall),
+                    fmt(polling),
+                ),
             ));
         }
         let watchdog = &self.mount.watchdog;
         if watchdog.reset_every < polling {
-            return Err(
+            errors.push((
+                "mount.watchdog.reset_every",
                 "mount.watchdog.reset_every must be at least transport.polling_interval".to_owned(),
-            );
+            ));
         }
         if watchdog.reset_every.saturating_mul(3) > watchdog.interval {
-            return Err(
+            errors.push((
+                "mount.watchdog.reset_every",
                 "mount.watchdog.reset_every must be at most a third of mount.watchdog.interval"
                     .to_owned(),
-            );
+            ));
         }
-        Ok(())
+        errors
+    }
+}
+
+impl ConfigFile for Config {
+    fn check(&self) -> Result<(), String> {
+        self.spanning_errors()
+            .into_iter()
+            .next()
+            .map_or(Ok(()), |(_, why)| Err(why))
     }
 }
 
@@ -112,8 +137,13 @@ impl std::fmt::Display for Link {
 }
 
 /// The `transport` block: the link and its timings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawTransport")]
+///
+/// It loads from [`RawTransport`], one flat shape for both kinds, so a key
+/// of the other kind is refused naming the kind's control; it is written,
+/// and drawn on the server page, as [`TransportForm`], one variant per
+/// kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawTransport", into = "TransportForm")]
 pub struct TransportConfig {
     pub link: Link,
     pub command_timeout: Duration,
@@ -189,7 +219,7 @@ impl TryFrom<RawTransport> for TransportConfig {
                 if port.trim().is_empty() {
                     return Err("transport:serial.port: must not be empty".to_owned());
                 }
-                let baud_rate = raw.baud_rate.unwrap_or(9_600);
+                let baud_rate = raw.baud_rate.unwrap_or_else(d_baud_rate);
                 if baud_rate == 0 {
                     return Err("transport:serial.baud_rate: must be greater than 0".to_owned());
                 }
@@ -210,30 +240,133 @@ impl TryFrom<RawTransport> for TransportConfig {
     }
 }
 
+impl JsonSchema for TransportConfig {
+    fn schema_name() -> Cow<'static, str> {
+        TransportForm::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        TransportForm::json_schema(generator)
+    }
+}
+
+/// The `transport` block as the file holds it and the server page draws
+/// it: a variant per kind, each with the kind's fields and the timings,
+/// which [`RawTransport`] reads back.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransportForm {
+    Tcp(TcpForm),
+    Serial(SerialForm),
+}
+
+/// The TCP variant of [`TransportForm`], inlined in its branch so the page
+/// finds the kind beside its fields.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(inline)]
+pub struct TcpForm {
+    host: String,
+    #[schemars(range(min = 1))]
+    port: u16,
+    #[serde(flatten)]
+    timings: TimingsForm,
+}
+
+/// The serial variant of [`TransportForm`], inlined as the TCP one is.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(inline)]
+pub struct SerialForm {
+    port: String,
+    #[serde(default = "d_baud_rate")]
+    #[schemars(range(min = 1))]
+    baud_rate: u32,
+    #[serde(flatten)]
+    timings: TimingsForm,
+}
+
+/// The timings both kinds of link take.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct TimingsForm {
+    #[serde(default = "d_command_timeout", with = "humantime_serde")]
+    #[schemars(with = "String")]
+    command_timeout: Duration,
+    #[serde(default = "d_polling_interval", with = "humantime_serde")]
+    #[schemars(with = "String")]
+    polling_interval: Duration,
+    #[serde(default = "d_slow_read_interval", with = "humantime_serde")]
+    #[schemars(with = "String")]
+    slow_read_interval: Duration,
+    #[serde(default = "d_goto_silence", with = "humantime_serde")]
+    #[schemars(with = "String")]
+    goto_silence: Duration,
+    #[serde(default = "d_goto_settle", with = "humantime_serde")]
+    #[schemars(with = "String")]
+    goto_settle: Duration,
+}
+
+impl From<TransportConfig> for TransportForm {
+    fn from(t: TransportConfig) -> Self {
+        let timings = TimingsForm {
+            command_timeout: t.command_timeout,
+            polling_interval: t.polling_interval,
+            slow_read_interval: t.slow_read_interval,
+            goto_silence: t.goto_silence,
+            goto_settle: t.goto_settle,
+        };
+        match t.link {
+            Link::Tcp { host, port } => Self::Tcp(TcpForm {
+                host,
+                port,
+                timings,
+            }),
+            Link::Serial { port, baud_rate } => Self::Serial(SerialForm {
+                port,
+                baud_rate,
+                timings,
+            }),
+        }
+    }
+}
+
 /// The `mount` block.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MountConfig {
     #[serde(default = "d_name", deserialize_with = "name")]
+    #[schemars(with = "String")]
     pub name: String,
     /// Minted when absent or empty ([`IDENTITY_POINTERS`]).
     #[serde(default)]
     pub unique_id: String,
     #[serde(default = "d_description", deserialize_with = "description")]
+    #[schemars(with = "String")]
     pub description: String,
     #[serde(default = "d_true")]
     pub enabled: bool,
     pub site: SiteConfig,
-    #[serde(default, deserialize_with = "settle_after_slew")]
+    #[serde(
+        default,
+        deserialize_with = "settle_after_slew",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub settle_after_slew: Duration,
     #[serde(default = "d_pole_margin", deserialize_with = "pole_margin")]
+    #[schemars(with = "f64")]
     pub pole_margin_arcseconds: f64,
-    #[serde(default = "d_start_stop_wait", deserialize_with = "start_stop_wait")]
+    #[serde(
+        default = "d_start_stop_wait",
+        deserialize_with = "start_stop_wait",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub start_stop_wait: Duration,
     #[serde(
         default = "d_safety_work_stall",
-        deserialize_with = "safety_work_stall"
+        deserialize_with = "safety_work_stall",
+        serialize_with = "humantime_serde::serialize"
     )]
+    #[schemars(with = "String")]
     pub safety_work_stall: Duration,
     #[serde(default)]
     pub slew: SlewConfig,
@@ -251,26 +384,40 @@ pub struct MountConfig {
 
 /// `mount.site`: what an initialization writes, WGS84, north and east
 /// positive.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteConfig {
     #[serde(deserialize_with = "latitude")]
+    #[schemars(with = "f64")]
     pub latitude_degrees: f64,
     #[serde(deserialize_with = "longitude")]
+    #[schemars(with = "f64")]
     pub longitude_degrees: f64,
     #[serde(default, deserialize_with = "elevation")]
+    #[schemars(with = "f64")]
     pub elevation_metres: f64,
 }
 
 /// `mount.slew`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SlewConfig {
-    #[serde(default = "d_status_lag", deserialize_with = "status_lag")]
+    #[serde(
+        default = "d_status_lag",
+        deserialize_with = "status_lag",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub status_lag: Duration,
     #[serde(default = "d_deadline_factor", deserialize_with = "deadline_factor")]
+    #[schemars(with = "f64")]
     pub blocking_deadline_factor: f64,
-    #[serde(default = "d_deadline_floor", deserialize_with = "deadline_floor")]
+    #[serde(
+        default = "d_deadline_floor",
+        deserialize_with = "deadline_floor",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub blocking_deadline_floor: Duration,
 }
 
@@ -285,7 +432,7 @@ impl Default for SlewConfig {
 }
 
 /// One of Astro-Physics' Park 1 to 5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum ParkPosition {
     #[serde(rename = "park_1")]
     Park1,
@@ -321,14 +468,22 @@ impl std::fmt::Display for ParkPosition {
 }
 
 /// `mount.park`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkConfig {
     #[serde(default)]
     pub position: ParkPosition,
     #[serde(default)]
+    #[schemars(extend("x-setup-hint" = "Your standing word that the rig may cut the mount's power \
+        while it is parked, and that nothing moves it while unpowered: an Unpark then resumes a \
+        controller the cut left uninitialized from its recorded park, with no operator."))]
     pub resume_after_power_cut: bool,
-    #[serde(default = "d_park_stop_wait", deserialize_with = "park_stop_wait")]
+    #[serde(
+        default = "d_park_stop_wait",
+        deserialize_with = "park_stop_wait",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub stop_wait: Duration,
     #[serde(default)]
     pub pose_tolerance: PoseTolerance,
@@ -346,12 +501,14 @@ impl Default for ParkConfig {
 }
 
 /// `mount.park.pose_tolerance`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PoseTolerance {
     #[serde(default = "d_tolerance_dec", deserialize_with = "tolerance_dec")]
+    #[schemars(with = "f64")]
     pub declination_degrees: f64,
     #[serde(default = "d_tolerance_ha", deserialize_with = "tolerance_ha")]
+    #[schemars(with = "f64")]
     pub hour_angle_minutes: f64,
 }
 
@@ -365,14 +522,21 @@ impl Default for PoseTolerance {
 }
 
 /// `mount.guard`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuardConfig {
     #[serde(default = "d_west_limit", deserialize_with = "west_limit")]
+    #[schemars(with = "f64")]
     pub west_limit_hours: f64,
     #[serde(default, deserialize_with = "min_altitude")]
+    #[schemars(with = "f64")]
     pub min_altitude_degrees: f64,
-    #[serde(default = "d_tracking_grace", deserialize_with = "tracking_grace")]
+    #[serde(
+        default = "d_tracking_grace",
+        deserialize_with = "tracking_grace",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub tracking_grace: Duration,
 }
 
@@ -388,17 +552,27 @@ impl Default for GuardConfig {
 
 /// `mount.watchdog`. The feed cannot be enabled while its commands are not
 /// on record (`docs/services/ap-mount.md` § Pending A0: the commands).
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WatchdogConfig {
     #[serde(default, deserialize_with = "watchdog_enabled")]
+    #[schemars(with = "bool")]
+    #[schemars(extend("x-setup-hint" = "Stays off: the servo's watchdog commands are not on \
+        record yet, so a save that turns it on is refused."))]
     pub enabled: bool,
     #[serde(
         default = "d_watchdog_interval",
-        deserialize_with = "watchdog_interval"
+        deserialize_with = "watchdog_interval",
+        serialize_with = "humantime_serde::serialize"
     )]
+    #[schemars(with = "String")]
     pub interval: Duration,
-    #[serde(default = "d_reset_every", deserialize_with = "reset_every")]
+    #[serde(
+        default = "d_reset_every",
+        deserialize_with = "reset_every",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub reset_every: Duration,
 }
 
@@ -413,14 +587,21 @@ impl Default for WatchdogConfig {
 }
 
 /// `mount.nina_park`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NinaParkConfig {
-    #[serde(default = "d_opening_timeout", deserialize_with = "opening_timeout")]
+    #[serde(
+        default = "d_opening_timeout",
+        deserialize_with = "opening_timeout",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
     pub opening_timeout: Duration,
     #[serde(default = "d_ha_window", deserialize_with = "ha_window")]
+    #[schemars(with = "f64")]
     pub hour_angle_window_seconds: f64,
     #[serde(default = "d_dec_window", deserialize_with = "dec_window")]
+    #[schemars(with = "f64")]
     pub declination_window_degrees: f64,
 }
 
@@ -435,7 +616,7 @@ impl Default for NinaParkConfig {
 }
 
 /// `mount.pem`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PemConfig {
     #[serde(default = "d_true")]
@@ -583,6 +764,9 @@ fn d_name() -> String {
 fn d_description() -> String {
     "Astro-Physics GTO mount (GTOCP4/5/6)".to_owned()
 }
+const fn d_baud_rate() -> u32 {
+    9_600
+}
 const fn d_command_timeout() -> Duration {
     secs(2)
 }
@@ -652,6 +836,56 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+
+    #[test]
+    fn test_config_round_trips_through_what_it_writes() {
+        let mut file = with(
+            &["transport"],
+            json!({"kind": "serial", "port": "/dev/ttyUSB0", "baud_rate": 19_200}),
+        );
+        file["mount"]["park"] = json!({"position": "park_4", "resume_after_power_cut": true});
+        let written = serde_json::to_value(parse(file).unwrap()).unwrap();
+        let again = parse(written.clone()).unwrap();
+        assert_eq!(serde_json::to_value(again).unwrap(), written);
+        assert_eq!(written["transport"]["kind"], "serial");
+        assert_eq!(written["transport"]["baud_rate"], 19_200);
+        assert_eq!(written["mount"]["park"]["position"], "park_4");
+        assert_eq!(written["mount"]["safety_work_stall"], "10s");
+    }
+
+    /// The page draws a tagged enum only when each branch holds its tag and
+    /// its fields side by side, not behind a reference.
+    #[test]
+    fn test_config_transport_schema_holds_each_kind_beside_its_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
+        let branches = &schema["$defs"]["TransportForm"]["oneOf"];
+        assert_eq!(branches[0]["properties"]["kind"]["const"], "tcp");
+        assert_eq!(branches[0]["properties"]["host"]["type"], "string");
+        assert_eq!(branches[1]["properties"]["kind"]["const"], "serial");
+        assert_eq!(branches[1]["properties"]["baud_rate"]["default"], 9_600);
+        assert_eq!(branches[1]["properties"]["goto_settle"]["default"], "250ms");
+    }
+
+    #[test]
+    fn test_config_tcp_transport_is_written_with_its_kind_and_no_baud_rate() {
+        let written = serde_json::to_value(parse(minimal()).unwrap()).unwrap();
+        assert_eq!(written["transport"]["kind"], "tcp");
+        assert_eq!(written["transport"]["port"], 23);
+        assert!(written["transport"].get("baud_rate").is_none());
+    }
+
+    #[test]
+    fn test_config_spanning_errors_name_each_field_they_break() {
+        let mut v = with(&["transport", "polling_interval"], json!("2s"));
+        v["mount"]["safety_work_stall"] = json!("5s");
+        v["mount"]["watchdog"] = json!({"reset_every": "1s"});
+        let config: Config = serde_json::from_value(v).unwrap();
+        let fields: Vec<&str> = config.spanning_errors().iter().map(|(f, _)| *f).collect();
+        assert_eq!(
+            fields,
+            ["mount.safety_work_stall", "mount.watchdog.reset_every"]
+        );
+    }
 
     fn minimal() -> Value {
         json!({

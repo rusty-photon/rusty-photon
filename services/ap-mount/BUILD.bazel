@@ -11,6 +11,7 @@ _INTRA_WORKSPACE_DEPS = [
     "//crates/rusty-photon-config:rusty-photon-config",
     "//crates/rusty-photon-driver:rusty-photon-driver",
     "//crates/rusty-photon-server-config:rusty-photon-server-config",
+    "//crates/rusty-photon-setup:rusty-photon-setup",
     "//crates/rusty-photon-service-lifecycle:rusty-photon-service-lifecycle",
     "//crates/rusty-photon-shared-transport:rusty-photon-shared-transport",
     "//crates/rusty-photon-tls:rusty-photon-tls",
@@ -135,6 +136,42 @@ rust_test(
     tags = ["bdd"],
     use_libtest_harness = False,
     deps = _BDD_DEPS,
+)
+
+# ConformU's full test set against the mock binary's simulator. It runs in
+# the nightly rotation, where CONFORMU_PATH is set; without it the test
+# skips the run.
+rust_test(
+    name = "conformu_integration",
+    size = "large",
+    srcs = ["tests/conformu_integration.rs"],
+    aliases = aliases(
+        normal_dev = True,
+        proc_macro_dev = True,
+    ),
+    crate_features = [
+        "mock",
+        "conformu",
+    ],
+    crate_root = "tests/conformu_integration.rs",
+    data = [":ap-mount_mock"],
+    edition = "2021",
+    env = {
+        "AP_MOUNT_BINARY": "$(rootpath :ap-mount_mock)",
+        "RUST_COVERAGE_EXTRA_OBJECTS": "$(rootpath :ap-mount_mock)",
+    },
+    proc_macro_deps = all_crate_deps(
+        proc_macro = True,
+        proc_macro_dev = True,
+    ),
+    rustc_env = {"CARGO_PKG_NAME": "ap-mount"},
+    tags = ["conformu"],
+    deps = [
+        "//crates/bdd-infra:bdd-infra_conformu",
+    ] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
 )
 
 # tests/step_match.rs: every step of every scenario, @wip ones included,

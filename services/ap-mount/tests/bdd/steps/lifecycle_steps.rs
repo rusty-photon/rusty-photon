@@ -9,6 +9,8 @@ use cucumber::{given, then, when};
 use serde_json::{json, Value};
 use tokio::time::sleep;
 
+use bdd_infra::setup_pages;
+
 use crate::world::{json_value, set_path, ApMountWorld};
 
 #[given(expr = "the configuration sets {string} to {string}")]
@@ -105,40 +107,45 @@ async fn power_back(world: &mut ApMountWorld) {
     world.wait_for_handshake_after(before).await;
 }
 
-/// `value`'s leaves as form fields: each under its dotted path from
-/// `prefix`, a string as itself and any other value as its JSON.
-fn form_fields(prefix: &str, value: &Value, out: &mut Vec<(String, String)>) {
+/// `value`'s leaves as the controls a page's form sends for them: each
+/// under its dotted path from `prefix`, a string as itself, a number as its
+/// JSON, and a boolean as a checkbox, which a form sends ticked as `on`
+/// and leaves out unticked.
+fn form_fields(prefix: &str, value: &Value, out: &mut Vec<(String, Option<String>)>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
                 form_fields(&format!("{prefix}.{key}"), child, out);
             }
         }
-        Value::String(text) => out.push((prefix.to_owned(), text.clone())),
-        other => out.push((prefix.to_owned(), other.to_string())),
+        Value::String(text) => out.push((prefix.to_owned(), Some(text.clone()))),
+        Value::Bool(true) => out.push((prefix.to_owned(), Some("on".to_owned()))),
+        Value::Bool(false) => out.push((prefix.to_owned(), None)),
+        other => out.push((prefix.to_owned(), Some(other.to_string()))),
     }
 }
 
-/// Posts `fields` to the setup page at `path`, from its own origin, and
-/// waits for the reload the save makes: a new connection's handshake, read
-/// through the new server once it has announced its port, whose client
-/// then replaces the one built for the old port.
-async fn save(world: &mut ApMountWorld, path: &str, fields: &[(String, String)]) {
+/// Submits the setup page at `path` as its own form would, with `fields`
+/// set (a `None` unticks a box), and waits for the reload the save makes:
+/// a new connection's handshake, read through the new server once it has
+/// announced its port, whose client then replaces the one built for the
+/// old port.
+async fn save(world: &mut ApMountWorld, path: &str, fields: Vec<(String, Option<String>)>) {
     let before = world.last_connection().await;
-    let response = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("a client")
-        .post(format!("{}{path}", world.base_url()))
-        .header("Origin", world.base_url())
-        .form(fields)
-        .send()
-        .await
-        .unwrap_or_else(|e| panic!("POST {path}: {e}"));
-    assert!(
-        response.status().is_success() || response.status().is_redirection(),
-        "the save to {path} answered {}",
-        response.status()
+    setup_pages::submit_with(&mut world.setup_pages, path, None, move |_, controls| {
+        for (name, value) in fields {
+            controls.retain(|(k, _)| *k != name);
+            if let Some(value) = value {
+                controls.push((name, value));
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        world.setup_pages.last_status,
+        Some(200),
+        "the save to {path} was refused:\n{}",
+        world.setup_pages.last_body
     );
     world.wait_for_handshake_after(before).await;
     world.follow_port().await;
@@ -154,11 +161,11 @@ const DESCRIPTIONS: [&str; 2] = [
 /// A setup-page save that reloads the service in process, carrying the
 /// scenario's whole configuration: the `transport` section through the
 /// server page where it differs from what the service loaded, then the
-/// `mount` section through the mount's page, its description alternated
-/// so the save always changes a field. The simulator lives as long as the
-/// process, so each reload's new transport opens a new connection to the
-/// same controller, and the step returns once that connection has carried
-/// its handshake.
+/// `mount` section through the mount's page, each submitted as the page's
+/// own form would send it, the description alternated so the save always
+/// changes a field. The simulator lives as long as the process, so each
+/// reload's new transport opens a new connection to the same controller,
+/// and the step returns once that connection has carried its handshake.
 pub async fn reload(world: &mut ApMountWorld) {
     let config = world
         .config
@@ -179,8 +186,8 @@ pub async fn reload(world: &mut ApMountWorld) {
                 form_fields(&format!("transport:{kind}.{key}"), value, &mut fields);
             }
         }
-        fields.push(("transport.kind".to_owned(), kind));
-        save(world, "/setup", &fields).await;
+        fields.push(("transport.kind".to_owned(), Some(kind)));
+        save(world, "/setup", fields).await;
     }
     let description = if applied["mount"]["description"] == json!(DESCRIPTIONS[1]) {
         DESCRIPTIONS[0]
@@ -191,7 +198,7 @@ pub async fn reload(world: &mut ApMountWorld) {
     let mount = world.config.clone().unwrap_or_default()["mount"].clone();
     let mut fields = Vec::new();
     form_fields("mount", &mount, &mut fields);
-    save(world, "/setup/v1/telescope/0/setup", &fields).await;
+    save(world, "/setup/v1/telescope/0/setup", fields).await;
     world.applied_config.clone_from(&world.config);
 }
 

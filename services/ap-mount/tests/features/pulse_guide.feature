@@ -57,6 +57,19 @@ Feature: Pulses
     Then the request succeeds
     And the controller received nothing but reads since the note
 
+  Scenario: A zero duration on a parked mount is refused while parked, nothing sent
+    Given the controller changes to "parked"
+    And the poll has read the controller twice
+    And the command log is noted
+    When a client pulses north for 0 ms
+    Then the request fails with INVALID_WHILE_PARKED
+    And the controller received nothing but reads since the note
+
+  Scenario: Once IsPulseGuiding reads false the declination reads where the pulse left the mount
+    When a client pulses north for 900 ms
+    And a client waits until IsPulseGuiding reads false
+    Then Declination reads the controller's declination
+
   Scenario: A pulse while one runs on the same axis is refused
     Given a client pulses north for 900 ms
     When a client pulses south for 500 ms
