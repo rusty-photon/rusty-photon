@@ -108,9 +108,9 @@ pub struct SetFilterParams {
     pub train_id: Option<String>,
     pub filter_name: String,
     /// A held train lease to change the filter under (docs/services/rp.md
-    /// § Train Lease): admitted only for a wheel in the lease's train.
-    /// Omitted, a filter change of a wheel a lease reserves waits for
-    /// the lease to end.
+    /// § Train Lease): admitted only for a wheel of the lease's trains.
+    /// Omitted, a filter change of a wheel a lease holds is refused at
+    /// once, naming the lease.
     #[serde(default)]
     pub lease_id: Option<String>,
 }

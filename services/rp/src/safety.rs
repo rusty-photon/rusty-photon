@@ -987,18 +987,22 @@ mod tests {
     #[tokio::test]
     async fn unsafe_transition_ends_every_train_lease() {
         let enforcer = enforcer_with(vec![ScriptedProbe::new("sm", vec![Ok(false)])]);
+        let trains = crate::equipment::trains::TrainModel::default();
         let plan = crate::train_lease::LeasePlan {
-            train_id: "main".into(),
-            guiding: false,
-            camera_id: "main-cam".into(),
-            focuser_id: "eaf".into(),
-            filter_wheel_ids: vec![],
-            held_focuser_ids: vec![],
-            held_rotator_ids: vec![],
-            drained_camera_ids: vec![],
+            train_ids: vec!["main".into()],
+            devices: vec![crate::train_lease::LeasedDevice {
+                kind: crate::equipment::trains::TrainDeviceKind::Camera,
+                id: "main-cam".into(),
+            }],
+            cameras: vec!["main-cam".into()],
+            mount: false,
         };
-        let acquiring = enforcer.leases.reserve("a", plan).unwrap();
-        acquiring.lease().grant(Duration::from_mins(5)).unwrap();
+        let terms = crate::train_lease::Terms {
+            holder: "night".into(),
+            idle: crate::train_lease::DEFAULT_IDLE,
+        };
+        let acquiring = enforcer.leases.reserve("a", plan, terms, &trains).unwrap();
+        acquiring.lease().grant().unwrap();
         drop(acquiring);
 
         enforcer.poll_once(&mut HashMap::new(), true).await;
@@ -1006,14 +1010,16 @@ mod tests {
         let err = enforcer
             .leases
             .admit(
-                "a",
-                crate::train_lease::CallKind::Capture {
-                    camera_id: "main-cam",
+                Some("a"),
+                crate::train_lease::Reach::Device {
+                    kind: crate::train_lease::CAMERA,
+                    id: "main-cam",
                 },
+                &trains,
             )
             .err()
             .unwrap();
-        assert_eq!(err, "lease 'a' is not held: the safety transition ended it");
+        assert_eq!(err, "lease 'a' is not held: ended at the unsafe transition");
     }
 
     #[tokio::test]

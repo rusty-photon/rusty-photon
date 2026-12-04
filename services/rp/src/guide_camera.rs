@@ -7,12 +7,14 @@
 //! of guiding it sends off each other here, in its memory: the guider
 //! serves nothing for it.
 //!
-//! Captures and a guiding train's train lease are rp's own users of the
-//! camera and hold the guard together; a start holds it alone. Whichever
-//! finds it held by the other kind is refused at once, naming the
-//! holder, and nobody waits on it. A user that has taken it reads the
-//! guider's state and keeps it only with the guider `idle`, so no start
-//! of rp's lands between that read and the exposure.
+//! Captures are rp's own users of the camera and hold the guard
+//! together; a start holds it alone. Whichever finds it held by the
+//! other kind is refused at once, naming the holder, and nobody waits on
+//! it. A capture that has taken it reads the guider's state and keeps it
+//! only with the guider `idle`, so no start of rp's lands between that
+//! read and the exposure. A train lease takes no guard: the lease
+//! refuses another caller's start of guiding itself (rp.md § Train
+//! Lease).
 //!
 //! The guard exists while a guider is configured and a train guides;
 //! the handler decides that, and holds one [`GuideCameraGuard`] for all
@@ -24,36 +26,12 @@ use std::time::Duration;
 use rp_guider::{GuiderClient, GuiderState};
 use tracing::debug;
 
-/// One of rp's own users of the guide camera.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum User<'a> {
-    /// A capture through the guide camera, under a train lease or not.
-    Capture,
-    /// A guiding train's train lease, by its id.
-    Lease(&'a str),
-}
-
 #[derive(Debug, Default)]
 struct Holders {
+    /// Captures through the guide camera, under a train lease or not.
     captures: usize,
-    /// The ids of the guiding train's leases that hold it. The lease
-    /// book lets one lease reserve the camera at a time, so this holds
-    /// one id at most.
-    leases: Vec<String>,
     /// The tool whose start of guiding holds it.
     start: Option<&'static str>,
-}
-
-impl Holders {
-    /// Why a start cannot take the guard: the user that holds it, a
-    /// lease named before a capture, since a capture under the lease
-    /// runs inside it.
-    fn user_in_the_way(&self) -> Option<String> {
-        if let Some(lease_id) = self.leases.first() {
-            return Some(format!("train lease '{lease_id}'"));
-        }
-        (self.captures > 0).then(|| "a capture".to_string())
-    }
 }
 
 /// The guide camera guard. See the module docs.
@@ -74,20 +52,19 @@ impl GuideCameraGuard {
     ///
     /// # Errors
     ///
-    /// The guard is held: by a capture or a guiding train's lease, or by
-    /// another start.
+    /// The guard is held: by a capture, or by another start.
     pub fn take_for_start(
         self: &Arc<Self>,
         camera_id: &str,
         tool: &'static str,
     ) -> Result<GuardHold, String> {
         let mut holders = self.holders();
-        if let Some(holder) = holders
-            .user_in_the_way()
-            .or_else(|| holders.start.map(str::to_string))
+        if let Some(holder) = (holders.captures > 0)
+            .then_some("a capture")
+            .or(holders.start)
         {
             debug!(%camera_id, tool, %holder, "a start of guiding is refused: the guide camera guard is held");
-            return Err(in_use(camera_id, &holder));
+            return Err(in_use(camera_id, holder));
         }
         holders.start = Some(tool);
         drop(holders);
@@ -98,10 +75,10 @@ impl GuideCameraGuard {
         })
     }
 
-    /// Take the guard for one of rp's own users, then read the guider's
-    /// state, bounded by `bound`, and keep the guard only when the
-    /// guider is `idle`. The read is the only request the guard sends
-    /// the guider.
+    /// Take the guard for a capture through the guide camera, then read
+    /// the guider's state, bounded by `bound`, and keep the guard only
+    /// when the guider is `idle`. The read is the only request the guard
+    /// sends the guider.
     ///
     /// # Errors
     ///
@@ -110,11 +87,10 @@ impl GuideCameraGuard {
     pub async fn take_for_use(
         self: &Arc<Self>,
         camera_id: &str,
-        user: User<'_>,
         guider: &dyn GuiderClient,
         bound: Duration,
     ) -> Result<GuardHold, String> {
-        let hold = self.take_for_user(camera_id, user)?;
+        let hold = self.take_for_capture(camera_id)?;
         let state = match tokio::time::timeout(bound, guider.guiding_stats()).await {
             Ok(Ok(stats)) => stats.state,
             Ok(Err(e)) => return Err(unread(camera_id, &e.to_string())),
@@ -124,39 +100,26 @@ impl GuideCameraGuard {
             }
         };
         if state != GuiderState::Idle {
-            debug!(%camera_id, ?user, %state, "the guider is not idle; the guide camera guard goes back");
+            debug!(%camera_id, %state, "the guider is not idle; the guide camera guard goes back");
             return Err(format!(
                 "the guider is {state}; rp uses the guide camera '{camera_id}' only while the guider is idle"
             ));
         }
-        debug!(%camera_id, ?user, "the guider reads idle; the user keeps the guide camera guard");
+        debug!(%camera_id, "the guider reads idle; the capture keeps the guide camera guard");
         Ok(hold)
     }
 
-    fn take_for_user(
-        self: &Arc<Self>,
-        camera_id: &str,
-        user: User<'_>,
-    ) -> Result<GuardHold, String> {
+    fn take_for_capture(self: &Arc<Self>, camera_id: &str) -> Result<GuardHold, String> {
         let mut holders = self.holders();
         if let Some(tool) = holders.start {
-            debug!(%camera_id, ?user, tool, "refused: a start of guiding holds the guide camera guard");
+            debug!(%camera_id, tool, "refused: a start of guiding holds the guide camera guard");
             return Err(in_use(camera_id, tool));
         }
-        let held_as = match user {
-            User::Capture => {
-                holders.captures = holders.captures.saturating_add(1);
-                HeldAs::Capture
-            }
-            User::Lease(lease_id) => {
-                holders.leases.push(lease_id.to_string());
-                HeldAs::Lease(lease_id.to_string())
-            }
-        };
+        holders.captures = holders.captures.saturating_add(1);
         drop(holders);
         Ok(GuardHold {
             guard: Arc::clone(self),
-            held_as,
+            held_as: HeldAs::Capture,
         })
     }
 
@@ -164,11 +127,6 @@ impl GuideCameraGuard {
         let mut holders = self.holders();
         match held_as {
             HeldAs::Capture => holders.captures = holders.captures.saturating_sub(1),
-            HeldAs::Lease(lease_id) => {
-                if let Some(at) = holders.leases.iter().position(|id| id == lease_id) {
-                    holders.leases.remove(at);
-                }
-            }
             HeldAs::Start => holders.start = None,
         }
     }
@@ -187,7 +145,6 @@ fn unread(camera_id: &str, error: &str) -> String {
 #[derive(Debug)]
 enum HeldAs {
     Capture,
-    Lease(String),
     Start,
 }
 
@@ -332,10 +289,7 @@ mod tests {
     #[tokio::test]
     async fn a_start_is_refused_at_once_while_a_capture_holds_the_guard() {
         let guard = Arc::new(GuideCameraGuard::default());
-        let capture = guard
-            .take_for_use(CAM, User::Capture, &idle(), BOUND)
-            .await
-            .unwrap();
+        let capture = guard.take_for_use(CAM, &idle(), BOUND).await.unwrap();
 
         let err = guard.take_for_start(CAM, "start_guiding").unwrap_err();
 
@@ -344,43 +298,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_is_refused_at_once_while_a_lease_holds_the_guard_naming_the_lease() {
-        let guard = Arc::new(GuideCameraGuard::default());
-        let lease = guard
-            .take_for_use(CAM, User::Lease("lease-g"), &idle(), BOUND)
-            .await
-            .unwrap();
-        let capture = guard
-            .take_for_use(CAM, User::Capture, &idle(), BOUND)
-            .await
-            .unwrap();
-
-        let err = guard.take_for_start(CAM, "move_rotator").unwrap_err();
-
-        assert_eq!(
-            err,
-            "the guide camera 'guide-cam' is in use by train lease 'lease-g'"
-        );
-        drop((capture, lease));
-    }
-
-    #[tokio::test]
-    async fn a_capture_and_a_lease_are_refused_at_once_while_a_start_holds_the_guard() {
+    async fn a_capture_is_refused_at_once_while_a_start_holds_the_guard() {
         let guard = Arc::new(GuideCameraGuard::default());
         let guider = idle();
         let start = guard.take_for_start(CAM, "start_guiding").unwrap();
 
-        for user in [User::Capture, User::Lease("lease-g")] {
-            let err = guard
-                .take_for_use(CAM, user, &guider, BOUND)
-                .await
-                .unwrap_err();
-            assert_eq!(
-                err,
-                "the guide camera 'guide-cam' is in use by start_guiding"
-            );
-        }
-        assert_eq!(guider.stats_reads(), 0, "a refused user read the guider");
+        let err = guard.take_for_use(CAM, &guider, BOUND).await.unwrap_err();
+        assert_eq!(
+            err,
+            "the guide camera 'guide-cam' is in use by start_guiding"
+        );
+        assert_eq!(guider.stats_reads(), 0, "a refused capture read the guider");
         drop(start);
     }
 
@@ -399,51 +327,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn captures_and_a_lease_hold_the_guard_together() {
+    async fn captures_hold_the_guard_together() {
         let guard = Arc::new(GuideCameraGuard::default());
         let guider = idle();
 
-        let lease = guard
-            .take_for_use(CAM, User::Lease("lease-g"), &guider, BOUND)
-            .await
-            .unwrap();
-        let first = guard
-            .take_for_use(CAM, User::Capture, &guider, BOUND)
-            .await
-            .unwrap();
-        let second = guard
-            .take_for_use(CAM, User::Capture, &guider, BOUND)
-            .await
-            .unwrap();
+        let first = guard.take_for_use(CAM, &guider, BOUND).await.unwrap();
+        let second = guard.take_for_use(CAM, &guider, BOUND).await.unwrap();
 
-        assert_eq!(guider.stats_reads(), 3, "every user reads the guider");
-        drop((first, second, lease));
+        assert_eq!(guider.stats_reads(), 2, "every capture reads the guider");
+        drop((first, second));
     }
 
     #[tokio::test]
-    async fn every_holder_given_back_lets_a_start_through() {
+    async fn every_capture_given_back_lets_a_start_through() {
         let guard = Arc::new(GuideCameraGuard::default());
-        let lease = guard
-            .take_for_use(CAM, User::Lease("lease-g"), &idle(), BOUND)
-            .await
-            .unwrap();
-        let capture = guard
-            .take_for_use(CAM, User::Capture, &idle(), BOUND)
-            .await
-            .unwrap();
+        let first = guard.take_for_use(CAM, &idle(), BOUND).await.unwrap();
+        let second = guard.take_for_use(CAM, &idle(), BOUND).await.unwrap();
 
-        drop(capture);
+        drop(first);
         assert!(guard.take_for_start(CAM, "start_guiding").is_err());
-        drop(lease);
+        drop(second);
         let start = guard.take_for_start(CAM, "start_guiding").unwrap();
 
         drop(start);
-        drop(
-            guard
-                .take_for_use(CAM, User::Capture, &idle(), BOUND)
-                .await
-                .unwrap(),
-        );
+        drop(guard.take_for_use(CAM, &idle(), BOUND).await.unwrap());
     }
 
     #[tokio::test]
@@ -458,10 +365,7 @@ mod tests {
             let guard = Arc::new(GuideCameraGuard::default());
             let guider = FakeGuider::answering(Stats::In(state));
 
-            let err = guard
-                .take_for_use(CAM, User::Capture, &guider, BOUND)
-                .await
-                .unwrap_err();
+            let err = guard.take_for_use(CAM, &guider, BOUND).await.unwrap_err();
 
             assert_eq!(
                 err,
@@ -482,10 +386,7 @@ mod tests {
         let guard = Arc::new(GuideCameraGuard::default());
         let guider = FakeGuider::answering(Stats::Unreachable);
 
-        let err = guard
-            .take_for_use(CAM, User::Lease("lease-g"), &guider, BOUND)
-            .await
-            .unwrap_err();
+        let err = guard.take_for_use(CAM, &guider, BOUND).await.unwrap_err();
 
         assert_eq!(
             err,
@@ -505,7 +406,7 @@ mod tests {
         let guider = FakeGuider::answering(Stats::Hang);
 
         let err = guard
-            .take_for_use(CAM, User::Capture, &guider, Duration::from_secs(2))
+            .take_for_use(CAM, &guider, Duration::from_secs(2))
             .await
             .unwrap_err();
 
@@ -527,11 +428,7 @@ mod tests {
         let guider = Arc::new(FakeGuider::answering(Stats::Hang));
         let reading = {
             let (guard, guider) = (Arc::clone(&guard), Arc::clone(&guider));
-            tokio::spawn(async move {
-                guard
-                    .take_for_use(CAM, User::Capture, guider.as_ref(), BOUND)
-                    .await
-            })
+            tokio::spawn(async move { guard.take_for_use(CAM, guider.as_ref(), BOUND).await })
         };
         tokio::time::sleep(Duration::from_millis(10)).await;
 

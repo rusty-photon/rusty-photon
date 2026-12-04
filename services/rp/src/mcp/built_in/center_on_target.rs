@@ -14,6 +14,7 @@ use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{resolve_device, tool_error, tool_success};
 use super::camera::DEFAULT_BINNING;
 use crate::imaging;
+use crate::train_lease::{Reach, CAMERA};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["camera_id"]}, {"required": ["train_id"]}]))]
@@ -50,6 +51,13 @@ pub struct CenterOnTargetToolParams {
     /// iteration.
     #[serde(default)]
     pub binning: Option<rp_vocabulary::Binning>,
+    /// The train lease the centering runs under (docs/services/rp.md
+    /// § Train Lease): its captures and slews run under it. Without it,
+    /// through a camera a lease holds or drains, or while a lease
+    /// claims the mount, the call is refused at once, before it
+    /// captures anything.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[tool_router(router = tool_router_center_on_target, vis = "pub")]
@@ -112,6 +120,25 @@ impl McpHandler {
         if let Err(e) = self.resolve_mount() {
             return Ok(tool_error!("{}", e));
         }
+        // rp's own compound tool (rp.md § Train Lease): refused at once,
+        // before it captures anything, on the camera or the mount a
+        // lease other than the one it carries holds. The calls keep the
+        // lease alive while the loop runs; each capture inside it is a
+        // call under the lease of its own.
+        let lease_id = params.lease_id.as_deref();
+        let camera = Reach::Device {
+            kind: CAMERA,
+            id: &camera_id,
+        };
+        let _calls = match self
+            .lease_call("center_on_target", lease_id, camera)
+            .and_then(|camera| {
+                self.lease_call("center_on_target", lease_id, Reach::Mount)
+                    .map(|mount| (camera, mount))
+            }) {
+            Ok(calls) => calls,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
 
         let operation_id = uuid::Uuid::new_v4().to_string();
         let started_at = chrono::Utc::now();
@@ -125,6 +152,7 @@ impl McpHandler {
             handler: self,
             camera_id: camera_id.clone(),
             binning,
+            lease_id: params.lease_id.clone(),
             progress: progress_sink,
             cancel,
         };
@@ -290,6 +318,8 @@ pub(crate) struct CenterOnTargetAdapter<'a> {
     /// The binning every iteration's frame is captured at, resolved
     /// once for the loop.
     pub(crate) binning: rp_vocabulary::Binning,
+    /// The train lease every iteration's capture runs under.
+    pub(crate) lease_id: Option<String>,
     /// Per-request progress sink (or `None` when the client did not
     /// supply a `progressToken`). Threaded into every `do_capture` /
     /// `do_slew_blocking` call below so the inner poll loops emit
@@ -322,7 +352,7 @@ impl imaging::tools::center_on_target::CaptureOps for CenterOnTargetAdapter<'_> 
                     target: None,
                     frame_type: None,
                     light_source: None,
-                    lease_id: None,
+                    lease_id: self.lease_id.as_deref(),
                 },
                 self.emitter(),
                 &self.cancel,

@@ -1544,7 +1544,7 @@ Operators can move any tool across the line with `safety.gate`
 | `get_refocus_plan` | Ungated | train_id | train_id, guide_coupled, steps | The dependency-ordered refocus sequence of a train, as a read: `steps` lists `{focuser_id, run_train_id, camera_id}` in run order, each a capture sweep through `camera_id` — the train's shared focusers upstream-first, each run in the train where it is terminal, then the train's own focuser, a guiding-train step last through the guide camera; `guide_coupled` says whether a capture step moves a focuser the guiding train shares. Nothing moves. An unknown train, or one without focusers, is an error naming it. See the [`get_refocus_plan` Contract](#get_refocus_plan-contract) |
 | `acquire_train_lease` | Ungated | lease_id, train_ids, claim_mount (optional, default `false`), idle (optional humantime, default `60s`, at most `1h`), holder (optional label) | lease_id, handle, trains, devices, cameras, mount, idle, holder | Take a workflow's lease on the trains it works with, under an id the caller names: every device of those trains, the cameras behind them, and the mount when `claim_mount` is set, all or none. Held until `release_train_lease`, `idle` with no call under it in flight, the unsafe transition or shutdown. An acquire that shares a device or the mount claim with another lease is refused at once, naming that lease's handle and holder. See [Train Lease](#train-lease) |
 | `renew_train_lease` | Ungated | lease_id | lease_id, idle | Start a held lease's idle window again without a call under it. A lease that is not held is refused with `lease '<lease_id>' is not held: <why>`. See [Train Lease](#train-lease) |
-| `release_train_lease` | Ungated | lease_id *or* handle (exactly one) | released | End a train lease, or the acquire still waiting for it: by its id, as its holder does, or by its handle, an operator's force release. Never an error: `released` is `false` for an id or a handle that holds nothing, and an id rp has not seen is recorded so a later acquire under it is refused. See [Train Lease](#train-lease) |
+| `release_train_lease` | Ungated | lease_id *or* handle (exactly one) | released | End a train lease, or the acquire still waiting for it: by its id, as its holder does, or by its handle, an operator's force release. A call that names both or neither is a tool error; otherwise it is never one: `released` is `false` for an id or a handle that holds nothing, and an id rp has not seen is recorded so a later acquire under it is refused. See [Train Lease](#train-lease) |
 | `list_train_leases` | Ungated | — | leases: [{handle, trains, mount, holder, granted_at, last_call_at, in_flight}] | Every live train lease, by its handle, never by its id. See [Train Lease](#train-lease) |
 
 **Cooling** (see [Camera Cooling](#camera-cooling))
@@ -5174,9 +5174,12 @@ auto-flip.
 ### Train Lease
 
 The lease below is designed in
-[`docs/plans/train-leases.md`](../plans/train-leases.md) and not built
-yet: stage L2 builds it, and stage L6 retires the guide camera guard
-([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)).
+[`docs/plans/train-leases.md`](../plans/train-leases.md)
+([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md))
+and built, except for one rule: stage L2b builds the refusal of the
+tools that reach devices without naming a train. Until then those tools
+take no `lease_id` and run as they would with no lease anywhere. Stage
+L6 retires the guide camera guard.
 
 A **train lease** is a workflow's claim on the trains it works with. At
 most one workflow holds a train at a time. A workflow takes one lease
@@ -5233,12 +5236,23 @@ lease holds them all or none.
   a train that contains a device the lease holds, in camera-id order.
   The lease drains those: a cover first in two trains darkens both, and
   a shared upstream focuser moves the focus of both.
+- `trains` lists the trains in the order `train_ids` named them, each
+  once. `devices` lists every device of those trains, each once, train
+  by train in optical order.
 - `mount` is `true` when the acquire set `claim_mount` (below).
+- `idle` is the lease's idle window (below), as a humantime string.
 - `holder` is the caller's label for messages and the listing, such as
-  `session-runner night 2026-12-02` or `guide-darks`.
+  `session-runner night 2026-12-02` or `guide-darks`. An acquire that
+  names none reads `unnamed`.
 - `handle` is rp's name for the lease in every refusal and in the
-  listing, and what an operator's force release names. A call that
-  carries it acts as nobody's holder.
+  listing, and what an operator's force release names: `lease-` and
+  eight hex digits, drawn at random and never one another live lease
+  carries, so a handle an operator read before a restart of rp does not
+  name a lease granted after it. A call that carries it acts as
+  nobody's holder.
+- `train_ids` naming no train is refused, and so is a train rp does
+  not know (`train not found: <id>`). A train needs no focuser and no
+  camera: the lease holds whatever devices it has.
 
 **Two leases conflict when they share a device, or both claim the
 mount.** The flat panel's cover over the main telescope and the
@@ -5256,7 +5270,12 @@ takes its slots cannot deadlock. From the reservation on, a call without
 the lease on a reserved device is refused (below).
 
 It then takes the capture slot of every camera in `cameras` and the
-slot of every device in `devices`, in id order. Taking a slot waits for
+slot of every focuser, filter wheel and rotator in `devices`, in id
+order. A cover calibrator has no slot in rp: the lease holds it by its
+reservation alone, which refuses every other caller's `open_cover` and
+`calibrator_on` (below), and the acquire does not wait for a cover move
+already under way. A workflow that reads the cover before it acts reads
+`Moving` then. Taking a slot waits for
 the call in flight on it, if any, to finish, so a capture or a move
 already under way ends before the lease is granted; the wait is bounded
 by that call's own deadline, and can be cancelled. A cancellation or a
@@ -5272,9 +5291,9 @@ no guider.
   exposure of an hour holds its trains for that hour and its readout.
 - **The idle window.** Once no call under the lease is in flight, the
   lease ends after `idle` (`60s` unless the acquire named another
-  window, at most `1h`) unless it is renewed. A call under the lease
-  renews it when it ends, and `renew_train_lease` renews it without a
-  call. A workflow that waits between steps renews; a workflow that died
+  window, more than `0s` and at most `1h`) unless it is renewed. A call
+  under the lease renews it when it ends, and `renew_train_lease`
+  renews it without a call. A workflow that waits between steps renews; a workflow that died
   frees its trains one window after its last call ended.
 - **The unsafe transition ends every lease**
   (§ [SafetyMonitor Polling](#safetymonitor-polling), step 2), and
@@ -5317,21 +5336,35 @@ any does (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
 - A call that names a device or a train, a capture, a move, a filter
   change, a rotation or a cover call, and carries the held lease's id on
   a device outside the lease is refused, naming the device: a workflow
-  acts on the trains it leased. The tools that reach devices without
+  acts on the trains it leased. The refusal names the lease by its
+  handle, as *"move_focuser: focuser 'guide-focuser' is not in lease
+  lease-3fa2c1d0 (focus-model)"*: a refusal can reach event subscribers
+  and the log, and the id of a held lease makes a call its holder's.
+  The tools that reach devices without
   naming a train, and the mount and guiding tools, are refused only
   where another lease holds what they reach: a device no lease holds,
   in a train or in none, is free to them, under a lease or without one.
 - A call whose id is not held is refused with a tool error that contains
-  `lease '<lease_id>' is not held: <why>`: the lease was released (by
-  its holder, or by an operator's force release), ended idle, ended at
-  the unsafe transition, ended at rp's shutdown, is still being
-  acquired, or was never granted by this process (a restart forgets
-  every lease). A caller tells this refusal from the others by that
-  phrase, and the why tells it whether to acquire again: its taker
-  does after the unsafe transition, a restart or an idle end, and not
-  after a release, which ends the workflow. After an operator's force
-  release the workflow puts nothing back: the operator holds the
-  devices now.
+  `lease '<lease_id>' is not held: <why>`. A caller tells this refusal
+  from the others by that phrase, and the why tells it whether to
+  acquire again: its taker does after the unsafe transition, a restart
+  or an idle end, and not after a release, which ends the workflow.
+  After an operator's force release the workflow puts nothing back: the
+  operator holds the devices now. Every why that begins `released` is a
+  release, and only an operator's force release reads
+  `released by an operator`:
+
+  | The lease | `<why>` |
+  |---|---|
+  | was released by its id | `released by its holder` |
+  | was released by its handle | `released by an operator, by its handle` |
+  | had its id named by a release before any acquire | `released before an acquire named it` |
+  | sat idle for its window | `ended idle after <idle> with no call under it` |
+  | met the unsafe transition | `ended at the unsafe transition` |
+  | met rp's shutdown | `ended at rp's shutdown` |
+  | is still being acquired | `its acquire is still waiting` |
+  | ended before its acquire completed | `its acquire did not complete` |
+  | is unknown to this process | `never granted by this process (a restart forgets every lease)` |
 - A mount tool, while a lease claims the mount, needs that lease, and a
   capture or a move through a device a lease holds needs that lease;
   with no claim, or on a device no lease holds, the call runs under a
@@ -5344,6 +5377,15 @@ on a device the lease holds, a camera it drains or the mount it claims,
 is refused at once, before anything is written to the device, with a
 tool error that contains `is held by lease <handle> (<holder>)`, naming
 the train and the device. It does not wait: a lease can last a night.
+The refusal reads, for a capture through a camera a lease on the
+guiding train drains,
+*"capture: camera 'main-cam' in train 'main' is held by lease
+lease-3fa2c1d0 (guide-darks)"*, and for a slew while a lease claims the
+mount, *"slew: the mount is held by lease lease-3fa2c1d0 (focus-model)"*.
+A lease refuses from its reservation until it ends. One that has ended
+refuses nothing more: a call without its id waits for the slot the
+ended lease keeps until its last call finishes, as any call waits for
+a slot.
 
 - **Reads are always allowed:** every `get_*` tool, image analysis, the
   equipment and image API.
@@ -5391,9 +5433,20 @@ through the guide camera while it guides stops guiding first.
 **The listing and the force release.** `list_train_leases` lists every
 live lease: its `handle`, its trains, whether it claims the mount, its
 holder's label, when it was granted, when its last call ended, and
-whether a call under it is in flight. An operator who must recover a
+whether a call under it is in flight. `granted_at` and `last_call_at`
+are RFC 3339 times; `granted_at` is `null` for a lease whose acquire is
+still waiting, and `last_call_at` is `null` until a call under the lease
+has ended. A lease that has ended is not listed, even while a call
+under it runs to its end. An operator who must recover a
 device a lease holds, a wedged camera's power cycle say, releases the
-lease by its handle first.
+lease by its handle first; an acquire still waiting is released by its
+handle too, which fails it.
+
+`release_train_lease` names `lease_id` or `handle`, exactly one, and a
+call that names both or neither is a tool error. Otherwise it is never
+an error. A handle that names no live lease
+answers `{released: false}` and is not recorded, since a handle is not
+an id.
 
 **rp's own compound tool.** `center_on_target` captures and slews
 through the internal paths. One that carries a held lease's id runs its
@@ -9033,6 +9086,14 @@ Behavioral specifications for `rp`'s responsibilities:
   answering an error with the catalog unchanged and the supervisor
   bringing the provider back, and the registration's `gate` opt-out
 - MCP tool validation and safety guardrails
+- Train leases (`train_lease.feature`, § Train Lease): a grant naming
+  its handle, trains, devices and cameras; calls under the lease; a
+  call without it refused at once on a device, a cover, the mount
+  claim or the guiding train, naming the handle and holder and never
+  the id; a free device; a second lease refused; securing calls let
+  through; the id rules; a holder's release, an operator's release by
+  the handle, an idle end and a renewal, each saying why; and the
+  listing
 - Device identity pins (`device_identity.feature`): every device kind
   binds only the device that reports its pinned `UniqueID`, the
   equipment status names the bound device, a pinned camera whose

@@ -5,12 +5,25 @@
 //! secures), return with the cameras they drive without waiting for a
 //! ramp, and are idempotent — the bodies live in [`crate::cooling::CoolingController`].
 
+use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::{tool, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use tracing::debug;
 
 use super::super::handler::McpHandler;
 use super::super::{tool_error, tool_success};
+
+/// Parameters of `start_warmup`, a securing call.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct StartWarmupParams {
+    /// The caller's train lease, if it holds one (docs/services/rp.md
+    /// § Train Lease): a securing call passes every lease, and keeps
+    /// alive the one it carries.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
 
 #[tool_router(router = tool_router_cooling, vis = "pub")]
 impl McpHandler {
@@ -46,10 +59,14 @@ impl McpHandler {
                        camera ids being warmed (empty when there are none). Idempotent: \
                        a running ramp is left alone"
     )]
-    pub(crate) async fn start_warmup(&self) -> Result<CallToolResult, rmcp::ErrorData> {
+    pub(crate) async fn start_warmup(
+        &self,
+        Parameters(params): Parameters<StartWarmupParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let Some(cooling) = self.cooling.as_ref() else {
             return Ok(tool_error!("camera cooling is not configured"));
         };
+        let _call = self.securing_call(params.lease_id.as_deref());
         let cameras = cooling.start_warmup().await;
         debug!(cameras = ?cameras, "start_warmup issued");
         Ok(tool_success!({ "cameras": cameras }))

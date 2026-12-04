@@ -82,6 +82,7 @@ async fn call_tool_with_json(world: &mut RpWorld, tool: String, arguments: Strin
     ensure_mcp_client(world).await;
     let result = world.mcp().call_tool(&tool, arguments).await;
     world.last_tool_result = Some(result);
+    crate::steps::train_lease_steps::record_lease_handle(world);
 }
 
 /// rp's reconnect supervisor reads the power box's `Connected` once a

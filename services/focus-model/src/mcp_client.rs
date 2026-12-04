@@ -306,36 +306,50 @@ impl FocusRig for McpClient {
         Ok(stats.guiding)
     }
 
-    async fn pause_guiding(&self) -> Result<()> {
+    async fn pause_guiding(&self, lease_id: Option<String>) -> Result<()> {
         let _: Value = self
-            .call("pause_guiding", serde_json::json!({ "full": false }))
+            .call(
+                "pause_guiding",
+                under_lease(serde_json::json!({ "full": false }), lease_id.as_deref()),
+            )
             .await?;
         Ok(())
     }
 
-    async fn resume_guiding(&self) -> Result<()> {
-        let _: Value = self.call("resume_guiding", Value::Null).await?;
+    async fn resume_guiding(&self, lease_id: Option<String>) -> Result<()> {
+        let _: Value = self
+            .call(
+                "resume_guiding",
+                under_lease(serde_json::json!({}), lease_id.as_deref()),
+            )
+            .await?;
         Ok(())
     }
 
-    async fn auto_focus_guide_train(&self, train_id: &str) -> Result<GuideFocusResult> {
-        self.call("auto_focus", serde_json::json!({ "train_id": train_id }))
-            .await
-    }
-
-    async fn acquire_train_lease(
+    async fn auto_focus_guide_train(
         &self,
         train_id: &str,
-        lease_id: &str,
-        max_duration: Duration,
-    ) -> Result<()> {
+        lease_id: Option<String>,
+    ) -> Result<GuideFocusResult> {
+        self.call(
+            "auto_focus",
+            under_lease(
+                serde_json::json!({ "train_id": train_id }),
+                lease_id.as_deref(),
+            ),
+        )
+        .await
+    }
+
+    async fn acquire_train_lease(&self, lease_id: &str, train_ids: Vec<String>) -> Result<()> {
         let _: Value = self
             .call(
                 "acquire_train_lease",
                 serde_json::json!({
-                    "train_id": train_id,
                     "lease_id": lease_id,
-                    "max_duration": humantime::format_duration(max_duration).to_string(),
+                    "train_ids": train_ids,
+                    "claim_mount": true,
+                    "holder": crate::lease::HOLDER,
                 }),
             )
             .await?;

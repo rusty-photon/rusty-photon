@@ -12,6 +12,7 @@ use super::super::handler::McpHandler;
 use super::super::inflight::Cancel;
 use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{tool_error, tool_success};
+use crate::train_lease::Reach;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SlewParams {
@@ -26,6 +27,11 @@ pub struct SlewParams {
     #[serde(default, with = "humantime_serde::option")]
     #[schemars(with = "Option<String>")]
     pub settle_after: Option<Duration>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease claims the mount, the call is
+    /// refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -36,11 +42,21 @@ pub struct SyncMountParams {
     /// Declination in decimal degrees, [-90, 90].
     #[serde(default)]
     pub dec: Option<f64>,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease claims the mount, the call is
+    /// refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetTrackingParams {
     pub enabled: bool,
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease claims the mount, the call is
+    /// refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 /// Empty parameter struct for `get_tracking` — the tool takes no input.
@@ -51,21 +67,39 @@ pub struct GetTrackingParams {}
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetMountPositionParams {}
 
-/// Empty parameter struct for `park` — the tool takes no input.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ParkParams {}
+/// Parameters of `park`, a securing call.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ParkParams {
+    /// The caller's train lease, if it holds one (docs/services/rp.md
+    /// § Train Lease): a securing call passes every lease, and keeps
+    /// alive the one it carries.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
 
-/// Empty parameter struct for `unpark` — the tool takes no input.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct UnparkParams {}
+/// Parameters of `unpark`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct UnparkParams {
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease claims the mount, the call is
+    /// refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
 
 /// Empty parameter struct for `get_park_state` — the tool takes no input.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetParkStateParams {}
 
-/// Empty parameter struct for `abort_slew` — the tool takes no input.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AbortSlewParams {}
+/// Parameters of `abort_slew`, a securing call.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AbortSlewParams {
+    /// The caller's train lease, if it holds one (docs/services/rp.md
+    /// § Train Lease): a securing call passes every lease, and keeps
+    /// alive the one it carries.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
 
 #[tool_router(router = tool_router_mount, vis = "pub")]
 impl McpHandler {
@@ -108,6 +142,10 @@ impl McpHandler {
         if let Err(e) = crate::planner::primitives::validate_icrs(ra, dec) {
             return Ok(tool_error!("{}", e));
         }
+        let _call = match self.lease_call("slew", params.lease_id.as_deref(), Reach::Mount) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
 
         // Resolve `settle_after`: explicit per-call value wins; otherwise
         // pull the mount's configured default (or zero if no mount is
@@ -149,6 +187,10 @@ impl McpHandler {
         if let Err(e) = crate::planner::primitives::validate_icrs(ra, dec) {
             return Ok(tool_error!("{}", e));
         }
+        let _call = match self.lease_call("sync_mount", params.lease_id.as_deref(), Reach::Mount) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
 
         match self.do_sync_mount(ra, dec).await {
             Ok(()) => Ok(tool_success!({})),
@@ -228,6 +270,11 @@ impl McpHandler {
         params: SetTrackingParams,
         cancel: &Cancel,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let _call = match self.lease_call("set_tracking", params.lease_id.as_deref(), Reach::Mount)
+        {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
         let (_entry, mount) = match self.resolve_mount() {
             Ok(p) => p,
             Err(e) => return Ok(tool_error!("{}", e)),
@@ -260,14 +307,15 @@ impl McpHandler {
 
     /// Body of the `park` MCP tool, split out so unit tests can pass
     /// `None` for the progress emitter without constructing a real
-    /// rmcp `Peer`. Takes the (empty) `ParkParams` for shape parity
-    /// with the other `_inner` helpers.
+    /// rmcp `Peer`. A securing call: it passes every train lease, and
+    /// keeps alive the one it carries.
     pub(crate) async fn park_inner(
         &self,
-        _params: ParkParams,
+        params: ParkParams,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let _call = self.securing_call(params.lease_id.as_deref());
         match self.do_park_blocking(progress, cancel).await {
             Ok(()) => Ok(tool_success!({})),
             Err(e) => Ok(tool_error!("{}", e)),
@@ -290,14 +338,17 @@ impl McpHandler {
     /// Tool Calls): the single driver call races the cancel handle, so
     /// a handle already cancelled when the body runs never clears
     /// `AtPark`, and a cancel landing mid-call drops the request — the
-    /// transition's own park re-secures the mount either way. Takes the
-    /// (empty) `UnparkParams` for shape parity with the other `_inner`
-    /// helpers.
+    /// transition's own park re-secures the mount either way. A lease
+    /// that claims the mount refuses it without that lease's id.
     pub(crate) async fn unpark_inner(
         &self,
-        _params: UnparkParams,
+        params: UnparkParams,
         cancel: &Cancel,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let _call = match self.lease_call("unpark", params.lease_id.as_deref(), Reach::Mount) {
+            Ok(call) => call,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
         let (_entry, mount) = match self.resolve_mount() {
             Ok(p) => p,
             Err(e) => return Ok(tool_error!("{}", e)),
@@ -391,8 +442,10 @@ impl McpHandler {
     )]
     pub(crate) async fn abort_slew(
         &self,
-        Parameters(_params): Parameters<AbortSlewParams>,
+        Parameters(params): Parameters<AbortSlewParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        // A securing call: it passes every train lease.
+        let _call = self.securing_call(params.lease_id.as_deref());
         let (_entry, mount) = match self.resolve_mount() {
             Ok(p) => p,
             Err(e) => return Ok(tool_error!("{}", e)),

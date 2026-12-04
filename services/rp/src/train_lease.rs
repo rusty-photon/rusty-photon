@@ -1,47 +1,53 @@
 //! rp's train lease (rp.md § Train Lease).
 //!
-//! A lease is what a training run on an optical train holds for its
-//! whole length, so neither rp's own work on the train's light path,
-//! nor mount motion, nor a start of guiding of rp's can land between two
-//! of its samples.
+//! A lease is a workflow's claim on the optical trains it works with: a
+//! night, a focus run, a flats run, a dark build, a polar alignment. It
+//! holds every device of its trains, drains the cameras behind them, and
+//! claims the mount when its acquire asks to, so that nothing else acts
+//! on them between two of the workflow's calls.
 //!
 //! [`TrainLeases`] is the book: the ids rp has seen, the reservation
 //! table that leases and rp's own `auto_focus` sweeps share, and every
-//! live [`Lease`]. The acquire's five steps run in the tool body
-//! (`mcp::built_in::train_lease`), which pushes each slot, the guide
-//! camera guard and the gate permit into the lease as it takes them.
-//! Each lease has a keeper task, spawned at its reservation, that ends
-//! the lease idle or at its `max_duration`, and gives everything back
-//! once the lease has ended and nothing runs under it.
+//! live [`Lease`]. The acquire's slot waits run in the tool body
+//! (`mcp::built_in::train_lease`), which pushes each slot into the lease
+//! as it takes it. [`TrainLeases::admit`] decides every actuating call:
+//! under the lease it carries, free, or refused at once. Each lease has
+//! a keeper task, spawned at its reservation, that ends the lease after
+//! its idle window and gives everything back once the lease has ended
+//! and nothing runs under it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Notify, OwnedRwLockReadGuard};
+use chrono::{DateTime, Utc};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use crate::config::optical_train::TrainPurpose;
 use crate::equipment::trains::{TrainDeviceKind, TrainModel};
 use crate::equipment::{DeviceSlot, SlotGuard};
-use crate::guide_camera::GuardHold;
 
 /// How long rp remembers an id after its lease ends, or after a release
-/// recorded it: longer than the longest wait before a grant plus
-/// `max_duration`.
+/// recorded it.
 pub const SEEN_ID_MEMORY: Duration = Duration::from_hours(1);
 /// The most ids rp remembers at once, live leases included.
 pub const SEEN_ID_CAP: usize = 4096;
-/// How long a granted lease lives with no call under it in flight.
-pub const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
-/// A lease's life when the acquire names none.
-pub const DEFAULT_MAX_DURATION: Duration = Duration::from_mins(5);
-/// The longest `max_duration` an acquire may ask for.
-pub const MAX_DURATION_CEILING: Duration = Duration::from_mins(10);
+/// A lease's idle window when the acquire names none.
+pub const DEFAULT_IDLE: Duration = Duration::from_mins(1);
+/// The longest idle window an acquire may ask for.
+pub const IDLE_CEILING: Duration = Duration::from_hours(1);
+/// What a lease whose acquire names no holder reads.
+pub const UNNAMED_HOLDER: &str = "unnamed";
 /// The longest lease id, in characters.
 const LEASE_ID_MAX_LEN: usize = 128;
+/// The kind name of a camera in a [`Reach::Device`].
+pub const CAMERA: &str = "camera";
+
+const ACQUIRING: &str = "its acquire is still waiting";
+const NEVER_GRANTED: &str = "never granted by this process (a restart forgets every lease)";
+const RELEASED_FIRST: &str = "released before an acquire named it";
 
 /// Check a caller's lease id: 1 to 128 printable ASCII characters, no
 /// spaces.
@@ -61,31 +67,56 @@ pub fn check_lease_id(lease_id: &str) -> Result<(), String> {
     }
 }
 
+/// Check an acquire's idle window: more than nothing, at most
+/// [`IDLE_CEILING`].
+///
+/// # Errors
+///
+/// The window, named, when it is out of range.
+pub fn check_idle(idle: Duration) -> Result<(), String> {
+    if idle.is_zero() || idle > IDLE_CEILING {
+        Err(format!(
+            "idle must be more than 0 s and at most {}, got {}",
+            humantime::format_duration(IDLE_CEILING),
+            humantime::format_duration(idle)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Why a lease ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseEnd {
+    /// Released by its id: its holder's release.
     Released,
-    Idle,
-    MaxDuration,
+    /// Released by its handle: an operator's force release.
+    ForceReleased,
+    /// Its idle window passed with no call under it.
+    Idle(Duration),
+    /// The unsafe transition.
     Safety,
+    /// rp's shutdown.
     Shutdown,
     /// Its acquire failed or was cancelled before the grant.
     AcquireFailed,
 }
 
 impl LeaseEnd {
-    /// The reason a call under the ended lease is told.
+    /// The reason a call under the ended lease is told (rp.md § Train
+    /// Lease, "Calls under the lease"): every release begins `released`,
+    /// and only a force release reads `released by an operator`.
     #[must_use]
     pub fn why(&self) -> String {
         match self {
-            Self::Released => "it was released".to_string(),
-            Self::Idle => format!(
-                "it ended after {} s with no call under it",
-                IDLE_TIMEOUT.as_secs()
+            Self::Released => "released by its holder".to_string(),
+            Self::ForceReleased => "released by an operator, by its handle".to_string(),
+            Self::Idle(idle) => format!(
+                "ended idle after {} with no call under it",
+                humantime::format_duration(*idle)
             ),
-            Self::MaxDuration => "it reached its max_duration".to_string(),
-            Self::Safety => "the safety transition ended it".to_string(),
-            Self::Shutdown => "rp is shutting down".to_string(),
+            Self::Safety => "ended at the unsafe transition".to_string(),
+            Self::Shutdown => "ended at rp's shutdown".to_string(),
             Self::AcquireFailed => "its acquire did not complete".to_string(),
         }
     }
@@ -95,166 +126,174 @@ fn not_held(lease_id: &str, why: &str) -> String {
     format!("lease '{lease_id}' is not held: {why}")
 }
 
-/// What a lease on one train covers (rp.md § Train Lease, "What the
-/// lease covers"), derived from the train model.
+/// A device of a lease's trains.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeasedDevice {
+    pub kind: TrainDeviceKind,
+    pub id: String,
+}
+
+/// What a lease holds (rp.md § Train Lease, "What the lease holds"),
+/// derived from the train model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeasePlan {
-    pub train_id: String,
-    /// A guiding train's lease takes the guide camera guard when a
-    /// guider is configured.
-    pub guiding: bool,
-    pub camera_id: String,
-    /// The terminal focuser: the one a training run moves.
-    pub focuser_id: String,
-    /// Every filter wheel in the train, in optical order; moved too.
-    pub filter_wheel_ids: Vec<String>,
-    /// Every other focuser in the train, in optical order; held still.
-    pub held_focuser_ids: Vec<String>,
-    /// Every rotator in the train, in optical order; held still.
-    pub held_rotator_ids: Vec<String>,
-    /// Every other camera in a train containing a device the lease
-    /// moves, in camera-id order; drained and held.
-    pub drained_camera_ids: Vec<String>,
+    /// The trains, in the order the acquire named them, each once.
+    pub train_ids: Vec<String>,
+    /// Every device of those trains, each once, train by train in
+    /// optical order.
+    pub devices: Vec<LeasedDevice>,
+    /// The trains' cameras, then every other camera in a train that
+    /// contains a device the lease holds, in camera-id order: the ones
+    /// the lease drains.
+    pub cameras: Vec<String>,
+    /// Whether the lease claims the mount.
+    pub mount: bool,
 }
 
 impl LeasePlan {
-    /// The plan for a lease on `train_id`.
+    /// The plan for a lease on `train_ids`, claiming the mount when
+    /// `mount` says so.
     ///
     /// # Errors
     ///
-    /// An unknown train, or one without a focuser.
-    pub fn for_train(trains: &TrainModel, train_id: &str) -> Result<Self, String> {
-        let train = trains
-            .train(train_id)
-            .ok_or_else(|| format!("train not found: {train_id}"))?;
-        let camera_id = train
-            .camera_id()
-            .ok_or_else(|| format!("train '{train_id}' has no camera"))?;
-        let focuser_id = train
-            .terminal_focuser()
-            .ok_or_else(|| format!("train '{train_id}' has no focuser"))?;
-        let owned = |ids: Vec<&str>| ids.into_iter().map(str::to_string).collect::<Vec<_>>();
-        let filter_wheel_ids = owned(train.ids_of_kind(TrainDeviceKind::FilterWheel));
-        let held_focuser_ids = owned(
-            train
-                .ids_of_kind(TrainDeviceKind::Focuser)
-                .into_iter()
-                .filter(|id| *id != focuser_id)
-                .collect(),
-        );
-        let held_rotator_ids = owned(train.ids_of_kind(TrainDeviceKind::Rotator));
-        let moved: Vec<&str> = std::iter::once(focuser_id)
-            .chain(filter_wheel_ids.iter().map(String::as_str))
-            .collect();
-        let drained_camera_ids: BTreeSet<String> = trains
+    /// No train named, or a train the model does not know.
+    pub fn for_trains(
+        trains: &TrainModel,
+        train_ids: &[String],
+        mount: bool,
+    ) -> Result<Self, String> {
+        if train_ids.is_empty() {
+            return Err("train_ids names no train".to_string());
+        }
+        let mut named: Vec<String> = Vec::new();
+        let mut devices: Vec<LeasedDevice> = Vec::new();
+        let mut own_cameras: Vec<String> = Vec::new();
+        for train_id in train_ids {
+            let train = trains
+                .train(train_id)
+                .ok_or_else(|| format!("train not found: {train_id}"))?;
+            if named.contains(train_id) {
+                continue;
+            }
+            named.push(train_id.clone());
+            for device in &train.devices {
+                if !devices.iter().any(|held| held.id == device.id) {
+                    devices.push(LeasedDevice {
+                        kind: device.kind,
+                        id: device.id.clone(),
+                    });
+                }
+            }
+            if let Some(camera_id) = train.camera_id() {
+                if !own_cameras.iter().any(|id| id == camera_id) {
+                    own_cameras.push(camera_id.to_string());
+                }
+            }
+        }
+        let drained: BTreeSet<&str> = trains
             .trains()
             .iter()
-            .filter(|t| t.devices.iter().any(|d| moved.contains(&d.id.as_str())))
+            .filter(|t| {
+                t.devices
+                    .iter()
+                    .any(|d| devices.iter().any(|held| held.id == d.id))
+            })
             .filter_map(|t| t.camera_id())
-            .filter(|id| *id != camera_id)
-            .map(str::to_string)
+            .filter(|id| !own_cameras.iter().any(|own| own == id))
+            .collect();
+        let cameras = own_cameras
+            .into_iter()
+            .chain(drained.into_iter().map(str::to_string))
             .collect();
         Ok(Self {
-            train_id: train_id.to_string(),
-            guiding: train.purpose == TrainPurpose::Guiding,
-            camera_id: camera_id.to_string(),
-            focuser_id: focuser_id.to_string(),
-            filter_wheel_ids,
-            held_focuser_ids,
-            held_rotator_ids,
-            drained_camera_ids: drained_camera_ids.into_iter().collect(),
+            train_ids: named,
+            devices,
+            cameras,
+            mount,
         })
     }
 
-    /// The cameras the lease holds: its own, then the drained ones.
-    pub fn cameras(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.camera_id.as_str())
-            .chain(self.drained_camera_ids.iter().map(String::as_str))
-    }
-
-    /// Whether a call under the lease may move `device_id`.
+    /// Whether `id` is one of the lease's devices.
     #[must_use]
-    pub fn moves(&self, device_id: &str) -> bool {
-        self.focuser_id == device_id || self.filter_wheel_ids.iter().any(|id| id == device_id)
+    pub fn holds(&self, id: &str) -> bool {
+        self.devices.iter().any(|device| device.id == id)
     }
 
-    /// Whether the lease holds `device_id` still.
+    /// Whether `camera_id` is one of the lease's cameras, its trains'
+    /// own or one it drains.
     #[must_use]
-    pub fn holds_still(&self, device_id: &str) -> bool {
-        self.held_focuser_ids
-            .iter()
-            .chain(&self.held_rotator_ids)
-            .any(|id| id == device_id)
+    pub fn has_camera(&self, camera_id: &str) -> bool {
+        self.cameras.iter().any(|id| id == camera_id)
     }
 
-    /// Every device the lease moves or holds still, with its kind.
-    pub fn devices(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        std::iter::once(("focuser", self.focuser_id.as_str()))
-            .chain(
-                self.filter_wheel_ids
-                    .iter()
-                    .map(|id| ("filter wheel", id.as_str())),
-            )
-            .chain(
-                self.held_focuser_ids
-                    .iter()
-                    .map(|id| ("focuser", id.as_str())),
-            )
-            .chain(
-                self.held_rotator_ids
-                    .iter()
-                    .map(|id| ("rotator", id.as_str())),
-            )
-    }
-
-    /// Every camera and device in the reservation, with its kind.
-    fn reservation(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        self.cameras()
-            .map(|id| ("camera", id))
-            .chain(self.devices())
-    }
-
-    /// Whether the reservation includes `id`, a camera or a device.
+    /// Whether the reservation includes `id`, a device or a camera.
     #[must_use]
     pub fn reserves(&self, id: &str) -> bool {
-        self.reservation().any(|(_, reserved)| reserved == id)
+        self.holds(id) || self.has_camera(id)
     }
 
-    /// A camera or device both reservations include, with its kind.
-    fn shared_with(&self, other: &Self) -> Option<(&'static str, &str)> {
-        self.reservation().find(|(_, id)| other.reserves(id))
+    /// Every device and camera in the reservation, with its kind name,
+    /// each once.
+    fn reservation(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.devices
+            .iter()
+            .map(|device| (device.kind.name(), device.id.as_str()))
+            .chain(
+                self.cameras
+                    .iter()
+                    .filter(|id| !self.holds(id))
+                    .map(|id| (CAMERA, id.as_str())),
+            )
     }
 }
 
-/// A call under a lease: a capture through a camera it holds, or a move
-/// or filter change of a device it moves (rp.md § Train Lease, "Calls
-/// under the lease").
+/// What an actuating call reaches (rp.md § Train Lease, "Calls under
+/// the lease").
 #[derive(Clone, Copy, Debug)]
-pub enum CallKind<'a> {
-    Capture {
-        camera_id: &'a str,
-    },
-    /// `kind` names the device in a refusal ("focuser", "filter wheel").
-    Move {
-        kind: &'static str,
-        device_id: &'a str,
-    },
+pub enum Reach<'a> {
+    /// One of a train's devices, by its kind's name ([`CAMERA`],
+    /// "focuser", "filter wheel", "rotator", "cover calibrator"): a call
+    /// that names a device or a train. Under a lease the device must be
+    /// the lease's; without one, a lease that reserves it refuses the
+    /// call.
+    Device { kind: &'static str, id: &'a str },
+    /// The mount: refused by a lease that claims it, other than the one
+    /// the call carries.
+    Mount,
+    /// A guiding run: refused by a lease, other than the one the call
+    /// carries, that holds or drains the guiding train's camera, or
+    /// claims the mount.
+    Guiding { camera_id: Option<&'a str> },
+    /// A securing call: never refused, and under the lease it carries
+    /// while that lease is held.
+    Securing,
+}
+
+/// How an actuating call runs.
+#[must_use = "dropping an admission under a lease ends the call under it"]
+pub enum Admission {
+    /// As it would with no lease anywhere.
+    Free,
+    /// Under a held lease.
+    Under(LeaseCall),
+}
+
+impl Admission {
+    /// The call under the lease, if any.
+    #[must_use]
+    pub fn into_call(self) -> Option<LeaseCall> {
+        match self {
+            Self::Free => None,
+            Self::Under(call) => Some(call),
+        }
+    }
 }
 
 #[derive(Debug)]
 enum Phase {
     Acquiring,
-    Granted { ends_by: Instant },
+    Granted,
     Ending(LeaseEnd),
-}
-
-#[derive(Default)]
-struct Holdings {
-    slots: Vec<SlotGuard>,
-    permit: Option<OwnedRwLockReadGuard<()>>,
-    /// The guide camera guard a guiding train's lease took; given back
-    /// after the slots and the permit.
-    guard: Option<GuardHold>,
 }
 
 struct LeaseState {
@@ -264,13 +303,12 @@ struct LeaseState {
     /// left behind.
     acquiring: bool,
     calls: u32,
-    /// Captures under the lease in flight that were not cancelled: the
-    /// gate permit stays while one is.
-    uncancelled_captures: u32,
-    /// The grant, or the end of the last call under the lease: what the
-    /// idle timeout counts from.
+    /// The grant, the end of the last call under the lease, or its last
+    /// renewal: what the idle window counts from.
     last_activity: Instant,
-    holdings: Holdings,
+    granted_at: Option<DateTime<Utc>>,
+    last_call_at: Option<DateTime<Utc>>,
+    slots: Vec<SlotGuard>,
     /// Set once the lease has given everything back.
     given_back: bool,
 }
@@ -278,6 +316,10 @@ struct LeaseState {
 /// One lease, from its reservation until it has given everything back.
 pub struct Lease {
     pub id: String,
+    /// rp's name for the lease in refusals and the listing.
+    pub handle: String,
+    pub holder: String,
+    pub idle: Duration,
     pub plan: LeasePlan,
     state: Mutex<LeaseState>,
     /// Fired when the lease stops admitting calls.
@@ -285,32 +327,35 @@ pub struct Lease {
     /// Fired once it has given everything back and left the table.
     released: CancellationToken,
     /// Wakes the keeper when a call starts or ends, the lease is
-    /// granted, or the lease ends. Only the keeper waits on it, so
-    /// `notify_one`'s stored permit loses no wake-up.
+    /// granted or renewed, or the lease ends. Only the keeper waits on
+    /// it, so `notify_one`'s stored permit loses no wake-up.
     changed: Notify,
     /// The slots calls under the lease take, one per camera and device
-    /// it holds, so calls through one of them still run one at a time.
+    /// it reserves, so calls through one of them still run one at a
+    /// time.
     inner_slots: HashMap<String, DeviceSlot>,
 }
 
 impl Lease {
-    fn new(id: &str, plan: LeasePlan) -> Self {
+    fn new(id: &str, handle: String, holder: String, idle: Duration, plan: LeasePlan) -> Self {
         let inner_slots = plan
-            .cameras()
-            .map(str::to_string)
-            .chain(plan.devices().map(|(_, id)| id.to_string()))
-            .map(|id| (id, DeviceSlot::default()))
+            .reservation()
+            .map(|(_, id)| (id.to_string(), DeviceSlot::default()))
             .collect();
         Self {
             id: id.to_string(),
+            handle,
+            holder,
+            idle,
             plan,
             state: Mutex::new(LeaseState {
                 phase: Phase::Acquiring,
                 acquiring: true,
                 calls: 0,
-                uncancelled_captures: 0,
                 last_activity: Instant::now(),
-                holdings: Holdings::default(),
+                granted_at: None,
+                last_call_at: None,
+                slots: Vec::new(),
                 given_back: false,
             }),
             ending: CancellationToken::new(),
@@ -337,54 +382,44 @@ impl Lease {
     pub fn end_reason(&self) -> Option<LeaseEnd> {
         match &self.state().phase {
             Phase::Ending(end) => Some(end.clone()),
-            Phase::Acquiring | Phase::Granted { .. } => None,
+            Phase::Acquiring | Phase::Granted => None,
         }
+    }
+
+    /// Whether the lease is being acquired or granted: what refuses
+    /// another caller and another acquire. An ending lease refuses
+    /// nothing; a call that needs one of its slots waits for it.
+    fn standing(&self) -> bool {
+        !matches!(self.state().phase, Phase::Ending(_))
+    }
+
+    /// `lease <handle> (<holder>)`: how refusals name the lease.
+    #[must_use]
+    pub fn named(&self) -> String {
+        format!("lease {} ({})", self.handle, self.holder)
     }
 
     /// Keep a slot until the lease gives everything back.
     pub fn hold(&self, slot: SlotGuard) {
-        self.state().holdings.slots.push(slot);
+        self.state().slots.push(slot);
     }
 
-    /// Keep the gate permit while the lease lives and a capture under it
-    /// that was not cancelled is in flight.
-    pub fn hold_permit(&self, permit: OwnedRwLockReadGuard<()>) {
-        let mut state = self.state();
-        let refused = if matches!(state.phase, Phase::Ending(_)) && state.uncancelled_captures == 0
-        {
-            Some(permit)
-        } else {
-            state.holdings.permit = Some(permit);
-            None
-        };
-        drop(state);
-        drop(refused);
-    }
-
-    /// Keep the guide camera guard until the lease gives everything
-    /// back.
-    pub fn hold_guard(&self, guard: GuardHold) {
-        self.state().holdings.guard = Some(guard);
-    }
-
-    /// Grant the lease for `max_duration` from now.
+    /// Grant the lease: its idle window starts now.
     ///
     /// # Errors
     ///
     /// The end of a lease that ended while its acquire waited.
-    pub fn grant(&self, max_duration: Duration) -> Result<(), LeaseEnd> {
-        let now = Instant::now();
+    pub fn grant(&self) -> Result<(), LeaseEnd> {
         let mut state = self.state();
         if let Phase::Ending(end) = &state.phase {
             return Err(end.clone());
         }
-        state.phase = Phase::Granted {
-            ends_by: later(now, max_duration),
-        };
-        state.last_activity = now;
+        state.phase = Phase::Granted;
+        state.last_activity = Instant::now();
+        state.granted_at = Some(Utc::now());
         drop(state);
         self.changed.notify_one();
-        debug!(lease_id = %self.id, train_id = %self.plan.train_id, ?max_duration, "train lease granted");
+        debug!(handle = %self.handle, holder = %self.holder, trains = ?self.plan.train_ids, "train lease granted");
         Ok(())
     }
 
@@ -395,131 +430,112 @@ impl Lease {
         if matches!(state.phase, Phase::Ending(_)) {
             return false;
         }
-        let permit = if state.uncancelled_captures == 0 {
-            state.holdings.permit.take()
-        } else {
-            None
-        };
-        debug!(lease_id = %self.id, train_id = %self.plan.train_id, ?end, "train lease ended");
+        debug!(handle = %self.handle, holder = %self.holder, ?end, "train lease ended");
         state.phase = Phase::Ending(end);
         drop(state);
-        drop(permit);
         self.ending.cancel();
         self.changed.notify_one();
         true
     }
 
-    /// End the lease when it has reached `ends_by`, or has sat idle for
-    /// [`IDLE_TIMEOUT`]. Under the lock, so a call admitted at the same
-    /// moment either counts or is refused.
-    fn end_if_due(&self, now: Instant) {
+    /// End the lease once it has sat idle for its window. Under the
+    /// lock, so a call admitted at the same moment either counts or is
+    /// refused.
+    fn end_if_idle(&self, now: Instant) {
         let due = {
             let state = self.state();
-            match state.phase {
-                Phase::Granted { ends_by } if now >= ends_by => Some(LeaseEnd::MaxDuration),
-                Phase::Granted { .. }
-                    if state.calls == 0 && now >= later(state.last_activity, IDLE_TIMEOUT) =>
-                {
-                    Some(LeaseEnd::Idle)
-                }
-                _ => None,
-            }
+            matches!(state.phase, Phase::Granted)
+                && state.calls == 0
+                && now >= later(state.last_activity, self.idle)
         };
-        if let Some(end) = due {
-            self.end(end);
+        if due {
+            self.end(LeaseEnd::Idle(self.idle));
         }
     }
 
-    /// When the keeper must next look at the lease: its end, or its idle
-    /// timeout.
+    /// When the keeper must next look at the lease: the end of its idle
+    /// window, while it is granted with no call under it.
     fn next_wake(&self) -> Option<Instant> {
         let state = self.state();
         match state.phase {
-            Phase::Granted { ends_by } if state.calls == 0 => {
-                Some(ends_by.min(later(state.last_activity, IDLE_TIMEOUT)))
-            }
-            Phase::Granted { ends_by } => Some(ends_by),
-            Phase::Acquiring | Phase::Ending(_) => None,
+            Phase::Granted if state.calls == 0 => Some(later(state.last_activity, self.idle)),
+            Phase::Granted | Phase::Acquiring | Phase::Ending(_) => None,
         }
     }
 
-    fn admit(self: &Arc<Self>, call: CallKind<'_>) -> Result<LeaseCall, String> {
-        let now = Instant::now();
-        let mut state = self.state();
+    /// Why a call under the lease is refused for its phase, if it is.
+    fn not_held_now(&self, state: &LeaseState) -> Option<String> {
         match &state.phase {
-            Phase::Acquiring => return Err(not_held(&self.id, "its acquire is still waiting")),
-            Phase::Ending(end) => return Err(not_held(&self.id, &end.why())),
-            Phase::Granted { ends_by } if now >= *ends_by => {
-                drop(state);
-                self.end(LeaseEnd::MaxDuration);
-                return Err(not_held(&self.id, &LeaseEnd::MaxDuration.why()));
-            }
-            Phase::Granted { .. } => {}
+            Phase::Acquiring => Some(not_held(&self.id, ACQUIRING)),
+            Phase::Ending(end) => Some(not_held(&self.id, &end.why())),
+            Phase::Granted => None,
         }
-        let (device, capture) = match call {
-            CallKind::Capture { camera_id } => {
-                if !self.plan.cameras().any(|id| id == camera_id) {
-                    return Err(format!(
-                        "camera '{camera_id}' is not held by lease '{}'",
-                        self.id
-                    ));
+    }
+
+    /// Admit one call under the lease, reaching `reach`. Another lease's
+    /// refusal of a mount or a guiding call is the book's to find first.
+    fn admit(self: &Arc<Self>, reach: Reach<'_>) -> Result<LeaseCall, String> {
+        let mut state = self.state();
+        if let Some(refusal) = self.not_held_now(&state) {
+            return Err(refusal);
+        }
+        let device = match reach {
+            Reach::Device { kind, id } => {
+                let in_lease = if kind == CAMERA {
+                    self.plan.has_camera(id)
+                } else {
+                    self.plan.holds(id)
+                };
+                if !in_lease {
+                    return Err(format!("{kind} '{id}' is not in {}", self.named()));
                 }
-                (camera_id, true)
+                Some(id.to_string())
             }
-            CallKind::Move { kind, device_id } => {
-                if self.plan.holds_still(device_id) {
-                    return Err(format!(
-                        "lease '{}' holds {kind} '{device_id}' still; a call under it cannot move it",
-                        self.id
-                    ));
-                }
-                if !self.plan.moves(device_id) {
-                    return Err(format!(
-                        "{kind} '{device_id}' is not in lease '{}'",
-                        self.id
-                    ));
-                }
-                (device_id, false)
-            }
+            Reach::Mount | Reach::Guiding { .. } | Reach::Securing => None,
         };
         state.calls = state.calls.saturating_add(1);
-        if capture {
-            state.uncancelled_captures = state.uncancelled_captures.saturating_add(1);
-        }
         drop(state);
         self.changed.notify_one();
         Ok(LeaseCall {
             lease: self.clone(),
-            device: device.to_string(),
-            capture,
-            cancelled: false,
+            device,
         })
     }
 
-    /// A capture under the lease was cancelled mid-exposure: an ending
-    /// lease gives the gate back once no uncancelled capture is left.
-    fn capture_cancelled(&self) {
+    /// Admit a securing call under the lease while it is granted; `None`
+    /// otherwise, when the call runs free.
+    fn admit_securing(self: &Arc<Self>) -> Option<LeaseCall> {
         let mut state = self.state();
-        state.uncancelled_captures = state.uncancelled_captures.saturating_sub(1);
-        let permit = (matches!(state.phase, Phase::Ending(_)) && state.uncancelled_captures == 0)
-            .then(|| state.holdings.permit.take())
-            .flatten();
+        if !matches!(state.phase, Phase::Granted) {
+            return None;
+        }
+        state.calls = state.calls.saturating_add(1);
         drop(state);
-        drop(permit);
+        self.changed.notify_one();
+        Some(LeaseCall {
+            lease: self.clone(),
+            device: None,
+        })
     }
 
-    fn call_ended(&self, uncancelled_capture: bool) {
+    /// Start the idle window again.
+    fn renew(&self) -> Result<Duration, String> {
         let mut state = self.state();
-        state.calls = state.calls.saturating_sub(1);
-        if uncancelled_capture {
-            state.uncancelled_captures = state.uncancelled_captures.saturating_sub(1);
+        if let Some(refusal) = self.not_held_now(&state) {
+            return Err(refusal);
         }
         state.last_activity = Instant::now();
-        let permit = (matches!(state.phase, Phase::Ending(_)) && state.uncancelled_captures == 0)
-            .then(|| state.holdings.permit.take())
-            .flatten();
         drop(state);
-        drop(permit);
+        self.changed.notify_one();
+        Ok(self.idle)
+    }
+
+    fn call_ended(&self) {
+        let mut state = self.state();
+        state.calls = state.calls.saturating_sub(1);
+        state.last_activity = Instant::now();
+        state.last_call_at = Some(Utc::now());
+        drop(state);
         self.changed.notify_one();
     }
 
@@ -533,6 +549,36 @@ impl Lease {
         let state = self.state();
         state.calls == 0 && !state.acquiring
     }
+
+    fn listing(&self) -> Option<LeaseListing> {
+        let state = self.state();
+        if matches!(state.phase, Phase::Ending(_)) {
+            return None;
+        }
+        Some(LeaseListing {
+            handle: self.handle.clone(),
+            trains: self.plan.train_ids.clone(),
+            mount: self.plan.mount,
+            holder: self.holder.clone(),
+            granted_at: state.granted_at,
+            last_call_at: state.last_call_at,
+            in_flight: state.calls > 0,
+        })
+    }
+}
+
+/// One live lease in `list_train_leases`: by its handle, never its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaseListing {
+    pub handle: String,
+    pub trains: Vec<String>,
+    pub mount: bool,
+    pub holder: String,
+    /// `None` while its acquire waits.
+    pub granted_at: Option<DateTime<Utc>>,
+    /// `None` until a call under it has ended.
+    pub last_call_at: Option<DateTime<Utc>>,
+    pub in_flight: bool,
 }
 
 /// Marks the acquire's body as returned when dropped, so the keeper may
@@ -560,49 +606,35 @@ impl Drop for Acquiring {
     }
 }
 
-/// One call under a lease. Dropping it ends the call.
+/// One call under a lease. Dropping it ends the call, which renews the
+/// lease.
 #[must_use = "dropping it ends the call under the lease"]
 pub struct LeaseCall {
     lease: Arc<Lease>,
-    device: String,
-    capture: bool,
-    cancelled: bool,
+    /// The device or camera the call goes through, for its slot.
+    device: Option<String>,
 }
 
 impl LeaseCall {
+    /// The lease's handle.
     #[must_use]
-    pub fn lease_id(&self) -> &str {
-        &self.lease.id
+    pub fn handle(&self) -> &str {
+        &self.lease.handle
     }
 
-    /// The lease's slot for this call's camera or device: calls under
-    /// one lease through one of them run one at a time.
-    pub async fn slot(&self) -> SlotGuard {
-        match self.lease.inner_slots.get(&self.device) {
-            Some(slot) => slot.take("leased device", &self.device).await,
-            // `admit` let the call through only for a camera or device in
-            // the plan, and the lease made a slot for each.
-            None => {
-                DeviceSlot::default()
-                    .take("leased device", &self.device)
-                    .await
-            }
-        }
-    }
-
-    /// The capture this call runs was cancelled mid-exposure: it no
-    /// longer keeps an ending lease's gate permit.
-    pub fn mark_cancelled(&mut self) {
-        if self.capture && !self.cancelled {
-            self.cancelled = true;
-            self.lease.capture_cancelled();
-        }
+    /// The lease's slot for this call's device or camera: calls under
+    /// one lease through one of them run one at a time. `None` for a
+    /// call that goes through no device.
+    pub async fn slot(&self) -> Option<SlotGuard> {
+        let device = self.device.as_deref()?;
+        let slot = self.lease.inner_slots.get(device)?;
+        Some(slot.take("leased device", device).await)
     }
 }
 
 impl Drop for LeaseCall {
     fn drop(&mut self) {
-        self.lease.call_ended(self.capture && !self.cancelled);
+        self.lease.call_ended();
     }
 }
 
@@ -625,19 +657,19 @@ impl Seen {
         match self {
             Self::Live(_) => "it is live".to_string(),
             Self::Ended { end, .. } => end.why(),
-            Self::ReleasedFirst { .. } => "a release named it before any acquire".to_string(),
+            Self::ReleasedFirst { .. } => RELEASED_FIRST.to_string(),
         }
     }
 
     fn history(&self) -> String {
         match self {
             Self::Live(lease) => match &lease.state().phase {
-                Phase::Acquiring => "its acquire is still waiting".to_string(),
-                Phase::Granted { .. } => "it holds a lease".to_string(),
+                Phase::Acquiring => ACQUIRING.to_string(),
+                Phase::Granted => "it holds a lease".to_string(),
                 Phase::Ending(end) => format!("its lease ended: {}", end.why()),
             },
             Self::Ended { end, .. } => format!("its lease ended: {}", end.why()),
-            Self::ReleasedFirst { .. } => "a release named it before any acquire".to_string(),
+            Self::ReleasedFirst { .. } => RELEASED_FIRST.to_string(),
         }
     }
 }
@@ -670,6 +702,63 @@ impl Book {
         })
     }
 
+    /// The leases being acquired or granted: the ones that refuse.
+    fn standing(&self) -> impl Iterator<Item = &Arc<Lease>> {
+        self.live().filter(|lease| lease.standing())
+    }
+
+    /// A handle no live lease carries.
+    fn fresh_handle(&self) -> String {
+        loop {
+            let bytes = uuid::Uuid::new_v4().into_bytes();
+            let handle = format!(
+                "lease-{:08x}",
+                u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            );
+            if !self.live().any(|lease| lease.handle == handle) {
+                return handle;
+            }
+        }
+    }
+
+    /// The refusal a standing lease other than `except` makes of a call
+    /// reaching `reach`, if one does.
+    fn refusal(
+        &self,
+        except: Option<&Arc<Lease>>,
+        reach: Reach<'_>,
+        trains: &TrainModel,
+    ) -> Option<String> {
+        let mut others = self
+            .standing()
+            .filter(|lease| except.is_none_or(|except| !Arc::ptr_eq(lease, except)));
+        match reach {
+            Reach::Device { kind, id } => others
+                .find(|lease| lease.plan.reserves(id))
+                .map(|lease| held_by(&describe(trains, kind, id), lease)),
+            Reach::Mount => others
+                .find(|lease| lease.plan.mount)
+                .map(|lease| held_by("the mount", lease)),
+            Reach::Guiding { camera_id } => {
+                let others: Vec<&Arc<Lease>> = others.collect();
+                camera_id
+                    .and_then(|camera_id| {
+                        others
+                            .iter()
+                            .find(|lease| lease.plan.has_camera(camera_id))
+                            .map(|lease| held_by(&describe(trains, CAMERA, camera_id), lease))
+                    })
+                    .or_else(|| {
+                        others
+                            .iter()
+                            .find(|lease| lease.plan.mount)
+                            .map(|lease| held_by("the mount", lease))
+                    })
+            }
+            Reach::Securing => None,
+        }
+    }
+
     /// The refusal of a new id at the cap, naming when the oldest
     /// remembered id is forgotten.
     fn at_cap(&self, now: Instant) -> String {
@@ -689,6 +778,29 @@ impl Book {
             "rp remembers {SEEN_ID_CAP} lease ids, the most it keeps; the oldest is forgotten {oldest}"
         )
     }
+}
+
+/// `<what> is held by lease <handle> (<holder>)`.
+fn held_by(what: &str, lease: &Lease) -> String {
+    format!("{what} is held by {}", lease.named())
+}
+
+/// A device as a refusal names it: `<kind> '<id>' in train '<train>'`,
+/// the first train that contains it, or just `<kind> '<id>'` for one in
+/// no train.
+fn describe(trains: &TrainModel, kind: &str, id: &str) -> String {
+    trains.trains_with_device(id).first().map_or_else(
+        || format!("{kind} '{id}'"),
+        |train| format!("{kind} '{id}' in train '{}'", train.id),
+    )
+}
+
+/// What an acquire asks for, beyond its id and plan.
+#[derive(Clone, Debug)]
+pub struct Terms {
+    /// The caller's label; [`UNNAMED_HOLDER`] when it names none.
+    pub holder: String,
+    pub idle: Duration,
 }
 
 /// The book of train leases, shared by the MCP handler, the safety
@@ -712,8 +824,15 @@ impl TrainLeases {
     /// # Errors
     ///
     /// An id seen before, a new id at the cap, or a reservation that
-    /// overlaps another lease's or a running sweep's.
-    pub fn reserve(self: &Arc<Self>, lease_id: &str, plan: LeasePlan) -> Result<Acquiring, String> {
+    /// shares a device, a camera or the mount claim with a standing
+    /// lease, or a camera or focuser with a running sweep.
+    pub fn reserve(
+        self: &Arc<Self>,
+        lease_id: &str,
+        plan: LeasePlan,
+        terms: Terms,
+        trains: &TrainModel,
+    ) -> Result<Acquiring, String> {
         let now = Instant::now();
         let mut book = self.lock();
         book.forget_old(now);
@@ -726,14 +845,25 @@ impl TrainLeases {
         if book.seen.len() >= SEEN_ID_CAP {
             return Err(book.at_cap(now));
         }
-        if let Some((kind, id, other)) = book.live().find_map(|other| {
-            plan.shared_with(&other.plan)
-                .map(|(kind, id)| (kind, id, other))
-        }) {
-            return Err(format!(
-                "train '{}' shares {kind} '{id}' with lease '{}' on train '{}'",
-                plan.train_id, other.id, other.plan.train_id
-            ));
+        for other in book.standing() {
+            if let Some((kind, id)) = plan.reservation().find(|(_, id)| other.plan.reserves(id)) {
+                let in_train = plan
+                    .train_ids
+                    .iter()
+                    .find(|train_id| {
+                        trains
+                            .train(train_id)
+                            .is_some_and(|t| t.devices.iter().any(|d| d.id == id))
+                    })
+                    .map_or_else(
+                        || describe(trains, kind, id),
+                        |train_id| format!("{kind} '{id}' in train '{train_id}'"),
+                    );
+                return Err(held_by(&in_train, other));
+            }
+            if plan.mount && other.plan.mount {
+                return Err(held_by("the mount", other));
+            }
         }
         if let Some(sweep) = book
             .sweeps
@@ -741,17 +871,84 @@ impl TrainLeases {
             .find(|s| plan.reserves(&s.camera_id) || plan.reserves(&s.focuser_id))
         {
             return Err(format!(
-                "train '{}' overlaps {}, which is running",
-                plan.train_id, sweep.label
+                "the trains overlap {}, which is running",
+                sweep.label
             ));
         }
-        let lease = Arc::new(Lease::new(lease_id, plan));
+        let handle = book.fresh_handle();
+        let lease = Arc::new(Lease::new(lease_id, handle, terms.holder, terms.idle, plan));
         book.seen
             .insert(lease_id.to_string(), Seen::Live(lease.clone()));
         drop(book);
-        debug!(lease_id, train_id = %lease.plan.train_id, "train lease reserved");
+        debug!(handle = %lease.handle, holder = %lease.holder, trains = ?lease.plan.train_ids, "train lease reserved");
         tokio::spawn(self.clone().keep(lease.clone()));
         Ok(Acquiring(lease))
+    }
+
+    /// Decide an actuating call that reaches `reach` and carries
+    /// `lease_id`, or none (rp.md § Train Lease, "Calls under the lease"
+    /// and "Calls without the lease"). The decision is taken at once:
+    /// nothing here waits.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, ready for the tool to lead with its name: the lease
+    /// the call carries is not held, a device outside it, or another
+    /// lease that holds what the call reaches.
+    pub fn admit(
+        &self,
+        lease_id: Option<&str>,
+        reach: Reach<'_>,
+        trains: &TrainModel,
+    ) -> Result<Admission, String> {
+        let mut book = self.lock();
+        book.forget_old(Instant::now());
+        let lease = match lease_id.map(|id| (id, book.seen.get(id))) {
+            None => {
+                return book
+                    .refusal(None, reach, trains)
+                    .map_or(Ok(Admission::Free), Err);
+            }
+            Some((_, Some(Seen::Live(lease)))) => lease.clone(),
+            Some((_, _)) if matches!(reach, Reach::Securing) => return Ok(Admission::Free),
+            Some((id, Some(seen))) => return Err(not_held(id, &seen.why_not_held())),
+            Some((id, None)) => return Err(not_held(id, NEVER_GRANTED)),
+        };
+        match reach {
+            Reach::Securing => Ok(lease
+                .admit_securing()
+                .map_or(Admission::Free, Admission::Under)),
+            Reach::Device { .. } => lease.admit(reach).map(Admission::Under),
+            Reach::Mount | Reach::Guiding { .. } => {
+                // The lease's own end first: a call that carries an ended
+                // lease learns that, whoever holds what it reaches now.
+                let ended = lease.not_held_now(&lease.state());
+                if let Some(refusal) = ended {
+                    return Err(refusal);
+                }
+                if let Some(refusal) = book.refusal(Some(&lease), reach, trains) {
+                    return Err(refusal);
+                }
+                lease.admit(reach).map(Admission::Under)
+            }
+        }
+    }
+
+    /// Start the idle window of the lease `lease_id` names again.
+    ///
+    /// # Errors
+    ///
+    /// `lease '<lease_id>' is not held: <why>`.
+    pub fn renew(&self, lease_id: &str) -> Result<Duration, String> {
+        let mut book = self.lock();
+        book.forget_old(Instant::now());
+        let found = match book.seen.get(lease_id) {
+            Some(Seen::Live(lease)) => Ok(lease.clone()),
+            Some(seen) => Err(not_held(lease_id, &seen.why_not_held())),
+            None => Err(not_held(lease_id, NEVER_GRANTED)),
+        };
+        drop(book);
+        found?.renew()
     }
 
     /// End the lease `lease_id` names, granted or still being acquired.
@@ -767,69 +964,56 @@ impl TrainLeases {
             Some(Seen::Live(lease)) => {
                 let lease = lease.clone();
                 drop(book);
-                self.end_released(&lease)
+                self.end_released(&lease, LeaseEnd::Released)
             }
             Some(Seen::Ended { .. } | Seen::ReleasedFirst { .. }) => false,
             None if book.seen.len() < SEEN_ID_CAP => {
                 book.seen
                     .insert(lease_id.to_string(), Seen::ReleasedFirst { at: now });
-                debug!(lease_id, "release of an unseen lease id recorded");
+                debug!("release of an unseen lease id recorded");
                 false
             }
             None => {
-                debug!(
-                    lease_id,
-                    "release of an unseen lease id at the cap; not recorded"
-                );
+                debug!("release of an unseen lease id at the cap; not recorded");
                 false
             }
         }
     }
 
-    /// End `lease` on its release. A lease nothing runs under gives
+    /// End the standing lease `handle` names: an operator's force
+    /// release. `true` when this call ended it; a handle that names no
+    /// standing lease is not recorded, since a handle is not an id.
+    pub fn force_release(&self, handle: &str) -> bool {
+        let lease = self
+            .lock()
+            .standing()
+            .find(|lease| lease.handle == handle)
+            .cloned();
+        lease.is_some_and(|lease| self.end_released(&lease, LeaseEnd::ForceReleased))
+    }
+
+    /// End `lease` on a release. A lease nothing runs under gives
     /// everything back before the release answers, so a call sent after
     /// the answer (a start of guiding, another acquire) finds it all
     /// free. An ended lease admits no call, so a quiet one stays quiet.
-    fn end_released(&self, lease: &Lease) -> bool {
-        let ended = lease.end(LeaseEnd::Released);
+    fn end_released(&self, lease: &Lease, end: LeaseEnd) -> bool {
+        let ended = lease.end(end);
         if lease.quiet() {
             self.give_back(lease);
         }
         ended
     }
 
-    /// Admit one call under `lease_id`.
-    ///
-    /// # Errors
-    ///
-    /// Why the lease is not held, or why the call may not run under it.
-    pub fn admit(&self, lease_id: &str, call: CallKind<'_>) -> Result<LeaseCall, String> {
-        let lease = {
-            let mut book = self.lock();
-            book.forget_old(Instant::now());
-            match book.seen.get(lease_id) {
-                Some(Seen::Live(lease)) => lease.clone(),
-                Some(seen) => return Err(not_held(lease_id, &seen.why_not_held())),
-                None => {
-                    return Err(not_held(
-                        lease_id,
-                        "rp has not granted it (a restart forgets every lease)",
-                    ))
-                }
-            }
-        };
-        lease.admit(call)
-    }
-
-    /// The live lease whose reservation includes any of `ids`, with the
-    /// token fired once it has given everything back: what a call that
-    /// names no lease waits for.
+    /// Every standing lease, by its handle, in handle order.
     #[must_use]
-    pub fn reserving(&self, ids: &[&str]) -> Option<(String, CancellationToken)> {
-        self.lock()
+    pub fn list(&self) -> Vec<LeaseListing> {
+        let mut listed: Vec<LeaseListing> = self
+            .lock()
             .live()
-            .find(|lease| ids.iter().any(|id| lease.plan.reserves(id)))
-            .map(|lease| (lease.id.clone(), lease.released.clone()))
+            .filter_map(|lease| lease.listing())
+            .collect();
+        listed.sort_by(|a, b| a.handle.cmp(&b.handle));
+        listed
     }
 
     /// Enter one of rp's own sweeps in the reservation table for its
@@ -837,7 +1021,7 @@ impl TrainLeases {
     ///
     /// # Errors
     ///
-    /// A live lease that reserves either.
+    /// A standing lease that reserves either.
     pub fn enter_sweep(
         self: &Arc<Self>,
         label: String,
@@ -845,17 +1029,14 @@ impl TrainLeases {
         focuser_id: &str,
     ) -> Result<SweepGuard, String> {
         let mut book = self.lock();
-        let conflict = book.live().find_map(|lease| {
-            [("camera", camera_id), ("focuser", focuser_id)]
+        let conflict = book.standing().find_map(|lease| {
+            [(CAMERA, camera_id), ("focuser", focuser_id)]
                 .into_iter()
                 .find(|(_, id)| lease.plan.reserves(id))
-                .map(|(kind, id)| (kind, id, lease.clone()))
+                .map(|(kind, id)| format!("{kind} '{id}' is held by {}", lease.named()))
         });
-        if let Some((kind, id, lease)) = conflict {
-            return Err(format!(
-                "{label} is refused: lease '{}' on train '{}' reserves {kind} '{id}'",
-                lease.id, lease.plan.train_id
-            ));
+        if let Some(conflict) = conflict {
+            return Err(format!("{label} is refused: {conflict}"));
         }
         let key = book.next_sweep;
         book.next_sweep = book.next_sweep.wrapping_add(1);
@@ -873,7 +1054,7 @@ impl TrainLeases {
         })
     }
 
-    /// End every live lease (the safety transition, shutdown).
+    /// End every live lease (the unsafe transition, shutdown).
     pub fn end_all(&self, end: &LeaseEnd) {
         let live: Vec<Arc<Lease>> = self.lock().live().cloned().collect();
         for lease in live {
@@ -902,8 +1083,8 @@ impl TrainLeases {
         }
     }
 
-    /// The keeper: end the lease idle or at its `max_duration`, then
-    /// give everything back once it has ended and nothing runs under it.
+    /// The keeper: end the lease after its idle window, then give
+    /// everything back once it has ended and nothing runs under it.
     async fn keep(self: Arc<Self>, lease: Arc<Lease>) {
         loop {
             let end_at = lease.next_wake();
@@ -911,7 +1092,7 @@ impl TrainLeases {
                 biased;
                 () = lease.ending.cancelled() => break,
                 () = lease.changed.notified() => {}
-                () = sleep_until(end_at) => lease.end_if_due(Instant::now()),
+                () = sleep_until(end_at) => lease.end_if_idle(Instant::now()),
             }
         }
         while !lease.quiet() {
@@ -920,8 +1101,7 @@ impl TrainLeases {
         self.give_back(&lease);
     }
 
-    /// Give back everything an ended, quiet lease holds: the slots and
-    /// the gate permit, then the guide camera guard. Then the lease
+    /// Give back the slots an ended, quiet lease holds. Then the lease
     /// leaves the table and its waiters are woken. Only the first call
     /// for a lease does anything.
     fn give_back(&self, lease: &Lease) {
@@ -930,14 +1110,9 @@ impl TrainLeases {
             return;
         }
         state.given_back = true;
-        let Holdings {
-            slots,
-            permit,
-            guard,
-        } = std::mem::take(&mut state.holdings);
+        let slots = std::mem::take(&mut state.slots);
         drop(state);
-        drop((slots, permit));
-        drop(guard);
+        drop(slots);
         let end = lease.end_reason().unwrap_or(LeaseEnd::AcquireFailed);
         self.lock().seen.insert(
             lease.id.clone(),
@@ -947,12 +1122,12 @@ impl TrainLeases {
             },
         );
         lease.released.cancel();
-        debug!(lease_id = %lease.id, "train lease gave everything back");
+        debug!(handle = %lease.handle, "train lease gave everything back");
     }
 }
 
-/// `at` plus `by`. The durations here are minutes, far from the clock's
-/// limit; an overflow would read as `at` itself.
+/// `at` plus `by`. The durations here are an hour at most, far from the
+/// clock's limit; an overflow would read as `at` itself.
 fn later(at: Instant, by: Duration) -> Instant {
     at.checked_add(by).unwrap_or(at)
 }
@@ -981,20 +1156,19 @@ impl Drop for SweepGuard {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use tokio::sync::RwLock;
-
     use super::*;
-    use crate::guide_camera::test_support::FakeGuider;
-    use crate::guide_camera::{GuideCameraGuard, User};
 
     /// The reference rig of rp.md § Optical Trains, as `pier1` is: the
     /// EAF shared by both trains, the wheel and the rotator in the main
-    /// train only, the guide train's own helical behind the EAF.
+    /// train only, the guide train's own helical behind the EAF, and a
+    /// flat panel over the main train. A side camera is a train of its
+    /// own, sharing nothing.
     fn reference_trains() -> TrainModel {
         let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
             "cameras": [
                 {"id": "main-cam", "alpaca_url": "http://x"},
-                {"id": "guide-cam", "alpaca_url": "http://x"}
+                {"id": "guide-cam", "alpaca_url": "http://x"},
+                {"id": "side-cam", "alpaca_url": "http://x"}
             ],
             "focusers": [
                 {"id": "eaf", "alpaca_url": "http://x"},
@@ -1002,75 +1176,147 @@ mod tests {
             ],
             "rotators": [{"id": "falcon", "alpaca_url": "http://x"}],
             "filter_wheels": [{"id": "main-fw", "alpaca_url": "http://x"}],
+            "cover_calibrators": [{"id": "flat-panel", "alpaca_url": "http://x"}],
             "mount": {"alpaca_url": "http://x", "guiding": {"url": "http://x"}},
             "optical_trains": [
                 {"id": "main", "purpose": "imaging",
-                 "devices": ["eaf", "main-fw", "falcon", "main-cam"]},
+                 "devices": ["flat-panel", "eaf", "main-fw", "falcon", "main-cam"]},
                 {"id": "guide", "purpose": "guiding",
-                 "devices": ["eaf", "scops-focuser", "guide-cam"]}
+                 "devices": ["eaf", "scops-focuser", "guide-cam"]},
+                {"id": "side", "purpose": "imaging", "devices": ["side-cam"]}
             ]
         }))
         .unwrap();
         TrainModel::try_from_equipment(&equipment).unwrap()
     }
 
-    fn plan(train_id: &str) -> LeasePlan {
-        LeasePlan::for_train(&reference_trains(), train_id).unwrap()
+    fn plan(train_ids: &[&str], mount: bool) -> LeasePlan {
+        let ids: Vec<String> = train_ids.iter().map(|id| (*id).to_string()).collect();
+        LeasePlan::for_trains(&reference_trains(), &ids, mount).unwrap()
     }
 
-    /// A lease on `train_id`, granted for `life`, its acquire returned.
-    fn granted(leases: &Arc<TrainLeases>, id: &str, train_id: &str, life: Duration) -> Arc<Lease> {
-        let acquiring = leases.reserve(id, plan(train_id)).unwrap();
-        acquiring.lease().grant(life).unwrap();
+    fn terms(holder: &str, idle: Duration) -> Terms {
+        Terms {
+            holder: holder.to_string(),
+            idle,
+        }
+    }
+
+    fn reserve(
+        leases: &Arc<TrainLeases>,
+        id: &str,
+        train_ids: &[&str],
+        mount: bool,
+    ) -> Result<Acquiring, String> {
+        leases.reserve(
+            id,
+            plan(train_ids, mount),
+            terms("night", DEFAULT_IDLE),
+            &reference_trains(),
+        )
+    }
+
+    /// A lease on `train_ids`, granted, its acquire returned.
+    fn granted(
+        leases: &Arc<TrainLeases>,
+        id: &str,
+        train_ids: &[&str],
+        mount: bool,
+        idle: Duration,
+    ) -> Arc<Lease> {
+        let acquiring = leases
+            .reserve(
+                id,
+                plan(train_ids, mount),
+                terms("night", idle),
+                &reference_trains(),
+            )
+            .unwrap();
+        acquiring.lease().grant().unwrap();
         acquiring.lease().clone()
     }
 
-    const fn capture_through(camera_id: &str) -> CallKind<'_> {
-        CallKind::Capture { camera_id }
+    const fn device<'a>(kind: &'static str, id: &'a str) -> Reach<'a> {
+        Reach::Device { kind, id }
+    }
+
+    fn admit(
+        leases: &TrainLeases,
+        lease_id: Option<&str>,
+        reach: Reach<'_>,
+    ) -> Result<Admission, String> {
+        leases.admit(lease_id, reach, &reference_trains())
+    }
+
+    fn refusal(leases: &TrainLeases, lease_id: Option<&str>, reach: Reach<'_>) -> String {
+        match admit(leases, lease_id, reach) {
+            Err(e) => e,
+            Ok(_) => panic!("expected {reach:?} under {lease_id:?} to be refused"),
+        }
+    }
+
+    fn under(leases: &TrainLeases, lease_id: &str, reach: Reach<'_>) -> LeaseCall {
+        match admit(leases, Some(lease_id), reach) {
+            Ok(Admission::Under(call)) => call,
+            Ok(Admission::Free) => panic!("{reach:?} ran free, not under '{lease_id}'"),
+            Err(e) => panic!("{reach:?} under '{lease_id}' was refused: {e}"),
+        }
+    }
+
+    fn free(leases: &TrainLeases, reach: Reach<'_>) {
+        match admit(leases, None, reach) {
+            Ok(Admission::Free) => {}
+            Ok(Admission::Under(_)) => panic!("{reach:?} without a lease ran under one"),
+            Err(e) => panic!("{reach:?} without a lease was refused: {e}"),
+        }
     }
 
     #[test]
-    fn a_guiding_trains_lease_moves_its_own_focuser_and_holds_the_shared_one_still() {
-        let guide = plan("guide");
-        assert!(guide.guiding);
-        assert_eq!(guide.camera_id, "guide-cam");
-        assert_eq!(guide.focuser_id, "scops-focuser");
-        assert_eq!(guide.filter_wheel_ids, Vec::<String>::new());
-        assert_eq!(guide.held_focuser_ids, ["eaf"]);
-        assert_eq!(guide.held_rotator_ids, Vec::<String>::new());
-        // Nothing behind the main camera moves: the guide helical is in
-        // the guide train only.
-        assert_eq!(guide.drained_camera_ids, Vec::<String>::new());
+    fn a_lease_holds_every_device_of_its_trains_and_drains_the_cameras_behind_them() {
+        let main = plan(&["main"], false);
+        assert_eq!(main.train_ids, ["main"]);
+        let ids: Vec<&str> = main.devices.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["flat-panel", "eaf", "main-fw", "falcon", "main-cam"]);
+        // The EAF is in the guide train too, so the guide camera drains.
+        assert_eq!(main.cameras, ["main-cam", "guide-cam"]);
+        assert!(!main.mount);
     }
 
     #[test]
-    fn an_imaging_trains_lease_holds_every_camera_behind_what_it_moves() {
-        let main = plan("main");
-        assert!(!main.guiding);
-        assert_eq!(main.focuser_id, "eaf");
-        assert_eq!(main.filter_wheel_ids, ["main-fw"]);
-        assert_eq!(main.held_focuser_ids, Vec::<String>::new());
-        assert_eq!(main.held_rotator_ids, ["falcon"]);
-        // The EAF moves the guide camera's focus too.
-        assert_eq!(main.drained_camera_ids, ["guide-cam"]);
+    fn two_trains_list_each_shared_device_once() {
+        let both = plan(&["guide", "main", "guide"], true);
+        assert_eq!(both.train_ids, ["guide", "main"]);
+        let ids: Vec<&str> = both.devices.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(
-            main.cameras().collect::<Vec<_>>(),
-            ["main-cam", "guide-cam"]
+            ids,
+            [
+                "eaf",
+                "scops-focuser",
+                "guide-cam",
+                "flat-panel",
+                "main-fw",
+                "falcon",
+                "main-cam"
+            ]
         );
+        assert_eq!(both.cameras, ["guide-cam", "main-cam"]);
+        assert!(both.mount);
     }
 
     #[test]
-    fn a_train_without_a_focuser_has_no_lease() {
+    fn a_train_without_a_focuser_has_a_lease_and_an_unknown_train_none() {
         let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
             "cameras": [{"id": "solo-cam", "alpaca_url": "http://x"}],
             "optical_trains": [{"id": "solo", "devices": ["solo-cam"]}]
         }))
         .unwrap();
         let trains = TrainModel::try_from_equipment(&equipment).unwrap();
-        let err = LeasePlan::for_train(&trains, "solo").unwrap_err();
-        assert_eq!(err, "train 'solo' has no focuser");
-        let err = LeasePlan::for_train(&trains, "nope").unwrap_err();
+        let solo = LeasePlan::for_trains(&trains, &["solo".to_string()], false).unwrap();
+        assert_eq!(solo.cameras, ["solo-cam"]);
+        let err = LeasePlan::for_trains(&trains, &["nope".to_string()], false).unwrap_err();
         assert_eq!(err, "train not found: nope");
+        let err = LeasePlan::for_trains(&trains, &[], false).unwrap_err();
+        assert_eq!(err, "train_ids names no train");
     }
 
     #[test]
@@ -1081,13 +1327,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_idle_window_is_more_than_nothing_and_at_most_an_hour() {
+        check_idle(Duration::from_secs(1)).unwrap();
+        check_idle(IDLE_CEILING).unwrap();
+        assert_eq!(
+            check_idle(Duration::ZERO).unwrap_err(),
+            "idle must be more than 0 s and at most 1h, got 0s"
+        );
+        check_idle(IDLE_CEILING + Duration::from_secs(1)).unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn a_handle_is_lease_and_eight_hex_digits_and_never_the_id() {
+        let leases = Arc::new(TrainLeases::default());
+        let lease = granted(&leases, "a", &["main"], false, DEFAULT_IDLE);
+        let digits = lease.handle.strip_prefix("lease-").unwrap();
+        assert_eq!(digits.len(), 8);
+        assert!(digits.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(lease.handle, lease.id);
+    }
+
     #[tokio::test]
     async fn an_id_is_never_reserved_twice() {
         let leases = Arc::new(TrainLeases::default());
-        drop(granted(&leases, "a", "main", Duration::from_mins(5)));
+        drop(granted(&leases, "a", &["main"], false, DEFAULT_IDLE));
         assert!(leases.release("a"));
 
-        let Err(err) = leases.reserve("a", plan("main")) else {
+        let Err(err) = reserve(&leases, "a", &["main"], false) else {
             panic!("a reused id was reserved");
         };
         assert!(err.contains("lease id 'a' was used before"), "{err}");
@@ -1098,27 +1365,43 @@ mod tests {
         let leases = Arc::new(TrainLeases::default());
         assert!(!leases.release("a"));
 
-        let Err(err) = leases.reserve("a", plan("main")) else {
+        let Err(err) = reserve(&leases, "a", &["main"], false) else {
             panic!("an id a release named was reserved");
         };
-        assert!(
-            err.contains("a release named it before any acquire"),
-            "{err}"
-        );
+        assert!(err.contains(RELEASED_FIRST), "{err}");
     }
 
     #[tokio::test]
-    async fn a_reservation_sharing_a_camera_or_device_with_a_live_lease_is_refused() {
+    async fn a_reservation_sharing_a_device_or_the_mount_claim_is_refused_naming_the_lease() {
         let leases = Arc::new(TrainLeases::default());
-        let _main = granted(&leases, "a", "main", Duration::from_mins(5));
+        let main = granted(&leases, "a", &["main"], true, DEFAULT_IDLE);
 
-        let Err(err) = leases.reserve("b", plan("guide")) else {
-            panic!("two leases share the guide camera and the EAF");
+        let Err(err) = leases.reserve(
+            "b",
+            plan(&["guide"], false),
+            terms("guide-darks", DEFAULT_IDLE),
+            &reference_trains(),
+        ) else {
+            panic!("two leases share the EAF");
         };
         assert_eq!(
             err,
-            "train 'guide' shares camera 'guide-cam' with lease 'a' on train 'main'"
+            format!(
+                "focuser 'eaf' in train 'guide' is held by lease {} (night)",
+                main.handle
+            )
         );
+
+        let Err(err) = reserve(&leases, "c", &["side"], true) else {
+            panic!("two leases claim the mount");
+        };
+        assert_eq!(
+            err,
+            format!("the mount is held by lease {} (night)", main.handle)
+        );
+        // A lease on a train that shares nothing and claims no mount is
+        // granted beside it.
+        drop(reserve(&leases, "d", &["side"], false).unwrap());
     }
 
     #[tokio::test]
@@ -1127,227 +1410,252 @@ mod tests {
         let sweep = leases
             .enter_sweep("the test sweep".to_string(), "main-cam", "eaf")
             .unwrap();
-        let Err(err) = leases.reserve("a", plan("main")) else {
+        let Err(err) = reserve(&leases, "a", &["main"], false) else {
             panic!("a lease was reserved over a running sweep");
         };
-        assert_eq!(
-            err,
-            "train 'main' overlaps the test sweep, which is running"
-        );
+        assert_eq!(err, "the trains overlap the test sweep, which is running");
         drop(sweep);
 
-        let _lease = granted(&leases, "b", "guide", Duration::from_mins(5));
+        let lease = granted(&leases, "b", &["guide"], false, DEFAULT_IDLE);
         let Err(err) = leases.enter_sweep("the main sweep".to_string(), "main-cam", "eaf") else {
             panic!("a sweep entered over a held focuser");
         };
         assert_eq!(
             err,
-            "the main sweep is refused: lease 'b' on train 'guide' reserves focuser 'eaf'"
+            format!(
+                "the main sweep is refused: camera 'main-cam' is held by lease {} (night)",
+                lease.handle
+            )
         );
     }
 
     #[tokio::test]
-    async fn two_sweeps_never_refuse_each_other() {
+    async fn a_call_carrying_the_lease_is_admitted_only_between_the_grant_and_the_end() {
         let leases = Arc::new(TrainLeases::default());
-        let _first = leases.enter_sweep("one".into(), "main-cam", "eaf").unwrap();
-        let _second = leases.enter_sweep("two".into(), "main-cam", "eaf").unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_call_is_admitted_only_between_the_grant_and_the_end() {
-        let leases = Arc::new(TrainLeases::default());
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
+        let cam = device(CAMERA, "main-cam");
         assert_eq!(
-            err,
-            "lease 'a' is not held: rp has not granted it (a restart forgets every lease)"
+            refusal(&leases, Some("a"), cam),
+            format!("lease 'a' is not held: {NEVER_GRANTED}")
         );
 
-        let acquiring = leases.reserve("a", plan("main")).unwrap();
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
-        assert_eq!(err, "lease 'a' is not held: its acquire is still waiting");
+        let acquiring = reserve(&leases, "a", &["main"], false).unwrap();
+        assert_eq!(
+            refusal(&leases, Some("a"), cam),
+            "lease 'a' is not held: its acquire is still waiting"
+        );
 
-        acquiring.lease().grant(Duration::from_mins(5)).unwrap();
-        drop(leases.admit("a", capture_through("main-cam")).unwrap());
+        acquiring.lease().grant().unwrap();
+        drop(under(&leases, "a", cam));
 
         leases.release("a");
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
-        assert_eq!(err, "lease 'a' is not held: it was released");
+        assert_eq!(
+            refusal(&leases, Some("a"), cam),
+            "lease 'a' is not held: released by its holder"
+        );
     }
 
     #[tokio::test]
-    async fn a_call_under_the_lease_names_what_it_may_not_touch() {
+    async fn a_call_without_the_lease_on_what_it_reserves_is_refused_naming_the_handle() {
         let leases = Arc::new(TrainLeases::default());
-        let _lease = granted(&leases, "a", "guide", Duration::from_mins(5));
+        let lease = granted(&leases, "a", &["guide"], false, DEFAULT_IDLE);
+        let held = |what: &str| format!("{what} is held by lease {} (night)", lease.handle);
 
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
-        assert_eq!(err, "camera 'main-cam' is not held by lease 'a'");
-        let err = leases
-            .admit(
-                "a",
-                CallKind::Move {
-                    kind: "focuser",
-                    device_id: "eaf",
-                },
-            )
-            .err()
-            .unwrap();
+        assert_eq!(
+            refusal(&leases, None, device("focuser", "scops-focuser")),
+            held("focuser 'scops-focuser' in train 'guide'")
+        );
+        // The EAF moves the main camera's focus too: drained.
+        assert_eq!(
+            refusal(&leases, None, device(CAMERA, "main-cam")),
+            held("camera 'main-cam' in train 'main'")
+        );
+        // What the lease does not reserve is free.
+        free(&leases, device("filter wheel", "main-fw"));
+        free(&leases, device("cover calibrator", "flat-panel"));
+        free(&leases, device(CAMERA, "side-cam"));
+        free(&leases, Reach::Mount);
+        free(&leases, Reach::Securing);
+    }
+
+    #[tokio::test]
+    async fn a_call_under_the_lease_on_a_device_outside_it_is_refused_naming_the_handle() {
+        let leases = Arc::new(TrainLeases::default());
+        let lease = granted(&leases, "a", &["guide"], false, DEFAULT_IDLE);
+
+        let err = refusal(&leases, Some("a"), device("filter wheel", "main-fw"));
         assert_eq!(
             err,
-            "lease 'a' holds focuser 'eaf' still; a call under it cannot move it"
-        );
-        let err = leases
-            .admit(
-                "a",
-                CallKind::Move {
-                    kind: "filter wheel",
-                    device_id: "main-fw",
-                },
+            format!(
+                "filter wheel 'main-fw' is not in lease {} (night)",
+                lease.handle
             )
-            .err()
-            .unwrap();
-        assert_eq!(err, "filter wheel 'main-fw' is not in lease 'a'");
-        drop(
-            leases
-                .admit(
-                    "a",
-                    CallKind::Move {
-                        kind: "focuser",
-                        device_id: "scops-focuser",
-                    },
-                )
-                .unwrap(),
+        );
+        assert!(!err.contains("'a'"), "the refusal names the id: {err}");
+        // A drained camera is the lease's to capture through, and so is
+        // a shared focuser: the holder moves any device of its trains.
+        drop(under(&leases, "a", device(CAMERA, "main-cam")));
+        drop(under(&leases, "a", device("focuser", "eaf")));
+    }
+
+    #[tokio::test]
+    async fn the_mount_claim_refuses_other_callers_and_admits_its_holder() {
+        let leases = Arc::new(TrainLeases::default());
+        let claim = granted(&leases, "a", &["main"], true, DEFAULT_IDLE);
+        let _other = granted(&leases, "b", &["side"], false, DEFAULT_IDLE);
+
+        let held = format!("the mount is held by lease {} (night)", claim.handle);
+        assert_eq!(refusal(&leases, None, Reach::Mount), held);
+        assert_eq!(refusal(&leases, Some("b"), Reach::Mount), held);
+        drop(under(&leases, "a", Reach::Mount));
+    }
+
+    #[tokio::test]
+    async fn guiding_is_refused_by_a_lease_that_holds_or_drains_the_guide_camera_or_claims_the_mount(
+    ) {
+        let guiding = Reach::Guiding {
+            camera_id: Some("guide-cam"),
+        };
+        let leases = Arc::new(TrainLeases::default());
+        let lease = granted(&leases, "a", &["main"], false, DEFAULT_IDLE);
+        assert_eq!(
+            refusal(&leases, None, guiding),
+            format!(
+                "camera 'guide-cam' in train 'guide' is held by lease {} (night)",
+                lease.handle
+            )
+        );
+        drop(under(&leases, "a", guiding));
+
+        let leases = Arc::new(TrainLeases::default());
+        let lease = granted(&leases, "a", &["side"], true, DEFAULT_IDLE);
+        let held = format!("the mount is held by lease {} (night)", lease.handle);
+        assert_eq!(refusal(&leases, None, guiding), held);
+        assert_eq!(
+            refusal(&leases, None, Reach::Guiding { camera_id: None }),
+            held
+        );
+        drop(under(&leases, "a", guiding));
+    }
+
+    #[tokio::test]
+    async fn a_securing_call_passes_every_lease_and_counts_under_its_own() {
+        let leases = Arc::new(TrainLeases::default());
+        let lease = granted(&leases, "a", &["main"], true, DEFAULT_IDLE);
+        free(&leases, Reach::Securing);
+        assert!(matches!(
+            admit(&leases, Some("unknown"), Reach::Securing),
+            Ok(Admission::Free)
+        ));
+        let call = under(&leases, "a", Reach::Securing);
+        assert_eq!(lease.state().calls, 1, "the securing call did not count");
+        drop(call);
+
+        leases.release("a");
+        assert!(
+            matches!(
+                admit(&leases, Some("a"), Reach::Securing),
+                Ok(Admission::Free)
+            ),
+            "a securing call that carries a released lease is admitted all the same"
         );
     }
 
     #[tokio::test]
-    async fn a_reserved_camera_or_device_names_its_lease_until_the_lease_gives_back() {
+    async fn an_ending_lease_refuses_no_other_caller() {
         let leases = Arc::new(TrainLeases::default());
-        let lease = granted(&leases, "a", "guide", Duration::from_mins(5));
-        assert!(leases.reserving(&["main-cam"]).is_none());
-        let (id, released) = leases.reserving(&["eaf"]).unwrap();
-        assert_eq!(id, "a");
-
+        let lease = granted(&leases, "a", &["main"], true, DEFAULT_IDLE);
+        let call = under(&leases, "a", device(CAMERA, "main-cam"));
         leases.release("a");
-        tokio::time::timeout(Duration::from_secs(5), released.cancelled())
-            .await
-            .expect("an ended lease with nothing under it gives back at once");
-        assert!(leases.reserving(&["eaf"]).is_none());
+
+        free(&leases, device(CAMERA, "main-cam"));
+        free(&leases, Reach::Mount);
         assert_eq!(lease.end_reason(), Some(LeaseEnd::Released));
+        drop(call);
+    }
+
+    #[tokio::test]
+    async fn a_force_release_by_the_handle_ends_the_lease_and_tells_its_holder() {
+        let leases = Arc::new(TrainLeases::default());
+        let lease = granted(&leases, "a", &["main"], false, DEFAULT_IDLE);
+        assert!(!leases.force_release("lease-00000000"));
+        assert!(!leases.force_release("a"), "a force release took an id");
+
+        assert!(leases.force_release(&lease.handle));
+        assert!(
+            lease.released.is_cancelled(),
+            "a quiet lease gave back late"
+        );
+        assert_eq!(
+            refusal(&leases, Some("a"), device("focuser", "eaf")),
+            "lease 'a' is not held: released by an operator, by its handle"
+        );
+        assert!(!leases.force_release(&lease.handle));
+    }
+
+    #[tokio::test]
+    async fn the_listing_names_standing_leases_by_their_handles() {
+        let leases = Arc::new(TrainLeases::default());
+        assert_eq!(leases.list(), []);
+        let acquiring = reserve(&leases, "a", &["main"], true).unwrap();
+        let listed = leases.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].granted_at, None, "an acquire still waiting");
+
+        acquiring.lease().grant().unwrap();
+        let call = under(&leases, "a", Reach::Mount);
+        let listed = leases.list();
+        assert_eq!(listed[0].handle, acquiring.lease().handle);
+        assert_eq!(listed[0].trains, ["main"]);
+        assert!(listed[0].mount);
+        assert_eq!(listed[0].holder, "night");
+        assert!(listed[0].granted_at.is_some());
+        assert!(listed[0].in_flight);
+        assert_eq!(listed[0].last_call_at, None);
+        drop(call);
+        assert!(leases.list()[0].last_call_at.is_some());
+        assert!(!leases.list()[0].in_flight);
+
+        drop(acquiring);
+        leases.release("a");
+        assert_eq!(leases.list(), [], "an ended lease is listed");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_granted_lease_ends_a_minute_after_its_last_call() {
+    async fn a_lease_ends_its_idle_window_after_its_last_call_and_a_renewal_starts_it_again() {
         let leases = Arc::new(TrainLeases::default());
-        let lease = granted(&leases, "a", "main", Duration::from_mins(5));
+        let idle = Duration::from_secs(30);
+        let lease = granted(&leases, "a", &["main"], false, idle);
 
-        tokio::time::sleep(Duration::from_secs(50)).await;
-        let call = leases.admit("a", capture_through("main-cam")).unwrap();
-        // A call in flight holds the idle timeout off however long it runs.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let call = under(&leases, "a", device("focuser", "eaf"));
+        // A call in flight holds the window off however long it runs.
         tokio::time::sleep(Duration::from_secs(90)).await;
         assert_eq!(lease.end_reason(), None);
         drop(call);
 
-        tokio::time::sleep(Duration::from_secs(59)).await;
-        assert_eq!(lease.end_reason(), None, "ended before a minute had passed");
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(leases.renew("a").unwrap(), idle);
+        tokio::time::sleep(Duration::from_secs(29)).await;
+        assert_eq!(lease.end_reason(), None, "ended before its window passed");
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(lease.end_reason(), Some(LeaseEnd::Idle));
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
+        assert_eq!(lease.end_reason(), Some(LeaseEnd::Idle(idle)));
         assert_eq!(
-            err,
-            "lease 'a' is not held: it ended after 60 s with no call under it"
+            refusal(&leases, Some("a"), device("focuser", "eaf")),
+            "lease 'a' is not held: ended idle after 30s with no call under it"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_lease_ends_at_its_max_duration_even_with_a_call_in_flight() {
-        let leases = Arc::new(TrainLeases::default());
-        let lease = granted(&leases, "a", "main", Duration::from_mins(2));
-        let call = leases.admit("a", capture_through("main-cam")).unwrap();
-
-        tokio::time::sleep(Duration::from_secs(121)).await;
-        assert_eq!(lease.end_reason(), Some(LeaseEnd::MaxDuration));
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
-        assert_eq!(err, "lease 'a' is not held: it reached its max_duration");
-        drop(call);
-    }
-
-    /// An exclusive acquire of `gate` succeeds at once: nothing holds it
-    /// shared.
-    fn gate_free(gate: &Arc<RwLock<()>>) -> bool {
-        gate.try_write().is_ok()
-    }
-
-    #[tokio::test]
-    async fn an_ending_lease_keeps_the_gate_while_a_capture_under_it_runs() {
-        let leases = Arc::new(TrainLeases::default());
-        let lease = granted(&leases, "a", "main", Duration::from_mins(5));
-        let gate = Arc::new(RwLock::new(()));
-        lease.hold_permit(gate.clone().read_owned().await);
-        let capture = leases.admit("a", capture_through("main-cam")).unwrap();
-
-        leases.release("a");
-        assert!(
-            !gate_free(&gate),
-            "the gate went back under a running capture"
+        assert_eq!(
+            leases.renew("a").unwrap_err(),
+            "lease 'a' is not held: ended idle after 30s with no call under it"
         );
-        drop(capture);
-        assert!(
-            gate_free(&gate),
-            "the gate stayed held after the last capture"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_capture_gives_an_ending_leases_gate_back_at_once() {
-        let leases = Arc::new(TrainLeases::default());
-        let lease = granted(&leases, "a", "main", Duration::from_mins(5));
-        let gate = Arc::new(RwLock::new(()));
-        lease.hold_permit(gate.clone().read_owned().await);
-        let mut capture = leases.admit("a", capture_through("main-cam")).unwrap();
-
-        capture.mark_cancelled();
-        assert!(!gate_free(&gate), "a live lease keeps its gate");
-        leases.release("a");
-        assert!(
-            gate_free(&gate),
-            "an ending lease kept the gate for a cancelled capture"
-        );
-        drop(capture);
     }
 
     #[tokio::test]
     async fn an_ending_lease_keeps_its_slots_until_its_last_call_ends() {
         let leases = Arc::new(TrainLeases::default());
-        let lease = granted(&leases, "a", "main", Duration::from_mins(5));
+        let lease = granted(&leases, "a", &["main"], false, DEFAULT_IDLE);
         let slot = DeviceSlot::default();
         lease.hold(slot.take("focuser", "eaf").await);
-        let call = leases
-            .admit(
-                "a",
-                CallKind::Move {
-                    kind: "focuser",
-                    device_id: "eaf",
-                },
-            )
-            .unwrap();
+        let call = under(&leases, "a", device("focuser", "eaf"));
 
         leases.release("a");
         let early = tokio::time::timeout(Duration::from_millis(100), slot.take("focuser", "eaf"));
@@ -1362,26 +1670,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn calls_under_one_lease_through_one_device_take_turns_on_its_slot() {
+        let leases = Arc::new(TrainLeases::default());
+        let _lease = granted(&leases, "a", &["main"], false, DEFAULT_IDLE);
+        let first = under(&leases, "a", device("focuser", "eaf"));
+        let second = under(&leases, "a", device("focuser", "eaf"));
+        let held = first.slot().await.unwrap();
+        let waited = tokio::time::timeout(Duration::from_millis(100), second.slot()).await;
+        assert!(waited.is_err(), "two calls held one device's slot at once");
+        drop(held);
+        second.slot().await.unwrap();
+        assert!(under(&leases, "a", Reach::Mount).slot().await.is_none());
+    }
+
+    #[tokio::test]
     async fn an_acquire_that_returns_ungranted_ends_its_lease() {
         let leases = Arc::new(TrainLeases::default());
-        let acquiring = leases.reserve("a", plan("main")).unwrap();
+        let acquiring = reserve(&leases, "a", &["main"], false).unwrap();
         let lease = acquiring.lease().clone();
-        let (_, released) = leases.reserving(&["eaf"]).unwrap();
 
         // What a panicking or dropped acquire body leaves behind.
         drop(acquiring);
 
         assert_eq!(lease.end_reason(), Some(LeaseEnd::AcquireFailed));
-        tokio::time::timeout(Duration::from_secs(5), released.cancelled())
+        tokio::time::timeout(Duration::from_secs(5), lease.released.cancelled())
             .await
             .expect("an ungranted lease kept its reservation");
-        assert!(leases.reserving(&["eaf"]).is_none());
+        free(&leases, device("focuser", "eaf"));
     }
 
     #[tokio::test]
     async fn an_acquire_ended_while_it_waits_keeps_what_it_took_until_it_returns() {
         let leases = Arc::new(TrainLeases::default());
-        let acquiring = leases.reserve("a", plan("main")).unwrap();
+        let acquiring = reserve(&leases, "a", &["main"], false).unwrap();
         let slot = DeviceSlot::default();
         assert!(
             leases.release("a"),
@@ -1390,8 +1711,10 @@ mod tests {
 
         // A slot the acquire took as the release landed still goes back.
         acquiring.lease().hold(slot.take("focuser", "eaf").await);
-        let (_, released) = leases.reserving(&["eaf"]).unwrap();
-        let early = tokio::time::timeout(Duration::from_millis(100), released.cancelled());
+        let early = tokio::time::timeout(
+            Duration::from_millis(100),
+            acquiring.lease().released.cancelled(),
+        );
         assert!(
             early.await.is_err(),
             "the lease gave back before its acquire returned"
@@ -1407,9 +1730,9 @@ mod tests {
         let leases = Arc::new(TrainLeases::default());
         leases.release("a");
         tokio::time::sleep(Duration::from_secs(3599)).await;
-        assert!(leases.reserve("a", plan("main")).is_err());
+        assert!(reserve(&leases, "a", &["main"], false).is_err());
         tokio::time::sleep(Duration::from_secs(2)).await;
-        drop(leases.reserve("a", plan("main")).unwrap());
+        drop(reserve(&leases, "a", &["main"], false).unwrap());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1418,7 +1741,7 @@ mod tests {
         for n in 0..SEEN_ID_CAP {
             leases.release(&format!("id-{n}"));
         }
-        let Err(err) = leases.reserve("new", plan("main")) else {
+        let Err(err) = reserve(&leases, "new", &["main"], false) else {
             panic!("a new id was reserved at the cap");
         };
         assert!(
@@ -1430,167 +1753,33 @@ mod tests {
         tokio::time::sleep(SEEN_ID_MEMORY).await;
         // The cap's ids are forgotten, and the release at the cap left no
         // record behind, so the late acquire is granted.
-        drop(leases.reserve("late", plan("main")).unwrap());
-    }
-
-    /// A guiding train's lease, reserved, holding `guard` as step 2 of
-    /// its acquire takes it, its acquire still running.
-    async fn holding_the_guard(
-        leases: &Arc<TrainLeases>,
-        guard: &Arc<GuideCameraGuard>,
-    ) -> Acquiring {
-        let acquiring = leases.reserve("g", plan("guide")).unwrap();
-        let hold = guard
-            .take_for_use(
-                "guide-cam",
-                User::Lease("g"),
-                &FakeGuider::default(),
-                Duration::from_secs(90),
-            )
-            .await
-            .unwrap();
-        acquiring.lease().hold_guard(hold);
-        acquiring
-    }
-
-    /// Whether a start of guiding finds the guard free, giving it back
-    /// at once when it does.
-    fn guard_is_free(guard: &Arc<GuideCameraGuard>) -> bool {
-        guard.take_for_start("guide-cam", "start_guiding").is_ok()
-    }
-
-    async fn given_everything_back(lease: &Lease) {
-        tokio::time::timeout(Duration::from_secs(5), lease.released.cancelled())
-            .await
-            .expect("the lease did not give everything back");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_guiding_trains_lease_gives_the_guard_back_however_it_ends() {
-        type Ending = fn(&Arc<TrainLeases>);
-        let endings: [(&str, Ending); 3] = [
-            ("a release", |leases| assert!(leases.release("g"))),
-            ("the safety transition", |leases| {
-                leases.end_all(&LeaseEnd::Safety);
-            }),
-            ("shutdown", |leases| leases.end_all(&LeaseEnd::Shutdown)),
-        ];
-        for (ending, end) in endings {
-            let leases = Arc::new(TrainLeases::default());
-            let guard = Arc::new(GuideCameraGuard::default());
-            let acquiring = holding_the_guard(&leases, &guard).await;
-            acquiring.lease().grant(Duration::from_mins(5)).unwrap();
-            let lease = acquiring.lease().clone();
-            drop(acquiring);
-            assert!(
-                !guard_is_free(&guard),
-                "a granted lease let a start through"
-            );
-
-            end(&leases);
-
-            given_everything_back(&lease).await;
-            assert!(guard_is_free(&guard), "{ending} left the guard held");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_lease_that_ends_idle_or_at_its_max_duration_gives_the_guard_back() {
-        for (life, wait) in [
-            (Duration::from_mins(5), IDLE_TIMEOUT),
-            (Duration::from_secs(30), Duration::from_secs(30)),
-        ] {
-            let leases = Arc::new(TrainLeases::default());
-            let guard = Arc::new(GuideCameraGuard::default());
-            let acquiring = holding_the_guard(&leases, &guard).await;
-            acquiring.lease().grant(life).unwrap();
-            let lease = acquiring.lease().clone();
-            drop(acquiring);
-
-            tokio::time::sleep(wait.saturating_add(Duration::from_secs(1))).await;
-
-            given_everything_back(&lease).await;
-            assert!(lease.end_reason().is_some());
-            assert!(
-                guard_is_free(&guard),
-                "{:?} left the guard held",
-                lease.end_reason()
-            );
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_acquire_gives_the_guard_back() {
-        let leases = Arc::new(TrainLeases::default());
-        let guard = Arc::new(GuideCameraGuard::default());
-        let acquiring = holding_the_guard(&leases, &guard).await;
-        let lease = acquiring.lease().clone();
-
-        drop(acquiring);
-
-        given_everything_back(&lease).await;
-        assert_eq!(lease.end_reason(), Some(LeaseEnd::AcquireFailed));
-        assert!(guard_is_free(&guard));
+        drop(reserve(&leases, "late", &["main"], false).unwrap());
     }
 
     #[tokio::test]
     async fn a_release_of_a_quiet_lease_gives_everything_back_before_it_answers() {
         let leases = Arc::new(TrainLeases::default());
-        let guard = Arc::new(GuideCameraGuard::default());
-        let acquiring = holding_the_guard(&leases, &guard).await;
-        acquiring.lease().grant(Duration::from_mins(5)).unwrap();
-        let lease = acquiring.lease().clone();
-        drop(acquiring);
+        let lease = granted(&leases, "a", &["guide"], false, DEFAULT_IDLE);
 
-        assert!(leases.release("g"));
+        assert!(leases.release("a"));
 
         assert!(
             lease.released.is_cancelled(),
             "the lease had not given back"
         );
-        assert!(
-            guard_is_free(&guard),
-            "the release answered with the guard held"
-        );
-        assert!(
-            leases.reserving(&["guide-cam"]).is_none(),
-            "the released lease still reserves its camera"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_ended_lease_keeps_the_guard_until_its_last_call_ends() {
-        let leases = Arc::new(TrainLeases::default());
-        let guard = Arc::new(GuideCameraGuard::default());
-        let acquiring = holding_the_guard(&leases, &guard).await;
-        acquiring.lease().grant(Duration::from_mins(5)).unwrap();
-        let lease = acquiring.lease().clone();
-        drop(acquiring);
-        let call = leases.admit("g", capture_through("guide-cam")).unwrap();
-
-        leases.release("g");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(
-            !guard_is_free(&guard),
-            "the guard went back while a capture under the lease ran"
-        );
-
-        drop(call);
-        given_everything_back(&lease).await;
-        assert!(guard_is_free(&guard));
+        free(&leases, device(CAMERA, "guide-cam"));
     }
 
     #[tokio::test]
     async fn end_all_ends_every_live_lease_with_its_reason() {
         let leases = Arc::new(TrainLeases::default());
-        let main = granted(&leases, "a", "main", Duration::from_mins(5));
+        let main = granted(&leases, "a", &["main"], false, DEFAULT_IDLE);
         leases.end_all(&LeaseEnd::Safety);
         assert_eq!(main.end_reason(), Some(LeaseEnd::Safety));
         leases.settle(Duration::from_secs(5)).await;
-        let err = leases
-            .admit("a", capture_through("main-cam"))
-            .err()
-            .unwrap();
-        assert_eq!(err, "lease 'a' is not held: the safety transition ended it");
+        assert_eq!(
+            refusal(&leases, Some("a"), device(CAMERA, "main-cam")),
+            "lease 'a' is not held: ended at the unsafe transition"
+        );
     }
 }
