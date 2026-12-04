@@ -82,6 +82,20 @@ Feature: The controller page
     Then the controller page answers 422
     And the controller received nothing but reads since the note
 
+  Scenario: The initialization form preselects no source
+    When the operator opens the controller page
+    Then the controller page answers 200
+    And the controller page selects no source
+
+  Scenario: An initialization with no source chosen is 422, nothing sent
+    Given the command log is noted
+    When the operator runs "initialize" on the controller page with:
+      | field        | value |
+      | power_cycled | on    |
+      | at_pose      | on    |
+    Then the controller page answers 422
+    And the controller received nothing but reads since the note
+
   Scenario: A source the page does not offer is 422, nothing sent
     Given the command log is noted
     When the operator runs "initialize" on the controller page with:

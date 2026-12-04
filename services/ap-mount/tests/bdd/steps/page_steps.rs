@@ -49,6 +49,21 @@ fn page_links_to_controller_page(world: &mut ApMountWorld) {
     );
 }
 
+/// The initialization's source dropdown has no option marked selected, so
+/// the placeholder shows.
+#[then("the controller page selects no source")]
+fn page_selects_no_source(world: &mut ApMountWorld) {
+    let (_, body) = world.page.as_ref().expect("the page was not requested");
+    let select = bdd_infra::setup_pages::dom::select(body, "source")
+        .unwrap_or_else(|| panic!("no source dropdown:\n{body}"));
+    assert_eq!(
+        select.chosen.as_deref(),
+        Some(""),
+        "the dropdown offers {:?}",
+        select.options
+    );
+}
+
 #[when("the operator opens the page the redirect names")]
 async fn operator_follows_redirect(world: &mut ApMountWorld) {
     world.follow_page_redirect().await;

@@ -498,7 +498,10 @@ impl MountDevice {
     }
 
     /// The page: what the controller reads, then the commands' forms with
-    /// `source` chosen and `errors` beside their controls, under `banner`.
+    /// `source` chosen, where a rejected submission named one, and `errors`
+    /// beside their controls, under `banner`. No source is chosen
+    /// otherwise: the configured pose need not be where the mount stands,
+    /// so the operator names it.
     fn controller_view(
         &self,
         pages: &SetupPages<ApMountDriver>,
@@ -506,7 +509,7 @@ impl MountDevice {
         errors: &[FieldError],
         banner: Option<&Markup>,
     ) -> SetupResponse {
-        let chosen = source.unwrap_or_else(|| self.config.park.position.name());
+        let chosen = source.unwrap_or_default();
         let watchdog = self.watchdog_state();
         let park_record = self.park_matches_power_up_pose();
         let body = html! {
@@ -684,7 +687,8 @@ impl MountDevice {
     }
 }
 
-/// The commands' forms, the initialization's with `chosen` selected, and
+/// The commands' forms, the initialization's with `chosen` selected (none
+/// when it is empty, the placeholder showing), and
 /// `errors` beside their controls.
 fn commands_view(chosen: &str, errors: &[FieldError]) -> Markup {
     let error_for = |name: &str| {
@@ -722,6 +726,7 @@ fn commands_view(chosen: &str, errors: &[FieldError]) -> Markup {
                 (field(error_for(SOURCE), &html! {
                     label for=(SOURCE) { "Source" }
                     select id=(SOURCE) name=(SOURCE) {
+                        option value="" { "Choose the pose the mount is at" }
                         @for (value, label) in SOURCES {
                             option value=(value) selected[value == chosen] { (label) }
                         }
@@ -1072,6 +1077,7 @@ mod tests {
             Some(InitSource::Pose(ParkPosition::Park2))
         );
         assert_eq!(source_from_name("park_6"), None);
+        assert_eq!(source_from_name(""), None, "the placeholder is no source");
         assert!(SOURCES.iter().all(|(v, _)| source_from_name(v).is_some()));
     }
 

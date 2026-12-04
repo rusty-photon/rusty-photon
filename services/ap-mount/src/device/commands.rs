@@ -313,6 +313,7 @@ impl MountDevice {
                 manager: Arc::clone(&self.manager),
                 status_lag: self.config.slew.status_lag,
                 settle: self.settle(),
+                polling_interval: self.manager.polling_interval(),
             };
             tokio::spawn(watch.run(id, accepted_at, seen));
         }

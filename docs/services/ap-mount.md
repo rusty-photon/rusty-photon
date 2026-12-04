@@ -1221,7 +1221,11 @@ no axis moving ends the goto, once the right ascension and the
 declination read after that status are stored: the poll reads them in
 the same tick, a few milliseconds later, so a client that reads the
 position as soon as `Slewing` turns false reads where the goto left the
-mount, not the tick before it. Then `SlewSettleTime`
+mount, not the tick before it. The watch waits for them no longer than
+the larger of `mount.slew.status_lag` and two polling intervals after
+that status: a tick whose position reads fail does not hold the slew's
+claim, and `Slewing`, for ever, and the goto then ends without them,
+logged at `debug!`. Then `SlewSettleTime`
 (`mount.settle_after_slew`, or the value a client wrote) passes, and
 `Slewing` turns false.
 
@@ -1668,9 +1672,9 @@ true` then fails the load, naming the reason.
 - **`IsPulseGuiding`** is true from the call until the last segment's
   time has passed and the right ascension and the declination read after
   that instant are stored, so a client that reads the position once it
-  reads false finds where the pulse left the mount: a guider measures
-  its calibration so, and ConformU checks each pulse's motion to an
-  arcsecond. Where the poll has not read them since, `IsPulseGuiding`
+  reads false finds where the pulse left the mount, as ConformU does when
+  it checks each pulse's motion to an arcsecond, and as any client that
+  reads the mount's position after a pulse expects. Where the poll has not read them since, `IsPulseGuiding`
   reads the pointing for that request (`:GS#`, `:GR#`, `:GD#`, `:pS#`)
   and then answers false. `Slewing` never reads true for a pulse.
 
@@ -2396,9 +2400,12 @@ a connect, a save or a supervisory transition reaches one.
   claim is still held after its `:KA#` included.
 - **The initialization** is the `InitializeController` Action's own path
   ([§ Initialization](#initialization)), its refusals, motion lock and
-  record waits with it. The page checks its boxes and source first
-  (`422`); a refusal of the initialization, an initialized controller
-  included, is the `409` banner.
+  record waits with it. Its form preselects no source, a placeholder
+  asking for the pose the mount is at: the configured park pose need not
+  be where the mount stands after a power cut, so the operator chooses
+  it. The page checks its boxes and source first (`422`, a form with no
+  source chosen included); a refusal of the initialization, an
+  initialized controller included, is the `409` banner.
 - **The declaration** is refused (`409`) for a controller not judged
   uninitialized, with nothing to clear, and for one whose declination and
   date, read for the request, show the signature. Nothing is written to

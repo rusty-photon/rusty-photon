@@ -681,9 +681,20 @@ pub struct Watch {
     pub manager: Arc<MountManager>,
     pub status_lag: Duration,
     pub settle: Duration,
+    /// `transport.polling_interval`, which bounds how long the watch waits
+    /// for the pointing read after a goto's end.
+    pub polling_interval: Duration,
 }
 
 impl Watch {
+    /// How long after the status that showed a goto over the watch waits
+    /// for the pointing read after it: the larger of the status lag and two
+    /// polling intervals, so a tick whose position reads fail does not hold
+    /// the slew's claim for ever.
+    fn pointing_wait(&self) -> Duration {
+        self.status_lag.max(self.polling_interval.saturating_mul(2))
+    }
+
     /// Whether the right ascension and the declination have been read
     /// since `at`.
     fn pointing_read_after(&self, at: Instant) -> bool {
@@ -722,7 +733,15 @@ impl Watch {
                     return;
                 }
             } else if let Some(end) = ended_at {
-                if self.pointing_read_after(end) {
+                let read = self.pointing_read_after(end);
+                if read || now.saturating_duration_since(end) >= self.pointing_wait() {
+                    if !read {
+                        debug!(
+                            claim = id,
+                            "the pointing read after the goto's end never came; the goto ends \
+                             without it"
+                        );
+                    }
                     debug!(claim = id, settle = ?self.settle, "the goto has ended; the settle runs");
                     settle_until = Some(now.checked_add(self.settle).unwrap_or(now));
                 }
@@ -1102,12 +1121,7 @@ mod watched {
         store(&manager, Read::Declination, b"+20*00:00.0#");
         sleep(WATCH_GAP).await;
         store(&manager, Read::Status, b"020000261P000039#");
-        let watch = Watch {
-            motion: Arc::clone(&motion),
-            manager: Arc::clone(&manager),
-            status_lag: Duration::from_secs(2),
-            settle: Duration::ZERO,
-        };
+        let watch = watch(&motion, &manager);
         let watching = tokio::spawn(watch.run(claim.id(), accepted_at, Some(accepted_at)));
         sleep(WATCH_GAP * 4).await;
         assert!(
@@ -1118,5 +1132,66 @@ mod watched {
         store(&manager, Read::Declination, b"+20*00:00.0#");
         watching.await.unwrap();
         assert!(!motion.slot.holds(claim.id()));
+    }
+
+    /// A tick whose position reads never land after the ending status does
+    /// not hold the claim past the bound: the larger of the status lag and
+    /// two polling intervals.
+    #[tokio::test(start_paused = true)]
+    async fn test_watch_ends_the_claim_at_its_bound_without_the_pointing_read() {
+        let (motion, manager, _dir) = parts();
+        let claim = motion.slot.try_claim().unwrap();
+        let accepted_at = Instant::now();
+        store(&manager, Read::RightAscension, b"05:00:00.00#");
+        store(&manager, Read::Declination, b"+20*00:00.0#");
+        sleep(WATCH_GAP).await;
+        store(&manager, Read::Status, b"020000261P000039#");
+        let watch = watch(&motion, &manager);
+        let bound = watch.pointing_wait();
+        assert_eq!(
+            bound,
+            Duration::from_secs(2),
+            "the status lag is the larger"
+        );
+        let watching = tokio::spawn(watch.run(claim.id(), accepted_at, Some(accepted_at)));
+        sleep(bound.saturating_sub(WATCH_GAP * 2)).await;
+        assert!(motion.slot.holds(claim.id()), "the bound has not passed");
+        sleep(WATCH_GAP * 4).await;
+        assert!(!motion.slot.holds(claim.id()), "the bound has passed");
+        watching.await.unwrap();
+    }
+
+    fn watch(motion: &Arc<Motion>, manager: &Arc<MountManager>) -> Watch {
+        Watch {
+            motion: Arc::clone(motion),
+            manager: Arc::clone(manager),
+            status_lag: Duration::from_secs(2),
+            settle: Duration::ZERO,
+            polling_interval: Duration::from_millis(500),
+        }
+    }
+
+    /// A slot and a manager whose poll never runs, and the state record's
+    /// directory.
+    fn parts() -> (Arc<Motion>, Arc<MountManager>, tempfile::TempDir) {
+        let config: Config = serde_json::from_value(json!({
+            "transport": {"kind": "tcp", "host": "simulator.invalid", "port": 23},
+            "mount": {"site": {"latitude_degrees": 31.5, "longitude_degrees": -99.4}}
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (record, _) = crate::state_record::StateRecord::open(dir.path().join("r.json"));
+        let motion = Arc::new(Motion::new(Arc::new(Mutex::new(Choices::default()))));
+        let factory = Arc::new(SimulatorFactory::new(
+            Simulator::new(),
+            Duration::from_secs(2),
+        ));
+        let manager = MountManager::new(
+            &config,
+            factory,
+            ControllerCell::new(Arc::new(record)),
+            Arc::clone(&motion),
+        );
+        (motion, manager, dir)
     }
 }
