@@ -691,6 +691,7 @@ dependencies = [
  "rmcp",
  "rp-auth",
  "rp-mcp-client",
+ "rp-vocabulary",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-server-config",

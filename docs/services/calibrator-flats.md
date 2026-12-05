@@ -28,9 +28,12 @@ The service has no run surface of its own: MCP is the only way in, and
    and brightness. Nothing is re-derived on a night that is only taking
    flats.
 3. **A stale record is untrained.** A record whose `camera_id`,
-   `max_adu`, binning, `gain` or `offset` no longer match what `rp`
-   reports for the train's camera is refused, naming the filter and the
-   field that changed. Age alone is not a criterion.
+   `max_adu`, `gain` or `offset` no longer match what `rp` reports for
+   the train's camera is refused, naming the filter and the field that
+   changed. Age alone is not a criterion, and neither is the binning:
+   the provider names the binning of every frame it takes, so the
+   record's binning is the one its flats are taken at
+   ([Binning](#binning)).
 4. **A bad request actuates nothing.** `take_flats` checks every
    requested filter against the store *before* touching the cover, the
    panel or the wheel. The first thing a refused call moves is nothing.
@@ -130,6 +133,36 @@ error naming it and listing what the wheel has. On a filterless train
 (a one-shot-color camera), `filters` must be absent — passing it is an
 error — and the single capture group stores under the train id alone.
 
+### Binning
+
+Every `capture` the provider makes names its `binning`. A probe names
+the binning `train_flats` trains at: `"1x1"`, or what its `binning`
+argument names. A flat names the binning of its filter's record, which
+is the binning that record's search captured at, so `take_flats` takes
+its flats at the binning their duration was learned at.
+
+A train and filter hold one record, so a retrain at another binning
+replaces a filter's record, and a filter the retrain did not converge
+keeps the record at the binning it had. Flats must match the binning of
+the lights they calibrate, so `take_flats` takes a `binning` too: named,
+it refuses, before anything moves, every requested filter whose record
+is at another binning. Unnamed, each filter is taken at its record's
+binning, which lets a train hold filters trained at different binnings
+on purpose (luminance at 1x1, colour at 2x2). Either way each filter's
+result names the binning its flats were taken at.
+
+The provider never reads the binning from the camera. `rp` writes the
+binning before every capture, `"1x1"` when the call names none, so
+`get_camera_info`'s `bin_x`/`bin_y` report what the last capture left:
+after a centering at bin 2 they read 2x2, whatever the next capture
+names. The live binning is neither stamped on a record nor compared
+against one.
+
+`rp` checks a binning against the camera when it captures
+([rp.md § Capture Tool Details](rp.md#capture-tool-details)): a
+`train_flats` binning the camera cannot do fails the run at its first
+probe, after cleanup, with `rp`'s message.
+
 ### The train lease
 
 `train_flats` and `take_flats` run under a
@@ -195,20 +228,23 @@ lease.
   securing calls, which `rp` admits past every lease, so the panel goes
   off whoever holds the train.
 
-### `train_flats {train_id, filters?, brightness?, lease_id?}`
+### `train_flats {train_id, filters?, brightness?, binning?, lease_id?}`
 
 Learns the flat timing for a train. `brightness` is the ladder's
 starting level; default the device maximum (whatever `calibrator_on`
-reports when asked for none). `lease_id` is the caller's train lease,
-which the run makes its calls under
+reports when asked for none). `binning` (`"AxB"`, default `"1x1"`) is
+the binning every probe is taken at and every record is stamped with
+([Binning](#binning)). A train and filter hold one record, so training
+at another binning replaces the record trained before. `lease_id` is
+the caller's train lease, which the run makes its calls under
 ([The train lease](#the-train-lease)). Every step runs under the run's
 lease, its caller's or its own.
 
 1. Reads the cover state, closes the cover, lights the panel.
 2. Per filter: moves the wheel, runs the [exposure search](#exposure-search)
-   with the brightness ladder from `initial_duration`, and **writes a
-   record when it converges**. An unconverged search writes nothing and
-   leaves any earlier record for that filter in place.
+   with the brightness ladder from `initial_duration` at `binning`, and
+   **writes a record when it converges**. An unconverged search writes
+   nothing and leaves any earlier record for that filter in place.
 3. Turns the panel off; reopens the cover only if it started open;
    releases a lease of its own.
 
@@ -219,8 +255,8 @@ Result:
   "train_id": "main",
   "trained": [                        // one record per converged filter
     { "train_id": "main", "filter": "Luminance", "duration": "1s 200ms",
-      "brightness": 127, "median_adu": 32100, "max_adu": 65535,
-      "bin_x": 1, "bin_y": 1, "gain": 100, "offset": 10,
+      "brightness": 127, "median_adu": 32100, "bin_x": 1, "bin_y": 1,
+      "max_adu": 65535, "gain": 100, "offset": 10,
       "camera_id": "main-cam", "trained_at": "2026-09-05T19:02:11Z" }
   ],
   "unconverged": [                    // per failure; nothing was written
@@ -237,23 +273,27 @@ iteration, `progress` counting iterations across filters, `total`
 absent (the ladder makes it unknowable), message naming the filter, the
 exposure and the measured median.
 
-### `take_flats {train_id, count, filters?, lease_id?}`
+### `take_flats {train_id, count, filters?, binning?, lease_id?}`
 
-Captures `count` flats per filter at the trained timing. `lease_id` is
+Captures `count` flats per filter at the trained timing and binning.
+`binning` (`"AxB"`) is the binning the caller needs its flats at, the
+binning of its lights; without it each filter is taken at its record's
+([Binning](#binning)). `lease_id` is
 the caller's train lease, as for `train_flats`. Every step runs under
 the run's lease, its caller's or its own, so the camera facts the check
 reads are the ones the flats are taken at.
 
 1. **Checks the store before touching anything.** Every requested filter
    must have a record, and that record must match the live camera facts
-   (`camera_id`, `max_adu`, `bin_x`, `bin_y`, `gain`, `offset` — read
-   through `get_camera_info`). The call fails naming every untrained or
-   stale filter and, for a stale one, each field that changed; `rp`
-   sees no actuation at all. `count` must be at least 1.
+   (`camera_id`, `max_adu`, `gain`, `offset` — read through
+   `get_camera_info`) and, when the call names a `binning`, be at that
+   binning. The call fails naming every untrained, stale or
+   other-binning filter and, for a stale one, each field that changed;
+   `rp` sees no actuation at all. `count` must be at least 1.
 2. Reads the cover state, closes the cover.
 3. Per filter: moves the wheel, `calibrator_on` at the record's
    `brightness`, captures `count` frames as `frame_type: "Flat"`,
-   `light_source: "panel"` at the record's `duration`.
+   `light_source: "panel"` at the record's `duration` and binning.
 4. Turns the panel off; reopens the cover only if it started open;
    releases a lease of its own.
 
@@ -268,7 +308,7 @@ Result:
   "train_id": "main",
   "filters": [
     { "filter": "Luminance", "duration": "1s 200ms", "brightness": 127,
-      "frames": 20,
+      "binning": "1x1", "frames": 20,
       "out_of_range": [ { "image_path": "/data/flats/…_003.fits", "median_adu": 21000 } ] }
   ],
   "total_frames": 20,
@@ -294,8 +334,7 @@ see *why* a filter counts as untrained. Reads `get_train_info` and
 ```jsonc
 {
   "train_id": "main",
-  "camera": { "camera_id": "main-cam", "max_adu": 65535, "bin_x": 1, "bin_y": 1,
-              "gain": 120, "offset": 10 },
+  "camera": { "camera_id": "main-cam", "max_adu": 65535, "gain": 120, "offset": 10 },
   "records": [
     { "record": { …FlatRecord… }, "status": "stale",
       "stale": [ "gain changed from 100 to 120" ] },
@@ -319,9 +358,10 @@ Tool errors (`isError: true`, one text block) name the cause:
 | Unknown filter name | `filter 'Ha' is not on train 'x' (wheel 'main-fw' has: Luminance, Red, Green, Blue)` |
 | A wheel with no configured names, or an empty `filters` list | `the filter wheel 'main-fw' of train 'x' has no configured filters` / `filters must name at least one filter` |
 | `count` of 0 | `count must be at least 1` |
-| `take_flats` on untrained / stale filters | `train 'x' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 100 to 120) — run train_flats first` |
+| `take_flats` on untrained / stale / other-binning filters | `train 'x' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 100 to 120); Green trained at 1x1, not 2x2 — run train_flats first` |
 | Another workflow's lease holds a device of the train when the run takes its own ([The train lease](#the-train-lease)) | `rp`'s refusal, naming that lease; nothing has moved |
 | The run's lease ended and the run cannot go on: an operator released it, it was the caller's, or the re-acquire was refused | the refused call's error, which carries `lease '<lease_id>' is not held: <why>`, or `rp`'s refusal of the re-acquire, after cleanup |
+| A `train_flats` `binning` the camera cannot do ([Binning](#binning)) | `rp`'s refusal of the first probe, `capture: invalid binning 5x5: this camera bins at most 4 on x`, after cleanup |
 | An `rp` tool failed mid-run (device error, aborted exposure) | the `rp` message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
@@ -448,16 +488,19 @@ open a file written by a newer build.
   A train id or filter name that itself carries the separator is
   refused by the store rather than allowed to collide.
 - **Record.** `train_id`, `filter` (or null), `duration`, `brightness`
-  (the ladder level the search settled on), `median_adu`, `max_adu`,
-  `bin_x`, `bin_y`, `gain`, `offset` (null when the driver has none),
-  `camera_id`, `trained_at` (RFC 3339, UTC).
+  (the ladder level the search settled on), `median_adu`, `bin_x`,
+  `bin_y` (the binning the search captured at), `max_adu`, `gain`,
+  `offset` (null when the driver has none), `camera_id`, `trained_at`
+  (RFC 3339, UTC).
 - **Writes.** A converged search overwrites the record for the same
   train and filter; an unconverged search writes nothing. `take_flats`
   and `get_flat_training` never write.
 - **Staleness.** A record is stale when any of `camera_id`, `max_adu`,
-  `bin_x`, `bin_y`, `gain`, `offset` differs from what `get_camera_info`
-  reports now; every changed field is named, as
-  `<field> changed from <recorded> to <current>`.
+  `gain`, `offset` differs from what `get_camera_info` reports now;
+  every changed field is named, as
+  `<field> changed from <recorded> to <current>`. The record's binning
+  is not compared: it is the binning `take_flats` captures at
+  ([Binning](#binning)).
 
 ## Configuration
 
@@ -585,7 +628,13 @@ port pinned in advance. Scenarios: the tools appear in the catalog
 ungated; `train_flats` records a converged filter; an unconverged filter
 is reported and writes nothing; `take_flats` refuses an untrained filter
 and a stale record (naming the changed field) before actuating; it
-captures the requested frames and warns on an out-of-range median; a
+captures the requested frames and warns on an out-of-range median;
+`train_flats` stamps a record with the binning it trained at, 1x1 by
+default, not the binning a capture before it left on the camera, and
+`take_flats` takes its flats at the record's binning, whatever binning
+the camera was left at, and refuses a filter trained at another binning
+than the one it names; a binning the camera cannot do fails
+`train_flats` with `rp`'s refusal, its panel off; a
 cancelled `take_flats` turns the panel off and restores an open cover; a
 refused `open_cover` after an unsafe transition is a warning, not a
 failure — the flats themselves are trained while unsafe, which pins
@@ -614,7 +663,9 @@ credential — and that `tools/list` answers with no `rp` running.
   rounding and its clamps, the floor (a start below it is raised, a
   step below it ends the pass over-bright), the ladder (a refused step ends it and the run
   goes on; any other `calibrator_on` failure fails the run), train resolution and filter
-  selection, `take_flats`'s pre-flight refusal actuating nothing, the
+  selection, the binning every probe and flat names (`train_flats`'s,
+  1x1 by default, and the record's), `take_flats`'s pre-flight
+  refusal actuating nothing, an other-binning filter's among them, the
   cleanup guard on success, error and cancellation, the refused reopen
   as a warning, unconverged-writes-nothing.
 - Tools: the result shapes and the error text for the argument-level
