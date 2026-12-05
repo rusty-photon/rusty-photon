@@ -68,6 +68,11 @@ pub struct NightState {
     /// The outputs dawn left on.
     #[serde(default)]
     pub outputs_left_on: Vec<LeftOn>,
+    /// The id of the night's train lease, from just before its acquire
+    /// until its release (design § The night's lease). `GET /night`
+    /// never shows it: whoever presents it acts as the lease's holder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
 }
 
 impl NightState {
@@ -85,6 +90,7 @@ impl NightState {
             cameras_given_up: Vec::new(),
             warmup_started_at: None,
             outputs_left_on: Vec::new(),
+            lease_id: None,
         }
     }
 

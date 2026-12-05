@@ -51,6 +51,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             info!(night = %ahead.night, "dusk: the roof did not read safe, or a run held the run slot, until dawn; the night powered nothing and started no run");
             return Duration::ZERO;
         }
+        if !self.take_lease(ahead.night, ahead.dawn).await {
+            self.slot.release();
+            info!(night = %ahead.night, "dusk: another workflow's lease held one of the night's trains or the mount until dawn; the night powered nothing and started no run");
+            return Duration::ZERO;
+        }
         self.power_up(ahead, state, true).await
     }
 
@@ -61,11 +66,22 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     pub(super) async fn power_up_again(
         &mut self,
         ahead: NightWindow,
-        state: NightState,
+        mut state: NightState,
     ) -> Duration {
         info!(night = %ahead.night, phase = ?state.phase, "dusk: taking the power-up up again from the top, once the roof reads safe");
         if !self.wait_for_roof_and_slot(ahead.dawn).await {
             info!(night = %ahead.night, "dusk: the roof did not read safe, or a run held the run slot, until dawn; the power-up did not run again and no run started");
+            return Duration::ZERO;
+        }
+        if !self.hold_lease(ahead.night, ahead.dawn).await {
+            self.slot.release();
+            if self.lease_ended() {
+                state.phase = Phase::Runs;
+                self.end_night_with_its_lease(&mut state).await;
+                self.save(&state).await;
+            } else {
+                info!(night = %ahead.night, "dusk: another workflow's lease held one of the night's trains or the mount until dawn; the power-up did not run again and no run started");
+            }
             return Duration::ZERO;
         }
         self.power_up(ahead, state, false).await
@@ -131,8 +147,8 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// Steps 2 to 5 of dusk, the run slot held: record the daily outputs
     /// that do not read on (`first` only), warm a running cooler,
     /// `power_up`, the camera check, the covers and the cooldown. Leaves
-    /// the night in phase `runs`, and lets the slot go when no run is
-    /// left to start.
+    /// the night in phase `runs`, keeping the slot when no run is left to
+    /// start, and letting it go when the night ended with its lease.
     async fn power_up(
         &mut self,
         ahead: NightWindow,
@@ -171,16 +187,25 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         };
         state.phase = Phase::CameraCheck;
         self.save(&state).await;
-        self.check_cameras(&cameras, &mut state, dawn).await;
-        self.open_covers(&mut state, dawn).await;
-        self.step("start_cooldown", json!({}), dawn).await;
+        // A night whose lease ended for good goes no further.
+        if !self.lease_ended() {
+            self.check_cameras(&cameras, &mut state, dawn).await;
+        }
+        if !self.lease_ended() {
+            self.open_covers(&mut state, dawn).await;
+        }
+        if !self.lease_ended() {
+            self.step("start_cooldown", json!({}), dawn).await;
+        }
         state.phase = Phase::Runs;
+        let ended = self.end_night_with_its_lease(&mut state).await;
         self.save(&state).await;
-        if state.next_run < self.night.runs.len() {
+        if ended {
+            self.slot.release();
+        } else if state.next_run < self.night.runs.len() {
             info!(night = %ahead.night, "dusk: done; the night's runs start");
         } else {
-            self.slot.release();
-            info!(night = %ahead.night, "dusk: done; no run to start, so the run slot is free");
+            info!(night = %ahead.night, "dusk: done; no run to start, so the schedule keeps the run slot and the lease until dawn");
         }
         Duration::ZERO
     }
@@ -449,7 +474,7 @@ mod tests {
     /// 01:00 on the 24th: night 23's dusk (00:58) has passed and its dawn
     /// (14:31) has not. The rig is as dawn left it.
     fn at_dusk() -> Harness {
-        Harness::with_runs(at(24, 1), &[])
+        Harness::with_runs(at(24, 1), &["deep_sky"])
     }
 
     fn state(h: &Harness) -> NightState {
@@ -505,8 +530,8 @@ mod tests {
         drop(rig);
         assert_eq!(state(&h).phase, Phase::Runs);
         assert!(
-            !h.slot.held.load(Ordering::SeqCst),
-            "no run to start: the slot is free once the cooldown has begun"
+            h.slot.held.load(Ordering::SeqCst),
+            "the schedule holds the slot until it hands it to the night's run"
         );
     }
 
@@ -623,7 +648,10 @@ mod tests {
         );
         assert_eq!(h.rp.called("start_cooldown"), 1, "the night goes on");
         assert_eq!(h.slot.sessions(), Vec::<String>::new());
-        assert!(!h.slot.held.load(Ordering::SeqCst));
+        assert!(
+            h.slot.held.load(Ordering::SeqCst),
+            "no run to start: the schedule keeps the slot until dawn"
+        );
     }
 
     #[tokio::test]

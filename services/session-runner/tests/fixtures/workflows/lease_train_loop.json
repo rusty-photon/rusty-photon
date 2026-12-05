@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "lease-train-loop",
+  "description": "Train-lease fixture: a capture loop that names its imaging train, so a run of it takes a lease on that train and the mount. Its progress counter lives in the blackboard, as the recovery fixture's does, and its exposures are 2s so a scenario can act between two of them.",
+  "parameters": {
+    "train_id": { "type": "string", "required": true },
+    "plan": { "type": "number", "required": true }
+  },
+  "estimated_duration": "1m",
+  "max_duration": "10m",
+  "root": {
+    "sequence": [
+      {
+        "set": {
+          "session.frames": "has(session.frames) ? session.frames : 0"
+        }
+      },
+      {
+        "repeat": { "while": "session.frames < params.plan", "max_iterations": 40 },
+        "body": [
+          {
+            "tool": "capture",
+            "args": {
+              "train_id": { "$expr": "params.train_id" },
+              "duration": "2s"
+            }
+          },
+          { "set": { "session.frames": "session.frames + 1" } }
+        ]
+      }
+    ]
+  }
+}

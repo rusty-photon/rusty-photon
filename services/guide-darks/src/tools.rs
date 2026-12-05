@@ -25,6 +25,8 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
+use rp_mcp_client::lease::{RunLease, RENEW_EVERY};
+
 use crate::config::Config;
 use crate::error::Result as DarksResult;
 use crate::guider_client::GuiderClient;
@@ -73,6 +75,10 @@ pub struct BuildGuideDarksArgs {
     /// `frames`.
     #[serde(default)]
     pub frames: Option<u32>,
+    /// The caller's train lease, which the build makes its calls on the
+    /// train under. Without one the build takes a lease of its own.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -155,33 +161,61 @@ where
     }
 }
 
+/// The holder a build's own lease carries in `rp`'s refusals and listing.
+const LEASE_HOLDER: &str = "guide-darks";
+
 /// Build the darks: connect to `rp`, as the active client under the
-/// request token and the cleanup client under one nothing fires, and to
-/// the guider.
+/// request token and the cleanup client under one nothing fires, both
+/// carrying the build's train lease (docs/services/guide-darks.md § The
+/// train lease), and to the guider. A lease of the build's own is taken
+/// before the checks, renewed while the build runs, and released after
+/// its cleanup, on every exit.
 async fn build(
     config: Arc<Config>,
     cancel: CancellationToken,
     progress: Arc<dyn Progress>,
     params: BuildParams,
+    lease_id: Option<String>,
 ) -> CallToolResult {
+    let lease = Arc::new(RunLease::for_call(lease_id, &params.train_id, LEASE_HOLDER));
+    let clients = McpClient::connect(&config, cancel)
+        .await
+        .map(|active| active.with_lease(lease));
+    let (active, cleanup) = match clients {
+        Ok(active) => {
+            let cleanup = active.uncancellable();
+            (active, cleanup)
+        }
+        Err(e) => return finish::<()>("build_guide_darks", Err(e)),
+    };
     let outcome = async {
-        let active = McpClient::connect(&config, cancel).await?;
-        let cleanup = active.uncancellable();
+        active.acquire_lease().await?;
         let guider = GuiderClient::new(&config)?;
         let rig = Rig {
             active: &active,
             cleanup: &cleanup,
         };
-        workflow::build_guide_darks(rig, &guider, &config, &params, progress.as_ref()).await
+        let body = workflow::build_guide_darks(rig, &guider, &config, &params, progress.as_ref());
+        let renewals = async {
+            loop {
+                tokio::time::sleep(RENEW_EVERY).await;
+                cleanup.renew_lease().await;
+            }
+        };
+        tokio::select! {
+            outcome = body => outcome,
+            () = renewals => unreachable!("the renewals never end"),
+        }
     }
     .await;
+    cleanup.release_lease().await;
     finish("build_guide_darks", outcome)
 }
 
 #[tool_router]
 impl DarksHandler {
     #[tool(
-        description = "Build the guider's dark library for the guiding train's camera: checks the train, the guider (idle, on the train's camera) and the exposures before anything moves; closes the train's cover and turns its panel off (a train without a cover calibrator moves nothing: the operator has covered the guide scope); takes `frames` darks with rp's capture at each exposure, at the guider's binning, gain and offset, shortest first; and sends the mean of each exposure's darks to the guider, which maps its defects. The exposure the guider takes its frames at is always among them. Reports `built`, `failed` (a normal result: a failed capture ends the build and names the exposures after it as not taken), `settings`, `cover` (reopened, closed or none) and `warnings`. Reopens the cover only if it started open. Ungated: darks are what an unsafe hour is for."
+        description = "Build the guider's dark library for the guiding train's camera: checks the train, the guider (idle, on the train's camera) and the exposures before anything moves; closes the train's cover and turns its panel off (a train without a cover calibrator moves nothing: the operator has covered the guide scope); takes `frames` darks with rp's capture at each exposure, at the guider's binning, gain and offset, shortest first; and sends the mean of each exposure's darks to the guider, which maps its defects. The exposure the guider takes its frames at is always among them. Reports `built`, `failed` (a normal result: a failed capture ends the build and names the exposures after it as not taken), `settings`, `cover` (reopened, closed or none) and `warnings`. Reopens the cover only if it started open. Runs under a train lease on the guiding train: the caller's lease_id, or one of its own (holder guide-darks, no mount claim) taken before the checks, which another workflow's lease on the train refuses before anything moves. Ungated: darks are what an unsafe hour is for."
     )]
     async fn build_guide_darks(
         &self,
@@ -196,7 +230,11 @@ impl DarksHandler {
         let config = Arc::clone(&self.config);
         let cancel = ctx.ct.clone();
         let progress = RmcpProgress::from_context(&ctx);
-        detached("build_guide_darks", build(config, cancel, progress, params)).await
+        detached(
+            "build_guide_darks",
+            build(config, cancel, progress, params, args.lease_id),
+        )
+        .await
     }
 
     #[tool(

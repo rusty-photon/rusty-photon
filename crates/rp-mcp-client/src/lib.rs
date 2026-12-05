@@ -25,6 +25,10 @@
 //!   every request is self-contained, nothing is re-established behind
 //!   a consumer's back, and "rp unreachable" surfaces at connect as a
 //!   failed discovery.
+//!
+//! [`lease`] holds the train lease a tool provider's run works under: its
+//! caller's or its own, the id its calls carry, and what `rp`'s refusal
+//! of a lease that is no longer held means for the run.
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
 #![cfg_attr(
@@ -50,6 +54,8 @@
         clippy::struct_excessive_bools,
     )
 )]
+
+pub mod lease;
 
 use std::collections::HashMap;
 use std::future::Future;

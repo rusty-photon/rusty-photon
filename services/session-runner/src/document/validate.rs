@@ -615,6 +615,17 @@ impl Builder {
         };
         let mut ok = true;
         for (k, inner) in obj {
+            // The engine passes the run's train lease itself (design § The
+            // run's lease): a document that names one would act as some
+            // other lease's holder, or name one no longer held.
+            if k == "lease_id" {
+                self.issue(
+                    &child(ptr, k),
+                    "a document names no `lease_id`: the engine passes the run's train lease on every call whose tool takes one",
+                );
+                ok = false;
+                continue;
+            }
             match self.arg_value(inner, &child(ptr, k), scope) {
                 Some(a) => {
                     out.insert(k.clone(), a);

@@ -36,7 +36,7 @@ const PROVIDER_NAME: &str = "guide-darks";
 const PROVIDER_TOOLS: [&str; 2] = ["build_guide_darks", "get_guide_darks"];
 
 /// The rp tools the provider calls: the registration's `requires_tools`.
-const REQUIRED_RP_TOOLS: [&str; 7] = [
+const REQUIRED_RP_TOOLS: [&str; 10] = [
     "get_train_info",
     "get_camera_info",
     "get_cover_state",
@@ -44,6 +44,9 @@ const REQUIRED_RP_TOOLS: [&str; 7] = [
     "open_cover",
     "calibrator_off",
     "capture",
+    "acquire_train_lease",
+    "renew_train_lease",
+    "release_train_lease",
 ];
 
 /// Alpaca `CalibratorState` values (ASCOM `CalibratorStatus`).
@@ -286,6 +289,7 @@ async fn guider_is_looping(world: &mut GuideDarksWorld) {
 #[when(regex = r#"^the MCP client calls "([^"]+)" with (.+)$"#)]
 async fn call_tool(world: &mut GuideDarksWorld, tool: String, arguments: String) {
     let args: Value = serde_json::from_str(&arguments).expect("arguments must be JSON");
+    let args = world.with_held_lease(args);
     world.last_tool_result = Some(world.mcp().call_tool(&tool, args).await);
 }
 
@@ -302,6 +306,7 @@ async fn list_tools(world: &mut GuideDarksWorld) {
 #[when(regex = r#"^a second MCP client starts "([^"]+)" with (.+) in the background$"#)]
 fn start_tool_in_background(world: &mut GuideDarksWorld, tool: String, arguments: String) {
     let args: Value = serde_json::from_str(&arguments).expect("arguments must be JSON");
+    let args = world.with_held_lease(args);
     let url = world.rp_mcp_url();
     let tool_name = tool.clone();
     let handle = tokio::spawn(async move {

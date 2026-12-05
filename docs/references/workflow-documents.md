@@ -97,7 +97,8 @@ and either `required: true` or a `default`:
   `rp`'s guiding train through its `guide` parameter. `session-runner`
   leases that train, the guiding train with it when the run guides,
   and `rp` resolves each train's camera and wheel; a call on any other
-  train is refused
+  train is refused. A document that declares no `train_id` is leased
+  every train, as a night is
   ([session-runner.md § The run's lease](../services/session-runner.md#the-runs-lease)).
 - Supplied values (the `POST /runs` body's `params`) are type-checked at
   the start; unknown or missing
@@ -139,6 +140,12 @@ A document names no `lease_id`: the engine passes the run's train lease
 on every call whose tool takes one, and a document that names it in
 `args` fails validation
 ([session-runner.md § The run's lease](../services/session-runner.md#the-runs-lease)).
+When the lease ends under a call, at the unsafe transition say, the
+engine takes it again: a call `rp` refused itself goes again, and a
+provider tool that met the end inside its own work, a `take_flats`
+part-way through its filters, raises a workflow error, so the
+instruction's `retry` and an enclosing `try` decide whether it runs
+again.
 
 ### `sequence` — ordered container
 

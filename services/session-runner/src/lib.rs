@@ -51,6 +51,7 @@ pub mod engine;
 pub mod error;
 pub mod events;
 pub mod expr;
+pub mod lease;
 pub mod mcp_client;
 pub mod night;
 pub mod routes;
@@ -134,6 +135,11 @@ impl ServerBuilder {
         // (which wait for rp on their own), so awaiting it here costs
         // nothing — and a `POST /runs` can never take the slot before
         // the leftover run has it: the server is not serving yet.
+        // `night.json` first: a night's run resumes under the night's
+        // lease, whose id the file keeps.
+        if state.config.night.is_some() {
+            night::take_up(&state).await;
+        }
         if resume_on_start {
             runs::resume_on_start(state.clone()).await;
         } else {

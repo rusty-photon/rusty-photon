@@ -21,6 +21,7 @@ use super::schedule::{KnownRun, RunSlot, Schedule, Seams};
 use super::state::NightState;
 use super::{NightStatus, Signals};
 use crate::engine::{Clock, ToolCallError, ToolClient};
+use crate::lease::{HeldLease, LeaseTerms};
 use crate::runs::{SlotTaken, StartRefused};
 
 pub fn date(day: u32) -> NaiveDate {
@@ -111,6 +112,12 @@ pub struct Rig {
     pub opens_fail: bool,
     /// `power_up` refuses the whole call.
     pub power_up_refused: bool,
+    /// The train leases `rp` holds, by id.
+    pub leases: BTreeSet<String>,
+    /// Refuse this many acquires, another workflow holding the train.
+    pub acquires_refused: u32,
+    /// The why of a renewal `rp` reads not held.
+    pub lease_why: &'static str,
 }
 
 impl Default for Rig {
@@ -160,6 +167,9 @@ impl Default for Rig {
             verdicts: BTreeMap::new(),
             opens_fail: false,
             power_up_refused: false,
+            leases: BTreeSet::new(),
+            acquires_refused: 0,
+            lease_why: "never granted by this process (a restart forgets every lease)",
         }
     }
 }
@@ -252,6 +262,35 @@ impl FakeRp {
         let failed = |message: &str| Err(ToolCallError::Failed(message.to_owned()));
         let id = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
         match tool {
+            "get_target_context" => Ok(json!({
+                "trains": [
+                    { "train_id": "main", "purpose": "imaging" },
+                    { "train_id": "guide", "purpose": "guiding" },
+                ],
+            })),
+            "acquire_train_lease" => {
+                if rig.acquires_refused > 0 {
+                    rig.acquires_refused -= 1;
+                    return failed("camera 'main-cam' in train 'main' is held by lease lease-0000beef (guide-darks)");
+                }
+                rig.leases.insert(id("lease_id"));
+                Ok(json!({ "handle": "lease-00c0ffee" }))
+            }
+            "renew_train_lease" => {
+                let lease_id = id("lease_id");
+                if rig.leases.contains(&lease_id) {
+                    Ok(json!({}))
+                } else {
+                    let why = rig.lease_why;
+                    failed(&format!(
+                        "renew_train_lease: lease '{lease_id}' is not held: {why}"
+                    ))
+                }
+            }
+            "release_train_lease" => {
+                rig.leases.remove(&id("lease_id"));
+                Ok(json!({}))
+            }
             "get_twilight" => {
                 drop(rig);
                 let night: NaiveDate = args["date"].as_str().unwrap().parse().unwrap();
@@ -586,11 +625,13 @@ pub struct Harness {
     pub status: NightStatus,
     pub signals: Arc<Signals>,
     pub connects: Arc<AtomicU64>,
+    /// The night's lease; `None` holds none.
+    pub lease: Option<Arc<HeldLease>>,
 }
 
 impl Harness {
     /// The default rig at `now`, with civil darkness every night from the
-    /// 18th to the 30th and a `-30m` dusk offset.
+    /// 18th to the 30th, a `-30m` dusk offset and one configured run.
     pub fn new(now: DateTime<Utc>) -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
@@ -603,11 +644,29 @@ impl Harness {
                 now: Mutex::new(now),
             },
             slot: FakeSlot::default(),
-            night: serde_json::from_value(json!({ "dusk_offset": "-30m" })).unwrap(),
+            night: serde_json::from_value(
+                json!({ "dusk_offset": "-30m", "runs": [{ "workflow": "deep_sky" }] }),
+            )
+            .unwrap(),
             status: NightStatus::default(),
             signals: Arc::new(Signals::default()),
             connects: Arc::new(AtomicU64::new(0)),
+            lease: None,
         }
+    }
+
+    /// The harness with the night's lease, held under `id`.
+    pub fn leased(mut self, id: Option<&str>) -> Self {
+        let terms = LeaseTerms {
+            train_ids: Vec::new(),
+            holder: "session-runner night".to_owned(),
+        };
+        self.lease = Some(HeldLease::new(
+            terms,
+            id.map(str::to_owned),
+            Arc::new(|_| Box::pin(async {})),
+        ));
+        self
     }
 
     /// The day after night 23, rig in its daytime state, with runs of
@@ -636,6 +695,7 @@ impl Harness {
             signals: self.signals.clone(),
             safety_poll: Duration::from_secs(10),
             connects: self.connects.clone(),
+            lease: self.lease.as_deref(),
         })
     }
 
