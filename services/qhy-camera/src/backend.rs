@@ -559,7 +559,18 @@ impl SharedCameraConnection {
             // A fresh handle, so whatever the last one lost, this one has not.
             self.lost.store(false, Ordering::SeqCst);
             self.generation.fetch_add(1, Ordering::SeqCst);
-        } else if self.lost.load(Ordering::SeqCst) {
+        } else {
+            // The holder may have made no SDK call since the camera left — a
+            // settled wheel answers `Position` from its cache (FW1) — so the
+            // join asks first (C9). Asked under the lifecycle lock, which
+            // withholds every other verdict: this one is the connect's own and
+            // comes before anything it sends, and the holder finished its
+            // connect under that lock, so the handle is not in transition.
+            if !self.lost.load(Ordering::SeqCst) && !self.answers_for_single_frame() {
+                self.mark_lost();
+            }
+        }
+        if self.lost.load(Ordering::SeqCst) {
             // Joining would hand this device a handle the SDK no longer answers
             // for; only a fresh open can give it a working one, and that waits
             // on the device still holding this one (C9).
@@ -665,21 +676,33 @@ impl SharedCameraConnection {
         if !connected.load(Ordering::SeqCst) {
             return Verdict::Withheld;
         }
-        if self
-            .camera
-            .is_control_available(ControlType::CamSingleFrameMode)
-            .is_some()
-        {
+        if self.answers_for_single_frame() {
             return Verdict::Present;
         }
-        self.lost.store(true, Ordering::SeqCst);
+        self.mark_lost();
         drop(refs);
+        Verdict::Lost
+    }
+
+    /// The presence question itself (C9): whether the camera behind the open
+    /// handle still answers for `CamSingleFrameMode`, the control every connect
+    /// requires (C1). Asked under `refs`, so it judges the handle the caller
+    /// holds that lock over.
+    fn answers_for_single_frame(&self) -> bool {
+        self.camera
+            .is_control_available(ControlType::CamSingleFrameMode)
+            .is_some()
+    }
+
+    /// Mark the connection lost, under `refs`: from here both devices on it
+    /// read disconnected, until a fresh open clears the mark (C9).
+    fn mark_lost(&self) {
+        self.lost.store(true, Ordering::SeqCst);
         warn!(
             camera = %self.camera.id(),
             "camera no longer answers for a control its connect required; it has left the bus, \
              and every device on its connection now reads disconnected"
         );
-        Verdict::Lost
     }
 
     /// [`Verdict::Lost`] if the connection is already lost, `otherwise` if not.
@@ -2710,6 +2733,73 @@ mod conn_tests {
             "unexpected refusal: {refused}"
         );
         assert!(!cam.is_open().unwrap());
+    }
+
+    /// A camera that leaves the bus while only its wheel holds the handle is
+    /// noticed by nothing the wheel answers from cache (C9, FW1). Its connect
+    /// would join the departed handle, so the join asks first, and the answer
+    /// ends the wheel's session too.
+    #[test]
+    fn a_camera_joining_a_handle_its_camera_has_left_marks_the_connection_lost() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let departure = dir.path().join("departed");
+        let (conn, cam, fw) = departing_pair(&departure);
+        fw.open().unwrap();
+        cam.open().unwrap();
+        std::fs::write(&departure, b"").unwrap();
+        cam.close().unwrap();
+        let generation = conn.generation();
+
+        let refused = cam.open().unwrap_err();
+
+        assert!(
+            refused.0.contains("left the bus"),
+            "unexpected refusal: {refused}"
+        );
+        assert!(cam.is_lost() && fw.is_lost());
+        assert!(!cam.is_open().unwrap(), "the camera did not join");
+        // Lost is not closed: the wheel still holds the handle until its own
+        // disconnect lets it go.
+        assert!(fw.is_open().unwrap() && conn.camera().is_open().unwrap());
+        assert_eq!(conn.generation(), generation, "nothing was opened");
+    }
+
+    #[test]
+    fn a_wheel_joining_a_handle_its_camera_has_left_marks_the_connection_lost() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let departure = dir.path().join("departed");
+        let (_conn, cam, fw) = departing_pair(&departure);
+        cam.open().unwrap();
+        std::fs::write(&departure, b"").unwrap();
+
+        let refused = fw.open().unwrap_err();
+
+        assert!(
+            refused.0.contains("left the bus"),
+            "unexpected refusal: {refused}"
+        );
+        assert!(cam.is_lost() && fw.is_lost());
+        assert!(!fw.is_open().unwrap(), "the wheel did not join");
+    }
+
+    /// The device that held the departed handle releases it and opens afresh,
+    /// and the device refused at the join then joins the fresh handle.
+    #[test]
+    fn a_device_refused_at_the_join_joins_the_handle_its_holder_reopens() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let departure = dir.path().join("departed");
+        let (_conn, cam, fw) = departing_pair(&departure);
+        fw.open().unwrap();
+        std::fs::write(&departure, b"").unwrap();
+        cam.open().unwrap_err();
+        std::fs::remove_file(&departure).unwrap();
+
+        fw.close().unwrap();
+        fw.open().unwrap();
+        cam.open().unwrap();
+
+        assert!(!cam.is_lost() && !fw.is_lost());
+        assert_eq!(cam.verify_presence(), Verdict::Present);
     }
 
     #[test]
