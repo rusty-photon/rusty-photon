@@ -691,20 +691,37 @@ mod tests {
         let args = serde_json::from_value::<FocusTrainArgs>(call).unwrap();
         let center = args.center.unwrap();
         assert_eq!(center.train_id, "main");
-        assert_eq!(center.max_attempts, Some(3));
+        assert_eq!(center.max_attempts, 3);
 
         let stray = serde_json::json!({
             "train_id": "guide",
-            "center": { "train_id": "main", "ra": 5.5, "dec": -5.4, "binning": 2 }
+            "center": { "train_id": "main", "ra": 5.5, "dec": -5.4, "duration": "5s",
+                        "tolerance_arcsec": 30.0, "max_attempts": 3, "binning": 2 }
         });
         let err = serde_json::from_value::<FocusTrainArgs>(stray).unwrap_err();
         assert!(err.to_string().contains("binning"), "{err}");
 
         let offsets = serde_json::json!({
-            "train_id": "guide", "center": { "train_id": "main", "ra": 1.0, "dec": 2.0 }
+            "train_id": "guide",
+            "center": { "train_id": "main", "ra": 1.0, "dec": 2.0, "duration": "5s",
+                        "tolerance_arcsec": 30.0, "max_attempts": 3 }
         });
         let args = serde_json::from_value::<DetermineFilterOffsetsArgs>(offsets).unwrap();
         assert_eq!(args.center.unwrap().ra, 1.0);
+    }
+
+    #[test]
+    fn center_without_center_on_targets_required_arguments_is_refused() {
+        for missing in ["duration", "tolerance_arcsec", "max_attempts"] {
+            let mut center = serde_json::json!({ "train_id": "main", "ra": 5.5, "dec": -5.4,
+                "duration": "5s", "tolerance_arcsec": 30.0, "max_attempts": 3 });
+            center.as_object_mut().unwrap().remove(missing);
+            let call = serde_json::json!({ "train_id": "guide", "center": center });
+            let err = serde_json::from_value::<FocusTrainArgs>(call.clone()).unwrap_err();
+            assert!(err.to_string().contains(missing), "{err}");
+            let err = serde_json::from_value::<DetermineFilterOffsetsArgs>(call).unwrap_err();
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     #[tokio::test]

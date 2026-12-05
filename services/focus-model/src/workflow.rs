@@ -182,14 +182,11 @@ pub struct Center {
     /// Declination in decimal degrees.
     pub dec: f64,
     /// Per-iteration exposure, a humantime duration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration: Option<String>,
+    pub duration: String,
     /// Convergence threshold in arcseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tolerance_arcsec: Option<f64>,
+    pub tolerance_arcsec: f64,
     /// Cap on the number of iterations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_attempts: Option<u32>,
+    pub max_attempts: u32,
 }
 
 /// The `rp` tools the workflow drives, behind a trait so the bodies can
@@ -2015,8 +2012,8 @@ async fn walk_under(
     .await;
     let walked_paused = pause.paused();
     // A stop released the pause: nothing is left to resume.
-    let mut paused = walked_paused && !stop.stopped();
-    let resumed = release_guiding(rig, &mut paused, "after the walk", lease_id).await;
+    let paused = walked_paused && !stop.stopped();
+    let resumed = release_guiding(rig, paused, lease_id).await;
     let walked = match resumed {
         Ok(()) => walked,
         Err(resume) => match walked {
@@ -2092,26 +2089,20 @@ async fn walk_plan(
     Ok((steps, outcome))
 }
 
-/// Resume the walk's guiding pause, once, on the cleanup rig. The
-/// pause is only cleared when the resume lands, so a walk whose first
-/// attempt failed tries once more on its way out.
-async fn release_guiding(
-    rig: Rig<'_>,
-    paused: &mut bool,
-    when: &str,
-    lease_id: &str,
-) -> Result<()> {
-    if !*paused {
+/// Resume the walk's guiding pause, once, on the cleanup rig, after
+/// the walk.
+async fn release_guiding(rig: Rig<'_>, paused: bool, lease_id: &str) -> Result<()> {
+    if !paused {
         return Ok(());
     }
-    let resumed = resume_under(rig.cleanup, Some(lease_id)).await;
-    *paused = resumed.is_err();
-    resumed.map_err(|e| {
-        FocusModelError::ToolCall(format!(
-            "{GUIDING_NOT_RESUMED} {when}: {}",
-            e.tool_message()
-        ))
-    })
+    resume_under(rig.cleanup, Some(lease_id))
+        .await
+        .map_err(|e| {
+            FocusModelError::ToolCall(format!(
+                "{GUIDING_NOT_RESUMED} after the walk: {}",
+                e.tool_message()
+            ))
+        })
 }
 
 /// Refuse a plan with a step a sweep cannot measure, before anything
@@ -4281,8 +4272,8 @@ mod tests {
         }
     }
 
-    /// The guiding train's own step, as a pre-U4 `rp` plans it: no
-    /// camera named.
+    /// The guiding train's own step as a plan that names no camera for
+    /// it gives it.
     fn guide_step() -> PlanStep {
         PlanStep {
             focuser_id: "guide-focuser".to_owned(),
@@ -4333,9 +4324,9 @@ mod tests {
             train_id: "main".to_owned(),
             ra: 5.5,
             dec: -5.4,
-            duration: Some("5s".to_owned()),
-            tolerance_arcsec: Some(30.0),
-            max_attempts: Some(3),
+            duration: "5s".to_owned(),
+            tolerance_arcsec: 30.0,
+            max_attempts: 3,
         }
     }
 
@@ -6053,7 +6044,7 @@ mod tests {
     /// A lease `rp` refuses is the call's failure before anything
     /// pauses or moves, and the id is released all the same.
     #[tokio::test]
-    async fn a_refused_lease_moves_nothing_is_released_and_is_recorded() {
+    async fn a_refused_lease_moves_nothing_and_is_released() {
         let position = Position::new(25_000);
         let log = Log::default();
         let refusal = "acquire_train_lease: focuser 'guide-focuser' in train 'guide' is held \

@@ -1048,8 +1048,8 @@ whose run was otherwise good is recorded before that error surfaces.
 The plan read is the one that does not skip: it is the only thing that
 says whether the guiding train shares this focuser, so a plan `rp`
 cannot answer fails the call before anything moves. A walk holds its
-pause across its imaging steps until a resume lands, so one that fails
-is tried again on the way out. `guiding_paused` on the result says
+pause across its imaging steps and resumes it once, after the walk.
+`guiding_paused` on the result says
 whether the handshake ran.
 
 **A stop and a new start around a step through the guide camera.**
