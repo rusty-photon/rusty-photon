@@ -170,6 +170,9 @@
       <Feature Id="StarAdventurerGti" Title="star-adventurer-gti (SW GTi mount)" Description="Sky-Watcher Star Adventurer GTi mount (port 11117)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="StarAdventurerGtiComponents" />
       </Feature>
+      <Feature Id="ApMount" Title="ap-mount (Astro-Physics GTO mount)" Description="Astro-Physics GTO mount (GTOCP4/5/6) over TCP or serial; needs a hand-written config (port 11133)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="ApMountComponents" />
+      </Feature>
       <Feature Id="PaFalconRotator" Title="pa-falcon-rotator (Pegasus Falcon)" Description="Pegasus Astro Falcon Rotator (port 11118)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="PaFalconRotatorComponents" />
       </Feature>

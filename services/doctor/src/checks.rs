@@ -4683,6 +4683,64 @@ mod tests {
         }
     }
 
+    /// ap-mount joins as every catalog driver does, by its port: rp's
+    /// mount entry and the guider's mount URL each get the scheme fix once
+    /// it serves TLS. The cert is named as the ACME wildcard pair so only
+    /// the scheme is in play.
+    #[test]
+    fn test_rp_and_guider_mount_urls_join_ap_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "ap-mount.json",
+            serde_json::json!({ "server": { "port": 11133,
+                "tls": { "cert": "/pki/acme-cert.pem", "key": "/pki/acme-key.pem" } } }),
+        );
+        write_json(
+            dir.path(),
+            "rp.json",
+            serde_json::json!({ "server": { "port": 11115 },
+                "equipment": { "mount": { "alpaca_url": "http://localhost:11133" } } }),
+        );
+        write_json(
+            dir.path(),
+            "guider.json",
+            serde_json::json!({ "server": { "port": 11129 },
+                "devices": { "mount": { "alpaca_url": "http://localhost:11133",
+                                        "device_number": 0 } } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let mut fixed: Vec<(String, String, String)> = client_target_joins(&ctx)
+            .iter()
+            .filter(|c| c.name == "joins.client-transport")
+            .flat_map(|c| c.fixes.clone())
+            .filter_map(|fix| match fix {
+                crate::report::FixOp::SetString {
+                    service,
+                    pointer,
+                    value,
+                } => Some((service, pointer, value)),
+                _ => None,
+            })
+            .collect();
+        fixed.sort();
+        assert_eq!(
+            fixed,
+            [
+                (
+                    "guider".to_owned(),
+                    "/devices/mount/alpaca_url".to_owned(),
+                    "https://localhost:11133".to_owned()
+                ),
+                (
+                    "rp".to_owned(),
+                    "/equipment/mount/alpaca_url".to_owned(),
+                    "https://localhost:11133".to_owned()
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn test_a_guider_device_with_no_address_joins_nothing() {
         let dir = tempfile::tempdir().unwrap();

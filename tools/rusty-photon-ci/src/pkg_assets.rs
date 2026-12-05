@@ -16,7 +16,8 @@
 //!   on SIGHUP ([`RELOADING`]) has the `ExecReload` that sends it, and one
 //!   with no config it can default ([`GATED`]) waits for its config with
 //!   `ConditionPathExists`.
-//! - **Groups.** A serial driver ([`SERIAL`]) keeps a Debian unit with
+//! - **Groups.** A serial driver ([`SERIAL`]), and a gated service that may
+//!   open a serial port ([`GATED_SERIAL`]), keeps a Debian unit with
 //!   `SupplementaryGroups=dialout plugdev` and an rpm unit with `dialout`
 //!   alone, the same otherwise, and its `Cargo.toml` ships each flavor's. A
 //!   camera-class package ([`CAMERAS`]) gives its devices to the
@@ -70,7 +71,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::build_packages::RUNPATH;
-use crate::packaging::{self, js_const, GATED, SERIAL, SVBONY_MODULE};
+use crate::packaging::{self, js_const, GATED, GATED_SERIAL, SERIAL, SVBONY_MODULE};
 use crate::repo_root;
 
 /// Services that reload their config on SIGHUP.
@@ -85,6 +86,7 @@ const RELOADING: &[&str] = &[
     "pa-scops-oag",
     "dsd-fp2",
     "star-adventurer-gti",
+    "ap-mount",
     "qhy-camera",
     "zwo-camera",
     "zwo-focuser",
@@ -421,10 +423,17 @@ fn problems(repo: &Repo) -> Vec<String> {
     check.problems
 }
 
-/// The units a service ships: one, or a serial driver's two.
+/// Whether the service may open a serial port, so its units carry the
+/// serial groups: a serial driver or a gated serial service.
+fn opens_serial(service: &Service) -> bool {
+    service.is(SERIAL) || service.is(GATED_SERIAL)
+}
+
+/// The units a service ships: one, or the two of a service that opens a
+/// serial port.
 fn unit_paths(service: &Service) -> Vec<String> {
     let (pkg, package) = (service.pkg(), service.package());
-    if service.is(SERIAL) {
+    if opens_serial(service) {
         vec![
             format!("{pkg}/deb/{package}.service"),
             format!("{pkg}/rpm/{package}.service"),
@@ -468,10 +477,11 @@ fn units(check: &mut Check, service: &Service) {
     }
 }
 
-/// The serial drivers' two units, and the camera-class packages' group.
+/// The two units of a service that opens a serial port, and the
+/// camera-class packages' group.
 fn groups(check: &mut Check, service: &Service) {
     let (svc, pkg, package) = (&service.name, service.pkg(), service.package());
-    if service.is(SERIAL) {
+    if opens_serial(service) {
         let deb = check.repo.read(&format!("{pkg}/deb/{package}.service"));
         let rpm = check.repo.read(&format!("{pkg}/rpm/{package}.service"));
         if let (Ok(deb), Ok(rpm)) = (deb, rpm) {

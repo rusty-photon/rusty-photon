@@ -1057,3 +1057,68 @@ mod tests {
         assert!(err.to_string().contains("no configuration file"), "{err}");
     }
 }
+
+/// `pkg/doctor.toml` is this service's catalog entry for
+/// `rusty-photon-doctor` and must match the configuration
+/// (docs/services/doctor.md §The derived catalog).
+#[cfg(test)]
+mod doctor_toml_parity {
+    use rusty_photon_server_config::doctor_toml::{parse, DoctorToml, ServerClass};
+    use serde_json::{json, Value};
+
+    use super::{Config, DEFAULT_SERVER_PORT};
+
+    fn meta() -> DoctorToml {
+        parse(include_str!("../pkg/doctor.toml")).unwrap()
+    }
+
+    /// A file on `transport`, as the service writes it back.
+    fn written(transport: Value) -> Value {
+        let file = json!({
+            "transport": transport,
+            "mount": {"site": {"latitude_degrees": 31.5, "longitude_degrees": -99.4}}
+        });
+        let config: Config = serde_json::from_value(file).unwrap();
+        serde_json::to_value(config).unwrap()
+    }
+
+    #[test]
+    fn test_doctor_toml_port_and_class_are_the_services() {
+        let meta = meta();
+        assert_eq!(meta.port, DEFAULT_SERVER_PORT);
+        assert_eq!(meta.class, ServerClass::Alpaca);
+    }
+
+    /// There is no default file to self-create.
+    #[test]
+    fn test_doctor_toml_declares_the_service_config_gated() {
+        assert!(meta().config_gated);
+    }
+
+    /// The serial checks apply on the serial transport alone, and there the
+    /// pointer holds the port's path.
+    #[test]
+    fn test_doctor_toml_serial_pointer_names_the_serial_port_on_its_transport() {
+        let serial = meta().serial.unwrap();
+        let (gate_pointer, gate_value) = serial.gate.clone().unwrap();
+        let file = written(json!({"kind": "serial", "port": "/dev/ttyUSB3"}));
+        assert_eq!(file.pointer(&gate_pointer).unwrap(), &json!(gate_value));
+        assert_eq!(file.pointer(&serial.pointer).unwrap(), "/dev/ttyUSB3");
+    }
+
+    /// On TCP the gate is closed: the pointer holds the TCP port's number.
+    #[test]
+    fn test_doctor_toml_serial_gate_is_closed_on_tcp() {
+        let serial = meta().serial.unwrap();
+        let (gate_pointer, gate_value) = serial.gate.unwrap();
+        let file = written(json!({"kind": "tcp", "host": "mount.lan", "port": 23}));
+        assert_ne!(file.pointer(&gate_pointer).unwrap(), &json!(gate_value));
+        assert_eq!(file.pointer(&serial.pointer).unwrap(), 23);
+    }
+
+    /// No USB identity: none has been read from a bus.
+    #[test]
+    fn test_doctor_toml_declares_no_usb_identity() {
+        assert_eq!(meta().usb, None);
+    }
+}

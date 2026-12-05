@@ -90,7 +90,7 @@ Configuration below).
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`) have no sensible default config.
+`guide-darks`, `ap-mount`) have no sensible default config.
 There is no launchd condition mechanism and none is needed: simply write
 the config first, then `brew services start` it. Started without a
 config they exit immediately and launchd respawn-loops them — harmless,
@@ -150,8 +150,8 @@ there is no `~/.config` here and no `/etc/rusty-photon` symlink. Under
 `sudo brew services` (LaunchDaemon, runs as root) the same path is under
 root's home: `/var/root/Library/Application Support/rusty-photon/`.
 
-The config-gated six are the exception, as on Linux: they never write
-one.
+The config-gated services are the exception, as on Linux: they never
+write one.
 
 To change settings, edit the file and restart (there is no `systemctl
 reload` equivalent under `brew services`; a restart is always safe):

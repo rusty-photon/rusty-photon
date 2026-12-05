@@ -24,7 +24,7 @@ pub struct CatalogEntry {
     pub default_port: u16,
     /// The service hard-requires a hand-written config and never
     /// self-creates one (docs/packaging.md's "config-gated" services:
-    /// `calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
+    /// `ap-mount`, `calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
     /// `polar-align`, `session-runner`, `sky-survey-camera`). A
     /// `FileAbsent` scan is expected and unremarkable for these — the unit
     /// cannot start without an operator writing the file first, so it never
@@ -59,6 +59,7 @@ impl CatalogEntry {
 
 /// The embedded `pkg/doctor.toml` files, alphabetical by service.
 static RAW: &[(&str, &str)] = &[
+    ("ap-mount", include_str!("../../ap-mount/pkg/doctor.toml")),
     (
         "calibrator-flats",
         include_str!("../../calibrator-flats/pkg/doctor.toml"),
@@ -267,9 +268,9 @@ mod tests {
         assert_eq!(entry("qhy-focuser").unwrap().default_port, 11113);
     }
 
-    /// Two services keep a state file beside their config:
-    /// `star-adventurer-gti` its mount state record and `pa-falcon-rotator`
-    /// its sync-offset record. The names are not measured from anywhere, so
+    /// Three services keep a state file beside their config:
+    /// `star-adventurer-gti` its mount state record, `pa-falcon-rotator`
+    /// its sync-offset record and `ap-mount` its state record. The names are not measured from anywhere, so
     /// a plain assertion pins the declarations against edits.
     #[test]
     fn test_state_files_match_the_known_set() {
@@ -277,6 +278,7 @@ mod tests {
             let expected = match entry.name {
                 "star-adventurer-gti" => Some("star-adventurer-gti.mount-state.json"),
                 "pa-falcon-rotator" => Some("pa-falcon-rotator.sync-offset.json"),
+                "ap-mount" => Some("ap-mount.state.json"),
                 _ => None,
             };
             assert_eq!(
@@ -288,7 +290,7 @@ mod tests {
         }
     }
 
-    /// The seven services with no sensible default config (docs/packaging.md
+    /// The eight services with no sensible default config (docs/packaging.md
     /// §Installing) declare `config_gated`; nothing else does. Drift here
     /// means `tls.absent`/`auth.absent` either wrongly nags a hard-gated
     /// service or wrongly stays silent about a self-defaulting one whose
@@ -296,6 +298,7 @@ mod tests {
     #[test]
     fn test_config_gated_matches_the_known_set() {
         const GATED: &[&str] = &[
+            "ap-mount",
             "calibrator-flats",
             "focus-model",
             "guide-darks",

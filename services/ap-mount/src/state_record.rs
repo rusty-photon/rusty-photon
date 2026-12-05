@@ -364,6 +364,19 @@ mod tests {
 
     use super::*;
 
+    /// `pkg/doctor.toml` declares the record as the service's state file, so
+    /// doctor never takes it for a misnamed config
+    /// (docs/services/doctor.md §The derived catalog); the name is the one
+    /// the driver writes beside its packaged config.
+    #[test]
+    fn test_doctor_toml_state_file_is_the_record_beside_the_config() {
+        let meta =
+            rusty_photon_server_config::doctor_toml::parse(include_str!("../pkg/doctor.toml"))
+                .unwrap();
+        let record = path_beside(Path::new("ap-mount.json"));
+        assert_eq!(meta.state_file.as_deref(), Some(record.to_str().unwrap()));
+    }
+
     /// Waits for the writer thread to leave `path` holding a record.
     fn written(path: &Path) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);

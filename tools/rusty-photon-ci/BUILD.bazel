@@ -34,6 +34,7 @@ rust_binary(
 # (src/pkg_assets.rs). It reads the workspace's members, so a service missing
 # here fails it.
 _SERVICES = [
+    "ap-mount",
     "calibrator-flats",
     "dsd-fp2",
     "filemonitor",
@@ -166,7 +167,6 @@ rust_test(
         "//:workflows",
         "//crates/qhyccd-rs/libqhyccd-sys:build.rs",
         "//crates/zwo-rs/libzwo-sys:sdk/include/license.txt",
-        "//services/ap-mount:Cargo.toml",
         "//services/doctor:Cargo.toml",
         "//services/qhy-camera:src/preflight.rs",
     ] + ["//services/%s:Cargo.toml" % service for service in _SERVICES] + [

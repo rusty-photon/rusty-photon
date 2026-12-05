@@ -42,6 +42,7 @@ pub const SERIAL: &[&str] = &[
 /// until `brew services start`.
 pub const GATED: &[&str] = &[
     "sky-survey-camera",
+    "ap-mount",
     "plate-solver",
     "calibrator-flats",
     "focus-model",
@@ -49,6 +50,13 @@ pub const GATED: &[&str] = &[
     "session-runner",
     "polar-align",
 ];
+
+/// [`GATED`] services that may open a serial port.
+///
+/// Their units are the serial drivers' pair, with the serial drivers'
+/// groups, but they are not [`SERIAL`]: with no config they try no device,
+/// so a verifier judges them as gated.
+pub const GATED_SERIAL: &[&str] = &["ap-mount"];
 
 /// Services that answer `/health` rather than the Alpaca management API.
 pub const HEALTH_PROBED: &[&str] = &[
@@ -91,6 +99,7 @@ pub const PORTS: &[(&str, u16)] = &[
     ("guider", 11129),
     ("plate-solver", 11131),
     ("gemini-powerbox-adv3-driver", 11132),
+    ("ap-mount", 11133),
     ("calibrator-flats", 11170),
     ("session-runner", 11171),
     ("polar-align", 11172),
@@ -624,6 +633,16 @@ pub fn write_sums(dir: &Path, suffixes: &[&str]) -> Result<(), Error> {
 mod tests {
     use super::*;
     use crate::process::Fake;
+
+    /// A gated serial service is gated and never a serial driver: the
+    /// verifiers sort a service into one kind.
+    #[test]
+    fn a_gated_serial_service_is_gated_and_not_a_serial_driver() {
+        for service in GATED_SERIAL {
+            assert!(GATED.contains(service), "{service} is not in GATED");
+            assert!(!SERIAL.contains(service), "{service} is in SERIAL");
+        }
+    }
 
     #[test]
     fn asks_git_for_the_repository_root() {
