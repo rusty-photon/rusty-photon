@@ -194,14 +194,21 @@ It has **two constructors and exactly one derivation**:
 
 - `TargetSlug::from_display_name(&str)` is the only way a human-readable
   name becomes a slug:
-  1. Accented letters fold to their base letter: canonical decomposition
-     (NFD), with the combining marks dropped, so `é` → `e` and `ñ` → `n`.
-  2. Apostrophes (`'`, `’`, `‘`, `ʼ`) are dropped, so a possessive
-     stays one word.
-  3. Every run of whitespace or of any other character outside
+  1. The name folds to ASCII by `rp_vocabulary::fold_to_ascii`
+     ([rp-vocabulary.md § The ASCII form of a name](rp-vocabulary.md#the-ascii-form-of-a-name)),
+     the fold rp writes FITS cards with. Accented letters lose their
+     accents (`é` → `e`, `ñ` → `n`), typographic dashes and quotes become
+     `-` and `'`, and invisible copy-paste characters drop. So an
+     editor's en dash or a pasted zero-width space derives what the
+     plain spelling does.
+  2. Apostrophes are dropped, so a possessive stays one word.
+  3. A `+` directly before a digit, a declination's sign as in
+     `"J2059+4432"` or `"BD+60 2522"`, becomes `p`. A minus cannot do
+     the same, because `-` is the slug's own separator, kept as written.
+  4. Every run of whitespace or of any other character outside
      `[A-Za-z0-9-]` is a word break, and that includes a letter that has
      no ASCII decomposition, such as `ß`, `ø` or a non-Latin letter.
-  4. The words are lower-cased and joined with a single `-`.
+  5. The words are lower-cased and joined with a single `-`.
 
   | Name | Slug |
   |---|---|
@@ -212,6 +219,8 @@ It has **two constructors and exactly one derivation**:
   | `"NGC 2264 / Cone"` | `ngc-2264-cone` |
   | `"Sh2-155 (Cave)"` | `sh2-155-cave` |
   | `"Hélix"` | `helix` |
+  | `"J2059+4432"` | `j2059p4432` |
+  | `"J0530-0045"` | `j0530-0045` |
 
   It is idempotent: a valid slug is a single word of `[a-z0-9-]`, so
   re-deriving one is a no-op. That is also why a hyphen in the name is
@@ -845,11 +854,10 @@ Crate-root attributes match the sibling crates:
 | Crate | Purpose |
 |---|---|
 | `redb` | embedded ACID key-value store (the file format) |
-| `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`; `schema` feature off, so the store stays schemars-free |
+| `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`, and `fold_to_ascii`, the fold a slug is derived from; `schema` feature off, so the store stays schemars-free |
 | `serde` / `serde_json` | value encoding inside `redb` |
 | `humantime-serde` | `exposure_duration` (`Duration`) config/value encoding |
 | `derive_more` | `Display` derive for `TargetSlug` |
-| `unicode-normalization` | the canonical decomposition `TargetSlug::from_display_name` folds accents with |
 | `thiserror` | `TargetStoreError` derive |
 | `async-trait` | the `TargetStore` async seam |
 

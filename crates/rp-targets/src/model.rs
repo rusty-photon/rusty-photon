@@ -4,10 +4,8 @@
 
 use std::time::Duration;
 
-use rp_vocabulary::{Binning, IcrsCoord};
+use rp_vocabulary::{fold_to_ascii, Binning, IcrsCoord};
 use serde::{Deserialize, Serialize};
-use unicode_normalization::char::is_combining_mark;
-use unicode_normalization::UnicodeNormalization;
 
 use crate::error::TargetStoreError;
 
@@ -21,9 +19,10 @@ use crate::error::TargetStoreError;
 /// `Target::display_name` instead.
 ///
 /// Two constructors, one derivation. [`TargetSlug::from_display_name`] is
-/// the **only** way a human-readable name becomes a slug (accents fold,
-/// apostrophes drop, and whitespace and punctuation break words, so
-/// `"Pleiades (M45)"` → `pleiades-m45`); [`TargetSlug::new`] parses an
+/// the **only** way a human-readable name becomes a slug (the name folds
+/// to ASCII, apostrophes drop, a `+` before a digit reads `p`, and
+/// whitespace and punctuation break words, so `"Pleiades (M45)"` →
+/// `pleiades-m45`); [`TargetSlug::new`] parses an
 /// already-canonical token and *rejects* whitespace and punctuation
 /// rather than silently normalizing them. Keeping the lossy step in
 /// exactly one place is deliberate: if both constructors accepted a name
@@ -80,12 +79,15 @@ impl TargetSlug {
     }
 
     /// Derives a slug from a human-readable display or catalog name.
-    /// Accented letters fold to their base letter (NFD, combining marks
-    /// dropped), apostrophes drop, every run of whitespace or of any
-    /// other character outside `[A-Za-z0-9-]` is a word break, and the
+    /// The name folds to ASCII by [`rp_vocabulary::fold_to_ascii`]
+    /// (accents, typographic dashes and quotes, invisible characters),
+    /// apostrophes drop, a `+` directly before a digit — a declination's
+    /// sign — reads `p`, every run of whitespace or of any other
+    /// character outside `[A-Za-z0-9-]` is a word break, and the
     /// lower-cased words join with a single `-`: `"NGC 7000"` →
     /// `ngc-7000`, `"Pleiades (M45)"` → `pleiades-m45`, `"Barnard's
-    /// Loop"` → `barnards-loop`, `"Hélix"` → `helix`.
+    /// Loop"` → `barnards-loop`, `"Hélix"` → `helix`, `"J2059+4432"` →
+    /// `j2059p4432`.
     ///
     /// Idempotent — a valid slug is a single word of `[a-z0-9-]`, so
     /// re-deriving one is a no-op, which is also why a hyphen is kept as
@@ -124,24 +126,29 @@ impl TargetSlug {
 /// slug the caller would actually get. Empty when `input` leaves nothing
 /// to join.
 fn derive(input: &str) -> String {
-    let folded: String = input.nfd().filter(|&c| !is_combining_mark(c)).collect();
-    folded
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || is_apostrophe(c)))
-        .map(|word| {
-            word.chars()
-                .filter(|&c| !is_apostrophe(c))
-                .map(|c| c.to_ascii_lowercase())
-                .collect::<String>()
-        })
+    let folded = fold_to_ascii(input);
+    let mut signed = String::with_capacity(folded.len());
+    let mut chars = folded.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // An apostrophe joins the letters around it rather than
+            // breaking them, so a possessive stays one word:
+            // `"Barnard's"` → `barnards`. The fold has already turned
+            // every typographic apostrophe into this one.
+            '\'' => {}
+            // A declination's sign, as in `"J2059+4432"` or `"BD+60"`,
+            // keeps north and south apart. A minus cannot do the same:
+            // `-` is the slug's own separator, kept as written.
+            '+' if chars.peek().is_some_and(char::is_ascii_digit) => signed.push('p'),
+            other => signed.push(other),
+        }
+    }
+    signed
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>()
         .join("-")
-}
-
-/// An apostrophe joins the letters around it rather than breaking them,
-/// so a possessive stays one word: `"Barnard's"` → `barnards`.
-const fn is_apostrophe(c: char) -> bool {
-    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{02BC}')
 }
 
 /// [`derive`], or `None` when it leaves nothing to suggest.
@@ -526,6 +533,8 @@ mod tests {
         for (name, slug) in [
             ("Barnard's Loop", "barnards-loop"),
             ("Thor\u{2019}s Helmet", "thors-helmet"),
+            ("Thor\u{2032}s Helmet", "thors-helmet"),
+            ("Thor\u{02BC}s Helmet", "thors-helmet"),
         ] {
             assert_eq!(
                 TargetSlug::from_display_name(name).unwrap().as_str(),
@@ -542,6 +551,43 @@ mod tests {
                 TargetSlug::from_display_name(name).unwrap().as_str(),
                 slug,
                 "{name:?}"
+            );
+        }
+    }
+
+    /// A `+` before a digit is a declination's sign and reads `p`; a minus
+    /// stays the hyphen it is written as. Any other `+` breaks words.
+    #[test]
+    fn a_plus_before_a_digit_reads_p() {
+        for (name, slug) in [
+            ("J2059+4432", "j2059p4432"),
+            ("J0530-0045", "j0530-0045"),
+            ("BD+60 2522", "bdp60-2522"),
+            ("M 42 + M 43", "m-42-m-43"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap().as_str(),
+                slug,
+                "{name:?}"
+            );
+        }
+    }
+
+    /// The name folds as a FITS card does before the slug is derived, so
+    /// an editor's dash and a pasted invisible character derive what the
+    /// plain spelling does.
+    #[test]
+    fn a_typographic_variant_derives_what_its_plain_spelling_does() {
+        for (variant, plain) in [
+            ("Pleiades \u{2013} M45", "Pleiades - M45"),
+            ("J0530\u{2212}0045", "J0530-0045"),
+            ("M\u{200B}31", "M31"),
+            ("Androm\u{00AD}eda", "Andromeda"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(variant).unwrap(),
+                TargetSlug::from_display_name(plain).unwrap(),
+                "{variant:?}"
             );
         }
     }

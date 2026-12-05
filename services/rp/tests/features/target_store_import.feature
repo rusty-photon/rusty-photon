@@ -155,4 +155,17 @@ Feature: Target store import form
     When the MCP client imports a target at ra_hours 1.9 dec_degrees -44.9
     Then the tool call should succeed
     And the imported target display_name should be "J0154-4454"
-    And the target slug should be "j0154m4454"
+    And the target slug should be "j0154-4454"
+
+  # The coordinate name's slug is derived like any other name's
+  # (rp-targets.md § Identity: the slug), so the operator who types the
+  # name the inbox shows lands on the imported row instead of a second one.
+  Scenario: Adding an imported coordinate name by hand edits the import in place
+    Given rp is running with a target store
+    And an MCP client connected to rp
+    When the MCP client imports a target at ra_hours 1.9 dec_degrees -44.9
+    Then the tool call should succeed
+    When the MCP client calls "add_target" with display_name "J0154-4454" ra_hours 1.9 dec_degrees -44.9
+    Then the tool call should succeed
+    And the target result should be an in-place update
+    And the target slug should be "j0154-4454"

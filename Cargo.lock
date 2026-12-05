@@ -4669,7 +4669,6 @@ dependencies = [
  "fitsrs",
  "tempfile",
  "thiserror 2.0.21",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -4776,7 +4775,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -4788,6 +4786,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
