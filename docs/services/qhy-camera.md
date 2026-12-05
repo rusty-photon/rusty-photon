@@ -3200,7 +3200,16 @@ it is registered and in learning on its connect whether a CFW answers.
   before the prime, so the prime is not confirmed: the write is refused with
   `INVALID_OPERATION` and the wheel is sent nothing more. Once the wheel has
   homed, its status names slot 0, the prime is confirmed, and the move goes
-  out. The Windows SDK reports a homing wheel as moving (FW7), so there the
+  out. Through the service, with the wheel left on slot 3 and then on slot 5
+  and its 12 V cut for 10.8 s (2 of 2): a write of that slot 5 s into the cut
+  and another 1 s after the power returned were refused in 1.17 s, `Position`
+  answering the failure meanwhile, and one 30 s after the power returned went
+  out in 1.28 s through slot 0; the wheel reconnected on the slot written.
+  Without the read, each write returns in 1 ms, `Position` names the slot
+  throughout, and a reconnect finds the wheel on slot 0
+  ([record](../validation/2026-12-05-qhy-camera-qhy178m-cfw-linux-power-cut/README.md)).
+  A write of the slot a wheel rests on takes one status read, 256 ms. The
+  Windows SDK reports a homing wheel as moving (FW7), so there the
   move goes out unprimed, the homing drops it, and it fails at its deadline
   (FW8); that is not measured.
 
@@ -3208,8 +3217,8 @@ it is registered and in learning on its connect whether a CFW answers.
   round trip through the camera: at rest the status takes ≈255 ms, the plug
   query ≈503 ms and the slot count ≈758 ms, so asking on a settled
   `Position` read would put it outside ASCOM's 100 ms target (FW1). The plug
-  query also answered `false` once with the wheel at rest, in about 25
-  reads. rp's `set_filter` writes the slot before every frame, the slot the
+  query also answered `false` once in 62 reads with the wheel at rest. rp's
+  `set_filter` writes the slot before every frame, the slot the
   wheel already names included, so the write is where a frame is kept from
   the wrong filter. A client that writes only a slot other than the one
   `Position` names is told the cached slot until it writes.
