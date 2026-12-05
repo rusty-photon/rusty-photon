@@ -42,6 +42,7 @@ mod power_box_stub;
 mod scratch;
 mod sse;
 mod tool_provider_stub;
+pub mod train_leases;
 mod webhook;
 
 pub use alpaca_stub::{

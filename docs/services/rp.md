@@ -3825,7 +3825,8 @@ entry has no flats tools; one without the `gate` map has them gated:
   "requires_tools": [
     "get_train_info", "get_camera_info", "capture",
     "compute_image_stats", "set_filter", "get_cover_state",
-    "close_cover", "open_cover", "calibrator_on", "calibrator_off"
+    "close_cover", "open_cover", "calibrator_on", "calibrator_off",
+    "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
 ```
@@ -8658,7 +8659,8 @@ return a structured "site not configured" error.
       "requires_tools": [
         "get_train_info", "get_camera_info", "capture", "compute_image_stats",
         "set_filter", "get_cover_state", "close_cover", "open_cover",
-        "calibrator_on", "calibrator_off"
+        "calibrator_on", "calibrator_off",
+        "acquire_train_lease", "renew_train_lease", "release_train_lease"
       ]
     },
     {

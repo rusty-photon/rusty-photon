@@ -35,7 +35,7 @@ const PROVIDER_NAME: &str = "calibrator-flats";
 const PROVIDER_TOOLS: [&str; 3] = ["train_flats", "take_flats", "get_flat_training"];
 
 /// The rp tools the provider calls — the registration's `requires_tools`.
-const REQUIRED_RP_TOOLS: [&str; 10] = [
+const REQUIRED_RP_TOOLS: [&str; 13] = [
     "get_train_info",
     "get_camera_info",
     "capture",
@@ -46,6 +46,9 @@ const REQUIRED_RP_TOOLS: [&str; 10] = [
     "open_cover",
     "calibrator_on",
     "calibrator_off",
+    "acquire_train_lease",
+    "renew_train_lease",
+    "release_train_lease",
 ];
 
 /// Alpaca `CalibratorState` values (ASCOM `CalibratorStatus`).
@@ -184,6 +187,7 @@ async fn mcp_client_connected(world: &mut CalibratorFlatsWorld) {
 async fn call_tool(world: &mut CalibratorFlatsWorld, tool: String, arguments: String) {
     ensure_mcp_client(world).await;
     let args: Value = serde_json::from_str(&arguments).expect("arguments must be JSON");
+    let args = world.with_held_lease(args);
     world.last_tool_result = Some(world.mcp().call_tool(&tool, args).await);
 }
 
@@ -201,6 +205,7 @@ async fn list_tools(world: &mut CalibratorFlatsWorld) {
 #[when(regex = r#"^a second MCP client starts "([^"]+)" with (.+) in the background$"#)]
 fn start_tool_in_background(world: &mut CalibratorFlatsWorld, tool: String, arguments: String) {
     let args: Value = serde_json::from_str(&arguments).expect("arguments must be JSON");
+    let args = world.with_held_lease(args);
     let url = world.rp_mcp_url();
     let tool_name = tool.clone();
     let handle = tokio::spawn(async move {

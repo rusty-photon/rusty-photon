@@ -569,7 +569,8 @@ pub async fn build_guide_darks(
 
 /// Take, combine and send each exposure's master, shortest first. A
 /// failed capture ends the build; anything else that fails an exposure
-/// leaves the next to be built. A cancellation ends it at once.
+/// leaves the next to be built. A cancellation, or the end of the
+/// caller's lease, ends it at once.
 async fn gather(
     rig: &dyn DarksRig,
     guider: &dyn Guider,
@@ -627,7 +628,7 @@ async fn gather(
                 }
                 break;
             }
-            Taken::Cancelled(e) => return Err(e),
+            Taken::Stopped(e) => return Err(e),
         }
     }
     Ok(gathered)
@@ -640,7 +641,9 @@ enum Taken {
     Unread(String),
     /// A capture failed.
     CaptureFailed(String),
-    Cancelled(GuideDarksError),
+    /// The build ends with this error: the caller cancelled, or its
+    /// caller's lease ended.
+    Stopped(GuideDarksError),
 }
 
 /// Take `plan.frames` darks of `exposure`, reading each back as it is
@@ -661,7 +664,9 @@ async fn take(
             .await
         {
             Ok(id) => id,
-            Err(e @ GuideDarksError::Cancelled(_)) => return Taken::Cancelled(e),
+            Err(e @ (GuideDarksError::Cancelled(_) | GuideDarksError::CallersLeaseEnded(_))) => {
+                return Taken::Stopped(e)
+            }
             Err(e) => return Taken::CaptureFailed(e.tool_message()),
         };
         gathered.ticks += 1.0;
@@ -681,7 +686,7 @@ async fn take(
                 });
                 darks.push(dark);
             }
-            Err(e @ GuideDarksError::Cancelled(_)) => return Taken::Cancelled(e),
+            Err(e @ GuideDarksError::Cancelled(_)) => return Taken::Stopped(e),
             Err(e) => return Taken::Unread(e.tool_message()),
         }
     }

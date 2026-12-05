@@ -95,8 +95,7 @@ A build holds the guiding train under a
 first call to `rp` to the end of its cleanup. No other workflow starts
 guiding, captures through the guide camera or opens the cover in
 between: `rp` refuses each at once, naming the build's lease, so a
-start of guiding cannot land between two darks. The lease is designed
-and not built yet: stage L4 builds it.
+start of guiding cannot land between two darks.
 
 There is no cycle at startup. `rp` dials the provider once to discover
 its tools, and the provider needs neither `rp` nor the guider to answer
@@ -121,10 +120,6 @@ false`, `json_response = true`), the stack `rp` itself serves. The
 `localhost`.
 
 ### The train lease
-
-The lease below is designed in
-[docs/plans/train-leases.md](../plans/train-leases.md) and not built
-yet: stage L4 builds it.
 
 A build runs under a [train lease](rp.md#train-lease) on the guiding
 train.
@@ -509,12 +504,11 @@ without the `gate` map the two tools come up gated:
 }
 ```
 
-The `rp` tools the provider calls are exactly the `requires_tools` list.
-The three lease tools are in it for [the train lease](#the-train-lease),
-which stage L4 builds. `rp` refuses to start when a tool a plugin
-requires is missing from its catalog, so a rig's `plugins[]` entry
-lists them once an `rp` build that serves them (stage L2) is installed
-there.
+The `rp` tools the provider calls are exactly the `requires_tools` list,
+the three lease tools among them for [the train lease](#the-train-lease).
+`rp` refuses to start when a tool a plugin requires is missing from its
+catalog, so a rig's `plugins[]` entry lists them where an `rp` that
+serves the train lease is installed.
 A guiding train whose cover the build is to close lists its cover
 calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
 
@@ -534,11 +528,13 @@ services/guide-darks/src/
   config.rs          Config (server, rp client, guider client, exposures, frames)
   doctor.rs          `doctor` subcommand
   error.rs           GuideDarksError (thiserror)
-  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls; the DarksRig impl
+  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls under the build's
+                     train lease (rp-mcp-client's RunLease); the DarksRig impl
   guider_client.rs   The guider's darks, devices and stats endpoints, and the upload
   master.rs          The mean of the frames and the darks' noise
   workflow.rs        DarksRig trait; the checks; the build body; the cover guard
-  tools.rs           rmcp ServerHandler: the two #[tool]s, progress relay, cancellation
+  tools.rs           rmcp ServerHandler: the two #[tool]s, progress relay, cancellation;
+                     a build's own lease taken, renewed and released
   routes.rs          Axum router: GET /health, /mcp
 ```
 
@@ -590,16 +586,17 @@ scenarios:
 - **A train another workflow holds.** A build while another lease
   holds the guiding train is refused at once, naming that lease, and
   the cover and the camera are untouched.
-- **Under its caller's lease.** A build given a `lease_id` takes no
-  lease of its own. When that lease ends mid-build, the build ends at
-  its next dark, puts the cover back and answers a tool error that
-  carries `rp`'s refusal; the masters already sent stay in the
-  guider's library.
+- **Under its caller's lease.** A build given a `lease_id` takes its
+  darks under it, takes no lease of its own and leaves the lease the
+  caller's. When the unsafe transition ends that lease mid-build, the
+  build ends at its next dark with a tool error that carries `rp`'s
+  refusal, the cover left closed while `rp` refuses to reopen it; the
+  masters already sent stay in the guider's library.
 - **Cleanup.** A cancelled build reopens a cover that started open, and
   keeps the masters already sent.
 
-The scenarios that name the lease come with
-[the train lease](#the-train-lease), which stage L4 builds.
+The scenarios that name the lease are in `train_lease.feature`, the
+rest in `build_guide_darks.feature`.
 
 `auth.feature` spawns only the provider with `server.tls` and
 `server.auth`, and proves that `/health` and `/mcp` both require the

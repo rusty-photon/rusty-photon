@@ -132,10 +132,6 @@ error — and the single capture group stores under the train id alone.
 
 ### The train lease
 
-The lease below is designed in
-[docs/plans/train-leases.md](../plans/train-leases.md) and not built
-yet: stage L4 builds it.
-
 `train_flats` and `take_flats` run under a
 [train lease](rp.md#train-lease) on their train, from their first call
 to `rp` to the end of their cleanup. While the lease holds the train,
@@ -535,12 +531,11 @@ without the `gate` map the three tools come up gated:
 }
 ```
 
-The `rp` tools the provider calls are exactly the `requires_tools` list.
-The three lease tools are in it for [the train lease](#the-train-lease),
-which stage L4 builds. `rp` refuses to start when a tool a plugin
-requires is missing from its catalog, so a rig's `plugins[]` entry
-lists them once an `rp` build that serves them (stage L2) is installed
-there.
+The `rp` tools the provider calls are exactly the `requires_tools` list,
+the three lease tools among them for [the train lease](#the-train-lease).
+`rp` refuses to start when a tool a plugin requires is missing from its
+catalog, so a rig's `plugins[]` entry lists them where an `rp` that
+serves the train lease is installed.
 A train the tools address must list its cover calibrator first
 ([rp.md § Optical Trains](rp.md#optical-trains)).
 
@@ -554,10 +549,12 @@ services/calibrator-flats/src/
   doctor.rs          `doctor` subcommand
   error.rs           CalibratorFlatsError (thiserror)
   store.rs           FlatStore (redb), FlatRecord, CameraFacts, staleness
-  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls; FlatsRig impl
+  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls under the run's
+                     train lease (rp-mcp-client's RunLease); FlatsRig impl
   workflow.rs        FlatsRig trait; train resolution; exposure search + ladder + floor;
                      train_flats / take_flats / get_flat_training bodies; the cover/panel guard
-  tools.rs           rmcp ServerHandler: the three #[tool]s, progress relay, cancellation
+  tools.rs           rmcp ServerHandler: the three #[tool]s, progress relay, cancellation;
+                     a run's own lease taken, renewed and released
   routes.rs          Axum router: GET /health, /mcp
 ```
 
@@ -580,13 +577,15 @@ captures the requested frames and warns on an out-of-range median; a
 cancelled `take_flats` turns the panel off and restores an open cover; a
 refused `open_cover` after an unsafe transition is a warning, not a
 failure — the flats themselves are trained while unsafe, which pins
-that every capture names the panel as its light source. With
-[the train lease](#the-train-lease), which stage L4 builds, the
-scenarios add: a run that takes a lease of its own and gives it back; a
-run refused at once while another workflow's lease holds the train,
-moving nothing; a run under its caller's lease that ends when that
-lease ends, putting the cover back; and a run of its own lease that
-takes the lease again after the unsafe transition and goes on.
+that every capture names the panel as its light source. `train_lease.feature` pins [the train lease](#the-train-lease) in the
+same topology: a run of its own holds its train under a lease of
+`calibrator-flats`, claiming no mount, and gives it back; a run whose
+train another workflow's lease holds is refused naming that lease, and
+nothing moves; a run under its caller's lease makes its calls under it
+and leaves the lease the caller's; a run of its own takes its lease
+again after the unsafe transition and takes every flat; and a run under
+its caller's lease ends at the unsafe transition with `rp`'s refusal,
+its panel off.
 
 `auth.feature` spawns only calibrator-flats with `server.tls` and
 `server.auth` and proves `/health` and `/mcp` both require the
