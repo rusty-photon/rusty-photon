@@ -14,6 +14,7 @@
 //! call that met it answers [`ToolCallError::LeaseEnded`].
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -388,8 +389,8 @@ impl HeldLease {
     }
 
     /// Renew the lease every [`RENEW_EVERY`], for as long as the future
-    /// is polled.
-    pub async fn keep_renewed<C: ToolClient + Sync>(&self, rp: &C) {
+    /// is polled: it never ends.
+    pub async fn keep_renewed<C: ToolClient + Sync>(&self, rp: &C) -> Infallible {
         loop {
             tokio::time::sleep(RENEW_EVERY).await;
             match self.renew(rp).await {

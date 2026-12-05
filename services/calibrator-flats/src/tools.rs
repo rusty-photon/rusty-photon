@@ -26,7 +26,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use rp_mcp_client::lease::{RunLease, RENEW_EVERY};
+use rp_mcp_client::lease::RunLease;
 use rp_vocabulary::Binning;
 
 use crate::config::Config;
@@ -233,15 +233,9 @@ where
 {
     let outcome = async {
         active.acquire_lease().await?;
-        let renewals = async {
-            loop {
-                tokio::time::sleep(RENEW_EVERY).await;
-                cleanup.renew_lease().await;
-            }
-        };
         tokio::select! {
             outcome = body => outcome,
-            () = renewals => unreachable!("the renewals never end"),
+            never = cleanup.keep_lease_renewed() => match never {},
         }
     }
     .await;

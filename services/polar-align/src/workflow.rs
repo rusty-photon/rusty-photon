@@ -11,8 +11,6 @@ use serde::Serialize;
 use tokio::sync::{Notify, RwLock};
 use tracing::{debug, info, warn};
 
-use rp_mcp_client::lease::RENEW_EVERY;
-
 use crate::config::{MeasurementMode, PolarAlignConfig, SiteConfig};
 use crate::ephemeris::EphemerisCtx;
 use crate::error::{PolarAlignError, Result};
@@ -229,15 +227,9 @@ pub async fn run(
     // the settles and the waits, released after the cleanup.
     let result = async {
         mcp.acquire_lease().await?;
-        let renewals = async {
-            loop {
-                tokio::time::sleep(RENEW_EVERY).await;
-                mcp.renew_lease().await;
-            }
-        };
         tokio::select! {
             result = run_inner(mcp, config, shared) => result,
-            () = renewals => unreachable!("the renewals never end"),
+            never = mcp.keep_lease_renewed() => match never {},
         }
     }
     .await;

@@ -196,7 +196,7 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
         match lease {
             Some(lease) => tokio::select! {
                 () = passes => {}
-                () = lease.keep_renewed(rp) => {}
+                never = lease.keep_renewed(rp) => match never {},
             },
             None => passes.await,
         }
