@@ -654,7 +654,11 @@ to JSON-Pointer locations in `/validate` responses.
 The blackboard (`session.*`) is the workflow's only mutable state. It is a
 JSON object persisted to `<state_dir>/<session_id>.json` with the workspace
 atomic-write pattern (sibling temp file, fsync, rename, fsync parent
-directory — same as `rp`'s exposure documents).
+directory — same as `rp`'s exposure documents). The rename replaces the
+file even while another process holds it open for reading (on Windows,
+a POSIX-semantics rename), and that reader keeps the document it opened;
+on Windows a reader that opened the file without delete sharing still
+refuses the replace, and the write fails.
 
 Writes happen after **every** mutation: each `set`, each `once` completion
 marker, each trigger bookkeeping update (cooldown timestamps, once flags).
