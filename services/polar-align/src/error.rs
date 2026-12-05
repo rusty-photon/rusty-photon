@@ -22,6 +22,12 @@ pub enum PolarAlignError {
     #[error("workflow error: {0}")]
     Workflow(String),
 
+    /// The run's train lease ended for good: an operator released it, or
+    /// `rp` refused to grant it again. The run ends at once
+    /// (docs/services/polar-align.md § The train lease).
+    #[error("the run's train lease ended: {0}")]
+    LeaseEnded(String),
+
     #[error("server error: {0}")]
     Server(String),
 }
