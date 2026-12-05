@@ -2898,6 +2898,182 @@ async fn test_golden_deep_sky_follows_plan_rotation_and_records_each_frame() {
     );
 }
 
+/// The golden document's tools for a target whose plan turns within the
+/// target: pass 1 recommends Red@120s, pass 2 Blue@60s on the same
+/// target, pass 3 ends the session. `focus_train` answers from `focus`
+/// in call order.
+fn plan_turn_tools(focus: Vec<Result<Value, ToolCallError>>) -> MockTools {
+    let planner_calls = Mutex::new(0u32);
+    let focus = Mutex::new(VecDeque::from(focus));
+    MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "set_filter"
+        | "center_on_target" | "record_exposure" => Ok(json!({})),
+        "get_train_info" => Ok(json!({ "terminal_focuser_id": "main-focuser" })),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "focus_train" => focus
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("more focus_train calls than the test scripted"),
+        "get_next_target" => {
+            let mut n = planner_calls.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => Ok(planned_recommendation(json!("Red"), json!(120))),
+                2 => Ok(planned_recommendation(json!("Blue"), json!(60))),
+                _ => Ok(json!({
+                    "target": null,
+                    "reason": "end_of_session",
+                    "exposure": null
+                })),
+            }
+        }
+        other => panic!("unexpected tool call `{other}`"),
+    })
+}
+
+/// [`plan_turn_tools`]'s run with focus on and the refocus rules quiet
+/// (no event intake feeds them), with `centering` as given.
+async fn run_plan_turn(
+    focus: Vec<Result<Value, ToolCallError>>,
+    centering: bool,
+) -> (MockTools, RunOutcome, Value) {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = deep_sky_params(
+        &doc,
+        json!({
+            "focus": true,
+            "centering": centering,
+            "max_frames": 0,
+            "park_on_finish": false
+        }),
+    );
+    let tools = plan_turn_tools(focus);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+    (tools, outcome, session)
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_target() {
+    let (tools, outcome, _) = run_plan_turn(
+        vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())],
+        false,
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.call_names(),
+        vec![
+            "get_train_info",
+            "unpark",
+            "set_tracking",
+            "start_cooldown",
+            // Pass 1: a filter change on a target change — the
+            // acquisition's focus is the only one.
+            "get_next_target",
+            "set_filter",
+            "slew",
+            "focus_train",
+            "capture",
+            "record_exposure",
+            // Pass 2: the plan turned — the new filter is focused before
+            // its first frame, with no re-slew.
+            "get_next_target",
+            "set_filter",
+            "focus_train",
+            "capture",
+            "record_exposure",
+            // Pass 3: every goal met.
+            "get_next_target",
+            "start_warmup",
+        ],
+    );
+    let focus = calls_to(&tools, "focus_train");
+    assert_eq!(focus[1]["train_id"], "main");
+    assert!(
+        focus[1].get("center").is_none(),
+        "centering is off, so the call carries no center: {:?}",
+        focus[1]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_focus_after_a_filter_change_passes_center_when_centering_is_on() {
+    let (tools, outcome, _) = run_plan_turn(
+        vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())],
+        true,
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let focus = calls_to(&tools, "focus_train");
+    assert_eq!(focus.len(), 2, "{focus:?}");
+    assert_eq!(
+        focus[1]["center"],
+        json!({
+            "train_id": "main",
+            "ra": 0.7,
+            "dec": 41,
+            "duration": "5s",
+            "tolerance_arcsec": 60,
+            "max_attempts": 5
+        }),
+        "the committed target and the centering parameters"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_focus_after_a_filter_change_records_its_focus() {
+    let (_, outcome, session) = run_plan_turn(
+        vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())],
+        false,
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(session["last_focus_hfr"], json!(1.4));
+    assert_eq!(session["last_focus_temperature"], json!(9.5));
+    assert_eq!(
+        session["frames_since_focus"],
+        json!(1.0),
+        "the new filter's focus restarts the count before the Blue frame"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_focus_after_a_filter_change_still_takes_the_frame() {
+    let (tools, outcome, session) = run_plan_turn(
+        vec![
+            Ok(main_walk()),
+            Err(ToolCallError::Failed("not_enough_stars".to_owned())),
+        ],
+        false,
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        names[names.len() - 6..],
+        [
+            "set_filter",
+            "focus_train",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup"
+        ],
+        "the Blue frame follows the failed focus: {names:?}"
+    );
+    assert_eq!(
+        session["last_focus_hfr"],
+        json!(1.0),
+        "a failed focus records nothing: the acquisition's focus stands"
+    );
+}
+
 /// `run_in` with a pre-fed event intake, for the golden document's
 /// trigger-wiring tests (the parameterless `run_doc_with_events`
 /// cannot carry the required `train_id`).

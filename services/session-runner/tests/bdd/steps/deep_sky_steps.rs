@@ -1,6 +1,7 @@
 //! BDD step definitions for the shipped deep-sky workflow document
 //! (design § `deep_sky.json`): the dispatch loop against rp's real
-//! planner, target switching on visibility, the refocus and
+//! planner, target switching on visibility, the focus after a filter
+//! change within a target's plan, the refocus and
 //! meridian-flip trigger overlay, and safety resume with
 //! re-acquisition.
 //!
@@ -66,11 +67,37 @@ async fn night_sky_with_one_goal_target(world: &mut SessionRunnerWorld, count: u
     push_one_night_target(world, vec![unfiltered_goal(seconds, count)]);
 }
 
-/// One unfiltered goal at `desired_count` × `seconds`s, in the JSON shape
-/// `add_target` accepts for its `goals[]` parameter.
+#[given(
+    expr = "an observing site where it is astronomical night with one planner target whose \
+            integration goals are {int} {string} then {int} {string} {int}-second frames"
+)]
+async fn night_sky_with_one_two_filter_target(
+    world: &mut SessionRunnerWorld,
+    first_count: u32,
+    first_filter: String,
+    second_count: u32,
+    second_filter: String,
+    seconds: u64,
+) {
+    push_one_night_target(
+        world,
+        vec![
+            goal(&first_filter, seconds, first_count),
+            goal(&second_filter, seconds, second_count),
+        ],
+    );
+}
+
+/// One unfiltered goal at `desired_count` × `seconds`s.
 fn unfiltered_goal(seconds: u64, desired_count: u32) -> serde_json::Value {
+    goal("", seconds, desired_count)
+}
+
+/// One goal through `filter` at `desired_count` × `seconds`s, in the JSON
+/// shape `add_target` accepts for its `goals[]` parameter.
+fn goal(filter: &str, seconds: u64, desired_count: u32) -> serde_json::Value {
     serde_json::json!({
-        "filter": "",
+        "filter": filter,
         "binning": "1x1",
         "exposure_duration": format!("{seconds}s"),
         "desired_count": desired_count
@@ -319,7 +346,7 @@ async fn rp_with_camera_mount_and_workflow(
     workflow: String,
     step: &Step,
 ) {
-    configure_deep_sky_equipment(world, false).await;
+    configure_deep_sky_equipment(world, false, false).await;
     stage_deep_sky(world, &workflow, step);
     crate::steps::infrastructure::ensure_focus_model(world).await;
     start_rp_service(world).await;
@@ -335,7 +362,23 @@ async fn rp_with_camera_mount_focuser_and_workflow(
     workflow: String,
     step: &Step,
 ) {
-    configure_deep_sky_equipment(world, true).await;
+    configure_deep_sky_equipment(world, true, false).await;
+    stage_deep_sky(world, &workflow, step);
+    crate::steps::infrastructure::ensure_focus_model(world).await;
+    start_rp_service(world).await;
+    start_session_runner_service(world).await;
+}
+
+#[given(
+    expr = "rp is running with a camera, a mount, a focuser, a filter wheel, and session-runner \
+            running the {string} workflow with parameters:"
+)]
+async fn rp_with_camera_mount_focuser_filter_wheel_and_workflow(
+    world: &mut SessionRunnerWorld,
+    workflow: String,
+    step: &Step,
+) {
+    configure_deep_sky_equipment(world, true, true).await;
     stage_deep_sky(world, &workflow, step);
     crate::steps::infrastructure::ensure_focus_model(world).await;
     start_rp_service(world).await;
@@ -484,24 +527,32 @@ async fn sse_shows_at_least(world: &mut SessionRunnerWorld, minimum: usize, even
 // ---------------------------------------------------------------------------
 
 /// The deep-sky equipment set: one camera and the singular mount —
-/// plus, for the refocus scenarios, a focuser in the imaging train. The
+/// plus, for the refocus scenarios, a focuser in the imaging train, and
+/// for the filter-change scenario the simulator's filter wheel. The
 /// document focuses through focus-model's `focus_train`, whose sweep
 /// for train `main` the provider's starless block configures
 /// (`ensure_focus_model`), so the train carries no `auto_focus` block.
-/// No filter wheel —
-/// the scenarios leave the document's `filter` parameter at its empty
-/// default and give their planner targets unfiltered exposure plans
-/// (if any), so `set_filter` never runs.
-async fn configure_deep_sky_equipment(world: &mut SessionRunnerWorld, with_focuser: bool) {
+/// The scenarios without a wheel leave the document's `filter`
+/// parameter at its empty default and give their planner targets
+/// unfiltered exposure plans (if any), so `set_filter` never runs.
+async fn configure_deep_sky_equipment(
+    world: &mut SessionRunnerWorld,
+    with_focuser: bool,
+    with_filter_wheel: bool,
+) {
     ensure_omnisim(world).await;
     crate::steps::infrastructure::ensure_camera(world);
     crate::steps::infrastructure::ensure_mount(world);
-    let devices = if with_focuser {
+    let mut devices = Vec::new();
+    if with_focuser {
         crate::steps::infrastructure::ensure_focuser(world);
-        vec!["main-focuser".to_string(), "main-cam".to_string()]
-    } else {
-        vec!["main-cam".to_string()]
-    };
+        devices.push("main-focuser".to_string());
+    }
+    if with_filter_wheel {
+        crate::steps::infrastructure::ensure_filter_wheel(world);
+        devices.push("main-fw".to_string());
+    }
+    devices.push("main-cam".to_string());
     world.optical_trains.push(OpticalTrainConfig {
         telescope: None,
         aperture_mm: None,
