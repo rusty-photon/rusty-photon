@@ -1334,7 +1334,8 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   reports. Nor is it given while a connect, a disconnect or a readout-mode
   change holds the connection's lifecycle lock (C8): those run `OpenQHYCCD`,
   `InitQHYCCD` and `CloseQHYCCD`, and a probe landing among them would be asking
-  a camera in transition rather than one that has gone. A device that really
+  a camera in transition rather than one that has gone. The one question asked
+  under that lock is a connect's own, before it joins a handle (below). A device that really
   has gone is found out by the next failure outside those windows. A
   capability probe whose question is withheld does not publish its answer: an
   "absent" heard then is no more a fact than one from a departed camera. It
@@ -1360,6 +1361,30 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   holds the lost handle (the CFW, say): the open would join a handle the SDK no
   longer answers for, so every device on it has to be released first.
 
+  **A connect that joins the handle asks first.** A connect that finds the
+  other device on its connection holding the handle joins it instead of
+  opening one, and that device may have made no SDK call since the camera
+  left: a settled wheel answers `Position` from its cache (FW1), so no failure
+  has asked the question. A camera whose 12 V cut takes it off the bus comes
+  back as a new USB device and leaves the handle dead. On rig2's QHY600M a
+  connect that joined it failed the handshake's single-frame check from 1.5 s
+  to 80 s after power-on, while the wheel read `Connected == true` and the
+  slot it held before the cut, though it had homed to slot 0 when its 12 V
+  returned (C5; [daily power cycle plan](../plans/daily-power-cycle.md#rig2-the-other-devices-2026-12-02)).
+  So before joining, the connect puts the question to the handle, under the
+  lock the open and close take. A camera that no longer answers for
+  `CamSingleFrameMode` marks the connection lost there: both devices read
+  `Connected == false`, the wheel's cached members answer `NOT_CONNECTED`, and
+  the connect is refused as any connect beside a lost handle is. The holder's
+  own `Connected = true` then releases the handle and opens it afresh, and
+  the refused device's next connect joins that fresh handle. rp's supervisor,
+  which reconnects whatever reads disconnected, so brings both back without a
+  restart. The question is asked while the connect holds the lifecycle lock,
+  which withholds every other verdict, because it is the connect's own and
+  comes before anything the connect sends: the holder finished its connect
+  under that lock, so the handle is not in transition. A handle the camera
+  still answers for is joined as before.
+
   A close that fails keeps the SDK's handle (`qhyccd_rs::Camera::close`), so the
   camera still reads open with no device holding it. Left alone, the next
   physical open would answer "already open" and hand that handle back as if it
@@ -1370,9 +1395,10 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   handle. A restart releases it then.
 
   **The check is lazy.** `Connected` turns false at the first SDK failure after
-  the camera leaves, not when it leaves: the `Connected` read itself, and the
-  cache-served members, never reach the SDK (C8, GO1). A client that reads only
-  those finds out at its next exposure, cooler read or capability probe. A
+  the camera leaves, or at a connect that joins its handle, not when it leaves:
+  the `Connected` read itself, and the cache-served members, never reach the
+  SDK (C8, GO1). A client that reads only those finds out at its next
+  exposure, cooler read or capability probe. A
   capture in flight finds out by itself, but only when its frame is due. It
   sleeps through the exposure, and the progress poll that follows is the first
   call to fail. A capture whose camera is found gone by then is not read out,
@@ -2957,11 +2983,12 @@ it is registered and in learning on its connect whether a CFW answers.
   instead would have given `Names` an index it has no entry for.
 - **FW3.** `FocusOffsets` returns zeros per filter.
 - **FW4.** The wheel shares its camera's physical connection, so it shares C9:
-  once the connection is marked lost — by the camera or by the wheel's own
-  failed SDK call, which asks the same question — the wheel reads
-  `Connected == false` and its members answer `NOT_CONNECTED`. `Connected =
-  false` releases it, and a reconnect is refused until the camera has been
-  released too.
+  once the connection is marked lost — by the camera, by the wheel's own
+  failed SDK call, which asks the same question, or by a connect of either
+  that joins the handle the other holds — the wheel reads
+  `Connected == false` and its members answer `NOT_CONNECTED`, its cached
+  `Position` included. `Connected = false` releases it, and a reconnect is
+  refused until the camera has been released too.
 - **FW5.** **A move waits 250 ms after the wheel's last status read.** A QHY
   CFW drops a move commanded straight after the read that saw the previous
   move arrive. Measured on the dev box's QHY178M + CFW3 ([record](../validation/2026-10-10-qhy-camera-qhy178m-cfw-linux-wheel/README.md)):
@@ -3546,7 +3573,8 @@ Layered per [`testing.md`](../skills/testing.md).
   lifecycle lock is held, a concurrent check waiting for the verdict in
   progress, the generation moving on a fresh physical open only, one lost mark
   for both devices, a connect refused
-  from joining a lost connection, the mark cleared by a fresh open, and a
+  from joining a lost connection, a join that finds the camera gone marking
+  the connection lost for both devices, the mark cleared by a fresh open, and a
   handle a failed close left behind freed before that open, or the connect
   refused while the SDK keeps it (the simulator's `with_close_failure_file`).
   Unit tests

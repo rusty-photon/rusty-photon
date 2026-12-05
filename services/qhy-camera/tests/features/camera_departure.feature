@@ -17,6 +17,14 @@ Feature: A camera that leaves the bus
   while a departure file the suite controls exists, and returns when it is
   removed.
 
+  The camera and its filter wheel share one handle, which closes only once
+  both have disconnected. A connect that would join the handle the other
+  device holds asks the same question first. A camera that has left the bus
+  is then not joined: that connect is refused, and the other device reads
+  disconnected with it, so a wheel never goes on answering the slot it
+  cached on a handle its camera has left. Reconnecting the device that held
+  the handle opens it afresh, and the refused device then connects to it.
+
   Background:
     Given the qhy-camera service running with a simulated camera that can leave the bus
     And camera device 0 is connected
@@ -70,4 +78,33 @@ Feature: A camera that leaves the bus
     When camera device 0 returns to the bus
     And I connect camera device 0
     Then camera device 0 reports Connected as true
+    And camera device 0 reports CanSetCCDTemperature as true
+
+  Scenario: A camera reconnected beside its wheel after leaving the bus ends the wheel's session too
+    Given filterwheel device 0 is connected
+    When camera device 0 leaves the bus
+    And I disconnect camera device 0
+    And I try to connect camera device 0
+    Then the connect is rejected with ASCOM NOT_CONNECTED
+    And camera device 0 reports Connected as false
+    And filterwheel device 0 reports Connected as false
+    And reading Position from filterwheel device 0 is rejected with ASCOM NOT_CONNECTED
+
+  Scenario: A wheel connected beside a camera that has left the bus ends the camera's session too
+    When camera device 0 leaves the bus
+    And I try to connect filterwheel device 0
+    Then the connect is rejected with ASCOM NOT_CONNECTED
+    And filterwheel device 0 reports Connected as false
+    And camera device 0 reports Connected as false
+
+  Scenario: Reconnecting the wheel and then the camera brings both back after a refused join
+    Given filterwheel device 0 is connected
+    When camera device 0 leaves the bus
+    And I disconnect camera device 0
+    And I try to connect camera device 0
+    And camera device 0 returns to the bus
+    And I connect filterwheel device 0
+    And I connect camera device 0
+    Then filterwheel device 0 reports Connected as true
+    And camera device 0 reports Connected as true
     And camera device 0 reports CanSetCCDTemperature as true
