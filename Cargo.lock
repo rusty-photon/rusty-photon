@@ -4766,6 +4766,7 @@ dependencies = [
  "async-trait",
  "derive_more",
  "humantime-serde",
+ "proptest",
  "redb",
  "rp-vocabulary",
  "serde",
@@ -4773,6 +4774,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

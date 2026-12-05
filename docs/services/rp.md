@@ -7053,13 +7053,20 @@ of the same object — the protection applies to every writer, not only
 the bridge.
 
 Every base — `catalog_ref` or `display_name`, add form or import form —
-goes through the one derivation, `TargetSlug::from_display_name`:
-whitespace runs collapse to a hyphen and the result is lower-cased, so
-`"Comet Test"` → `comet-test` and `"NGC 7000"` → `ngc-7000`. Tools that
-take a `slug` parameter parse it with `TargetSlug::new`, which rejects
-whitespace rather than normalizing it and names the derived form in the
-error. See [rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)
-for why the lossy step is deliberately confined to one function.
+goes through the one derivation, `TargetSlug::from_display_name`.
+Accents fold to their base letter and apostrophes are dropped. Whitespace
+and every other character outside `[A-Za-z0-9-]` break words, and the
+lower-cased words join with a hyphen. So `"Comet Test"` → `comet-test`,
+`"NGC 7000"` → `ngc-7000`, `"Pleiades (M45)"` → `pleiades-m45` and
+`"Barnard's Loop"` → `barnards-loop`, while the display name keeps its
+punctuation for the targets inbox and the `OBJECT` header. A name that
+leaves nothing to derive a slug from, such as `"(?)"`, fails the add.
+Tools that take a `slug` parameter parse it with `TargetSlug::new`,
+which rejects whitespace and punctuation rather than normalizing them,
+and names the derived form in the error. See
+[rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)
+for the full derivation and for why the lossy step is deliberately
+confined to one function.
 
 ### Writer identity
 

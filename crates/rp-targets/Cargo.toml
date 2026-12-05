@@ -21,6 +21,8 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 redb = { workspace = true }
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = { workspace = true }
