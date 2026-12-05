@@ -2031,7 +2031,7 @@ catch-log:
   `time_to_flip_seconds` drops under `meridian_margin` (default 300 s):
   stop guiding if active, re-slew to the current target (the
   post-meridian slew is what flips a GEM), re-center, and restart
-  guiding if it was stopped; then a guide refocus that
+  guiding if it was stopped; after that restart, a guide refocus that
   `guide-af-on-degraded` put off for the flip, when
   `session.guide_refocus_due` is still set. Self-limiting: after the flip the next
   crossing is ~24 h out, so the gate goes false without

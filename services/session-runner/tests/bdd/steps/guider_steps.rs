@@ -53,20 +53,12 @@ fn stub_guider_serves_hfd_script(world: &mut SessionRunnerWorld, script: String)
 
 /// rp's Guide Focus Watch config (`equipment.mount.guiding.focus_watch`).
 /// Cooldown is left long so a degradation fires exactly once.
-#[given(
-    expr = "the stub guider has a focus watch of window {int}, poll interval {string}, and escalation deadline {string}"
-)]
-fn stub_guider_focus_watch(
-    world: &mut SessionRunnerWorld,
-    window: i64,
-    poll_interval: String,
-    escalation_deadline: String,
-) {
+#[given(expr = "the stub guider has a focus watch of window {int} and poll interval {string}")]
+fn stub_guider_focus_watch(world: &mut SessionRunnerWorld, window: i64, poll_interval: String) {
     guider_config(world).focus_watch = Some(serde_json::json!({
         "window": window,
         "degrade_ratio": 1.25,
         "cooldown": "10m",
-        "escalation_deadline": escalation_deadline,
         "poll_interval": poll_interval,
     }));
 }

@@ -89,9 +89,6 @@ pub struct FocusTrainArgs {
     /// be absent on a train without a wheel.
     #[serde(default)]
     pub filter: Option<String>,
-    /// Accepted and ignored: every call walks the train's refocus plan.
-    #[serde(default)]
-    pub shared: Option<bool>,
     /// The target to re-centre after a sweep through the guide camera,
     /// before guiding starts again: `rp`'s `center_on_target`
     /// arguments. Unused when the call stops no guide run.
@@ -284,7 +281,7 @@ where
 #[tool_router]
 impl FocusHandler {
     #[tool(
-        description = "Focus an optical train: sizes the V-curve sweep from the train's optics and the filter's wavelength, predicts the start from the remembered focus, filter offset and temperature model, moves there, walks the sweep through rp's move_focuser / capture / measure_stars, gates sparse samples, fits, confirms the vertex with a fresh frame and retries a failed fit — the grid shifted toward focus when the samples say it lies past one end of them (a monotonic curve that lost no frames past the end its lowest sample sits nearer, or stars that ran out on one side only while the samples that kept them fall strictly toward the other), centred on the vertex the fit extrapolated past that end, at most three half widths from the centre that failed, or half a width when the fit placed none there; the same grid otherwise. Pauses guide corrections around a guide-coupled focuser and resumes after. A sweep that fails after every attempt puts the focuser back where the call found it. Every run — confirmed, fallback or failed — is recorded with its curve points and an attempts log naming why each failed attempt failed and what the sweep did next. Every call walks rp's refocus plan for the train, each step a capture sweep of its focuser through its run train's camera: an imaging train's own focuser; on a guiding train, a focuser it shares with the imaging train through the imaging camera, then its own through the guide camera. The result is the imaging step's when the walk has one, with steps listing every sweep. Before a sweep through the guide camera it stops whatever the guider runs (a stats read that fails refuses the call before that sweep moves anything); after the walk, when it stopped a guide run, it re-centres the target with center (rp's center_on_target arguments) and starts guiding again, on a walk that focused and on one that failed, but not on a cancelled one; a re-centre that fails leaves guiding stopped. shared is accepted and ignored. Every run runs under one rp train lease: lease_id, the caller's, which every call carries, or else a lease of its own on every train the run reaches, the guiding train when the run may pause or stop guiding, and center's train, claiming the mount, taken before anything pauses or moves and released after the re-centre and the start; another workflow's lease refuses that acquire before anything moves. Gated: the re-centre moves the mount."
+        description = "Focus an optical train: sizes the V-curve sweep from the train's optics and the filter's wavelength, predicts the start from the remembered focus, filter offset and temperature model, moves there, walks the sweep through rp's move_focuser / capture / measure_stars, gates sparse samples, fits, confirms the vertex with a fresh frame and retries a failed fit — the grid shifted toward focus when the samples say it lies past one end of them (a monotonic curve that lost no frames past the end its lowest sample sits nearer, or stars that ran out on one side only while the samples that kept them fall strictly toward the other), centred on the vertex the fit extrapolated past that end, at most three half widths from the centre that failed, or half a width when the fit placed none there; the same grid otherwise. Pauses guide corrections around a guide-coupled focuser and resumes after. A sweep that fails after every attempt puts the focuser back where the call found it. Every run — confirmed, fallback or failed — is recorded with its curve points and an attempts log naming why each failed attempt failed and what the sweep did next. Every call walks rp's refocus plan for the train, each step a capture sweep of its focuser through its run train's camera: an imaging train's own focuser; on a guiding train, a focuser it shares with the imaging train through the imaging camera, then its own through the guide camera. The result is the imaging step's when the walk has one, with steps listing every sweep. Before a sweep through the guide camera it stops whatever the guider runs (a stats read that fails refuses the call before that sweep moves anything); after the walk, when it stopped a guide run, it re-centres the target with center (rp's center_on_target arguments) and starts guiding again, on a walk that focused and on one that failed, but not on a cancelled one; a re-centre that fails leaves guiding stopped. Every run runs under one rp train lease: lease_id, the caller's, which every call carries, or else a lease of its own on every train the run reaches, the guiding train when the run may pause or stop guiding, and center's train, claiming the mount, taken before anything pauses or moves and released after the re-centre and the start; another workflow's lease refuses that acquire before anything moves. Gated: the re-centre moves the mount."
     )]
     async fn focus_train(
         &self,
@@ -666,19 +663,19 @@ mod tests {
     }
 
     /// A misspelled argument is a different call, not a default one:
-    /// `"sharedd": true` would sweep one focuser where the caller
-    /// asked for the whole plan, so the call is refused instead.
+    /// `"filtr": "Ha"` would focus through the filter in the path where
+    /// the caller asked for Ha, so the call is refused instead. So is
+    /// `shared`, an argument the tool does not take.
     #[test]
-    fn a_misspelled_argument_is_refused_rather_than_ignored() {
-        let typo = serde_json::json!({ "train_id": "main", "sharedd": true });
-        let err = serde_json::from_value::<FocusTrainArgs>(typo).unwrap_err();
-        assert!(err.to_string().contains("sharedd"), "{err}");
-
-        // A document that still sends shared is accepted: the walk
-        // ignores it.
-        let good = serde_json::json!({ "train_id": "main", "shared": true });
-        let args = serde_json::from_value::<FocusTrainArgs>(good).unwrap();
-        assert_eq!(args.shared, Some(true));
+    fn a_misspelled_or_unknown_argument_is_refused_rather_than_ignored() {
+        for (name, value) in [
+            ("filtr", serde_json::json!("Ha")),
+            ("shared", serde_json::json!(true)),
+        ] {
+            let call = serde_json::json!({ "train_id": "main", name: value });
+            let err = serde_json::from_value::<FocusTrainArgs>(call).unwrap_err();
+            assert!(err.to_string().contains(name), "{err}");
+        }
     }
 
     #[test]

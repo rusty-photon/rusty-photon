@@ -104,6 +104,16 @@ impl MockClock {
     fn sleeps(&self) -> Vec<Duration> {
         self.sleeps.lock().unwrap().clone()
     }
+
+    /// What `sleep` does, from code that cannot await.
+    fn advance(&self, duration: Duration) {
+        let delta = chrono::Duration::from_std(duration).unwrap();
+        {
+            let mut now = self.now.lock().unwrap();
+            *now += delta;
+        }
+        self.sleeps.lock().unwrap().push(duration);
+    }
 }
 
 impl Clock for MockClock {
@@ -112,12 +122,7 @@ impl Clock for MockClock {
     }
 
     async fn sleep(&self, duration: Duration) {
-        let delta = chrono::Duration::from_std(duration).unwrap();
-        {
-            let mut now = self.now.lock().unwrap();
-            *now += delta;
-        }
-        self.sleeps.lock().unwrap().push(duration);
+        self.advance(duration);
     }
 
     fn monotonic(&self) -> Duration {
@@ -1945,6 +1950,88 @@ async fn test_integral_expression_tool_arguments_are_sent_as_json_integers() {
     assert_eq!(session["brightness"], json!(127.0));
 }
 
+/// An object argument's `$expr` members are evaluated, integral ones sent
+/// as integers, beside its literal members.
+#[tokio::test]
+async fn test_an_object_arguments_expr_members_are_evaluated_beside_its_literals() {
+    let tools = MockTools::ok(json!({}));
+    let (outcome, _) = run_root(
+        json!({ "sequence": [
+            { "set": { "session.ra": "5.5", "session.attempts": "3.0" } },
+            { "tool": "focus_train",
+              "args": { "train_id": "guide",
+                        "center": { "train_id": "main",
+                                    "ra": { "$expr": "session.ra" },
+                                    "max_attempts": { "$expr": "session.attempts" },
+                                    "window": { "w": 100 } } } }
+        ] }),
+        &tools,
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.calls(),
+        vec![(
+            "focus_train".to_owned(),
+            json!({ "train_id": "guide",
+                    "center": { "train_id": "main", "ra": 5.5, "max_attempts": 3,
+                                "window": { "w": 100 } } })
+        )]
+    );
+}
+
+/// A member that fails to evaluate fails the call as a direct argument
+/// does, naming the member.
+#[tokio::test]
+async fn test_an_object_argument_member_that_fails_to_evaluate_is_a_workflow_error() {
+    let (outcome, _) = run_root(
+        json!({ "tool": "focus_train",
+                "args": { "center": { "ra": { "$expr": "1 / 0" } } } }),
+        &MockTools::none(),
+    )
+    .await;
+
+    let error = failure(outcome);
+    assert!(
+        error.message.contains("tool argument `center.ra`"),
+        "{}",
+        error.message
+    );
+}
+
+/// A poll's object argument is evaluated as a call's is, and a member
+/// that fails to evaluate skips the cycle.
+#[tokio::test]
+async fn test_a_poll_object_argument_is_evaluated_and_a_failing_member_skips_the_cycle() {
+    let clock = MockClock::new();
+    let tools = MockTools::ok(json!({}));
+    let doc = make_doc(json!({
+        "version": 1, "name": "t",
+        "triggers": [
+            { "id": "good",
+              "on": { "poll": { "tool": "check", "interval": "10s",
+                                "args": { "at": { "pos": { "$expr": "2.0" }, "unit": "s" } } } },
+              "do": [ { "log": { "message": "polled" } } ] },
+            { "id": "bad",
+              "on": { "poll": { "tool": "never", "interval": "10s",
+                                "args": { "at": { "pos": { "$expr": "1 / 0" } } } } },
+              "do": [ { "log": { "message": "polled" } } ] }
+        ],
+        "root": { "wait": { "duration": "15s" } }
+    }));
+    let (outcome, _) = run_doc_with_events(&doc, &tools, &clock, EventIntake::disconnected()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.calls(),
+        vec![(
+            "check".to_owned(),
+            json!({ "at": { "pos": 2, "unit": "s" } })
+        )]
+    );
+}
+
 // --- the golden documents end-to-end ---------------------------------------------
 
 /// `rp`-faithful mock tool surface for the sky-flat document: scripted
@@ -2946,205 +3033,6 @@ async fn test_golden_deep_sky_start_guiding_failure_retries_then_fails_the_sessi
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_degraded_event_runs_a_guide_only_auto_focus() {
-    // guide_focus_degraded names the guiding train; the trigger runs
-    // the guide-only metric sweep on exactly that train — the document
-    // needs no guide-train parameter of its own.
-    let doc = make_doc(crate::document::corpus::golden_deep_sky());
-    let params = deep_sky_params(
-        &doc,
-        json!({
-            "focus": false,
-            "centering": false,
-            "guide": true,
-            "max_frames": 1,
-            "park_on_finish": false
-        }),
-    );
-    let tools = MockTools::new(|_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
-        | "record_exposure" | "start_guiding" | "stop_guiding" => Ok(json!({})),
-        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
-        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
-        "auto_focus" => Ok(json!({ "best_hfd": 2.1 })),
-        other => panic!("unexpected tool call `{other}`"),
-    });
-    let events = buffered_events(&[(
-        "guide_focus_degraded",
-        json!({ "train_id": "guide", "baseline_hfd": 2.0, "current_hfd": 3.0, "window": 10 }),
-    )]);
-    let (outcome, _) = run_params_with_events(&doc, &params, &tools, events).await;
-
-    assert_eq!(outcome, RunOutcome::Completed);
-    let calls = tools.calls();
-    let auto_focus = calls
-        .iter()
-        .find(|(name, _)| name == "auto_focus")
-        .expect("guide_focus_degraded must fire the guide-only auto_focus");
-    assert_eq!(
-        auto_focus.1,
-        json!({ "train_id": "guide" }),
-        "the sweep must address the event's guiding train, nothing else"
-    );
-}
-
-/// The escalation's tools: `get_refocus_plan` answers `plan`, the two
-/// calls it can choose answer as a sweep would, and the
-/// `guide_focus_escalation` arrives with the second pass's
-/// `get_next_target`, after the first frame was counted, so a reset of
-/// `frames_since_focus` shows in the count the second frame leaves.
-fn escalation_tools(plan: Result<Value, ToolCallError>) -> (MockTools, EventIntake) {
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
-    let passes = std::sync::atomic::AtomicUsize::new(0);
-    let tools = MockTools::new(move |_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
-        | "record_exposure" | "start_guiding" | "stop_guiding" => Ok(json!({})),
-        "get_next_target" => {
-            if passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-                tx.try_send(EngineEvent {
-                    event: "guide_focus_escalation".to_owned(),
-                    payload: json!({ "train_id": "guide", "baseline_hfd": 2.0, "current_hfd": 3.0 }),
-                })
-                .expect("the intake must accept the escalation");
-            }
-            Ok(planned_recommendation(Value::Null, Value::Null))
-        }
-        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
-        "get_train_info" => Ok(main_train_info()),
-        "get_refocus_plan" => plan.clone(),
-        "focus_train" => Ok(json!({
-            "position": 29770,
-            "hfr": 1.4,
-            "best_position": 29768,
-            "best_hfr": 1.3,
-            "confirmed": true,
-            "temperature_c": 9.5,
-            "steps": [{ "focuser_id": "main-focuser", "run_train_id": "main", "metric": "capture" }],
-        })),
-        "auto_focus" => Ok(json!({ "best_hfd": 2.1 })),
-        other => panic!("unexpected tool call `{other}`"),
-    });
-    (tools, EventIntake::new(rx))
-}
-
-/// Run the deep-sky document with an escalation during its second pass.
-/// `focus` turns on the acquisition focus, which seeds the baselines the
-/// escalation must or must not replace.
-async fn run_escalation(
-    plan: Result<Value, ToolCallError>,
-    focus: bool,
-) -> (MockTools, RunOutcome, Value) {
-    let doc = make_doc(crate::document::corpus::golden_deep_sky());
-    let params = deep_sky_params(
-        &doc,
-        json!({
-            "focus": focus,
-            "centering": false,
-            "guide": true,
-            "max_frames": 2,
-            "park_on_finish": false
-        }),
-    );
-    let (tools, events) = escalation_tools(plan);
-    let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
-    (tools, outcome, session)
-}
-
-#[tokio::test]
-async fn test_golden_deep_sky_escalation_walks_the_shared_refocus_when_the_plan_starts_with_a_capture_step(
-) {
-    let (tools, outcome, session) = run_escalation(Ok(json!({
-        "train_id": "guide",
-        "guide_coupled": true,
-        "steps": [
-            { "focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "metric": "capture" }
-        ],
-    })), false)
-    .await;
-
-    assert_eq!(outcome, RunOutcome::Completed);
-    assert_eq!(
-        calls_to(&tools, "get_refocus_plan"),
-        vec![json!({ "train_id": "guide" })],
-        "the escalation reads the guiding train's plan"
-    );
-    assert_eq!(
-        calls_to(&tools, "focus_train"),
-        vec![json!({ "train_id": "guide", "shared": true })],
-        "a plan holding a capture step is walked by the shared focus_train"
-    );
-    assert_eq!(
-        calls_to(&tools, "auto_focus"),
-        Vec::<Value>::new(),
-        "the metric sweep is the other branch"
-    );
-    assert_eq!(
-        session["last_focus_hfr"],
-        json!(1.4),
-        "the walk moved the imaging focuser, so its HFR is the new baseline"
-    );
-    assert_eq!(session["last_focus_temperature"], json!(9.5));
-    assert_eq!(
-        session["frames_since_focus"],
-        json!(1.0),
-        "the walk refocused the imaging train after frame 1, so only frame 2 counts"
-    );
-}
-
-#[tokio::test]
-async fn test_golden_deep_sky_escalation_runs_the_metric_sweep_when_the_plan_is_guide_only() {
-    let (tools, outcome, session) = run_escalation(Ok(json!({
-        "train_id": "guide",
-        "guide_coupled": false,
-        "steps": [
-            { "focuser_id": "guide-focuser", "run_train_id": "guide", "camera_id": "guide-cam", "metric": "guide" }
-        ],
-    })), true)
-    .await;
-
-    assert_eq!(outcome, RunOutcome::Completed);
-    assert_eq!(
-        calls_to(&tools, "auto_focus"),
-        vec![json!({ "train_id": "guide" })],
-        "a guide-only plan gets the metric sweep on the guiding train"
-    );
-    assert_eq!(
-        calls_to(&tools, "focus_train"),
-        vec![json!({ "train_id": "main" })],
-        "only the acquisition focuses the imaging train"
-    );
-    assert_eq!(
-        session["last_focus_hfr"],
-        json!(1.4),
-        "the metric sweep moved no imaging focuser, so the acquisition's baseline stands: {session}"
-    );
-    assert_eq!(
-        session["frames_since_focus"],
-        json!(2.0),
-        "the metric sweep moved no imaging focuser, so both frames count"
-    );
-}
-
-#[tokio::test]
-async fn test_golden_deep_sky_escalation_logs_a_plan_rp_cannot_answer_and_goes_on() {
-    let (tools, outcome, _) = run_escalation(
-        Err(ToolCallError::Failed(
-            "train 'guide' has no focuser".to_owned(),
-        )),
-        false,
-    )
-    .await;
-
-    assert_eq!(
-        outcome,
-        RunOutcome::Completed,
-        "a failed plan read must not end the night"
-    );
-    assert_eq!(calls_to(&tools, "focus_train"), Vec::<Value>::new());
-    assert_eq!(calls_to(&tools, "auto_focus"), Vec::<Value>::new());
-}
-
-#[tokio::test]
 async fn test_golden_deep_sky_shutdown_stop_failure_keeps_the_flag_and_still_parks() {
     // A failed stop_guiding is logged, not fatal — but it must NOT
     // clear session.guiding: the blackboard would otherwise claim a
@@ -3257,16 +3145,10 @@ async fn test_golden_deep_sky_watch_triggers_stay_silent_for_a_null_train_id() {
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
         other => panic!("unexpected tool call `{other}` — a null train_id must not fire a sweep"),
     });
-    let events = buffered_events(&[
-        (
-            "guide_focus_degraded",
-            json!({ "train_id": null, "baseline_hfd": 2.0, "current_hfd": 3.0, "window": 10 }),
-        ),
-        (
-            "guide_focus_escalation",
-            json!({ "train_id": null, "baseline_hfd": 2.0, "current_hfd": 3.0 }),
-        ),
-    ]);
+    let events = buffered_events(&[(
+        "guide_focus_degraded",
+        json!({ "train_id": null, "baseline_hfd": 2.0, "current_hfd": 3.0, "window": 10 }),
+    )]);
     let (outcome, _) = run_params_with_events(&doc, &params, &tools, events).await;
     assert_eq!(outcome, RunOutcome::Completed);
 }
@@ -3293,18 +3175,495 @@ async fn test_golden_deep_sky_watch_triggers_stay_silent_without_guide() {
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
         other => panic!("unexpected tool call `{other}` — the watch triggers must stay silent"),
     });
-    let events = buffered_events(&[
-        (
-            "guide_focus_degraded",
-            json!({ "train_id": "guide", "baseline_hfd": 2.0, "current_hfd": 3.0, "window": 10 }),
-        ),
-        (
-            "guide_focus_escalation",
-            json!({ "train_id": "guide", "baseline_hfd": 2.0, "current_hfd": 3.0 }),
-        ),
-    ]);
+    let events = buffered_events(&[(
+        "guide_focus_degraded",
+        json!({ "train_id": "guide", "baseline_hfd": 2.0, "current_hfd": 3.0, "window": 10 }),
+    )]);
     let (outcome, _) = run_params_with_events(&doc, &params, &tools, events).await;
     assert_eq!(outcome, RunOutcome::Completed);
+}
+
+// --- deep_sky.json: guide-af-on-degraded -------------------------------------
+
+/// A `MockClock` a tool responder can move too: the guide-refocus tests
+/// bring the meridian poll due from inside a `capture`.
+struct SharedClock(std::sync::Arc<MockClock>);
+
+impl Clock for SharedClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0.now()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        self.0.sleep(duration).await;
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.0.monotonic()
+    }
+}
+
+/// What a guide-refocus test scripts.
+struct GuideFocusScript {
+    /// What every `get_meridian_status` answers as `time_to_flip_seconds`.
+    time_to_flip: Value,
+    /// What a `focus_train` on the guiding train answers; one on the
+    /// imaging train answers [`main_walk`].
+    guide_focus: Result<Value, ToolCallError>,
+    /// What every `get_guiding_stats` answers.
+    stats: Result<Value, ToolCallError>,
+    /// Events pushed while the n-th `capture` (from 1) is in flight.
+    during_capture: Vec<(usize, &'static str, Value)>,
+    /// The `capture` (from 1) during which the clock moves a minute, so
+    /// the meridian poll comes due at the safe point after it.
+    poll_due_after_capture: Option<usize>,
+}
+
+impl GuideFocusScript {
+    /// A degraded guide focus during the first frame, the flip far off.
+    fn degraded_during_the_first_frame(guide_focus: Result<Value, ToolCallError>) -> Self {
+        Self {
+            time_to_flip: Value::Null,
+            guide_focus,
+            stats: Ok(json!({ "state": "guiding" })),
+            during_capture: vec![(1, "guide_focus_degraded", degraded("guide"))],
+            poll_due_after_capture: None,
+        }
+    }
+}
+
+fn degraded(train_id: &str) -> Value {
+    json!({ "train_id": train_id, "baseline_hfd": 2.0, "current_hfd": 3.0, "window": 10 })
+}
+
+/// A walk of the imaging train's own focuser.
+fn main_walk() -> Value {
+    json!({
+        "position": 29766, "hfr": 1.0, "best_position": 29766, "best_hfr": 1.0,
+        "confirmed": true, "temperature_c": 10.0,
+        "steps": [{ "focuser_id": "main-focuser", "run_train_id": "main" }],
+    })
+}
+
+/// A guiding train's walk whose first step ran in the imaging train: the
+/// shared focuser through the imaging camera, then the guide focuser.
+fn walk_through_the_imaging_train() -> Value {
+    json!({
+        "position": 29770, "hfr": 1.4, "best_position": 29768, "best_hfr": 1.3,
+        "confirmed": true, "temperature_c": 9.5,
+        "steps": [
+            { "focuser_id": "main-focuser", "run_train_id": "main" },
+            { "focuser_id": "guide-focuser", "run_train_id": "guide" }
+        ],
+    })
+}
+
+/// A guiding train's walk of its own focuser alone, through the guide
+/// camera.
+fn walk_through_the_guide_camera() -> Value {
+    json!({
+        "position": 1200, "hfr": 2.5, "best_position": 1200, "best_hfr": 2.5,
+        "confirmed": true, "temperature_c": 8.0,
+        "steps": [{ "focuser_id": "guide-focuser", "run_train_id": "guide" }],
+    })
+}
+
+fn guide_focus_tools(
+    script: GuideFocusScript,
+    clock: std::sync::Arc<MockClock>,
+) -> (MockTools, EventIntake) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let captures = std::sync::atomic::AtomicUsize::new(0);
+    let tools = MockTools::new(move |_, tool, args| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "center_on_target" | "record_exposure" | "stop_guiding" | "start_guiding" | "park" => {
+            Ok(json!({}))
+        }
+        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "get_train_info" => Ok(main_train_info()),
+        "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": script.time_to_flip })),
+        "get_guiding_stats" => script.stats.clone(),
+        "measure_basic" => Ok(json!({ "hfr": 5.0 })),
+        "focus_train" if args["train_id"] == "main" => Ok(main_walk()),
+        "focus_train" => script.guide_focus.clone(),
+        "capture" => {
+            let n = captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            for (at, event, payload) in &script.during_capture {
+                if *at == n {
+                    tx.try_send(EngineEvent {
+                        event: (*event).to_owned(),
+                        payload: payload.clone(),
+                    })
+                    .expect("the intake must accept the event");
+                }
+            }
+            if script.poll_due_after_capture == Some(n) {
+                clock.advance(Duration::from_secs(60));
+            }
+            Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" }))
+        }
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    (tools, EventIntake::new(rx))
+}
+
+/// Run the deep-sky document guided and unparked for `max_frames` frames,
+/// `overrides` on top.
+async fn run_guide_focus(
+    script: GuideFocusScript,
+    max_frames: u32,
+    overrides: Value,
+) -> (MockTools, RunOutcome, Value) {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut supplied = json!({
+        "focus": false,
+        "centering": false,
+        "guide": true,
+        "max_frames": max_frames,
+        "park_on_finish": false
+    });
+    if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
+        for (k, v) in extra {
+            base.insert(k.clone(), v.clone());
+        }
+    }
+    let params = deep_sky_params(&doc, supplied);
+    let clock = std::sync::Arc::new(MockClock::new());
+    let (tools, events) = guide_focus_tools(script, clock.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+        .await
+        .unwrap();
+    let outcome = run(
+        &doc,
+        &params,
+        &mut blackboard,
+        &tools,
+        &SharedClock(clock),
+        events,
+    )
+    .await;
+    let session = blackboard.value().clone();
+    (tools, outcome, session)
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_degraded_guide_focus_walks_the_events_guiding_train() {
+    let script =
+        GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()));
+    let (tools, outcome, _) = run_guide_focus(script, 1, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_to(&tools, "focus_train"),
+        vec![json!({ "train_id": "guide" })],
+        "the walk addresses the event's guiding train, with no center while centering is off"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guide_refocus_passes_center_when_centering_is_on() {
+    let script =
+        GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()));
+    let (tools, outcome, _) = run_guide_focus(script, 1, json!({ "centering": true })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_to(&tools, "focus_train"),
+        vec![json!({
+            "train_id": "guide",
+            "center": {
+                "train_id": "main",
+                "ra": 0.7,
+                "dec": 41,
+                "duration": "5s",
+                "tolerance_arcsec": 60,
+                "max_attempts": 5
+            }
+        })],
+        "center carries the committed target and the centering parameters"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_every_imaging_focus_passes_center_when_centering_is_on() {
+    // The acquisition's focus; the temperature rule during frame 1; the
+    // frame-count and HFR rules on frame 2's exposure_complete.
+    let script = GuideFocusScript {
+        during_capture: vec![
+            (
+                1,
+                "temperature_changed",
+                json!({ "sensor": "main-focuser", "value": 20.0 }),
+            ),
+            (2, "exposure_complete", json!({ "document_id": "doc-1" })),
+        ],
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(main_walk()))
+    };
+    let (tools, outcome, _) = run_guide_focus(
+        script,
+        2,
+        json!({ "centering": true, "focus": true, "refocus_every": 1 }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let focus = calls_to(&tools, "focus_train");
+    assert_eq!(
+        focus.len(),
+        4,
+        "the acquisition's focus and the three refocus rules': {focus:?}"
+    );
+    for call in focus {
+        assert_eq!(call["train_id"], "main");
+        assert_eq!(call["center"]["train_id"], "main");
+        assert_eq!(call["center"]["ra"], json!(0.7));
+        assert_eq!(call["center"]["dec"], json!(41));
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_walk_through_the_imaging_train_records_its_focus() {
+    let script = GuideFocusScript {
+        during_capture: vec![(2, "guide_focus_degraded", degraded("guide"))],
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_imaging_train()))
+    };
+    let (_, outcome, session) = run_guide_focus(script, 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(session["last_focus_hfr"], json!(1.4));
+    assert_eq!(session["last_focus_temperature"], json!(9.5));
+    assert_eq!(
+        session["frames_since_focus"],
+        json!(1.0),
+        "the walk refocused the imaging train after frame 2, so the count restarts there"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_walk_through_the_guide_camera_alone_records_nothing() {
+    let script = GuideFocusScript {
+        during_capture: vec![(2, "guide_focus_degraded", degraded("guide"))],
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+    };
+    let (tools, outcome, session) = run_guide_focus(script, 2, json!({ "focus": true })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(calls_to(&tools, "focus_train").len(), 2);
+    assert_eq!(
+        session["last_focus_hfr"],
+        json!(1.0),
+        "the acquisition's baseline stands: {session}"
+    );
+    assert_eq!(session["last_focus_temperature"], json!(10.0));
+    assert_eq!(
+        session["frames_since_focus"],
+        json!(2.0),
+        "the walk moved no imaging focuser, so both frames count"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_guide_refocus_that_left_the_guider_idle_reacquires() {
+    for state in ["idle", "paused"] {
+        let script = GuideFocusScript {
+            stats: Ok(json!({ "state": state })),
+            ..GuideFocusScript::degraded_during_the_first_frame(Err(ToolCallError::Failed(
+                "center_on_target failed: no solution".to_owned(),
+            )))
+        };
+        let (tools, outcome, _) = run_guide_focus(script, 2, json!({})).await;
+
+        assert_eq!(outcome, RunOutcome::Completed, "{state}");
+        assert_eq!(
+            count_calls(&tools, "slew"),
+            2,
+            "a guider left {state} sends the next pass back through the acquisition"
+        );
+        assert_eq!(count_calls(&tools, "start_guiding"), 2, "{state}");
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_guide_refocus_that_left_guiding_running_reacquires_nothing()
+{
+    let script = GuideFocusScript::degraded_during_the_first_frame(Err(ToolCallError::Failed(
+        "the sweep found no stars".to_owned(),
+    )));
+    let (tools, outcome, session) = run_guide_focus(script, 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "get_guiding_stats"), 1);
+    assert_eq!(count_calls(&tools, "slew"), 1);
+    assert_eq!(session["reacquire"], json!(false));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guider_that_cannot_answer_after_a_failed_guide_refocus_costs_nothing(
+) {
+    let script = GuideFocusScript {
+        stats: Err(ToolCallError::Failed(
+            "the guider did not answer".to_owned(),
+        )),
+        ..GuideFocusScript::degraded_during_the_first_frame(Err(ToolCallError::Failed(
+            "the sweep found no stars".to_owned(),
+        )))
+    };
+    let (tools, outcome, _) = run_guide_focus(script, 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 1);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_meridian_read_that_fails_skips_the_guide_refocus() {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = deep_sky_params(
+        &doc,
+        json!({ "focus": false, "centering": false, "guide": true, "max_frames": 1,
+                "park_on_finish": false }),
+    );
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" | "start_guiding" | "stop_guiding" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_meridian_status" => Err(ToolCallError::Failed("the mount did not answer".to_owned())),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let events = buffered_events(&[("guide_focus_degraded", degraded("guide"))]);
+    let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(session["guide_refocus_due"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guide_refocus_near_the_flip_is_put_off_to_the_acquisitions_start() {
+    // The flip is 2000 s away, inside meridian_margin + focus_flip_clearance
+    // (300 + 1800) but not yet due, so the rule walks nothing. The guider
+    // stopping by itself during the same frame sends the next pass back
+    // through the acquisition, whose start of guiding runs the walk.
+    let script = GuideFocusScript {
+        time_to_flip: json!(2000),
+        during_capture: vec![
+            (1, "guide_focus_degraded", degraded("guide")),
+            (
+                1,
+                "guide_stopped",
+                json!({ "reason": "guider", "stop_reason": "star_lost" }),
+            ),
+        ],
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+    };
+    let (tools, outcome, session) = run_guide_focus(script, 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let second_start = names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| *name == "start_guiding")
+        .nth(1)
+        .map(|(i, _)| i)
+        .expect("the reacquisition starts guiding again");
+    assert_eq!(
+        names.iter().position(|name| name == "focus_train"),
+        Some(second_start + 1),
+        "the put-off walk runs right after the acquisition's start of guiding: {names:?}"
+    );
+    assert_eq!(
+        calls_to(&tools, "focus_train"),
+        vec![json!({ "train_id": "guide" })]
+    );
+    assert_eq!(
+        session["guide_refocus_due"],
+        Value::Null,
+        "the run clears the flag"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guide_refocus_put_off_for_the_flip_runs_after_its_restart() {
+    // The flip is 200 s away: the rule puts the walk off during frame 1,
+    // and the meridian poll, due after frame 2, flips the mount and runs
+    // the walk after its restart of guiding.
+    let script = GuideFocusScript {
+        time_to_flip: json!(200),
+        poll_due_after_capture: Some(2),
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+    };
+    let (tools, outcome, session) = run_guide_focus(script, 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let focus = names
+        .iter()
+        .position(|name| name == "focus_train")
+        .expect("the put-off walk runs");
+    assert_eq!(
+        &names[focus - 3..=focus],
+        ["stop_guiding", "slew", "start_guiding", "focus_train"],
+        "the walk follows the flip's restart of guiding: {names:?}"
+    );
+    assert_eq!(count_calls(&tools, "focus_train"), 1);
+    assert_eq!(session["guide_refocus_due"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_runs_a_guide_refocus_put_off_before_the_interruption() {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut params = deep_sky_params(
+        &doc,
+        json!({ "focus": false, "centering": false, "guide": true, "max_frames": 1,
+                "park_on_finish": false }),
+    );
+    params["_recovery"] = json!({ "reason": "safety_interruption" });
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" | "start_guiding" | "stop_guiding" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "focus_train" => Ok(walk_through_the_guide_camera()),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["guide_refocus_due".to_owned()], json!("guide"))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        &names[3..7],
+        ["get_next_target", "slew", "start_guiding", "focus_train"],
+        "the resumed acquisition's start of guiding runs the put-off walk: {names:?}"
+    );
+    assert_eq!(
+        calls_to(&tools, "focus_train"),
+        vec![json!({ "train_id": "guide" })]
+    );
+    assert_eq!(session["guide_refocus_due"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guide_refocus_clear_of_the_flip_walks_at_once() {
+    let script = GuideFocusScript {
+        time_to_flip: json!(2101),
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+    };
+    let (tools, outcome, session) = run_guide_focus(script, 1, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "focus_train"), 1);
+    assert_eq!(session["guide_refocus_due"], Value::Null);
 }
 
 // --- deep_sky.json: the guide-run rules -------------------------------------
