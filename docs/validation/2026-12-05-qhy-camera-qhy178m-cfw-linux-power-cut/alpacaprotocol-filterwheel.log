@@ -1,0 +1,19 @@
+22:58:14.732 Check Alpaca Protocol - Conform Universal 4.5.3 (Build 56334.33d9e18) 
+22:58:14.732                                     
+22:58:14.732 Test FilterWheel device:  - 127.0.0.1:11121 through URL: http://127.0.0.1:11121 
+22:58:14.732                                     
+22:58:14.736 OK messages are suppressed, they can be enabled through the Alpaca and COM settings page. 
+22:58:14.736                                     
+22:58:14.736 Connecting to device...             
+22:58:15.778                                     
+22:58:15.778 Successfully connected to device, disconnecting in order to test that connection using a different PUT parameter order is successful... 
+22:58:15.880                                     
+22:58:15.880 Successfully disconnected from device, re-connecting using re-ordered PUT parameters... 
+22:58:15.880                                     
+22:58:16.895 Successfully connected to device using re-ordered PUT parameters, testing device... 
+22:58:16.895                                     
+22:58:16.897 Device exposes interface version 3  
+22:58:20.076                                     
+22:58:20.076 Successfully disconnected from device. 
+22:58:20.076                                     
+22:58:20.076 Congratulations there were no errors, issues or information alerts - Your device passes ASCOM Alpaca protocol validation!! 

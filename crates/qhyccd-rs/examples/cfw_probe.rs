@@ -36,6 +36,12 @@
 //   cfw_probe hold <s>           hold the camera open and initialised, reading the
 //                                status for <s> s (another process's `detect`
 //                                runs meanwhile)
+//   cfw_probe rested <slot> <s> [<via>]
+//                                a wheel resting on <slot>, then <s> s of the plug
+//                                query, `CfwPort`'s availability, the status and the
+//                                slot count, each timed, while the CFW's 12 V is cut
+//                                and restored from outside the probe ([<via>]: the
+//                                last move before it comes from <via>)
 //   cfw_probe powercut <slot> <s> [<then> <at>]
 //                                a rested wheel's move to <slot>, then <s> s of
 //                                status reads, while the CFW's 12 V is cut and
@@ -385,6 +391,54 @@ fn powercut(cam: &Camera, args: &[String]) {
     watch(cam, secs, "powercut");
 }
 
+/// What the wheel's queries answer while the CFW's 12 V is cut and restored
+/// from outside the probe once it prints `ready`, with the wheel resting on
+/// `slot` and nothing commanded meanwhile: whether any of them tells a wheel
+/// with no power, or one homing, from one at rest on the slot it was sent.
+fn rested(cam: &Camera, args: &[String]) {
+    let slot: u32 = arg(args, 2, "a slot");
+    let secs: u64 = arg(args, 3, "seconds to read for");
+    let via: Option<u32> = (args.len() > 4).then(|| arg(args, 4, "a slot"));
+    let at = read(cam, "rested").expect("precondition: the status names a slot");
+    if at != slot || via.is_some() {
+        send(cam, at, "prime");
+        assert!(
+            wait_for(cam, at, Duration::from_secs(5), "prime").is_some(),
+            "precondition: the wheel names the slot it was sent back to"
+        );
+        for step in via.into_iter().chain([slot]).filter(|s| *s != at) {
+            thread::sleep(RESTED);
+            send(cam, step, "rested");
+            assert!(
+                wait_for(cam, step, Duration::from_secs(30), "rested").is_some(),
+                "precondition: the wheel reaches slot {step}"
+            );
+        }
+    }
+    thread::sleep(RESTED);
+    emit("\"ev\":\"ready\"");
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        let start = ms();
+        let plugged = cam.is_cfw_plugged_in();
+        emit(&format!(
+            "\"ev\":\"plugged\",\"start\":{start},\"answer\":\"{plugged:?}\""
+        ));
+        let start = ms();
+        let available = cam.is_control_available(ControlType::CfwPort);
+        emit(&format!(
+            "\"ev\":\"cfw_port_available\",\"start\":{start},\"answer\":\"{available:?}\""
+        ));
+        read(cam, "rested");
+        let start = ms();
+        let slots = cam.cfw_slot_count();
+        emit(&format!(
+            "\"ev\":\"slot_count\",\"start\":{start},\"answer\":\"{slots:?}\""
+        ));
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
 /// A rested wheel's move from `from` to `to`: when, after it was sent, a
 /// status read first named `to`.
 fn timed_move(cam: &Camera, from: u32, to: u32) {
@@ -491,6 +545,13 @@ fn check_usage(args: &[String]) {
                 let _: u64 = delay.parse().expect("usage: a delay in ms");
             }
         }
+        Some("rested") => {
+            let _: u32 = arg(args, 2, "a slot");
+            let _: u64 = arg(args, 3, "seconds to read for");
+            if args.len() > 4 {
+                let _: u32 = arg(args, 4, "a slot");
+            }
+        }
         Some("powercut") => {
             let _: u32 = arg(args, 2, "a slot");
             let _: u64 = arg(args, 3, "seconds to read for");
@@ -503,7 +564,7 @@ fn check_usage(args: &[String]) {
             let _: u64 = arg(args, 2, "seconds to hold");
         }
         Some("detect" | "zero" | "same" | "travel") => {}
-        _ => panic!("usage: cfw_probe detect|hold|home|rest|during|overlap|lost|reads|settle|zero|same|forget|travel|powercut ... (see the header)"),
+        _ => panic!("usage: cfw_probe detect|hold|home|rest|during|overlap|lost|reads|settle|zero|same|forget|travel|powercut|rested ... (see the header)"),
     }
 }
 
@@ -549,6 +610,7 @@ fn main() {
         Some("forget") => forget(camera, &args),
         Some("travel") => travel(camera, slots),
         Some("powercut") => powercut(camera, &args),
+        Some("rested") => rested(camera, &args),
         Some("rest") => rest(camera, &args),
         Some("during") => during(camera, &args),
         Some("overlap") => overlap(camera, &args),

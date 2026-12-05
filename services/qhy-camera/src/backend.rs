@@ -2116,6 +2116,14 @@ pub(crate) mod mock {
         /// What the status names while the move in `pending` travels: the slot
         /// commanded before it, or slot 0 before any — the Linux SDK's answer.
         transit: Mutex<u32>,
+        /// The slot commanded before the last one, or slot 0 before any: what
+        /// the Linux SDK's status names while the wheel has no 12 V (FW9).
+        previous: Mutex<u32>,
+        /// The wheel's 12 V is cut: it drops every command, and its status
+        /// names [`previous`](Self::previous), or reports it moving where the
+        /// SDK passes the CFW's `'N'` through. Set through
+        /// [`cut_power`](Self::cut_power).
+        unpowered: AtomicBool,
         /// The status reports a travelling wheel as moving instead, as the
         /// Windows SDK passes the CFW's `'N'` through.
         pub reports_moving: AtomicBool,
@@ -2171,6 +2179,8 @@ pub(crate) mod mock {
                 pending: Mutex::new(None),
                 commanded: Mutex::new(None),
                 transit: Mutex::new(0),
+                previous: Mutex::new(0),
+                unpowered: AtomicBool::new(false),
                 reports_moving: AtomicBool::new(false),
                 commands: Mutex::new(Vec::new()),
                 status_override: Mutex::new(None),
@@ -2216,6 +2226,19 @@ pub(crate) mod mock {
         /// Whether a status read is currently parked.
         pub fn is_in_read(&self) -> bool {
             self.in_read.load(Ordering::SeqCst)
+        }
+
+        /// Cut the wheel's 12 V, its camera still on USB (FW9).
+        pub fn cut_power(&self) {
+            self.unpowered.store(true, Ordering::SeqCst);
+        }
+
+        /// Restore the wheel's 12 V. It has homed: it rests on slot 0, and a
+        /// move it was making is forgotten (C5).
+        pub fn restore_power(&self) {
+            self.unpowered.store(false, Ordering::SeqCst);
+            *self.position.lock() = 0;
+            *self.pending.lock() = None;
         }
 
         /// Take the camera the wheel hangs off off the bus, with the wheel's
@@ -2377,6 +2400,12 @@ pub(crate) mod mock {
             if self.fail_handshake.load(Ordering::SeqCst) {
                 return Err(BackendError("simulated handshake failure".to_string()));
             }
+            // A wheel with no 12 V does not answer for its slot count (FW9).
+            if self.unpowered.load(Ordering::SeqCst) {
+                return Err(BackendError(
+                    "simulated slot count with no power".to_string(),
+                ));
+            }
             Ok(self.filters)
         }
         fn get_position(&self) -> BackendResult<CfwStatus> {
@@ -2390,6 +2419,12 @@ pub(crate) mod mock {
             let read = self.on_bus().map(|()| {
                 if let Some(status) = *self.status_override.lock() {
                     status
+                } else if self.unpowered.load(Ordering::SeqCst) {
+                    if self.reports_moving.load(Ordering::SeqCst) {
+                        CfwStatus::Moving
+                    } else {
+                        CfwStatus::Slot(*self.previous.lock())
+                    }
                 } else if self.pending.lock().is_none() {
                     CfwStatus::Slot(*self.position.lock())
                 } else if self.reports_moving.load(Ordering::SeqCst) {
@@ -2409,6 +2444,10 @@ pub(crate) mod mock {
             }
             self.commands.lock().push(position);
             let before = self.commanded.lock().replace(position).unwrap_or(0);
+            *self.previous.lock() = before;
+            if self.unpowered.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             if position != *self.position.lock()
                 && self.drop_next_move.swap(false, Ordering::SeqCst)
             {

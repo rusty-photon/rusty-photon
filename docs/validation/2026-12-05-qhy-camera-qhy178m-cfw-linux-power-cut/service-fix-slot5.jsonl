@@ -1,0 +1,18 @@
+{"t": 0.31, "utc": "06:57:06", "ev": "connect", "device": "camera", "error": 0, "message": "", "took": 0.31}
+{"t": 1.33, "utc": "06:57:07", "ev": "connect", "device": "filterwheel", "error": 0, "message": "", "took": 1.01}
+{"t": 1.33, "utc": "06:57:07", "ev": "position", "tag": "connected", "value": 3, "error": 0, "message": ""}
+{"t": 2.35, "utc": "06:57:08", "ev": "write", "tag": "settle", "slot": 5, "error": 0, "message": "", "took": 1.022}
+{"t": 2.45, "utc": "06:57:09", "ev": "position", "tag": "settle", "value": -1, "error": 0, "message": "", "took": 0.101}
+{"t": 5.0, "utc": "06:57:11", "ev": "position", "tag": "settle", "value": 5, "error": 0, "message": "", "took": 0.249}
+{"t": 7.23, "utc": "06:57:13", "ev": "dc3", "state": false, "error": 0}
+{"t": 13.41, "utc": "06:57:20", "ev": "write", "tag": "unpowered", "slot": 5, "error": 1035, "message": "the filter wheel is not on slot 5, where it was left; its status names slot 3; the wheel's status did not name slot 3, the one it stands on", "took": 1.174}
+{"t": 13.41, "utc": "06:57:20", "ev": "position", "tag": "unpowered", "value": null, "error": 1280, "message": "the filter wheel is not on slot 5, where it was left; its status names slot 3", "took": 0.0}
+{"t": 18.03, "utc": "06:57:24", "ev": "dc3", "state": true, "error": 0}
+{"t": 20.21, "utc": "06:57:26", "ev": "write", "tag": "homing", "slot": 5, "error": 1035, "message": "the wheel's status did not name slot 5, the one it stands on", "took": 1.174}
+{"t": 20.21, "utc": "06:57:26", "ev": "position", "tag": "homing", "value": null, "error": 1280, "message": "the filter wheel is not on slot 5, where it was left; its status names slot 3", "took": 0.0}
+{"t": 49.31, "utc": "06:57:55", "ev": "write", "tag": "homed", "slot": 5, "error": 0, "message": "", "took": 1.279}
+{"t": 49.41, "utc": "06:57:56", "ev": "position", "tag": "homed", "value": -1, "error": 0, "message": "", "took": 0.101}
+{"t": 51.98, "utc": "06:57:58", "ev": "position", "tag": "homed", "value": 5, "error": 0, "message": "", "took": 0.266}
+{"t": 51.98, "utc": "06:57:58", "ev": "reconnect", "connected": "false", "error": 0, "message": "", "took": 0.0}
+{"t": 53.0, "utc": "06:57:59", "ev": "reconnect", "connected": "true", "error": 0, "message": "", "took": 1.01}
+{"t": 53.0, "utc": "06:57:59", "ev": "position", "tag": "reconnected", "value": 5, "error": 0, "message": ""}

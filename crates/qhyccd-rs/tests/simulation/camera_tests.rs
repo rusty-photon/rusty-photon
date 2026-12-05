@@ -2236,3 +2236,63 @@ fn a_temperature_file_that_holds_no_number_fails_the_read() {
     );
     std::fs::remove_file(&file).unwrap();
 }
+
+/// A wheel whose 12 V is cut drops every command and answers as a CFW that
+/// does not respond; restored, it has homed to slot 0.
+#[test]
+fn a_wheel_without_power_drops_commands_and_has_homed_once_it_returns() {
+    let power = departure_file("cfw_power_cut");
+    let camera = Camera::new_simulated(
+        SimulatedCameraConfig::default()
+            .with_filter_wheel(7)
+            .with_cfw_power_file(&power),
+    );
+    camera.open().unwrap();
+    camera.set_cfw_position(3).unwrap();
+    cfw_arrive(&camera, 3);
+    std::fs::write(&power, b"off").unwrap();
+
+    camera.set_cfw_position(5).unwrap();
+
+    assert_eq!(camera.cfw_position().unwrap(), CfwStatus::Moving);
+    assert!(!camera.is_cfw_plugged_in().unwrap());
+    assert!(camera.cfw_slot_count().is_err());
+    std::fs::write(&power, b"on 1").unwrap();
+    assert_eq!(
+        camera.cfw_position().unwrap(),
+        CfwStatus::Slot(0),
+        "the wheel homed, and the command sent without power was dropped"
+    );
+    assert!(camera.is_cfw_plugged_in().unwrap());
+    assert_eq!(camera.cfw_slot_count().unwrap(), 7);
+    camera.close().unwrap();
+    let _ = std::fs::remove_file(&power);
+}
+
+/// A cut and a restore with no wheel call between them home the wheel too.
+#[test]
+fn a_wheel_whose_power_was_cut_unseen_has_homed() {
+    let power = departure_file("cfw_power_cut_unseen");
+    let camera = Camera::new_simulated(
+        SimulatedCameraConfig::default()
+            .with_filter_wheel(7)
+            .with_cfw_power_file(&power),
+    );
+    camera.open().unwrap();
+    camera.set_cfw_position(3).unwrap();
+    cfw_arrive(&camera, 3);
+
+    std::fs::write(&power, b"off").unwrap();
+    std::fs::write(&power, b"on 1").unwrap();
+
+    assert_eq!(camera.cfw_position().unwrap(), CfwStatus::Slot(0));
+    camera.set_cfw_position(3).unwrap();
+    cfw_arrive(&camera, 3);
+    assert_eq!(
+        camera.cfw_position().unwrap(),
+        CfwStatus::Slot(3),
+        "a restore already read does not home the wheel again"
+    );
+    camera.close().unwrap();
+    let _ = std::fs::remove_file(&power);
+}

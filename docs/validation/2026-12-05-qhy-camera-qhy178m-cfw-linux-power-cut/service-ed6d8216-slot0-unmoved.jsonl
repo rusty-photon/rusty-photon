@@ -1,0 +1,16 @@
+{"t": 0.3, "utc": "07:26:14", "ev": "connect", "device": "camera", "error": 0, "message": "", "took": 0.3}
+{"t": 1.32, "utc": "07:26:15", "ev": "connect", "device": "filterwheel", "error": 0, "message": "", "took": 1.01}
+{"t": 1.32, "utc": "07:26:15", "ev": "position", "tag": "connected", "value": 0, "error": 0, "message": ""}
+{"t": 4.33, "utc": "07:26:18", "ev": "write", "tag": "rested", "slot": 0, "error": 0, "message": "", "took": 1.015}
+{"t": 4.33, "utc": "07:26:18", "ev": "position", "tag": "rested", "value": 0, "error": 0, "message": "", "took": 0.001}
+{"t": 6.58, "utc": "07:26:21", "ev": "dc3", "state": false, "error": 0}
+{"t": 11.78, "utc": "07:26:26", "ev": "write", "tag": "unpowered", "slot": 0, "error": 1035, "message": "the filter wheel does not answer for its slot count, so it is not known to be on slot 0: its 12 V is cut, or it is homing", "took": 0.202}
+{"t": 11.79, "utc": "07:26:26", "ev": "position", "tag": "unpowered", "value": null, "error": 1280, "message": "the filter wheel does not answer for its slot count, so it is not known to be on slot 0: its 12 V is cut, or it is homing", "took": 0.0}
+{"t": 16.74, "utc": "07:26:31", "ev": "dc3", "state": true, "error": 0}
+{"t": 18.07, "utc": "07:26:32", "ev": "write", "tag": "homing", "slot": 0, "error": 1035, "message": "the filter wheel does not answer for its slot count, so it is not known to be on slot 0: its 12 V is cut, or it is homing", "took": 0.332}
+{"t": 18.07, "utc": "07:26:32", "ev": "position", "tag": "homing", "value": null, "error": 1280, "message": "the filter wheel does not answer for its slot count, so it is not known to be on slot 0: its 12 V is cut, or it is homing", "took": 0.001}
+{"t": 48.77, "utc": "07:27:03", "ev": "write", "tag": "homed", "slot": 0, "error": 0, "message": "", "took": 2.038}
+{"t": 49.26, "utc": "07:27:03", "ev": "position", "tag": "homed", "value": 0, "error": 0, "message": "", "took": 0.482}
+{"t": 49.26, "utc": "07:27:03", "ev": "reconnect", "connected": "false", "error": 0, "message": "", "took": 0.0}
+{"t": 50.27, "utc": "07:27:04", "ev": "reconnect", "connected": "true", "error": 0, "message": "", "took": 1.01}
+{"t": 50.27, "utc": "07:27:04", "ev": "position", "tag": "reconnected", "value": 0, "error": 0, "message": ""}
