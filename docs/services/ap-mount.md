@@ -2846,6 +2846,12 @@ services/ap-mount/
     step_match.rs            every scenario's steps match one definition
     test_lib.rs              server start and reload (feature "mock")
     conformu_integration.rs  ConformU (feature "conformu")
+  pkg/
+    doctor.toml              doctor's catalog entry, embedded in doctor's
+                             catalog; the service's tests pin its values
+    postinst, postrm         the shared package scripts
+    deb/, rpm/               the systemd unit for each package, gated on
+                             the configuration
 ```
 
 ## References
