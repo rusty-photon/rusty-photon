@@ -36,6 +36,12 @@ pub enum ToolCallError {
     /// never caught: the engine pauses the run for an `rp` outage.
     #[error("rp unavailable: {0}")]
     Unavailable(String),
+    /// The run's train lease ended for good: an operator released it by
+    /// its handle, or it could not be taken again (design § The run's
+    /// lease). Never retried and never caught: the run ends `failed`
+    /// with this error once its `finally` blocks have run best-effort.
+    #[error("{0}")]
+    LeaseEnded(String),
 }
 
 /// The engine's view of `rp`'s MCP server.

@@ -58,9 +58,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
                 state.next_run = state.next_run.saturating_add(1);
                 self.save(&state).await;
             }
+            self.end_night_with_its_lease(&mut state).await;
             let Some(run) = self.night.runs.get(state.next_run) else {
-                // Every run was refused while the schedule held the slot.
-                if self.slot.held() {
+                // With every run refused, the schedule keeps the slot it
+                // held until dawn, unless the night ended with its lease.
+                if self.memory.night_ended && self.slot.held() {
                     self.slot.release();
                 }
                 if !self.memory.logged_runs_done {
@@ -301,7 +303,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_run_refused_lets_the_slot_go() {
+    async fn every_run_refused_keeps_the_slot_until_dawn() {
         let h = Harness::with_runs(at(24, 1), &["no_catalog"]);
         h.slot.refused.lock().unwrap().insert("no_catalog".into());
         let mut schedule = h.schedule();
@@ -310,7 +312,7 @@ mod tests {
         let wait = schedule.tick().await;
 
         assert_eq!(h.slot.sessions(), Vec::<String>::new());
-        assert!(!h.slot.held.load(Ordering::SeqCst));
+        assert!(h.slot.held.load(Ordering::SeqCst));
         assert_eq!(wait, TWILIGHT_RETRY, "waits for dawn, an hour at a time");
     }
 
@@ -346,7 +348,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cover_that_failed_to_open_is_tried_again_every_five_minutes() {
-        let h = Harness::with_runs(at(24, 1), &[]);
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
         h.rp.rig.lock().unwrap().opens_fail = true;
         let mut schedule = h.schedule();
 
@@ -370,7 +372,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cover_that_reads_open_is_not_opened_again() {
-        let h = Harness::with_runs(at(24, 1), &[]);
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
         h.rp.rig.lock().unwrap().opens_fail = true;
         let mut schedule = h.schedule();
 
@@ -389,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cover_rp_reports_moved_is_left_where_it_is() {
-        let h = Harness::with_runs(at(24, 1), &[]);
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
         h.rp.rig.lock().unwrap().opens_fail = true;
         let mut schedule = h.schedule();
 
@@ -408,7 +410,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_move_before_dusk_does_not_stop_the_retries() {
-        let h = Harness::with_runs(at(24, 1), &[]);
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
         h.rp.rig.lock().unwrap().opens_fail = true;
         h.signals.note(&EngineEvent {
             event: "close_cover_complete".into(),
@@ -469,6 +471,8 @@ mod tests {
             workflow: "sky_flat".into(),
             params: json!({}),
             started_at: at(24, 2),
+            lease_id: None,
+            night: false,
         }
         .write(h.dir.path())
         .await
@@ -490,6 +494,8 @@ mod tests {
             workflow: "sky_flat".into(),
             params: json!({}),
             started_at: at(24, 2),
+            lease_id: None,
+            night: false,
         }
         .write(h.dir.path())
         .await
@@ -534,6 +540,8 @@ mod tests {
             workflow: "deep_sky".into(),
             params: json!({}),
             started_at: at(24, 2),
+            lease_id: None,
+            night: false,
         }
         .write(h.dir.path())
         .await

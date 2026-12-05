@@ -10,6 +10,7 @@ pub mod mcp_client_auth_steps;
 pub mod night_steps;
 pub mod observation;
 pub mod recovery_steps;
+pub mod run_lease_steps;
 pub mod run_steps;
 pub mod sky_flat_steps;
 pub mod trigger_steps;

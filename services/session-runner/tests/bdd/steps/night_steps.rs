@@ -283,6 +283,15 @@ async fn starts_with_night_run(world: &mut SessionRunnerWorld, workflow: String)
     start_session_runner_service_with(world, night).await;
 }
 
+#[when(expr = "session-runner starts with a night block that runs {string} twice")]
+async fn starts_with_night_run_twice(world: &mut SessionRunnerWorld, workflow: String) {
+    let night = json!({ "night": { "settle": "1s", "runs": [
+        { "workflow": workflow },
+        { "workflow": workflow },
+    ] } });
+    start_session_runner_service_with(world, night).await;
+}
+
 #[then(expr = "the stub power box's {string} output should go on")]
 async fn output_goes_on(world: &mut SessionRunnerWorld, output: String) {
     let stub = world.power_box.as_ref().expect("a stub power box runs");
@@ -422,6 +431,95 @@ async fn left_run_ends(world: &mut SessionRunnerWorld, state: String) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the run did not end {state}: {record}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[given(expr = "rp's imaging train {string} holds the simulator's camera")]
+fn imaging_train_holds_camera(world: &mut SessionRunnerWorld, train_id: String) {
+    ensure_camera(world);
+    world
+        .optical_trains
+        .push(bdd_infra::rp_harness::OpticalTrainConfig {
+            telescope: None,
+            aperture_mm: None,
+            obstruction_mm: None,
+            id: train_id,
+            purpose: Some("imaging".to_string()),
+            focal_length_mm: None,
+            default_position_angle_degrees: None,
+            devices: vec!["main-cam".to_string()],
+            auto_focus: None,
+        });
+}
+
+/// The leases rp lists, by its `list_train_leases`.
+async fn leases(world: &SessionRunnerWorld) -> Vec<Value> {
+    let mcp = McpTestClient::connect(&format!("{}/mcp", world.rp_url()))
+        .await
+        .expect("connect to rp's MCP server");
+    let listed = mcp
+        .call_tool("list_train_leases", json!({}))
+        .await
+        .expect("rp answers list_train_leases");
+    listed["leases"].as_array().cloned().unwrap_or_default()
+}
+
+/// The night's lease holder: `session-runner night <date>`, the date as
+/// `GET /night` names the night.
+async fn night_holder(world: &SessionRunnerWorld) -> String {
+    let night = get_night(world).await;
+    let date = night["night"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the schedule names no night: {night}"))
+        .to_owned();
+    format!("session-runner night {date}")
+}
+
+#[then(
+    expr = "rp lists one train lease held by the night on train {string}, claiming the mount, within {int} seconds"
+)]
+async fn rp_lists_the_nights_lease(world: &mut SessionRunnerWorld, train_id: String, seconds: u64) {
+    let holder = night_holder(world).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let mut listed = Vec::new();
+    while tokio::time::Instant::now() < deadline {
+        listed = leases(world).await;
+        if let [lease] = listed.as_slice() {
+            if lease["holder"] == holder.as_str() {
+                assert_eq!(lease["trains"], json!([train_id]), "{lease}");
+                assert_eq!(lease["mount"], json!(true), "{lease}");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("rp did not list one lease held by {holder:?} within {seconds}s: {listed:?}");
+}
+
+#[then("rp lists no train lease held by the night")]
+async fn rp_lists_no_nights_lease(world: &mut SessionRunnerWorld) {
+    let holder = night_holder(world).await;
+    let listed = leases(world).await;
+    assert!(
+        !listed
+            .iter()
+            .any(|lease| lease["holder"] == holder.as_str()),
+        "rp lists a lease held by the night: {listed:?}"
+    );
+}
+
+/// Watch the whole window, failing at the first sight of the output
+/// off (testing.md §6.9).
+#[then(expr = "the stub power box's {string} output should stay on for {int} seconds")]
+async fn output_stays_on(world: &mut SessionRunnerWorld, output: String, seconds: u64) {
+    let stub = world.power_box.as_ref().expect("a stub power box runs");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    while tokio::time::Instant::now() < deadline {
+        assert!(
+            stub.is_on(&output),
+            "{output} went off: a night with no configured run cut it"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

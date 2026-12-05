@@ -159,6 +159,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         info!(night = %latest.night, "dawn: ending the night");
 
         let held = self.end_active_run().await;
+        self.lease_for_dawn(latest.night, deadline).await;
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;
         self.step("start_warmup", json!({}), deadline).await;
@@ -194,6 +195,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             .filter(|o| o.daily && o.on != Some(false))
             .collect();
         state.outputs_left_on = self.cut(&candidates, When::Dawn, &state, deadline).await;
+        self.release_lease().await;
         state.phase = Phase::AfterDawn;
         self.save(&state).await;
         if held {

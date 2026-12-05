@@ -5366,10 +5366,15 @@ any does (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
   naming a train, and the mount and guiding tools, are refused only
   where another lease holds what they reach: a device no lease holds,
   in a train or in none, is free to them, under a lease or without one.
-- A call whose id is not held is refused with a tool error that contains
-  `lease '<lease_id>' is not held: <why>`. A caller tells this refusal
-  from the others by that phrase, and the why tells it whether to
-  acquire again: its taker does after the unsafe transition, a restart
+- A call whose id is not held is refused with a tool error that leads
+  with the call's tool and contains
+  `lease '<lease_id>' is not held: <why>`, as *"capture: lease
+  '<lease_id>' is not held: ended at the unsafe transition"*. A caller
+  tells this refusal from the others by that phrase, and a refusal of
+  the call itself from one relayed out of a call that ran by its lead:
+  a provider tool, or `center_on_target`, that meets the refusal in one
+  of its own calls answers an error that leads with something else.
+  The why tells the caller whether to acquire again: its taker does after the unsafe transition, a restart
   or an idle end, and not after a release, which ends the workflow.
   After an operator's force release the workflow puts nothing back: the
   operator holds the devices now. Every why that begins `released` is a
