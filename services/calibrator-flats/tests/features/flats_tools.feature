@@ -20,8 +20,9 @@ Feature: Flat-field tools served through rp
   is for. Every capture names its binning too: train_flats takes its
   probes at the binning it is asked for, 1x1 by default, and stamps the
   record with it, and take_flats takes its flats at the record's
-  binning. The binning a capture before them left on the camera is
-  neither recorded nor compared.
+  binning, refusing before it touches anything a filter trained at
+  another binning than the one its call names. The binning a capture
+  before them left on the camera is neither recorded nor compared.
 
   These scenarios start all three processes (OmniSim, calibrator-flats,
   rp with the provider registered) and call the tools through rp's
@@ -168,10 +169,33 @@ Feature: Flat-field tools served through rp
     When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"]}
     Then the tool call should succeed
     And the tool result "/total_frames" should be 1
+    And the tool result "/filters/0/binning" should be "2x2"
     When the MCP client calls "get_camera_info" with {"camera_id": "main-cam"}
     Then the tool call should succeed
     And the tool result "/bin_x" should be 2
     And the tool result "/bin_y" should be 2
+
+  # Flats must match their lights' binning: a call that names one is
+  # refused for a filter trained at another, and takes the flats of a
+  # filter trained at it.
+  Scenario: take_flats refuses a filter trained at another binning than the one it names
+    Given a running Alpaca simulator
+    And the cover starts closed
+    And the flats provider is configured with tolerance "1.0"
+    And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    Then the tool call should succeed
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "2x2"}
+    Then the tool call should return an error
+    And the error message should contain "Luminance trained at 1x1, not 2x2"
+    And the error message should contain "run train_flats first"
+    And the calibrator panel should be off
+    And the cover should be closed
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1"}
+    Then the tool call should succeed
+    And the tool result "/total_frames" should be 1
+    And the tool result "/filters/0/binning" should be "1x1"
 
   # The simulator's camera bins at most 4. rp refuses the first probe
   # before anything is exposed, and the cleanup puts the rig back.

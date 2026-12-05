@@ -100,6 +100,11 @@ pub struct TakeFlatsArgs {
     /// the wheel reports. Must be absent on a filterless train.
     #[serde(default)]
     pub filters: Option<Vec<String>>,
+    /// The binning the flats must be at, as `"AxB"`: the lights'. A
+    /// filter trained at another binning is refused before anything
+    /// moves. Default: each filter at the binning it was trained at.
+    #[serde(default)]
+    pub binning: Option<Binning>,
     /// The caller's train lease, which the run makes its calls on the
     /// train under. Without one the run takes a lease of its own.
     #[serde(default)]
@@ -298,7 +303,7 @@ impl FlatsHandler {
     }
 
     #[tool(
-        description = "Capture `count` flats per filter of an optical train at the timing train_flats learned: checks every requested filter against the store before touching anything (an untrained or stale record — camera_id, max_adu, gain or offset changed — fails the call naming the filter and the field, and nothing moves), then closes the cover, lights the panel at the trained brightness and captures at the record's binning as frame_type Flat, light_source panel. Every frame's median is verified after the fact; one outside 50 % ± flat_warn_tolerance is listed in `out_of_range` and `warnings`, never a failure. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated."
+        description = "Capture `count` flats per filter of an optical train at the timing train_flats learned: checks every requested filter against the store before touching anything (an untrained or stale record — camera_id, max_adu, gain or offset changed — or, when `binning` is named, a record trained at another binning, fails the call naming the filter and the field, and nothing moves), then closes the cover, lights the panel at the trained brightness and captures at the record's binning as frame_type Flat, light_source panel; each filter's result names its binning. Every frame's median is verified after the fact; one outside 50 % ± flat_warn_tolerance is listed in `out_of_range` and `warnings`, never a failure. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated."
     )]
     async fn take_flats(
         &self,
@@ -310,6 +315,7 @@ impl FlatsHandler {
             train_id: args.train_id,
             count: args.count,
             filters: args.filters,
+            binning: args.binning,
         };
         detached("take_flats", async move {
             let (active, cleanup) = match run.connect_leased(&params.train_id, args.lease_id).await

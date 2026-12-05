@@ -157,6 +157,9 @@ pub struct TakeFlatsParams {
     pub train_id: String,
     pub count: u32,
     pub filters: Option<Vec<String>>,
+    /// The binning the flats must be at; a filter trained at another is
+    /// refused. `None` takes each filter at its record's binning.
+    pub binning: Option<Binning>,
 }
 
 /// One filter `train_flats` could not converge; nothing was written.
@@ -192,6 +195,8 @@ pub struct FilterFlats {
     #[serde(with = "humantime_serde")]
     pub duration: Duration,
     pub brightness: u32,
+    /// The binning the flats were taken at: the record's.
+    pub binning: Binning,
     pub frames: u32,
     pub out_of_range: Vec<OutOfRange>,
 }
@@ -832,8 +837,8 @@ async fn train_body(
 ///
 /// Returns the resolution errors of [`resolve_train`], a
 /// [`CalibratorFlatsError::Workflow`] for a zero `count`, a train without
-/// a calibrator, or any untrained / stale filter — all before anything
-/// is actuated — and, after cleanup, any `rp` or cancellation error of
+/// a calibrator, or any untrained, stale or other-binning filter — all
+/// before anything is actuated — and, after cleanup, any `rp` or cancellation error of
 /// the run itself.
 pub async fn take_flats(
     rig: Rig<'_>,
@@ -851,23 +856,31 @@ pub async fn take_flats(
     let calibrator_id = ctx.calibrator()?.to_owned();
     let target = target_adu(ctx.camera.max_adu)?;
 
-    // Pre-flight: every filter trained and current, or nothing moves.
+    // Pre-flight: every filter trained, current and at the binning the
+    // call names, or nothing moves.
     let facts = ctx.camera_facts();
     let mut plan: Vec<(Option<String>, FlatRecord)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     for filter in &ctx.filters {
         let label = filter_label(filter.as_deref());
-        match store.get(&ctx.train_id, filter.as_deref()).await? {
-            None => problems.push(format!("{label} untrained")),
-            Some(record) => {
-                let stale = record.stale_fields(&facts);
-                if stale.is_empty() {
-                    plan.push((filter.clone(), record));
-                } else {
-                    let changes: Vec<String> = stale.iter().map(ToString::to_string).collect();
-                    problems.push(format!("{label} stale ({})", changes.join("; ")));
-                }
-            }
+        let Some(record) = store.get(&ctx.train_id, filter.as_deref()).await? else {
+            problems.push(format!("{label} untrained"));
+            continue;
+        };
+        let stale = record.stale_fields(&facts);
+        let other_binning = params.binning.filter(|wanted| *wanted != record.binning());
+        if !stale.is_empty() {
+            let changes: Vec<String> = stale.iter().map(ToString::to_string).collect();
+            problems.push(format!("{label} stale ({})", changes.join("; ")));
+        }
+        if let Some(wanted) = other_binning {
+            problems.push(format!(
+                "{label} trained at {}, not {wanted}",
+                record.binning()
+            ));
+        }
+        if stale.is_empty() && other_binning.is_none() {
+            plan.push((filter.clone(), record));
         }
     }
     if !problems.is_empty() {
@@ -1008,6 +1021,7 @@ async fn take_body(
             filter: filter.clone(),
             duration: record.duration,
             brightness: record.brightness,
+            binning: record.binning(),
             frames: count,
             out_of_range,
         });
@@ -2110,6 +2124,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 3,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -2118,6 +2133,75 @@ mod tests {
         assert_eq!(
             err.tool_message(),
             "train 'main' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 50 to 100) — run train_flats first"
+        );
+    }
+
+    #[tokio::test]
+    async fn take_flats_refuses_a_filter_trained_at_another_binning_than_it_names_before_actuating()
+    {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        let mut binned = record(Some("Red"));
+        binned.bin_x = 2;
+        binned.bin_y = 2;
+        store.put(binned).await.unwrap();
+        // No cover, panel, wheel or capture expectations: any actuation
+        // panics the mock.
+        let active = rig_resolving(train_info(true, true));
+        let cleanup = MockFlatsRig::new();
+
+        let err = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &TakeFlatsParams {
+                train_id: "main".into(),
+                count: 1,
+                filters: None,
+                binning: Some(TWO_BY_TWO),
+            },
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.tool_message(),
+            "train 'main' is not ready for take_flats: Luminance trained at 1x1, not 2x2 — run train_flats first"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_record_at_another_binning_is_named_for_both() {
+        let store = FlatStore::in_memory();
+        let mut record = record(Some("Red"));
+        record.gain = Some(50);
+        store.put(record).await.unwrap();
+        let active = rig_resolving(train_info(true, true));
+        let cleanup = MockFlatsRig::new();
+
+        let err = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &TakeFlatsParams {
+                train_id: "main".into(),
+                count: 1,
+                filters: Some(vec!["Red".into()]),
+                binning: Some(TWO_BY_TWO),
+            },
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.tool_message(),
+            "train 'main' is not ready for take_flats: Red stale (gain changed from 50 to 100); Red trained at 1x1, not 2x2 — run train_flats first"
         );
     }
 
@@ -2137,6 +2221,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 0,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -2218,6 +2303,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 3,
                 filters: Some(vec!["Red".into()]),
+                binning: Some(TWO_BY_TWO),
             },
             &progress,
         )
@@ -2232,6 +2318,7 @@ mod tests {
         assert_eq!(red.frames, 3);
         assert_eq!(red.duration, Duration::from_millis(800));
         assert_eq!(red.brightness, 127);
+        assert_eq!(red.binning, TWO_BY_TWO);
         assert_eq!(
             red.out_of_range,
             vec![OutOfRange {
@@ -2284,6 +2371,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 5,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -2341,6 +2429,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 1,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
