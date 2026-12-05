@@ -98,7 +98,6 @@ async fn add_whole_rig(
             "main-fw".to_string(),
             "main-cam".to_string(),
         ],
-        auto_focus: None,
     });
     world.site = Some((51.0786, -0.2944));
 }

@@ -2,8 +2,6 @@ use rusty_photon_config::driver::FieldError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::guiding::GUIDER_METRICS_WINDOW;
-
 /// What a train is for. The guiding train tells rp which camera's
 /// focus and rotation state the guider depends on; everything else is
 /// an imaging train.
@@ -252,160 +250,6 @@ impl TryFrom<f64> for PositionAngleDegrees {
     }
 }
 
-/// A positive focuser-step count for the V-curve sweep grid
-/// (`auto_focus.step_size`). Parse-don't-validate: zero, negative,
-/// and i32-overflowing values are rejected at deserialize with the
-/// field named.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "i64")]
-pub struct SweepStepSize(i32);
-
-impl SweepStepSize {
-    #[must_use]
-    pub const fn value(self) -> i32 {
-        self.0
-    }
-}
-
-impl TryFrom<i64> for SweepStepSize {
-    type Error = String;
-
-    fn try_from(value: i64) -> Result<Self, Self::Error> {
-        match i32::try_from(value) {
-            Ok(v) if v > 0 => Ok(Self(v)),
-            _ => Err(format!(
-                "auto_focus.step_size must be a positive integer, got {value}"
-            )),
-        }
-    }
-}
-
-/// A positive sweep half-width in focuser steps
-/// (`auto_focus.half_width`), validated like [`SweepStepSize`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "i64")]
-pub struct SweepHalfWidth(i32);
-
-impl SweepHalfWidth {
-    #[must_use]
-    pub const fn value(self) -> i32 {
-        self.0
-    }
-}
-
-impl TryFrom<i64> for SweepHalfWidth {
-    type Error = String;
-
-    fn try_from(value: i64) -> Result<Self, Self::Error> {
-        match i32::try_from(value) {
-            Ok(v) if v > 0 => Ok(Self(v)),
-            _ => Err(format!(
-                "auto_focus.half_width must be a positive integer, got {value}"
-            )),
-        }
-    }
-}
-
-/// A positive fresh-frame count per metric-sweep position
-/// (`auto_focus.frames_per_step`), validated like [`SweepStepSize`].
-///
-/// Capped at the guider service's 50-entry metrics window — a larger
-/// value could never be satisfied and would guarantee per-position
-/// timeouts, so the misconfiguration fails at load instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "i64")]
-pub struct FramesPerStep(u32);
-
-impl FramesPerStep {
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
-
-impl TryFrom<i64> for FramesPerStep {
-    type Error = String;
-
-    fn try_from(value: i64) -> Result<Self, Self::Error> {
-        match u32::try_from(value) {
-            Ok(v) if v > 0 && i64::from(v) <= GUIDER_METRICS_WINDOW => Ok(Self(v)),
-            _ => Err(format!(
-                "auto_focus.frames_per_step must be a positive integer at most \
-                 {GUIDER_METRICS_WINDOW} (the guider metrics window), got {value}"
-            )),
-        }
-    }
-}
-
-/// The confirmation tolerance of the metric sweep
-/// (`auto_focus.confirmation_tolerance`).
-///
-/// How much worse than the lowest valid sweep sample the
-/// confirmation measurement may be, as a fraction, before the fitted
-/// position is rejected in favour of that sample's position. Finite,
-/// non-negative.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "f64")]
-pub struct ConfirmationTolerance(f64);
-
-impl ConfirmationTolerance {
-    #[must_use]
-    pub const fn value(self) -> f64 {
-        self.0
-    }
-}
-
-impl TryFrom<f64> for ConfirmationTolerance {
-    type Error = String;
-
-    fn try_from(value: f64) -> Result<Self, Self::Error> {
-        if crate::imaging::tools::auto_focus::valid_confirmation_tolerance(value) {
-            Ok(Self(value))
-        } else {
-            Err(format!(
-                "auto_focus.confirmation_tolerance must be a finite number of at least 0, \
-                 got {value}"
-            ))
-        }
-    }
-}
-
-/// The guiding train's metric-sweep parameters
-/// (`optical_trains[].auto_focus`, rp.md § Optical Trains).
-///
-/// Only the guiding train carries the block. An imaging train is
-/// focused by the focus-model provider, from its own
-/// `focus-model.json`, and
-/// [`crate::equipment::trains::TrainModel::try_from_equipment`] refuses
-/// a block on one, naming the train and that file. The block backs
-/// `auto_focus` on the guiding train: per-call parameters override it
-/// field by field.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct TrainAutoFocusConfig {
-    pub step_size: SweepStepSize,
-    pub half_width: SweepHalfWidth,
-    /// Minimum valid samples for the fit. Omitted → the tool default
-    /// (5).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_fit_points: Option<usize>,
-    /// Fresh guide frames per sweep position. Omitted → the default
-    /// (3).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frames_per_step: Option<FramesPerStep>,
-    /// Confirmation tolerance of the fitted position. Omitted → the
-    /// tool default (0.25).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirmation_tolerance: Option<ConfirmationTolerance>,
-    /// Every other field the block carries: a capture sweep's
-    /// (`duration`, `min_area`, `max_area`, `binning`, …), on a block
-    /// written for an imaging train, among them. They parse here so the
-    /// load refuses each by name, with the train it belongs to, where an
-    /// unknown-field parse error would stop at the first and could not
-    /// say that an imaging train's block belongs in `focus-model.json`.
-    #[serde(flatten)]
-    pub other_fields: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
 /// One `equipment.optical_trains[]` entry (rp.md § Optical Trains): an
 /// ordered list of roster device ids, objective side first,
 /// terminating in a camera.
@@ -454,11 +298,14 @@ pub struct OpticalTrainConfig {
     /// Roster device ids, objective side first. The last entry must be
     /// a camera; the rest are focusers, rotators, and filter wheels.
     pub devices: Vec<String>,
-    /// The guiding train's metric-sweep parameters. Omitted → an
-    /// `auto_focus` call on the guiding train passes the sweep geometry
-    /// per call. An imaging train carries none.
+    /// A train carries no `auto_focus` block: the focus-model provider
+    /// focuses every train from its own `focus-model.json`. The field
+    /// parses whatever the block holds so
+    /// [`crate::equipment::trains::TrainModel::try_from_equipment`] can
+    /// refuse it naming the train and that file, where an unknown-field
+    /// parse error could not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_focus: Option<TrainAutoFocusConfig>,
+    pub auto_focus: Option<serde_json::Value>,
 }
 
 impl OpticalTrainConfig {
@@ -846,117 +693,21 @@ mod tests {
         assert!(err.contains("camera_id"), "{err}");
     }
 
+    /// A block of any shape parses, so the train model can refuse it
+    /// naming the train and `focus-model.json`.
     #[test]
-    fn auto_focus_block_round_trips_the_metric_sweep_fields() {
-        let (_dir, path) = write_config(
-            r#"{
-                "session": {"data_directory": "/tmp/rp-test"},
-                "equipment": {
-                    "cameras": [
-                        {"id": "guide-cam", "alpaca_url": "http://localhost:11120"}
-                    ],
-                    "mount": {
-                        "alpaca_url": "http://localhost:11121",
-                        "guiding": {"url": "http://localhost:11130"}
-                    },
-                    "optical_trains": [
-                        {"id": "guide", "purpose": "guiding", "devices": ["guide-cam"],
-                         "auto_focus": {"step_size": 50, "half_width": 500,
-                                        "frames_per_step": 3}}
-                    ]
-                },
-                "server": { "port": 0 }
-            }"#,
-        );
-
-        let config = load_config(&path).unwrap();
-        let block = config.equipment.optical_trains[0]
-            .auto_focus
-            .as_ref()
-            .unwrap();
-        assert_eq!(block.step_size.value(), 50);
-        assert_eq!(block.half_width.value(), 500);
-        assert_eq!(block.frames_per_step.map(FramesPerStep::value), Some(3));
-        assert!(block.min_fit_points.is_none());
-        assert!(block.confirmation_tolerance.is_none());
-        assert!(block.other_fields.is_empty(), "{:?}", block.other_fields);
-
-        let value = serde_json::to_value(&config).unwrap();
-        assert_eq!(
-            value.pointer("/equipment/optical_trains/0/auto_focus"),
-            Some(&serde_json::json!({"step_size": 50, "half_width": 500, "frames_per_step": 3}))
-        );
-    }
-
-    /// A capture sweep's fields parse, so the train model can refuse
-    /// them by name (an imaging train's whole block, a guiding train's
-    /// field by field), and are written back as they were.
-    #[test]
-    fn auto_focus_block_keeps_every_other_field_for_the_load_to_refuse() {
-        let json = serde_json::json!({
-            "duration": "3s", "step_size": 100, "half_width": 1000,
-            "min_area": 4, "max_area": 500, "binning": "2x2"
-        });
-        let block: TrainAutoFocusConfig = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(
-            block.other_fields.keys().collect::<Vec<_>>(),
-            ["binning", "duration", "max_area", "min_area"]
-        );
-        assert_eq!(serde_json::to_value(&block).unwrap(), json);
-    }
-
-    #[test]
-    fn auto_focus_block_rejects_non_positive_sweep_fields_at_parse() {
-        for (field, bad, named) in [
-            (
-                "step_size",
-                serde_json::json!(0),
-                "auto_focus.step_size must be a positive integer",
-            ),
-            (
-                "half_width",
-                serde_json::json!(-5),
-                "auto_focus.half_width must be a positive integer",
-            ),
+    fn an_auto_focus_block_of_any_shape_parses_for_the_load_to_refuse() {
+        for block in [
+            serde_json::json!({"step_size": 50, "half_width": 500, "frames_per_step": 3}),
+            serde_json::json!({"duration": "3s", "binning": "2x2"}),
+            serde_json::json!(true),
         ] {
-            let mut config = serde_json::json!({
-                "session": {"data_directory": "/tmp/rp-test"},
-                "equipment": {
-                    "optical_trains": [
-                        {"id": "guide", "devices": ["guide-cam"],
-                         "auto_focus": {"step_size": 50, "half_width": 500}}
-                    ]
-                },
-                "server": { "port": 0 }
-            });
-            config["equipment"]["optical_trains"][0]["auto_focus"][field] = bad;
-            let (_dir, path) = write_config(&config.to_string());
-
-            let err = load_config(&path).unwrap_err().to_string();
-            assert!(err.contains(named), "{field}: {err}");
+            let train: OpticalTrainConfig = serde_json::from_value(serde_json::json!({
+                "id": "guide", "devices": ["guide-cam"], "auto_focus": block
+            }))
+            .unwrap();
+            assert_eq!(train.auto_focus, Some(block));
         }
-    }
-
-    #[test]
-    fn sweep_newtype_validation_boundaries() {
-        assert_eq!(SweepStepSize::try_from(1i64).unwrap().value(), 1);
-        assert!(SweepStepSize::try_from(0i64)
-            .unwrap_err()
-            .contains("auto_focus.step_size"));
-        assert!(SweepStepSize::try_from(i64::from(i32::MAX) + 1).is_err());
-        assert_eq!(SweepHalfWidth::try_from(200i64).unwrap().value(), 200);
-        assert!(SweepHalfWidth::try_from(-1i64)
-            .unwrap_err()
-            .contains("auto_focus.half_width"));
-        assert_eq!(FramesPerStep::try_from(3i64).unwrap().value(), 3);
-        assert_eq!(FramesPerStep::try_from(50i64).unwrap().value(), 50);
-        assert!(FramesPerStep::try_from(0i64)
-            .unwrap_err()
-            .contains("auto_focus.frames_per_step"));
-        assert!(FramesPerStep::try_from(-2i64).is_err());
-        assert!(FramesPerStep::try_from(51i64)
-            .unwrap_err()
-            .contains("guider metrics window"));
     }
 
     #[test]
@@ -970,39 +721,5 @@ mod tests {
         assert!(FocalLengthMm::try_new(-1.0).is_err());
         assert!(FocalLengthMm::try_new(f64::NAN).is_err());
         assert!(FocalLengthMm::try_new(f64::INFINITY).is_err());
-    }
-
-    #[test]
-    fn confirmation_tolerance_newtype_validation_boundaries() {
-        assert_eq!(ConfirmationTolerance::try_from(0.0).unwrap().value(), 0.0);
-        assert_eq!(ConfirmationTolerance::try_from(0.25).unwrap().value(), 0.25);
-        assert!(ConfirmationTolerance::try_from(-0.5)
-            .unwrap_err()
-            .contains("confirmation_tolerance must be a finite number of at least 0"));
-        assert!(ConfirmationTolerance::try_from(f64::INFINITY).is_err());
-    }
-
-    #[test]
-    fn auto_focus_block_parses_the_tolerance_and_names_a_bad_one() {
-        let block: TrainAutoFocusConfig = serde_json::from_value(serde_json::json!({
-            "step_size": 10, "half_width": 50, "confirmation_tolerance": 0.5
-        }))
-        .unwrap();
-        assert_eq!(
-            block
-                .confirmation_tolerance
-                .map(ConfirmationTolerance::value),
-            Some(0.5)
-        );
-
-        let err = serde_json::from_value::<TrainAutoFocusConfig>(serde_json::json!({
-            "step_size": 10, "half_width": 50, "confirmation_tolerance": -0.5
-        }))
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("auto_focus.confirmation_tolerance must be a finite number of at least 0"),
-            "{err}"
-        );
     }
 }

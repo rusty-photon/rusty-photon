@@ -50,7 +50,6 @@ async fn rp_running_with_fully_equipped_rig(world: &mut RpWorld) {
         focal_length_mm: Some(530.0),
         default_position_angle_degrees: None,
         devices: vec!["main-fw".to_string(), "main-cam".to_string()],
-        auto_focus: None,
     });
     world.site = Some((51.0786, -0.2944));
     start_rp(world).await;

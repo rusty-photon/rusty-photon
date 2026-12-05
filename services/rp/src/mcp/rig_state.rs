@@ -639,7 +639,6 @@ mod tests {
             obstruction_mm: None,
             default_position_angle_degrees,
             devices: Vec::new(),
-            auto_focus: None,
         }
     }
 

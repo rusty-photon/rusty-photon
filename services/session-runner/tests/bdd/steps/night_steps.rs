@@ -450,7 +450,6 @@ fn imaging_train_holds_camera(world: &mut SessionRunnerWorld, train_id: String) 
             focal_length_mm: None,
             default_position_angle_degrees: None,
             devices: vec!["main-cam".to_string()],
-            auto_focus: None,
         });
 }
 

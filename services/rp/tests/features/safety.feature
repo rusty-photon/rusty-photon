@@ -163,19 +163,19 @@ Feature: Safety enforcement
   Scenario: A config override moves a tool across the gate
     Given a running Alpaca simulator
     And a safety monitor on the simulator
-    And a safety gate override gating "auto_focus" and ungating "open_cover"
+    And a safety gate override gating "move_focuser" and ungating "open_cover"
     And rp is running with a full indoor rig on the simulator
     And an MCP client connected to rp
     When the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds
-    Then the safety status should list "auto_focus" as gated
+    Then the safety status should list "move_focuser" as gated
     And the safety status should not list "open_cover" as gated
     And each of these ungated tools should answer:
       | tool       | arguments                       |
       | open_cover | {"calibrator_id": "flat-panel"} |
     And each of these gated tools should be refused with SafetyUnsafe code -32010 naming monitor "weather-watcher":
-      | tool       | arguments                                                                                             |
-      | auto_focus | {"train_id": "guide", "step_size": 100, "half_width": 200} |
+      | tool         | arguments                                        |
+      | move_focuser | {"focuser_id": "main-focuser", "position": 1000} |
 
   # A rusty-photon safety monitor's reload keeps its clients
   # (rusty-photon-setup.md § A reload that keeps its clients): rp polls
