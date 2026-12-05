@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
 /// The schema version this build writes for a fresh store.
@@ -46,8 +47,9 @@ fn check_key_part(field: &'static str, value: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// What a converged search learned for one train and filter, plus the
-/// camera facts it is only valid at.
+/// What a converged search learned for one train and filter: the
+/// timing, the binning it was learned at, and the camera facts it is
+/// only valid at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlatRecord {
     pub train_id: String,
@@ -63,10 +65,13 @@ pub struct FlatRecord {
     pub brightness: u32,
     /// The median the search converged at.
     pub median_adu: u32,
+    /// The binning the search captured at, which `take_flats` captures
+    /// at too: a binning the provider names, never one it read off the
+    /// camera, so it is no camera fact.
+    pub bin_x: u8,
+    pub bin_y: u8,
     // --- the camera facts the record is only valid at ---
     pub max_adu: u32,
-    pub bin_x: u32,
-    pub bin_y: u32,
     #[serde(default)]
     pub gain: Option<i32>,
     #[serde(default)]
@@ -82,8 +87,6 @@ pub struct FlatRecord {
 pub struct CameraFacts {
     pub camera_id: String,
     pub max_adu: u32,
-    pub bin_x: u32,
-    pub bin_y: u32,
     pub gain: Option<i32>,
     pub offset: Option<i32>,
 }
@@ -117,6 +120,15 @@ impl FlatRecord {
         record_key(&self.train_id, self.filter.as_deref())
     }
 
+    /// The binning the search captured at.
+    #[must_use]
+    pub const fn binning(&self) -> Binning {
+        Binning {
+            x: self.bin_x,
+            y: self.bin_y,
+        }
+    }
+
     /// Every camera fact that differs between the record and `facts`,
     /// in a fixed order. Empty means the record is current.
     #[must_use]
@@ -137,8 +149,6 @@ impl FlatRecord {
             self.max_adu.to_string(),
             facts.max_adu.to_string(),
         );
-        check("bin_x", self.bin_x.to_string(), facts.bin_x.to_string());
-        check("bin_y", self.bin_y.to_string(), facts.bin_y.to_string());
         check("gain", fmt_optional(self.gain), fmt_optional(facts.gain));
         check(
             "offset",
@@ -420,8 +430,6 @@ mod tests {
         CameraFacts {
             camera_id: "main-cam".into(),
             max_adu: 65_535,
-            bin_x: 1,
-            bin_y: 1,
             gain: Some(100),
             offset: Some(10),
         }
@@ -663,19 +671,6 @@ mod tests {
         );
 
         let mut changed = facts();
-        changed.bin_x = 2;
-        changed.bin_y = 2;
-        let stale: Vec<String> = record
-            .stale_fields(&changed)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(
-            stale,
-            vec!["bin_x changed from 1 to 2", "bin_y changed from 1 to 2"]
-        );
-
-        let mut changed = facts();
         changed.gain = Some(120);
         assert_eq!(
             record.stale_fields(&changed)[0].to_string(),
@@ -688,6 +683,16 @@ mod tests {
             record.stale_fields(&changed)[0].to_string(),
             "offset changed from 10 to none"
         );
+    }
+
+    #[test]
+    fn a_record_at_any_binning_is_judged_by_the_camera_facts_alone() {
+        let mut record = record("main", Some("L"));
+        record.bin_x = 2;
+        record.bin_y = 2;
+        assert_eq!(record.binning(), Binning { x: 2, y: 2 });
+        let stale = record.stale_fields(&facts());
+        assert!(stale.is_empty(), "{stale:?}");
     }
 
     #[test]
