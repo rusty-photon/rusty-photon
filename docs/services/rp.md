@@ -1122,14 +1122,20 @@ Rules the table does not show:
   ([Site Configuration](#site-configuration)).
 - **Absent means unknown, never a placeholder.** A keyword whose source
   is missing is omitted rather than written as `0`, `''` or `'NA'`.
-- **Typographic variants are folded; anything else a card cannot
-  carry is left out.** In a target, filter, telescope or device name,
-  typographic dashes, quotes (curly, low-9 and guillemets) and spaces
-  become their ASCII look-alikes (`Pleiades – M45` → `Pleiades - M45`,
-  `„M31“` → `"M31"`) — deliberately one name, since editors substitute
-  them for the ASCII forms — and the invisible characters copy-paste
-  carries (zero-width space and joiners, word joiner, byte order mark,
-  soft hyphen) are dropped. The fold is rp-fits' `fold_to_ascii`. A value a card still cannot carry exactly
+- **Typographic variants and accents are folded; anything else a card
+  cannot carry is left out.** In a target, filter, telescope or device
+  name, typographic dashes, quotes (curly, low-9 and guillemets) and
+  spaces become their ASCII look-alikes (`Pleiades – M45` → `Pleiades -
+  M45`, `„M31“` → `"M31"`) — deliberately one name, since editors
+  substitute them for the ASCII forms. An accented letter loses its
+  accent (`Hélix` → `Helix`), by canonical decomposition with the
+  combining marks dropped, so an accented target keeps its `OBJECT`
+  card. The invisible characters copy-paste carries (zero-width space
+  and joiners, word joiner, byte order mark, soft hyphen) are dropped.
+  The fold is rp-vocabulary's `fold_to_ascii`, the one a target's slug
+  is derived from
+  ([rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)),
+  so the two cannot drift apart. A value a card still cannot carry exactly
   drops that one card: one with any other character outside printable
   ASCII — a filter named `Hα`, a control character — or one longer than
   the card's 68 characters (an apostrophe counting twice). Neither a
@@ -4847,7 +4853,7 @@ Semantics:
   camera carry it as the FITS `TELESCOP` card and the sidecar's
   `telescope`; omitted, they carry neither — the train id is not
   substituted, since it names a light path, not an instrument. Once its
-  typographic dashes, quotes and spaces fold to ASCII (as every
+  typographic dashes, quotes, spaces and accents fold to ASCII (as every
   free-text card's do — [FITS header](#fits-header)), it must fit one
   FITS string card: 1 to 68 printable ASCII characters, an apostrophe
   counting twice. Anything else is rejected at load, so the card can
@@ -7114,13 +7120,23 @@ of the same object — the protection applies to every writer, not only
 the bridge.
 
 Every base — `catalog_ref` or `display_name`, add form or import form —
-goes through the one derivation, `TargetSlug::from_display_name`:
-whitespace runs collapse to a hyphen and the result is lower-cased, so
-`"Comet Test"` → `comet-test` and `"NGC 7000"` → `ngc-7000`. Tools that
-take a `slug` parameter parse it with `TargetSlug::new`, which rejects
-whitespace rather than normalizing it and names the derived form in the
-error. See [rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)
-for why the lossy step is deliberately confined to one function.
+goes through the one derivation, `TargetSlug::from_display_name`. The
+name folds to ASCII by the fold the FITS cards are written with
+([FITS header](#fits-header)), apostrophes are dropped, and a `+`
+before a digit (a declination's sign) becomes `p`. Whitespace and every
+other character outside `[A-Za-z0-9-]` break words, and the lower-cased
+words join with a hyphen. So `"Comet Test"` → `comet-test`,
+`"NGC 7000"` → `ngc-7000`, `"Pleiades (M45)"` → `pleiades-m45`,
+`"Barnard's Loop"` → `barnards-loop` and `"J2059+4432"` → `j2059p4432`.
+The display name keeps its punctuation for the targets inbox and the
+`OBJECT` header. A name that
+leaves nothing to derive a slug from, such as `"(?)"`, fails the add.
+Tools that take a `slug` parameter parse it with `TargetSlug::new`,
+which rejects whitespace and punctuation rather than normalizing them,
+and names the derived form in the error. See
+[rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)
+for the full derivation and for why the lossy step is deliberately
+confined to one function.
 
 ### Writer identity
 
@@ -7191,8 +7207,10 @@ Semantics that differ from an operator add:
   (East = Δα·cos δ, North = Δδ, each component rendered to 0.1′ with a
   trailing `.0` stripped and a component under 0.05′ omitted) — reads
   as *how this framing differs*. No hit falls back to the IAU-style
-  truncated coordinate form `"J2059+4432"` (`Jhhmm±ddmm`), whose slug
-  (`j2059p4432`, `p`/`m` for the sign) matches by construction. Its RA
+  truncated coordinate form `"J2059+4432"` (`Jhhmm±ddmm`). Its slug
+  comes from the same derivation as every other name's (`j2059p4432`,
+  and `j0530-0045` for a southern `"J0530-0045"`), so an operator who
+  adds the name the inbox shows lands on the imported row. Its RA
   part runs from `J0000` to `J2359`: an RA a hair below 24 h, which
   rounding to the micro-minute carries to 24h00m, names as `J2359`. Names
   are initial values only: `display_name` stays freely editable, and
