@@ -3229,10 +3229,28 @@ it is registered and in learning on its connect whether a CFW answers.
   throughout, and a reconnect finds the wheel on slot 0
   ([record](../validation/2026-12-05-qhy-camera-qhy178m-cfw-linux-power-cut/README.md)).
   A write of the slot a wheel rests on takes one status read, 256 ms, once
-  the connection has moved the wheel. The
-  Windows SDK reports a homing wheel as moving (FW7), so there the
-  move goes out unprimed, the homing drops it, and it fails at its deadline
-  (FW8); that is not measured.
+  the connection has moved the wheel.
+
+  The Windows SDK answers `N`, a wheel moving (FW7), through the cut and the
+  homing, whatever was commanded before. Measured on the same camera and
+  wheel in a Windows 11 KVM guest with SDK 26.06.04 (3 of 3, 149 reads): each
+  status read returned in ≈100–110 ms, and the slot count failed and the
+  plug query answered `false` for the same stretch. So there a write of the
+  slot the wheel was left on always finds it elsewhere, and no status names
+  a slot during an outage. The move goes out unprimed, since the wheel has
+  reported itself moving, and the wheel drops it. `Position` reads the
+  moving sentinel until the homing ends. Then it names the slot if the wheel
+  homed onto it, slot 0. Otherwise the move fails at its deadline (FW8), and
+  the next write sends the wheel there. rp's `set_filter` waits through the
+  moving sentinel, so no frame is taken through a homing wheel under either
+  SDK. Through the service (2 of 2): a write 5 s into the cut went out in
+  0.40 s, one 1 s after the power returned found that move under way and
+  sent nothing, `Position` read the moving sentinel, and the wheel
+  reconnected on the slot written
+  ([record](../validation/2026-12-05-qhy-camera-qhy178m-cfw-windows-power-cut/README.md)).
+  A connection whose first move went out unprimed, after the process saw
+  `N`, knows no slot sent before the last until it moves again, so a write
+  of the slot the wheel rests on there reads the slot count too, ≈1 s.
 
   Only a write asks, not `Position`. Every query that could tell is a serial
   round trip through the camera: at rest the status takes ≈255 ms, the plug

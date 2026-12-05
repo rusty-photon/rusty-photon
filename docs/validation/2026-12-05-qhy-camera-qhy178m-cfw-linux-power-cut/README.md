@@ -52,10 +52,10 @@ round's head, and off after it. Times below are UTC.
 `ErrorCount` / `IssueCount` / `ConfigurationAlertCount` / `TimingIssuesCount` are all
 **0**, on `b2880f8a` and again on `ed6d8216` ([log](alpacaprotocol-filterwheel-ed6d8216.log),
 [log](conformance-filterwheel-ed6d8216.log), [results](conformance-filterwheel-results-ed6d8216.json)),
-with the same timings. ConformU's second move to slot 6, with the wheel already on slot 6, is the
-write FW9 reads first: it was written in 0.256 s. Its first move, on a fresh
-connection, went through FW7's prime and was written in 0.773 s, and its other moves
-in 0.021 s. The camera's suites were not run: the change does not reach the camera.
+with the same timings. ConformU makes two repeat moves, to slot 6 and later to slot 0, each
+with the wheel already there: those are the writes FW9 reads first, and each was written
+in 0.256–0.258 s. Its first move, on a fresh connection, went through FW7's prime and
+was written in 0.773 s, and its other moves in 0.021 s. The camera's suites were not run: the change does not reach the camera.
 
 ## What the wheel answers through a cut
 
