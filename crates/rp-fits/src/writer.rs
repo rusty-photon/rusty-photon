@@ -15,6 +15,9 @@
 
 use std::io::Write;
 
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
+
 use crate::error::FitsError;
 
 /// Size of a FITS block.
@@ -481,20 +484,23 @@ fn push_padded_left(out: &mut Vec<u8>, value: &[u8], width: usize) {
     out.extend_from_slice(value);
 }
 
-/// Free text with its typographic look-alikes folded to ASCII.
+/// Free text with its typographic look-alikes and accents folded to ASCII.
 ///
 /// The form a string card can carry: dashes, quotes (curly, low-9,
 /// guillemets) and spaces become `-`, `'`, `"` and ` ` (`Pleiades – M45` →
-/// `Pleiades - M45`, `„M31“` → `"M31"`), and the invisible characters
-/// copy-paste carries (zero-width space and joiners, word joiner, byte
-/// order mark, soft hyphen) are dropped. Every other character passes
-/// through for [`Keyword::new`] to judge: a value with no ASCII
-/// stand-in (`Hα`), or one longer than a card, is still refused, since
-/// neither a substitute nor a cut would keep it distinct.
+/// `Pleiades - M45`, `„M31“` → `"M31"`), an accented letter loses its
+/// accent (`Hélix` → `Helix`: canonical decomposition with the combining
+/// marks dropped, the fold a target slug takes), and the invisible
+/// characters copy-paste carries (zero-width space and joiners, word
+/// joiner, byte order mark, soft hyphen) are dropped. Every other
+/// character passes through for [`Keyword::new`] to judge: a value with no
+/// ASCII stand-in (`Hα`), or one longer than a card, is still refused,
+/// since neither a substitute nor a cut would keep it distinct.
 #[must_use]
 pub fn fold_to_ascii(value: &str) -> String {
     value
-        .chars()
+        .nfd()
+        .filter(|&c| !is_combining_mark(c))
         .filter_map(|c| match c {
             '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => None,
             '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' => Some(' '),
@@ -912,6 +918,14 @@ mod tests {
         ] {
             assert_eq!(fold_to_ascii(pasted), "M31", "{pasted:?}");
         }
+    }
+
+    #[test]
+    fn fold_to_ascii_folds_an_accented_letter_to_its_base_letter() {
+        assert_eq!(fold_to_ascii("H\u{e9}lix"), "Helix");
+        assert_eq!(fold_to_ascii("A\u{f1}a\u{f1}uca"), "Ananuca");
+        // Already decomposed: the combining mark alone is dropped.
+        assert_eq!(fold_to_ascii("He\u{301}lix"), "Helix");
     }
 
     #[test]

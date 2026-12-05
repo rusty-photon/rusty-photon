@@ -8,9 +8,9 @@
 //! pixel array, not the exposure. The sidecar is the record, and `rp`
 //! never reads a fact back from the header (rp.md §"Ground rules").
 //! A card whose source is absent is left out, never written as a
-//! placeholder. Free text has its typographic punctuation folded to
-//! ASCII; a value `rp-fits` still refuses (`Hα`, one longer than a
-//! card) drops only that card — no header problem fails a capture. `DOC_ID` is not built here: [`super::fits`] stamps
+//! placeholder. Free text has its typographic punctuation and its
+//! accents folded to ASCII; a value `rp-fits` still refuses (`Hα`, one
+//! longer than a card) drops only that card — no header problem fails a capture. `DOC_ID` is not built here: [`super::fits`] stamps
 //! it on every write.
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -1165,6 +1165,19 @@ mod tests {
         assert_eq!(
             value_of(&cards, "OBJECT"),
             Some(KeywordValue::Str("Pleiades - M45".into()))
+        );
+    }
+
+    /// `add_target` accepts an accented display name; its frames still
+    /// carry `OBJECT`, accent folded, as the slug is.
+    #[test]
+    fn an_accented_target_name_keeps_its_object_card() {
+        let mut doc = full_document();
+        doc.target.as_mut().unwrap().display_name = Some("H\u{e9}lix".to_string());
+        let cards = cards(&doc);
+        assert_eq!(
+            value_of(&cards, "OBJECT"),
+            Some(KeywordValue::Str("Helix".into()))
         );
     }
 
