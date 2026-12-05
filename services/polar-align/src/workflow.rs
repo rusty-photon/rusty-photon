@@ -11,6 +11,8 @@ use serde::Serialize;
 use tokio::sync::{Notify, RwLock};
 use tracing::{debug, info, warn};
 
+use rp_mcp_client::lease::RENEW_EVERY;
+
 use crate::config::{MeasurementMode, PolarAlignConfig, SiteConfig};
 use crate::ephemeris::EphemerisCtx;
 use crate::error::{PolarAlignError, Result};
@@ -19,7 +21,7 @@ use crate::math::{
     relative_rotation, rotation_between, unit_from_radec, wcs_pixel_to_sky, wcs_sky_to_pixel,
     AlignmentErrors, Mat3, SolvedFrame, Vec3,
 };
-use crate::mcp_client::{DetectedStar, McpClient, SolveResult};
+use crate::mcp_client::{CameraInfo, DetectedStar, McpClient, SolveResult};
 
 /// Measurement targets below this observed altitude abort before any
 /// motion — near-horizon exposures are refraction-dominated garbage.
@@ -222,7 +224,23 @@ pub async fn run(
     config: &PolarAlignConfig,
     shared: &WorkflowShared,
 ) -> Result<WorkflowSummary> {
-    let result = run_inner(mcp, config, shared).await;
+    // The run's train lease (docs/services/polar-align.md § The train
+    // lease): taken before the first call, renewed through the solves,
+    // the settles and the waits, released after the cleanup.
+    let result = async {
+        mcp.acquire_lease().await?;
+        let renewals = async {
+            loop {
+                tokio::time::sleep(RENEW_EVERY).await;
+                mcp.renew_lease().await;
+            }
+        };
+        tokio::select! {
+            result = run_inner(mcp, config, shared) => result,
+            () = renewals => unreachable!("the renewals never end"),
+        }
+    }
+    .await;
 
     if let Err(ref e) = result {
         warn!(error = %e, "polar alignment workflow failed");
@@ -242,6 +260,7 @@ pub async fn run(
         status.awaiting_point = None;
         status.error = Some(e.to_string());
     }
+    mcp.release_lease().await;
 
     result
 }
@@ -277,6 +296,19 @@ async fn resolve_site(mcp: &McpClient, config: &PolarAlignConfig) -> Result<Site
     })
 }
 
+/// The sensor bounds of the camera of the configured train, which takes
+/// the alignment exposures.
+async fn train_camera(mcp: &McpClient, config: &PolarAlignConfig) -> Result<CameraInfo> {
+    let train = mcp.get_train_info(&config.train_id).await?;
+    let camera_id = train.camera_id.ok_or_else(|| {
+        PolarAlignError::Workflow(format!(
+            "train '{}' has no camera to take the alignment exposures",
+            config.train_id
+        ))
+    })?;
+    mcp.get_camera_info(&camera_id).await
+}
+
 #[expect(
     clippy::significant_drop_tightening,
     reason = "the adjustment entry borrows the status guard through the field updates; the scope is already minimal"
@@ -292,7 +324,7 @@ async fn run_inner(
     // Preflight: sensor bounds for the overlay, park and tracking
     // state before any motion. Manual rotation drives no mount and
     // skips the mount preflight entirely.
-    let camera = mcp.get_camera_info(&config.camera_id).await?;
+    let camera = train_camera(mcp, config).await?;
     if config.measurement.mode != MeasurementMode::ManualRotation {
         mount_preflight(mcp).await?;
     }
@@ -564,7 +596,7 @@ async fn measure_sweep(
         }
 
         let capture = mcp
-            .capture(&config.camera_id, config.measurement.exposure)
+            .capture(&config.train_id, config.measurement.exposure)
             .await?;
         shared.record_latest_image(&capture.image_path).await;
         let solve = mcp
@@ -836,7 +868,7 @@ async fn adjustment_iteration(
     sensor: (u32, u32),
 ) -> Result<(MeasurementStatus, AdjustmentStatus)> {
     let capture = mcp
-        .capture(&config.camera_id, config.adjustment.exposure)
+        .capture(&config.train_id, config.adjustment.exposure)
         .await?;
     let solve = mcp
         .plate_solve(

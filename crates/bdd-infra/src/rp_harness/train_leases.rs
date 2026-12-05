@@ -1,8 +1,9 @@
 //! `rp`'s train leases as a scenario sees them (rp.md § Train Lease).
 //!
-//! Another workflow's lease taken through `acquire_train_lease`, and the
-//! leases `list_train_leases` reports. The steps of every suite that
-//! checks a workflow's lease share these.
+//! Another workflow's lease taken through `acquire_train_lease`, the
+//! leases `list_train_leases` reports, and an operator's release by a
+//! lease's handle. The steps of every suite that checks a workflow's
+//! lease share these.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -104,4 +105,22 @@ pub async fn await_none_held_by(rp: &McpTestClient, holder: &str, within: Durati
     gone.unwrap_or_else(|_| {
         panic!("rp still lists a lease held by {holder} after {within:?}: {last:?}")
     });
+}
+
+/// Release the lease `holder` holds by its handle, as an operator would.
+///
+/// # Panics
+///
+/// When `rp` lists no lease held by `holder`, or does not release it.
+pub async fn release_by_handle(rp: &McpTestClient, holder: &str) {
+    let lease = await_held_by(rp, holder, Duration::from_secs(10)).await;
+    let handle = lease
+        .get("handle")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the lease of {holder} carries no handle: {lease}"));
+    let released = rp
+        .call_tool("release_train_lease", json!({ "handle": handle }))
+        .await
+        .unwrap_or_else(|e| panic!("rp did not release the lease of {holder}: {e}"));
+    assert_eq!(released.get("released"), Some(&json!(true)), "{released}");
 }

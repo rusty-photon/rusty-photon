@@ -7,7 +7,7 @@
 //! `bdd_infra::rp_harness`; everything below is per-scenario
 //! accumulator state.
 
-use bdd_infra::rp_harness::{PlateSolverStub, RpConfigBuilder};
+use bdd_infra::rp_harness::{OpticalTrainConfig, PlateSolverStub, RpConfigBuilder};
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
 use cucumber::World;
@@ -80,6 +80,10 @@ pub struct PolarAlignWorld {
     // --- REST API state ---
     pub last_api_status: Option<u16>,
     pub last_api_body: Option<Value>,
+
+    /// Another MCP client's call of `rp`'s `slew`, while a run holds the
+    /// mount.
+    pub other_slew: Option<Result<Value, String>>,
 }
 
 impl PolarAlignWorld {
@@ -104,7 +108,7 @@ impl PolarAlignWorld {
     pub fn polar_align_service_config() -> Value {
         serde_json::json!({
             "server": { "port": 0 },
-            "camera_id": "main-cam",
+            "train_id": "main",
             "mount_id": "mount",
             "site": {
                 "latitude_deg": SITE_LATITUDE_DEG,
@@ -129,6 +133,21 @@ impl PolarAlignWorld {
         }
         if let Some(mount) = &self.mount {
             builder.with_mount(mount.clone());
+        }
+        // The imaging train the polar-align config names, on the
+        // scenario's camera.
+        if let Some(camera) = self.cameras.first() {
+            builder.add_optical_train(OpticalTrainConfig {
+                telescope: None,
+                aperture_mm: None,
+                obstruction_mm: None,
+                id: "main".to_string(),
+                purpose: Some("imaging".to_string()),
+                focal_length_mm: None,
+                default_position_angle_degrees: None,
+                devices: vec![camera.id.clone()],
+                auto_focus: None,
+            });
         }
         if let Some(plate_solver) = &self.plate_solver {
             builder.with_plate_solver(plate_solver.clone());

@@ -72,10 +72,6 @@ Accessibility"); `/status` carries their paths, never pixels.
 
 ### The train lease
 
-The lease below is designed in
-[docs/plans/train-leases.md](../plans/train-leases.md) and not built
-yet: stage L5 builds it.
-
 A run holds its train and the mount under a
 [train lease](rp.md#train-lease) from its first call to `rp` to its
 last. While it holds them, `rp` refuses at once every other workflow's
@@ -409,10 +405,7 @@ built-in default config). Run by the Windows SCM without the file, the
 service stops at once with exit code 0, which the failure actions leave
 alone (`ServiceRunner::condition_path_exists`;
 [ADR-025](../decisions/025-config-gated-services-gate-themselves-on-windows.md)).
-`deny_unknown_fields` throughout. `train_id` is designed with
-[the train lease](#the-train-lease) and not built yet: stage L5 builds
-it, and until then the field is `camera_id`, which names the camera
-itself.
+`deny_unknown_fields` throughout.
 
 ```json
 {
@@ -568,8 +561,10 @@ services/polar-align/src/
   error.rs           Error types (thiserror)
   routes.rs          Axum router: /runs, /status, /health,
                      /measure/continue, /adjust/finish, /preview.png
-  mcp_client.rs      rp-mcp-client wrapper
-  workflow.rs        Measurement + adjustment orchestration, cleanup guard
+  mcp_client.rs      rp-mcp-client wrapper; calls under the run's train lease
+                     (rp-mcp-client's RunLease, claiming the mount)
+  workflow.rs        Measurement + adjustment orchestration, cleanup guard; the
+                     lease taken, renewed and released around the run
   math.rs            Axis, attitude, error decomposition, target projection
   ephemeris.rs       ICRS→observed, LST, refracted pole (rp-ephemeris)
   preview.rs         FITS → stretched grayscale PNG for /preview.png
@@ -607,11 +602,14 @@ Per `docs/skills/testing.md`.
   scenario runs a site-less plugin config against an rp whose `site`
   block matches OmniSim's default mount site (rp validates the two
   against each other on connect). The preview endpoint is asserted
-  on the real FITS frames rp captures from the simulator. With
-  [the train lease](#the-train-lease), which stage L5 builds, the
-  scenarios add a run that another workflow's lease on its train or
-  the mount ends on `/status` with nothing moved, and a slew from
-  another client that `rp` refuses while a run holds the mount.
+  on the real FITS frames rp captures from the simulator. `train_lease.feature`
+  pins [the train lease](#the-train-lease): a run holds its train and
+  the mount under a lease of `polar-align`, `rp` refusing another
+  client's slew meanwhile, and gives it back at `/adjust/finish`; a run
+  whose train another workflow's lease holds ends on `/status` in
+  `phase: "error"` naming that lease, with no capture taken; and an
+  operator's release of the run's lease by its handle ends the run in
+  `phase: "error"`, naming the release.
 - **Preview unit tests** render synthetic FITS written through
   `rp-fits` and decode the PNG back: dimensions follow the width
   clamp, the stretch spans the output range, a constant frame is
