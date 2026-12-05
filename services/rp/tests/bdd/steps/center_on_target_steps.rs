@@ -33,6 +33,7 @@ use serde_json::{Map, Value};
 
 use bdd_infra::rp_harness::{
     CameraConfig, CannedWcs, MountConfig, PlateSolverConfig, PlateSolverStub, StubBehavior,
+    StubResponse,
 };
 
 use crate::steps::tool_steps::{add_camera, ensure_mcp_client, ensure_omnisim, start_rp};
@@ -58,22 +59,66 @@ async fn stub_plate_solver_sequence(world: &mut RpWorld, step: &Step) {
             2,
             "table row must have ra_center, dec_center: {row:?}"
         );
-        let ra_center: f64 = row[0]
-            .parse()
-            .unwrap_or_else(|_| panic!("ra_center must be f64, got {}", row[0]));
-        let dec_center: f64 = row[1]
-            .parse()
-            .unwrap_or_else(|_| panic!("dec_center must be f64, got {}", row[1]));
-        responses.push(CannedWcs {
-            ra_center,
-            dec_center,
-            pixel_scale_arcsec: 1.05,
-            rotation_deg: 12.3,
-            solver: "stub-astap-1.0".to_string(),
-            wcs_matrix: None,
-        });
+        responses.push(canned_wcs(&row[0], &row[1]));
     }
-    let stub = PlateSolverStub::start(StubBehavior::Sequence(responses)).await;
+    start_sequence_stub(world, StubBehavior::wcs_sequence(responses)).await;
+}
+
+/// The per-call sequence with frames that do not solve among those
+/// that do: a `response` of `wcs` answers with the row's center, any
+/// other value is the wrapper error code the call answers with, its
+/// center cells left empty.
+#[given("a stub plate solver returning these per-call responses:")]
+async fn stub_plate_solver_mixed_sequence(world: &mut RpWorld, step: &Step) {
+    let table = step
+        .table
+        .as_ref()
+        .expect("step requires a data table of per-call responses");
+    let mut responses = Vec::new();
+    for row in table.rows.iter().skip(1) {
+        assert_eq!(
+            row.len(),
+            3,
+            "table row must have response, ra_center, dec_center: {row:?}"
+        );
+        let response = match row[0].as_str() {
+            "wcs" => StubResponse::Wcs(canned_wcs(&row[1], &row[2])),
+            code => StubResponse::Error {
+                code: code.to_string(),
+                message: stub_error_message(code).to_string(),
+            },
+        };
+        responses.push(response);
+    }
+    start_sequence_stub(world, StubBehavior::Sequence(responses)).await;
+}
+
+fn canned_wcs(ra_center: &str, dec_center: &str) -> CannedWcs {
+    CannedWcs {
+        ra_center: ra_center
+            .parse()
+            .unwrap_or_else(|_| panic!("ra_center must be f64, got {ra_center}")),
+        dec_center: dec_center
+            .parse()
+            .unwrap_or_else(|_| panic!("dec_center must be f64, got {dec_center}")),
+        pixel_scale_arcsec: 1.05,
+        rotation_deg: 12.3,
+        solver: "stub-astap-1.0".to_string(),
+        wcs_matrix: None,
+    }
+}
+
+/// The message the wrapper sends with `code` (plate-solver.md § HTTP API).
+fn stub_error_message(code: &str) -> &'static str {
+    match code {
+        "solve_failed" => "ASTAP exited with code 1",
+        "solve_timeout" => "solve timed out (terminated)",
+        other => panic!("no stub message for plate-solver error code {other:?}"),
+    }
+}
+
+async fn start_sequence_stub(world: &mut RpWorld, behavior: StubBehavior) {
+    let stub = PlateSolverStub::start(behavior).await;
     world.plate_solver = Some(PlateSolverConfig {
         url: stub.url.clone(),
         timeout: None,
@@ -189,28 +234,58 @@ fn center_on_target_attempts(world: &mut RpWorld, expected: i64) {
     assert_eq!(actual, expected);
 }
 
+/// Reads the iterations of the last call, a success's result or the
+/// structured content of its tool error alike.
 #[then(expr = "the center_on_target iterations[{int}] action should be {string}")]
 fn center_on_target_iteration_action(world: &mut RpWorld, index: usize, expected: String) {
-    let result = world
-        .last_center_on_target_result
-        .as_ref()
-        .expect("no center_on_target result");
-    let iterations = result
-        .get("iterations")
-        .and_then(|v| v.as_array())
-        .unwrap_or_else(|| panic!("expected 'iterations' array in result, got: {result:?}"));
-    let entry = iterations.get(index).unwrap_or_else(|| {
-        panic!(
-            "iterations has only {} entries, asked for index {}",
-            iterations.len(),
-            index
-        )
-    });
+    let entry = recorded_iteration(world, index);
     let actual = entry
         .get("action")
         .and_then(|v| v.as_str())
         .unwrap_or_else(|| panic!("iteration {index} has no 'action' field: {entry:?}"));
     assert_eq!(actual, expected);
+}
+
+#[then(expr = "the center_on_target iterations[{int}] error should contain {string}")]
+fn center_on_target_iteration_error(world: &mut RpWorld, index: usize, needle: String) {
+    let entry = recorded_iteration(world, index);
+    let actual = entry
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("iteration {index} has no 'error' field: {entry:?}"));
+    assert!(
+        actual.contains(&needle),
+        "expected iteration {index}'s error to contain '{needle}', got '{actual}'"
+    );
+}
+
+#[then(expr = "the center_on_target error should carry {int} iteration(s)")]
+fn center_on_target_error_iterations(world: &mut RpWorld, expected: usize) {
+    let error = last_center_on_target_error(world);
+    let content = world
+        .last_center_on_target_error_content
+        .as_ref()
+        .unwrap_or_else(|| panic!("the tool error carries no structured content: {error}"));
+    let iterations = content
+        .get("iterations")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("expected an 'iterations' array in the error's content, got: {content:?}")
+        });
+    assert_eq!(
+        iterations.len(),
+        expected,
+        "expected {expected} iterations on the error, got: {iterations:?}"
+    );
+}
+
+#[then("the center_on_target error should carry no iterations")]
+fn center_on_target_error_carries_none(world: &mut RpWorld) {
+    last_center_on_target_error(world);
+    assert_eq!(
+        world.last_center_on_target_error_content, None,
+        "expected a tool error without structured content"
+    );
 }
 
 #[then(expr = "the center_on_target result should contain {string}")]
@@ -278,6 +353,35 @@ fn mount_position_approx(world: &mut RpWorld, expected_ra: f64, expected_dec: f6
 
 // --- Helpers ---
 
+/// Entry `index` of the last call's iterations: the success result's,
+/// else its tool error's structured content's.
+fn recorded_iteration(world: &RpWorld, index: usize) -> &Value {
+    let source = world
+        .last_center_on_target_result
+        .as_ref()
+        .or(world.last_center_on_target_error_content.as_ref())
+        .expect("no center_on_target result or error content");
+    let iterations = source
+        .get("iterations")
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("expected an 'iterations' array, got: {source:?}"));
+    iterations.get(index).unwrap_or_else(|| {
+        panic!(
+            "iterations has only {} entries, asked for index {}",
+            iterations.len(),
+            index
+        )
+    })
+}
+
+/// The last call's tool error message; panics if the call succeeded.
+fn last_center_on_target_error(world: &RpWorld) -> &str {
+    match world.last_tool_result.as_ref().expect("no tool result") {
+        Ok(v) => panic!("expected center_on_target to fail, got: {v:?}"),
+        Err(e) => e,
+    }
+}
+
 /// Baseline arg map representing a "valid" `center_on_target` call.
 /// Individual scenarios mutate this baseline (insert override / remove
 /// field) before dispatching, so that the missing-parameter and
@@ -304,14 +408,12 @@ fn baseline_args() -> Map<String, Value> {
 
 async fn call_center_on_target(world: &mut RpWorld, args: Map<String, Value>) {
     ensure_mcp_client(world).await;
-    let result = world
+    let (result, error_content) = world
         .mcp()
-        .call_tool("center_on_target", Value::Object(args))
+        .call_tool_with_error_content("center_on_target", Value::Object(args))
         .await;
-    match &result {
-        Ok(v) => world.last_center_on_target_result = Some(v.clone()),
-        Err(_) => world.last_center_on_target_result = None,
-    }
+    world.last_center_on_target_result = result.as_ref().ok().cloned();
+    world.last_center_on_target_error_content = error_content;
     world.last_tool_result = Some(result);
 }
 

@@ -118,24 +118,57 @@ impl McpTestClient {
         tool_name: &str,
         arguments: Value,
     ) -> (Result<Value, String>, Option<u16>) {
-        let args = arguments.as_object().cloned().unwrap_or_default();
-        let call = self.client.call_tool_result(tool_name, args);
-        match tokio::time::timeout(MCP_CALL_TIMEOUT, call).await {
-            Err(_) => (
-                Err(format!(
-                    "{}: MCP call timed out after {}s with no response — the rp MCP \
-                     transport was almost certainly torn down mid-request (see MCP_CALL_TIMEOUT)",
-                    tool_name,
-                    MCP_CALL_TIMEOUT.as_secs()
-                )),
-                None,
-            ),
-            Ok(Err(e)) => (Err(call_error_message(tool_name, e)), None),
-            Ok(Ok(result)) => (
+        match self.call_tool_result(tool_name, arguments).await {
+            Err(message) => (Err(message), None),
+            Ok(result) => (
                 rp_mcp_client::tool_result_value(&result)
                     .map_err(|e| call_error_message(tool_name, e)),
                 rp_mcp_client::ascom_error_code(&result),
             ),
+        }
+    }
+
+    /// [`Self::call_tool`], with the structured content of a failed tool
+    /// call: `None` for a success and for an error that carries none.
+    pub async fn call_tool_with_error_content(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> (Result<Value, String>, Option<Value>) {
+        match self.call_tool_result(tool_name, arguments).await {
+            Err(message) => (Err(message), None),
+            Ok(result) => {
+                let content = if result.is_error.unwrap_or(false) {
+                    result.structured_content.clone()
+                } else {
+                    None
+                };
+                (
+                    rp_mcp_client::tool_result_value(&result)
+                        .map_err(|e| call_error_message(tool_name, e)),
+                    content,
+                )
+            }
+        }
+    }
+
+    /// The raw result of one tool call, bounded by `MCP_CALL_TIMEOUT`.
+    async fn call_tool_result(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let args = arguments.as_object().cloned().unwrap_or_default();
+        let call = self.client.call_tool_result(tool_name, args);
+        match tokio::time::timeout(MCP_CALL_TIMEOUT, call).await {
+            Err(_) => Err(format!(
+                "{}: MCP call timed out after {}s with no response — the rp MCP \
+                 transport was almost certainly torn down mid-request (see MCP_CALL_TIMEOUT)",
+                tool_name,
+                MCP_CALL_TIMEOUT.as_secs()
+            )),
+            Ok(Err(e)) => Err(call_error_message(tool_name, e)),
+            Ok(Ok(result)) => Ok(result),
         }
     }
 

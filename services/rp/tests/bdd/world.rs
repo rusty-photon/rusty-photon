@@ -203,6 +203,9 @@ pub struct RpWorld {
     pub last_guider_result: Option<Value>,
     /// Last `center_on_target` result
     pub last_center_on_target_result: Option<Value>,
+    /// Structured content of the last `center_on_target` call's tool
+    /// error (`None` after a success, or an error that carries none)
+    pub last_center_on_target_error_content: Option<Value>,
     /// Last exposure document fetched via GET /api/documents/{id}
     pub last_exposure_document: Option<Value>,
     /// Last response status from GET /api/images/{id}
