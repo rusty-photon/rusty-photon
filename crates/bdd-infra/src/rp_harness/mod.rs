@@ -58,7 +58,7 @@ pub use config::{
     STARLESS_THRESHOLD_SIGMA,
 };
 pub use focus_model_provider::{
-    starless_focus_train, FocusModelProvider, FOCUS_MODEL_PROVIDER_NAME,
+    starless_focus_train, FocusModelProvider, FOCUS_MODEL_GATED_TOOLS, FOCUS_MODEL_PROVIDER_NAME,
     FOCUS_MODEL_REQUIRED_RP_TOOLS, FOCUS_MODEL_TOOLS,
 };
 pub use guider_stub::{

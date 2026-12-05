@@ -28,8 +28,8 @@ use crate::world::{build_focus_model_config, FocusModelWorld};
 /// The registration name rp knows the provider by.
 const PROVIDER_NAME: &str = "focus-model";
 
-/// The tools the provider offers; the registration ungates all eight
-/// (docs/services/focus-model.md § Registration in rp).
+/// The tools the provider offers (docs/services/focus-model.md
+/// § Registration in rp).
 const PROVIDER_TOOLS: [&str; 8] = [
     "focus_train",
     "determine_filter_offsets",
@@ -41,8 +41,12 @@ const PROVIDER_TOOLS: [&str; 8] = [
     "reset_focus_model",
 ];
 
+/// The two the registration leaves gated: they re-centre the target
+/// after a sweep through the guide camera, which slews the mount.
+const GATED_TOOLS: [&str; 2] = ["focus_train", "determine_filter_offsets"];
+
 /// The rp tools the provider calls — the registration's `requires_tools`.
-const REQUIRED_RP_TOOLS: [&str; 15] = [
+const REQUIRED_RP_TOOLS: [&str; 17] = [
     "get_train_info",
     "get_refocus_plan",
     "get_focuser_position",
@@ -55,7 +59,9 @@ const REQUIRED_RP_TOOLS: [&str; 15] = [
     "get_guiding_stats",
     "pause_guiding",
     "resume_guiding",
-    "auto_focus",
+    "stop_guiding",
+    "start_guiding",
+    "center_on_target",
     "acquire_train_lease",
     "release_train_lease",
 ];
@@ -518,6 +524,23 @@ fn tool_list_includes(world: &mut FocusModelWorld, tool: String) {
     assert!(tools.contains(&tool), "tool list lacks {tool}: {tools:?}");
 }
 
+#[then(expr = "the safety status should list {string} as gated")]
+async fn safety_status_lists_gated(world: &mut FocusModelWorld, tool: String) {
+    ensure_mcp_client(world).await;
+    let status = world
+        .mcp()
+        .call_tool("get_safety_status", serde_json::json!({}))
+        .await
+        .expect("get_safety_status must answer whatever the conditions");
+    let gated = status["gated"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no gated array in {status}"));
+    assert!(
+        gated.iter().any(|t| t == &tool),
+        "{tool} is not in the gated list: {status}"
+    );
+}
+
 #[then(expr = "the safety status should not list {string} as gated")]
 async fn safety_status_does_not_list_gated(world: &mut FocusModelWorld, tool: String) {
     ensure_mcp_client(world).await;
@@ -631,6 +654,12 @@ fn stub_pause_request(world: &mut FocusModelWorld) {
 fn stub_resume_request(world: &mut FocusModelWorld) {
     let resumes = world.guider().requests_to("/guiding/resume");
     assert!(!resumes.is_empty(), "the stub received no resume request");
+}
+
+#[then("the stub guider should not have received a stop request")]
+fn stub_no_stop(world: &mut FocusModelWorld) {
+    let stops = world.guider().requests_to("/guiding/stop");
+    assert!(stops.is_empty(), "the guider was stopped: {stops:?}");
 }
 
 #[then("the stub guider should not have received a pause request")]
@@ -756,6 +785,7 @@ pub async fn start_provider_then_rp(world: &mut FocusModelWorld) {
 
     let gate: serde_json::Map<String, Value> = PROVIDER_TOOLS
         .iter()
+        .filter(|tool| !GATED_TOOLS.contains(tool))
         .map(|tool| ((*tool).to_string(), Value::String("none".to_string())))
         .collect();
     world.plugin_configs.push(serde_json::json!({

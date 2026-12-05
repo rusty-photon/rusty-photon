@@ -27,9 +27,10 @@ use crate::store::{filter_sets_differ, fmt_filters, FocusRecord, FocusStore};
 use crate::sweep::check_span;
 use crate::workflow::{
     append_note, append_store_note, focus_one, lower_middle, model_label, put_back_move,
-    record_for_write, release_lease, resolve_train, resume_under, run_trains, stale_fields,
-    take_lease, within_travel, FocusRig, FocusTrainParams, Guiding, NoProgress, Outstanding,
-    Progress, Rig, RunLease, Session, TrainContext, GUIDING_NOT_RESUMED, RUN_NOT_RECORDED,
+    record_for_write, release_lease, resolve_train, restart_guiding, resume_under, run_trains,
+    stale_fields, take_lease, within_travel, Center, FocusRig, FocusTrainParams, GuideStop,
+    Guiding, NoProgress, Outstanding, Progress, Rig, Session, TrainContext, GUIDING_NOT_RESUMED,
+    RUN_NOT_RECORDED,
 };
 
 /// Rounds a call makes when it does not say.
@@ -52,6 +53,8 @@ pub struct OffsetsParams {
     pub reference: Option<String>,
     /// How many times to walk the list; default 2, at most 5.
     pub rounds: Option<u32>,
+    /// The target re-centred after the procedure on a guiding train.
+    pub center: Option<Center>,
     /// The caller's train lease; `None` takes one of the procedure's
     /// own.
     pub lease_id: Option<String>,
@@ -165,6 +168,10 @@ pub struct OffsetsView {
     pub recorded: OffsetsRecorded,
     /// How the record reads against the train now.
     pub model: String,
+    /// Whether the procedure stopped guiding and started it again.
+    pub guiding_stopped: bool,
+    /// `center_on_target`'s result when the procedure re-centred.
+    pub recentred: Option<serde_json::Value>,
 }
 
 /// The arguments resolved against the train, before anything moves.
@@ -188,6 +195,9 @@ struct Plan {
     /// Whether the train had no record when the call arrived. The first
     /// sweep's write creates one, so this too would be lost by then.
     entering_empty: bool,
+    /// On a guiding train, the guider the first sweep stops and every
+    /// later sweep finds stopped.
+    guide_stop: GuideStop,
 }
 
 impl Plan {
@@ -419,9 +429,16 @@ pub async fn determine_filter_offsets(
     // One lease for the whole procedure, taken once its refusals are
     // behind it, before the first sweep, and released after the
     // restore on every path (focus-model.md § The run's lease).
-    let own = match params.lease_id {
-        Some(_) => None,
-        None => Some(take_lease(rig, run_trains(&plan.ctx)).await?),
+    let own = if params.lease_id.is_some() {
+        None
+    } else {
+        let mut trains = run_trains(&plan.ctx);
+        if let Some(center) = &params.center {
+            if !trains.contains(&center.train_id) {
+                trains.push(center.train_id.clone());
+            }
+        }
+        Some(take_lease(rig, trains).await?)
     };
     let lease_id = params
         .lease_id
@@ -430,6 +447,21 @@ pub async fn determine_filter_offsets(
         .unwrap_or_default();
     let session = Session { rig, store, config };
     let answered = offsets_under(session, &plan, &started, progress, lease_id).await;
+    // After the restore, under the same lease: a procedure that stopped
+    // a guide run re-centres and starts guiding again.
+    let answered = restart_guiding(
+        rig,
+        &plan.guide_stop,
+        params.center.as_ref(),
+        lease_id,
+        answered,
+    )
+    .await
+    .map(|(mut view, restarted)| {
+        view.guiding_stopped = restarted.started;
+        view.recentred = restarted.recentred;
+        view
+    });
     if let Some(own) = &own {
         release_lease(rig.cleanup, own).await;
     }
@@ -513,6 +545,8 @@ async fn offsets_under(
         restored,
         recorded,
         model,
+        guiding_stopped: false,
+        recentred: None,
     })
 }
 
@@ -524,7 +558,7 @@ async fn resolve(
     params: &OffsetsParams,
 ) -> Result<Plan> {
     let ctx = resolve_train(rig, config, &params.train_id).await?;
-    ctx.check_training_run()?;
+    ctx.check_borrowed_focuser()?;
     let Some(wheel) = ctx.filter_wheel_id.clone() else {
         return Err(FocusModelError::Workflow(format!(
             "train '{}' has no filter wheel; an offset is a difference between filters",
@@ -584,6 +618,7 @@ async fn resolve(
         rounds,
         entering_stale,
         entering_empty,
+        guide_stop: GuideStop::default(),
     })
 }
 
@@ -783,14 +818,20 @@ async fn one_sweep(
     let params = FocusTrainParams {
         train_id: plan.ctx.train_id.clone(),
         filter: Some(filter.to_owned()),
-        shared: false,
+        center: None,
         lease_id: None,
     };
+    // On a guiding train every sweep runs through the guide camera: the
+    // first stops the guider, the rest find it stopped.
     let outcome = focus_one(
         session,
         &params,
         &NoProgress,
-        (Guiding::Own, RunLease::Under(lease_id)),
+        (
+            Guiding::Own,
+            lease_id,
+            plan.ctx.guiding.then_some(&plan.guide_stop),
+        ),
         outstanding,
     )
     .await;
@@ -1264,6 +1305,8 @@ mod tests {
         /// How long the wheel takes to turn, on a bench whose clock is
         /// paused and so passes only when something waits on it.
         turn: Arc<Mutex<Option<std::time::Duration>>>,
+        /// The guider's state, which a stop returns to `idle`.
+        guider: Arc<Mutex<&'static str>>,
     }
 
     /// How a focuser stops answering once its move budget runs out.
@@ -1304,7 +1347,13 @@ mod tests {
                 epoch: tokio::time::Instant::now(),
                 drift_per_minute: Arc::new(Mutex::new(0.0)),
                 turn: Arc::new(Mutex::new(None)),
+                guider: Arc::new(Mutex::new("idle")),
             }
+        }
+
+        /// The guider in `state` when the procedure begins.
+        fn guider_in(&self, state: &'static str) {
+            *self.guider.lock().unwrap() = state;
         }
 
         /// Every filter's focus moving `per_minute` steps a minute, and
@@ -1441,6 +1490,29 @@ mod tests {
                 .returning(|| Box::pin(async { Ok(true) }));
             rig.expect_pause_guiding()
                 .returning(|_| Box::pin(async { Ok(()) }));
+            let guider = Arc::clone(&self.guider);
+            rig.expect_guider_state().returning(move || {
+                let state = *guider.lock().unwrap();
+                Box::pin(async move { Ok(Some(state.to_owned())) })
+            });
+            let (guider, log) = (Arc::clone(&self.guider), Arc::clone(&self.log));
+            rig.expect_stop_guiding().returning(move |lease_id| {
+                *guider.lock().unwrap() = "idle";
+                log.lock().unwrap().push(format!(
+                    "stop {}",
+                    lease_id.unwrap_or_else(|| "-".to_owned())
+                ));
+                Box::pin(async { Ok(()) })
+            });
+            let (guider, log) = (Arc::clone(&self.guider), Arc::clone(&self.log));
+            rig.expect_start_guiding().returning(move |lease_id| {
+                *guider.lock().unwrap() = "guiding";
+                log.lock().unwrap().push(format!(
+                    "start {}",
+                    lease_id.unwrap_or_else(|| "-".to_owned())
+                ));
+                Box::pin(async { Ok(()) })
+            });
             rig.expect_get_focuser_temperature()
                 .returning(|_| Box::pin(async { Ok(Some(11.0)) }));
             let reads = Arc::clone(&self.train_reads);
@@ -2926,6 +2998,43 @@ mod tests {
                 "{entry} ran outside {id}: {log:?}"
             );
         }
+    }
+
+    /// On a guiding train the procedure stops guiding once, before its
+    /// first sweep moves anything, keeps it stopped across every sweep,
+    /// and starts it again after the restore, under the one lease.
+    #[tokio::test]
+    async fn a_guiding_trains_procedure_stops_guiding_once_and_starts_it_after_the_restore() {
+        let store = FocusStore::in_memory();
+        let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
+        bench.guides(&[]);
+        bench.guider_in("guiding");
+        let params = OffsetsParams {
+            filters: Some(vec!["Luminance".to_owned(), "Ha".to_owned()]),
+            ..params(2)
+        };
+
+        let view = run(&bench, &store, &params).await.unwrap();
+
+        assert!(view.guiding_stopped);
+        let log = bench.log();
+        let id = log
+            .iter()
+            .find_map(|entry| entry.strip_prefix("acquire "))
+            .unwrap()
+            .to_owned();
+        let at = |prefix: &str| log.iter().position(|e| e.starts_with(prefix)).unwrap();
+        let stops: Vec<_> = log.iter().filter(|e| e.starts_with("stop ")).collect();
+        let starts: Vec<_> = log.iter().filter(|e| e.starts_with("start ")).collect();
+        assert_eq!(stops, [&format!("stop {id}")], "{log:?}");
+        assert_eq!(starts, [&format!("start {id}")], "{log:?}");
+        assert!(at("stop ") < at("move "), "the stop comes first: {log:?}");
+        let last_move = log.iter().rposition(|e| e.starts_with("move ")).unwrap();
+        assert!(
+            last_move < at("start "),
+            "the start comes after the restore: {log:?}"
+        );
+        assert_eq!(log.last(), Some(&format!("release {id}")), "{log:?}");
     }
 
     /// A caller's lease is carried on every call, and the procedure

@@ -1,4 +1,4 @@
-//! BDD step definitions for a training run on a guiding train
+//! BDD step definitions for sweeps through the guide camera
 //! (`guide_training.feature`).
 //!
 //! The guiding train's camera is the simulator's camera, a roster
@@ -88,9 +88,48 @@ async fn holds_lease_on_the_mount(
     .await;
 }
 
+/// The stub answers every `guiding/stats` from here on with an error.
+#[given(expr = "the stub guider answers every state read with the error {string} {string}")]
+fn stub_state_reads_fail(world: &mut FocusModelWorld, code: String, message: String) {
+    world.guider().fail("/guiding/stats", &code, &message);
+}
+
 // ---------------------------------------------------------------------------
 // Then steps
 // ---------------------------------------------------------------------------
+
+#[then(expr = "the stub guider should have received {int} request(s) to {string}")]
+fn stub_received_requests_to(world: &mut FocusModelWorld, count: usize, path: String) {
+    let received = world.guider().requests_to(&path);
+    assert_eq!(
+        received.len(),
+        count,
+        "requests to {path}: {received:?}; all: {:?}",
+        world.guider().requests()
+    );
+}
+
+/// The stop reached the guider before the start: the sweep ran between
+/// them with the guide camera free.
+#[then("the stub guider's stop should have come before its start")]
+fn stub_stop_before_start(world: &mut FocusModelWorld) {
+    let requests = world.guider().requests();
+    let at = |path: &str| {
+        requests
+            .iter()
+            .position(|request| request.method == "POST" && request.path == path)
+            .unwrap_or_else(|| panic!("no request to {path}: {requests:?}"))
+    };
+    assert!(
+        at("/guiding/stop") < at("/guiding/start"),
+        "the start came first: {requests:?}"
+    );
+}
+
+#[then(expr = "the stub guider should be in state {string}")]
+fn stub_in_state(world: &mut FocusModelWorld, state: String) {
+    assert_eq!(world.guider().state(), state);
+}
 
 #[then(expr = "the focuser should still be at position {int}")]
 async fn focuser_still_at(world: &mut FocusModelWorld, expected: i64) {

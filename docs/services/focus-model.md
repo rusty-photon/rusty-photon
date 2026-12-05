@@ -620,7 +620,9 @@ Result:
                                                         // and nulls "runs"; "offsets_dropped"
                                                         // names what a changed reference
                                                         // invalidated
-  "model": "fresh"
+  "model": "fresh",
+  "guiding_stopped": false,                // true when the procedure stopped guiding and started it again
+  "recentred": null                        // center_on_target's result when it re-centred
 }
 ```
 
@@ -1873,9 +1875,14 @@ run's own lease is released before the call answers. With the guider
 reported guiding, the call stops it before the sweep's first move,
 sweeps, and after the put-back sends `center_on_target` when the call
 carries `center` and then a `start_guiding` with no arguments, in that
-order and under the run's lease, on the failure path too; a cancelled
-call sends neither, and a start the stub refuses fails the call with
-the run recorded. A looping guider is stopped and not started again. A
+order and under the run's lease, on the failure path too, from the
+run states `guiding` and `star_lost`. A re-centre `rp` cannot make (it
+has no plate solver in the harness) leaves guiding stopped and is named
+after the sweep's error, and a guider whose state cannot be read stops
+the call before the sweep moves anything. A looping guider is stopped
+and not started again. The unit tests pin a cancelled call, which
+sends neither, and a start that fails, which fails the call with the
+run recorded. A
 call that carries `lease_id` sends it on every actuating call and
 takes and releases no lease of its own; one without it takes one
 lease for the walk's trains and the mount before anything moves, and
