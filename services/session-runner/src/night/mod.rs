@@ -13,6 +13,7 @@ pub mod clock;
 pub mod config;
 pub mod dawn;
 pub mod dusk;
+pub mod night_lease;
 pub mod rules;
 pub mod run_list;
 pub mod schedule;
@@ -20,7 +21,7 @@ pub mod state;
 #[cfg(test)]
 mod test_rig;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,6 +36,7 @@ use tokio::sync::Notify;
 
 use crate::engine::{EngineEvent, EventIntake, SystemClock};
 use crate::events;
+use crate::lease::{LeasedClient, Persist};
 use crate::mcp_client::McpClient;
 use crate::runs::{self, AppState, StartRefused, StartRequest};
 use schedule::{KnownRun, RunSlot};
@@ -161,6 +163,27 @@ async fn drain_events(mut events: EventIntake, signals: Arc<Signals>) {
     }
 }
 
+/// Where the night's lease writes its id: `night.json`, and the place
+/// `GET /night` reads, which never shows it.
+#[must_use]
+pub fn lease_persist(status: Arc<NightStatus>, state_dir: std::path::PathBuf) -> Persist {
+    Arc::new(move |id| {
+        let status = status.clone();
+        let state_dir = state_dir.clone();
+        Box::pin(async move {
+            let Some(mut state) = status.snapshot() else {
+                debug!("no night.json yet to record the night's lease in");
+                return;
+            };
+            state.lease_id = id;
+            if let Err(e) = state.write(&state_dir).await {
+                warn!(error = %e, "cannot record the night's lease in night.json");
+            }
+            status.publish(state);
+        })
+    })
+}
+
 /// This service's run slot, as the schedule uses it.
 pub struct ServiceSlot {
     state: Arc<AppState>,
@@ -223,9 +246,21 @@ impl RunSlot for ServiceSlot {
 const CONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_CONNECT_BACKOFF: Duration = Duration::from_secs(30);
 
-/// Run the schedule for the life of the service: publish `night.json`
-/// as the last process left it, connect to `rp`, then keep the file on
-/// the night ahead.
+/// Publish `night.json` as the last process left it, and hold the
+/// night's lease under the id it keeps (design § Restarts).
+pub async fn take_up(state: &AppState) {
+    if let Some(left) = NightState::load(&state.config.state_dir).await {
+        debug!(night = %left.night, phase = ?left.phase, "night.json read");
+        if let Some(lease) = &state.night_lease {
+            lease.adopt(left.lease_id.clone());
+        }
+        state.night.publish(left);
+    }
+}
+
+/// Run the schedule for the life of the service, from the place
+/// [`take_up`] published: connect to `rp`, then keep `night.json` on the
+/// night ahead.
 pub async fn run(state: Arc<AppState>) {
     let (Some(night), Some(mcp_url)) = (
         state.config.night.as_ref(),
@@ -233,10 +268,6 @@ pub async fn run(state: Arc<AppState>) {
     ) else {
         return;
     };
-    if let Some(left) = NightState::load(&state.config.state_dir).await {
-        debug!(night = %left.night, phase = ?left.phase, "night.json read");
-        state.night.publish(left);
-    }
     let connection = state.config.rp_connection();
     let mut backoff = CONNECT_BACKOFF;
     // A failure is logged at `warn!` the first time it reads so, and at
@@ -259,6 +290,7 @@ pub async fn run(state: Arc<AppState>) {
             }
         }
     };
+    let takes_lease = takes_lease(&rp).await;
     let (events, connects) =
         events::subscribe_counting(runs::events_url(&state.config, mcp_url), &connection).await;
     let signals = Arc::new(Signals::default());
@@ -267,7 +299,12 @@ pub async fn run(state: Arc<AppState>) {
         state: state.clone(),
         mcp_url: mcp_url.to_owned(),
     };
+    // `AppState` builds the night's lease with every `night` block.
+    let Some(lease) = state.night_lease.as_deref() else {
+        return;
+    };
     info!("night schedule started");
+    let rp = LeasedClient::new(&rp, lease, &takes_lease);
     schedule::Schedule::new(schedule::Seams {
         rp: &rp,
         clock: &SystemClock,
@@ -278,9 +315,26 @@ pub async fn run(state: Arc<AppState>) {
         signals,
         safety_poll: state.config.safety_poll_interval,
         connects,
+        lease: Some(lease),
     })
     .run()
     .await;
+}
+
+/// The tools of `rp`'s catalog that take a `lease_id`, read until `rp`
+/// answers.
+async fn takes_lease(rp: &McpClient) -> HashSet<String> {
+    let mut backoff = CONNECT_BACKOFF;
+    loop {
+        match rp.list_tools().await {
+            Ok(catalog) => return crate::lease::tools_taking_a_lease(&catalog),
+            Err(e) => {
+                debug!(error = %e, wait = ?backoff, "night schedule cannot read rp's catalog yet");
+                tokio::time::sleep(backoff).await;
+                backoff = backoff.saturating_mul(2).min(MAX_CONNECT_BACKOFF);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -310,6 +310,10 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
     };
     let catalog = vec![
         spec(
+            "get_train_info",
+            object_schema(json!({ "train_id": { "type": "string" } }), &["train_id"]),
+        ),
+        spec(
             "get_camera_info",
             object_schema(json!({ "camera_id": { "type": "string" } }), &["camera_id"]),
         ),
@@ -330,18 +334,18 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
         spec(
             "set_filter",
             object_schema(
-                json!({ "filter_wheel_id": { "type": "string" },
+                json!({ "train_id": { "type": "string" },
                          "filter_name": { "type": "string" } }),
-                &["filter_wheel_id", "filter_name"],
+                &["train_id", "filter_name"],
             ),
         ),
         spec(
             "capture",
             object_schema(
-                json!({ "camera_id": { "type": "string" },
+                json!({ "train_id": { "type": "string" },
                          "duration": { "type": "string" },
                          "light_source": { "type": "string", "enum": ["panel", "sky"] } }),
-                &["camera_id", "duration"],
+                &["train_id", "duration"],
             ),
         ),
         spec(

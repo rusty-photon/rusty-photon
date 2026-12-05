@@ -189,5 +189,9 @@ where
             info!(document = %doc.name, "run stopped on request");
             RunOutcome::Stopped
         }
+        Err(exec::Interrupt::LeaseEnded(error)) => {
+            info!(document = %doc.name, %error, "the run's train lease ended for good; the run failed");
+            RunOutcome::Failed(error)
+        }
     }
 }

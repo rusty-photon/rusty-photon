@@ -117,6 +117,9 @@ pub struct SessionRunnerWorld {
     // --- REST API state ---
     pub last_api_status: Option<u16>,
     pub last_api_body: Option<Value>,
+    /// The raw body of the last answer that was not an accepted start
+    /// (`run_lease.feature`).
+    pub last_api_text: Option<String>,
 
     // --- Night schedule (`night.feature`) ---
     /// The last `GET /night` body.

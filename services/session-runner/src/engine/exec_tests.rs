@@ -1958,6 +1958,7 @@ fn sky_flat_tools(medians: Vec<u32>) -> MockTools {
 fn sky_flat_tools_with_max_adu(max_adu: u32, medians: Vec<u32>) -> MockTools {
     let medians = Mutex::new(VecDeque::from(medians));
     MockTools::new(move |_, tool, _| match tool {
+        "get_train_info" => Ok(json!({ "train_id": "main", "camera_id": "cam" })),
         "get_camera_info" => Ok(json!({
             "camera_id": "cam",
             "max_adu": max_adu,
@@ -1979,8 +1980,7 @@ fn sky_flat_tools_with_max_adu(max_adu: u32, medians: Vec<u32>) -> MockTools {
 
 fn sky_flat_params(doc: &Document, overrides: Value) -> Value {
     let mut supplied = json!({
-        "camera_id": "cam",
-        "filter_wheel_id": "fw",
+        "train_id": "main",
         "filters": [{ "name": "L", "count": 2 }, { "name": "R", "count": 1 }],
         "site_latitude_degrees": 47.5,
         "ra_offset_hours": 0.5
@@ -2018,6 +2018,7 @@ async fn test_golden_sky_flat_points_at_the_zenith_and_rescales_every_frame() {
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info",
             "get_camera_info",
             "unpark",
             "set_tracking", // on — slew requires it
@@ -2039,7 +2040,12 @@ async fn test_golden_sky_flat_points_at_the_zenith_and_rescales_every_frame() {
     );
 
     // Zenith pointing: RA = (23.75 + 0.5) mod 24, dec = the latitude.
-    let slew_args = &tools.calls()[5].1;
+    let slew_args = &tools.calls()[6].1;
+    assert_eq!(
+        tools.calls()[1].1,
+        json!({ "camera_id": "cam" }),
+        "the train's camera"
+    );
     assert_eq!(*slew_args, json!({ "ra": 0.25, "dec": 47.5 }));
     let tracking: Vec<Value> = tools
         .calls()
@@ -2305,6 +2311,7 @@ async fn test_golden_sky_flat_resumes_the_current_filter_without_recapturing() {
     // the run (an rp-outage-shaped failure). The blackboard keeps
     // flat_count = 1 under the L index marker.
     let first = MockTools::scripted(vec![
+        Ok(json!({ "train_id": "main", "camera_id": "cam" })), // get_train_info
         Ok(json!({ "max_adu": 65535, "exposure_min": "1ms", "exposure_max": "60s" })),
         Ok(json!({ "status": "ok" })),                         // unpark
         Ok(json!({ "status": "ok" })),                         // set_tracking on

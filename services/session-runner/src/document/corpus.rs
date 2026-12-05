@@ -355,6 +355,30 @@ pub(super) fn cases() -> Vec<Case> {
         ),
         // ---- invalid: instruction shape --------------------------------
         invalid(
+            "a_tool_call_names_a_lease",
+            doc(json!({
+                "tool": "capture",
+                "args": { "train_id": "main", "lease_id": "made-up" }
+            })),
+            &[("/root/args/lease_id", "a document names no `lease_id`")],
+        ),
+        invalid(
+            "a_poll_trigger_names_a_lease",
+            json!({
+                "version": 1, "name": "t",
+                "triggers": [{
+                    "id": "watch",
+                    "on": { "poll": { "tool": "get_filter", "args": { "lease_id": { "$expr": "session.lease" } }, "interval": "10s" } },
+                    "do": [ { "log": { "message": "polled" } } ]
+                }],
+                "root": { "sequence": [] }
+            }),
+            &[(
+                "/triggers/0/on/poll/args/lease_id",
+                "a document names no `lease_id`",
+            )],
+        ),
+        invalid(
             "root_not_an_object",
             doc(json!("park")),
             &[("/root", "an instruction must be a JSON object")],

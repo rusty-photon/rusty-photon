@@ -236,8 +236,9 @@ async fn start_run(
 }
 
 /// A refused start as its response: `400` for a document, parameters or
-/// catalog that fail validation, `409` for a taken slot, `502` for an
-/// unreachable `rp`, `500` for a manifest that cannot be written.
+/// catalog that fail validation, `409` for a taken slot or a train lease
+/// `rp` refused, `502` for an unreachable `rp`, `500` for a manifest
+/// that cannot be written.
 fn start_refused(refused: StartRefused, session_id: &str) -> (StatusCode, Json<Value>) {
     match refused {
         StartRefused::Invalid { message, issues } if issues.is_empty() => {
@@ -247,6 +248,7 @@ fn start_refused(refused: StartRefused, session_id: &str) -> (StatusCode, Json<V
             issues_response(StatusCode::BAD_REQUEST, &message, &issues)
         }
         StartRefused::Taken(taken) => run_conflict(&taken),
+        StartRefused::LeaseRefused(_) => error_response(StatusCode::CONFLICT, &refused.to_string()),
         StartRefused::Unreachable(message) => error_response(StatusCode::BAD_GATEWAY, &message),
         StartRefused::NotRecorded { message, run_id } => (
             StatusCode::INTERNAL_SERVER_ERROR,

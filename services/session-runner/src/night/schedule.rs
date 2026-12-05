@@ -19,6 +19,7 @@ use super::state::{NightState, OutputRef, Phase};
 use super::{NightStatus, Signals};
 
 use crate::engine::{Clock, ToolCallError, ToolClient};
+use crate::lease::HeldLease;
 use crate::runs::StartRefused;
 
 /// First retry after `rp` fails at the request level; doubles up to
@@ -106,6 +107,9 @@ pub(super) struct NightMemory {
     pub(super) logged_wait_for: Option<String>,
     /// Whether the end of the night's runs has been logged.
     pub(super) logged_runs_done: bool,
+    /// Whether the night ended with its lease (design § The night's
+    /// lease → A night that ends).
+    pub(super) night_ended: bool,
 }
 
 /// The loop over nights, with what it has logged so far.
@@ -135,6 +139,8 @@ pub struct Schedule<'a, C, K, S> {
     logged_tool_error: Option<String>,
     /// The nights without civil darkness already logged.
     logged_dark_less: BTreeSet<NaiveDate>,
+    /// The night's train lease; `None` holds no lease.
+    pub(super) lease: Option<&'a HeldLease>,
 }
 
 /// The seams a [`Schedule`] runs against.
@@ -148,6 +154,9 @@ pub struct Seams<'a, C, K, S> {
     pub signals: Arc<Signals>,
     pub safety_poll: Duration,
     pub connects: Arc<AtomicU64>,
+    /// The night's train lease, which `rp` carries on the schedule's
+    /// calls; `None` holds no lease.
+    pub lease: Option<&'a HeldLease>,
 }
 
 impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S> {
@@ -170,14 +179,26 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
             backoff: INITIAL_BACKOFF,
             logged_tool_error: None,
             logged_dark_less: BTreeSet::new(),
+            lease: seams.lease,
         }
     }
 
-    /// Run the loop for the life of the service.
+    /// Run the loop for the life of the service, the night's lease
+    /// renewed every minute while it is held.
     pub async fn run(mut self) {
-        loop {
-            let wait = self.tick().await;
-            self.clock.sleep(wait).await;
+        let (lease, rp) = (self.lease, self.rp);
+        let passes = async {
+            loop {
+                let wait = self.tick().await;
+                self.clock.sleep(wait).await;
+            }
+        };
+        match lease {
+            Some(lease) => tokio::select! {
+                () = passes => {}
+                () = lease.keep_renewed(rp) => {}
+            },
+            None => passes.await,
         }
     }
 
@@ -219,6 +240,17 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
             debug!("no night with civil darkness in reach; reading the twilight again in an hour");
             return TWILIGHT_RETRY;
         };
+        // A night with no configured run does nothing, at dusk or at dawn
+        // (design § A night, step 1).
+        if self.night.runs.is_empty() {
+            self.keep_on(ahead).await;
+            let next = if now >= ahead.dusk {
+                ahead.dawn
+            } else {
+                ahead.dusk
+            };
+            return until(now, next).min(TWILIGHT_RETRY);
+        }
         // Night: the night ahead's dusk has passed and its dawn has not.
         if now >= ahead.dusk {
             self.keep_on(ahead).await;
@@ -316,12 +348,17 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
         debug!(night = %ahead.night, dusk = %ahead.dusk, dawn = %ahead.dawn, "night.json moved to the night ahead");
     }
 
-    /// Write `night.json` and publish it.
+    /// Write `night.json` and publish it, with the id the night's lease
+    /// is held under.
     pub(super) async fn save(&self, state: &NightState) {
+        let mut state = state.clone();
+        if let Some(lease) = self.lease {
+            state.lease_id = lease.id();
+        }
         if let Err(e) = state.write(self.state_dir).await {
             warn!(error = %e, "cannot write night.json; the schedule carries on with its place in memory");
         }
-        self.status.publish(state.clone());
+        self.status.publish(state);
     }
 }
 
@@ -373,7 +410,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_start_in_the_night_puts_night_json_on_it_with_its_offsets() {
-        let h = Harness::with_runs(at(24, 3), &[]);
+        let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
         let mut schedule = h.schedule();
 
         schedule.tick().await;
@@ -393,7 +430,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_night_in_progress_is_the_night_ahead_until_its_dawn() {
-        let h = Harness::with_runs(Utc.with_ymd_and_hms(2026, 11, 24, 14, 0, 0).unwrap(), &[]);
+        let h = Harness::with_runs(
+            Utc.with_ymd_and_hms(2026, 11, 24, 14, 0, 0).unwrap(),
+            &["deep_sky"],
+        );
         h.status.publish(done_up_to(23));
         let mut schedule = h.schedule();
 
