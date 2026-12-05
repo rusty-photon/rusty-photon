@@ -283,6 +283,15 @@ async fn starts_with_night_run(world: &mut SessionRunnerWorld, workflow: String)
     start_session_runner_service_with(world, night).await;
 }
 
+#[when(expr = "session-runner starts with a night block that runs {string} twice")]
+async fn starts_with_night_run_twice(world: &mut SessionRunnerWorld, workflow: String) {
+    let night = json!({ "night": { "settle": "1s", "runs": [
+        { "workflow": workflow },
+        { "workflow": workflow },
+    ] } });
+    start_session_runner_service_with(world, night).await;
+}
+
 #[then(expr = "the stub power box's {string} output should go on")]
 async fn output_goes_on(world: &mut SessionRunnerWorld, output: String) {
     let stub = world.power_box.as_ref().expect("a stub power box runs");

@@ -588,8 +588,8 @@ pub async fn load_workflow_source(config: &Config, name: &str) -> Result<String,
 /// Validate the document (schema, parameters, then the live catalog),
 /// reserve the run slot, write the manifest and spawn the supervisor.
 ///
-/// `from_night` hands the night schedule's hold of the slot to the run
-/// (design § Night Schedule → A night, step 2).
+/// `starter` says whose run it is (design § Night Schedule → A night,
+/// steps 2 and 6).
 ///
 /// # Errors
 ///
@@ -598,8 +598,10 @@ pub async fn start_run(
     state: &Arc<AppState>,
     request: StartRequest,
     mcp_url: &str,
-    from_night: bool,
+    starter: Starter,
 ) -> Result<String, StartRefused> {
+    let from_night = starter == Starter::Night { hold: true };
+    let night_run = matches!(starter, Starter::Night { .. });
     let invalid = |message: &str, issues| StartRefused::Invalid {
         message: message.to_owned(),
         issues,
@@ -648,7 +650,7 @@ pub async fn start_run(
         params: request.params,
         started_at: now,
         lease_id: None,
-        night: from_night,
+        night: night_run,
     };
     if let Err(message) = manifest.write(&config.state_dir).await {
         // Release the slot: the run never started. It stays listed as
@@ -664,7 +666,7 @@ pub async fn start_run(
     let takes_lease = Arc::new(lease::tools_taking_a_lease(&catalog));
     // A run of the night's works under the night's lease; any other run
     // takes its own before `POST /runs` answers (design § The run's lease).
-    let held = if from_night {
+    let held = if night_run {
         state.night_lease.clone()
     } else {
         match own_lease(state, &manifest, &document, &mcp).await {
@@ -699,6 +701,16 @@ pub async fn start_run(
         }),
     ));
     Ok(run_id)
+}
+
+/// Whose run [`start_run`] starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Starter {
+    /// An operator's `POST /runs`: the run takes a lease of its own.
+    Operator,
+    /// The night schedule: the run works under the night's lease, and
+    /// takes over the schedule's hold of the run slot when `hold` is set.
+    Night { hold: bool },
 }
 
 /// The trains a run's own lease names (design § The run's lease): the
@@ -906,14 +918,16 @@ pub async fn supervise(
             }
             match hold_on_resume(&state, &manifest, &document, &mcp, &mut lease).await {
                 Ok(()) => {}
-                Err(ToolCallError::Unavailable(message)) => {
-                    state.runs.mark_paused(&run_id, "rp_outage", &message);
-                    recovery = Some("rp_outage");
+                Err(Held::Paused(reason)) => {
+                    state
+                        .runs
+                        .mark_paused(&run_id, reason.name(), reason.detail());
+                    recovery = Some(recovery_reason(&reason));
                     grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
                     continue;
                 }
-                Err(e) => {
-                    end_failed(&state, &manifest, &e.to_string(), None).await;
+                Err(Held::Ended(error)) => {
+                    end_failed(&state, &manifest, &error, None).await;
                     return;
                 }
             }
@@ -937,10 +951,7 @@ pub async fn supervise(
                 state
                     .runs
                     .mark_paused(&run_id, reason.name(), reason.detail());
-                recovery = Some(match reason {
-                    PauseReason::Safety(_) => "safety_interruption",
-                    PauseReason::RpOutage(_) => "rp_outage",
-                });
+                recovery = Some(recovery_reason(&reason));
                 grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
                 // Reconnect (rp may have restarted behind the pause) and
                 // re-validate before re-executing.
@@ -993,33 +1004,55 @@ impl RunLease {
     }
 }
 
+/// The `_recovery.reason` a resume after `reason` reports.
+const fn recovery_reason(reason: &PauseReason) -> &'static str {
+    match reason {
+        PauseReason::Safety(_) => "safety_interruption",
+        PauseReason::RpOutage(_) => "rp_outage",
+    }
+}
+
+/// How holding the lease again at a resume went, other than held.
+enum Held {
+    /// The run pauses again: `rp` cannot be reached, or the unsafe
+    /// transition ended the re-acquire before it was granted.
+    Paused(PauseReason),
+    /// The lease ended for good; the run ends `failed` with this error.
+    Ended(String),
+}
+
 /// Hold the run's lease again before the document re-executes (design
 /// § Re-entrancy Contract, step 2): a resumed run's own is rebuilt
 /// first, under the id its manifest keeps.
 ///
 /// # Errors
 ///
-/// [`ToolCallError::Unavailable`] while `rp` cannot be reached, or
-/// [`ToolCallError::LeaseEnded`] for a lease that ended for good.
+/// [`Held::Paused`] for a pause, or [`Held::Ended`] for a lease that
+/// ended for good.
 async fn hold_on_resume(
     state: &AppState,
     manifest: &RunManifest,
     document: &Document,
     mcp: &McpClient,
     lease: &mut RunLease,
-) -> Result<(), ToolCallError> {
+) -> Result<(), Held> {
     if matches!(lease, RunLease::Unknown) {
         *lease = own_lease_resumed(state, manifest, document, mcp)
             .await
-            .map_err(ToolCallError::Unavailable)?;
+            .map_err(|message| Held::Paused(PauseReason::RpOutage(message)))?;
     }
-    match lease {
+    let held = match lease {
         // A night that holds no lease, on a rig with no train: nothing to
         // hold again.
-        RunLease::Night(held) if held.id().is_none() && held.ended().is_none() => Ok(()),
-        RunLease::Night(held) | RunLease::Own(held) => held.hold_again(mcp).await,
-        RunLease::None | RunLease::Unknown => Ok(()),
-    }
+        RunLease::Night(held) if held.id().is_none() && held.ended().is_none() => return Ok(()),
+        RunLease::Night(held) | RunLease::Own(held) => held,
+        RunLease::None | RunLease::Unknown => return Ok(()),
+    };
+    held.hold_again(mcp).await.map_err(|e| match e {
+        ToolCallError::Unavailable(message) => Held::Paused(PauseReason::RpOutage(message)),
+        ToolCallError::SafetyStopped(message) => Held::Paused(PauseReason::Safety(message)),
+        ToolCallError::Failed(message) | ToolCallError::LeaseEnded(message) => Held::Ended(message),
+    })
 }
 
 /// A resumed run's own lease, under the id its manifest keeps: `None` on

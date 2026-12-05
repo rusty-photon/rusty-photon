@@ -218,12 +218,11 @@ impl HeldLease {
     pub async fn acquire<C: ToolClient + Sync>(&self, rp: &C) -> Result<(), Unheld> {
         let mut terms = self.terms();
         if terms.train_ids.is_empty() {
+            // A read of the trains that fails is no refusal of the lease:
+            // the acquire was not sent.
             terms.train_ids = match rp_trains(rp).await {
                 Ok((trains, _)) => trains,
-                Err(ToolCallError::Unavailable(message)) => {
-                    return Err(Unheld::Unavailable(message))
-                }
-                Err(e) => return Err(Unheld::Refused(e.to_string())),
+                Err(e) => return Err(Unheld::Unavailable(e.to_string())),
             };
             self.set_terms(terms.clone());
         }
@@ -858,6 +857,29 @@ mod tests {
         assert_eq!(held.ended(), None, "the resume takes the lease again");
         held.hold_again(&rp).await.unwrap();
         assert!(held.id().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_the_trains_is_no_refusal_of_the_lease() {
+        let rp = Scripted::default();
+        let terms = LeaseTerms {
+            train_ids: Vec::new(),
+            holder: "session-runner night 2026-11-23".to_owned(),
+        };
+        let held = HeldLease::new(terms, None, Arc::new(|_| Box::pin(async {})));
+        rp.answer(
+            "get_target_context",
+            Err(ToolCallError::Failed("busy".into())),
+        );
+
+        let err = held.hold_again(&rp).await.unwrap_err();
+
+        assert!(matches!(err, ToolCallError::Unavailable(_)), "{err:?}");
+        assert_eq!(held.ended(), None);
+        assert_eq!(
+            rp.calls_to("acquire_train_lease"),
+            Vec::<Map<String, Value>>::new()
+        );
     }
 
     #[tokio::test]

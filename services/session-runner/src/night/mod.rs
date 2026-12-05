@@ -243,7 +243,10 @@ impl RunSlot for ServiceSlot {
             params: run.params.clone().unwrap_or_else(|| json!({})),
             session_id: session_id.to_owned(),
         };
-        runs::start_run(&self.state, request, &self.mcp_url, from_night)
+        // Every run the schedule starts is the night's, whether or not it
+        // takes over the schedule's hold of the slot.
+        let starter = runs::Starter::Night { hold: from_night };
+        runs::start_run(&self.state, request, &self.mcp_url, starter)
     }
 }
 
@@ -314,19 +317,22 @@ pub async fn run(state: Arc<AppState>) {
     };
     info!("night schedule started");
     let rp = LeasedClient::new(&rp, lease, &takes_lease);
-    schedule::Schedule::new(schedule::Seams {
-        rp: &rp,
-        clock: &SystemClock,
-        slot: &slot,
-        night,
-        state_dir: &state.config.state_dir,
-        status: &state.night,
-        signals,
-        safety_poll: state.config.safety_poll_interval,
-        connects,
-        lease: Some(lease),
-    })
-    .run()
+    // Boxed: the loop's future holds every step of a night.
+    Box::pin(
+        schedule::Schedule::new(schedule::Seams {
+            rp: &rp,
+            clock: &SystemClock,
+            slot: &slot,
+            night,
+            state_dir: &state.config.state_dir,
+            status: &state.night,
+            signals,
+            safety_poll: state.config.safety_poll_interval,
+            connects,
+            lease: Some(lease),
+        })
+        .run(),
+    )
     .await;
 }
 

@@ -226,7 +226,7 @@ async fn start_run(
         params,
         session_id: session_id.clone(),
     };
-    match runs::start_run(&state, request, &mcp_url, false).await {
+    match runs::start_run(&state, request, &mcp_url, runs::Starter::Operator).await {
         Ok(run_id) => (
             StatusCode::ACCEPTED,
             Json(json!({ "run_id": run_id, "session_id": session_id })),

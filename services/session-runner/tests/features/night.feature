@@ -64,13 +64,14 @@ Feature: Night schedule
     And the stub power box's "Camera Power" output should go off
 
   @serial
-  Scenario: At a site whose dusk has passed, the schedule takes the night's lease, powers the rig up and starts the night's run
+  Scenario: At a site whose dusk has passed, the schedule takes the night's lease, powers the rig up and runs the night's runs under it
     Given a stub power box whose daily output "Camera Power" feeds the simulator's camera and reads off
     And rp's imaging train "main" holds the simulator's camera
     And rp is running at an observing site whose dusk has passed
-    When session-runner starts with a night block that runs "night_short"
+    When session-runner starts with a night block that runs "night_short" twice
     Then the stub power box's "Camera Power" output should go on
     And the night's run of "night_short" should complete under the session id of its night and index 0
+    And the night's run of "night_short" should complete under the session id of its night and index 1
     And the night schedule should reach phase "runs"
     And rp lists one train lease held by the night on train "main", claiming the mount, within 10 seconds
 

@@ -349,6 +349,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_night_left_in_its_dusk_wait_or_an_earlier_nights_checks_does_nothing_once_its_runs_are_removed(
+    ) {
+        for (night, phase) in [(23, Phase::Dusk), (22, Phase::AfterDawn)] {
+            let mut h = Harness::new(at(24, 1));
+            h.night.runs.clear();
+            let h = h.leased(None);
+            let mut left = done_up_to(night);
+            left.phase = phase;
+            h.status.publish(left);
+            let mut schedule = h.schedule();
+
+            schedule.tick().await;
+
+            for tool in ["acquire_train_lease", "power_up", "power_down"] {
+                assert_eq!(h.rp.called(tool), 0, "{tool} was called from {phase:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_night_with_no_configured_run_does_nothing_at_dusk_or_at_dawn() {
         let h = Harness::with_runs(at(24, 1), &[]).leased(None);
         let mut schedule = h.schedule();
