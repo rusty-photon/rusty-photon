@@ -19,8 +19,9 @@
 //! held is sent again under a fresh lease of the build's own; under its
 //! caller's lease the refusal ends the build
 //! ([`GuideDarksError::CallersLeaseEnded`]). The closing `open_cover` is
-//! sent again without the lease once it has ended, and after an
-//! operator's release the build sends nothing more on the train.
+//! sent again without the lease once it has ended. After an operator's
+//! release the build puts nothing back, and only its securing calls, the
+//! cover closed and the panel off, still go.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +29,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use rmcp::model::CallToolRequestParams;
-use rp_mcp_client::lease::{Met, RunLease};
+use rp_mcp_client::lease::{Call, Carry, Met, RunLease};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
 use serde::Deserialize;
 use serde_json::Value;
@@ -48,12 +49,16 @@ pub const CANCEL_REASON: &str = "the caller cancelled the build of the guide dar
 /// megabytes, so a read that takes longer than this has stalled.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The tools whose calls carry the build's lease: every call that acts
-/// on the train.
-const LEASED_TOOLS: [&str; 4] = ["capture", "close_cover", "calibrator_off", "open_cover"];
-
-/// The cleanup's put-back, sent again without the lease once it ended.
-const PUT_BACK: &str = "open_cover";
+/// What a call of `tool` does on the train, for the build's lease: `None`
+/// for a tool that acts on nothing, which carries no lease.
+fn call_kind(tool: &str) -> Option<Call> {
+    match tool {
+        "capture" => Some(Call::Acting),
+        "close_cover" | "calibrator_off" => Some(Call::Securing),
+        "open_cover" => Some(Call::PutBack),
+        _ => None,
+    }
+}
 
 /// How often one call meets the end of the build's own lease before it
 /// is answered as a failure.
@@ -201,21 +206,18 @@ impl McpClient {
         tool: &str,
         arguments: Value,
     ) -> Result<T> {
-        let Some(lease) = self
-            .lease
-            .as_deref()
-            .filter(|_| LEASED_TOOLS.contains(&tool))
-        else {
+        let (Some(lease), Some(call)) = (self.lease.as_deref(), call_kind(tool)) else {
             return self.send(tool, arguments).await;
         };
-        if let Some(refusal) = lease.released() {
-            return Err(GuideDarksError::Rp(format!(
-                "{tool}: not sent, the operator who released the train lease holds the devices now: {refusal}"
-            )));
-        }
         for _ in 0..MAX_TAKES {
-            let Some(id) = lease.id() else {
-                return self.send(tool, arguments).await;
+            let id = match lease.carry(call) {
+                Carry::Under(id) => id,
+                Carry::Bare => return self.send(tool, arguments).await,
+                Carry::Withheld(refusal) => {
+                    return Err(GuideDarksError::Rp(format!(
+                        "{tool}: not sent, the operator who released the train lease holds the devices now: {refusal}"
+                    )));
+                }
             };
             let mut carried = arguments.clone();
             if let Some(map) = carried.as_object_mut() {
@@ -225,23 +227,15 @@ impl McpClient {
             let Err(GuideDarksError::Rp(message)) = &answer else {
                 return answer;
             };
-            match lease.meet(message, &id) {
+            match lease.meet(message, &id, call) {
                 Met::Answer => return answer,
-                Met::Ended if tool == PUT_BACK && lease.released().is_none() => {
-                    debug!(
-                        tool,
-                        "the train lease is no longer held; putting back without it"
-                    );
-                    return self.send(tool, arguments).await;
-                }
-                Met::Ended if lease.is_own() || tool == PUT_BACK => return answer,
+                Met::Ended if lease.is_own() => return answer,
                 Met::Ended => return Err(GuideDarksError::CallersLeaseEnded(message.clone())),
-                Met::TakeAgain if tool == PUT_BACK => {
+                Met::Bare => {
                     debug!(
                         tool,
                         "the train lease is no longer held; putting back without it"
                     );
-                    lease.end();
                     return self.send(tool, arguments).await;
                 }
                 Met::TakeAgain => {
