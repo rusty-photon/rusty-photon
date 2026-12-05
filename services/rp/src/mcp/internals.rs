@@ -31,6 +31,7 @@ use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
 use crate::guide_camera::GuardHold;
+use crate::imaging::tools::center_on_target::SolveFailure;
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
 use crate::persistence::fits_header;
 use crate::persistence::{
@@ -4243,10 +4244,15 @@ impl McpHandler {
     ///   shape matches what its BDD pins).
     /// - `center_on_target` always supplies only `document_id`, so its
     ///   fresh frame's recorded pointing is the hint.
+    ///
+    /// The error's text is the `plate_solve` tool's error; its
+    /// variant tells a wrapper `solve_failed` — a frame with no
+    /// solution, which `center_on_target` records and moves past —
+    /// from every failure that ends a centering loop.
     pub(crate) async fn do_plate_solve(
         &self,
         input: DoPlateSolveInput<'_>,
-    ) -> Result<DoPlateSolveOutput, String> {
+    ) -> Result<DoPlateSolveOutput, SolveFailure> {
         let operation_id = Uuid::new_v4().to_string();
         let started_at = chrono::Utc::now();
         self.event_bus.emit_operation(EventEnvelope::started(
@@ -4277,7 +4283,7 @@ impl McpHandler {
                 "plate_solve",
                 &operation_id,
                 started_at,
-                e,
+                &e.to_string(),
             )),
         }
         result
@@ -4289,22 +4295,25 @@ impl McpHandler {
     async fn do_plate_solve_inner(
         &self,
         input: DoPlateSolveInput<'_>,
-    ) -> Result<DoPlateSolveOutput, String> {
+    ) -> Result<DoPlateSolveOutput, SolveFailure> {
         // A blind solve has no position, and a search radius bounds a
         // search around one (rp.md § `plate_solve` Contract).
         if input.blind {
             if input.pointing_hint.is_some() {
-                return Err("plate_solve: blind excludes pointing_hint".to_string());
+                return Err(SolveFailure::Failed(
+                    "plate_solve: blind excludes pointing_hint".to_string(),
+                ));
             }
             if input.search_radius_deg.is_some() {
-                return Err("plate_solve: blind excludes search_radius_deg".to_string());
+                return Err(SolveFailure::Failed(
+                    "plate_solve: blind excludes search_radius_deg".to_string(),
+                ));
             }
         }
 
-        let client = self
-            .plate_solver
-            .clone()
-            .ok_or_else(|| "plate_solve: plate solver not configured".to_string())?;
+        let client = self.plate_solver.clone().ok_or_else(|| {
+            SolveFailure::Failed("plate_solve: plate solver not configured".to_string())
+        })?;
 
         // Resolve fits_path and the frame's record: document_id wins when
         // both are supplied, and its file is the one the lookup found, not
@@ -4316,12 +4325,19 @@ impl McpHandler {
                     resolved.fits_path.to_string_lossy().into_owned(),
                     Some(resolved),
                 ),
-                None => return Err(format!("plate_solve: document not found: {doc_id}")),
+                None => {
+                    return Err(SolveFailure::Failed(format!(
+                        "plate_solve: document not found: {doc_id}"
+                    )))
+                }
             }
         } else {
             let path = input.image_path.ok_or_else(|| {
-                "plate_solve: missing required argument: provide either document_id or image_path"
-                    .to_string()
+                SolveFailure::Failed(
+                    "plate_solve: missing required argument: provide either document_id or \
+                     image_path"
+                        .to_string(),
+                )
             })?;
             let record = self.image_cache.resolve_document_by_path(path).await;
             (path.to_string(), record)
@@ -4347,22 +4363,32 @@ impl McpHandler {
         let outcome = match client.solve(request).await {
             Ok(o) => o,
             Err(rp_plate_solver::SolveError::ServiceUnreachable(reason)) => {
-                return Err(format!("plate_solve: service unreachable: {reason}"));
+                return Err(SolveFailure::Failed(format!(
+                    "plate_solve: service unreachable: {reason}"
+                )));
             }
             Err(rp_plate_solver::SolveError::Wrapper {
                 code,
                 message,
                 details,
             }) => {
-                if details.is_null() {
-                    return Err(format!("plate_solve: {code}: {message}"));
-                }
-                return Err(format!(
-                    "plate_solve: {code}: {message} (details: {details})"
-                ));
+                let text = if details.is_null() {
+                    format!("plate_solve: {code}: {message}")
+                } else {
+                    format!("plate_solve: {code}: {message} (details: {details})")
+                };
+                // `solve_failed`: the solver ran and the frame gave it
+                // no usable solution (plate-solver.md § HTTP API).
+                return Err(if code == "solve_failed" {
+                    SolveFailure::NoSolution(text)
+                } else {
+                    SolveFailure::Failed(text)
+                });
             }
             Err(rp_plate_solver::SolveError::Internal(reason)) => {
-                return Err(format!("plate_solve: internal: {reason}"));
+                return Err(SolveFailure::Failed(format!(
+                    "plate_solve: internal: {reason}"
+                )));
             }
         };
 

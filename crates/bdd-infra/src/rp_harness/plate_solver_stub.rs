@@ -56,6 +56,16 @@ pub struct CannedWcsMatrix {
     pub cd2_2: f64,
 }
 
+/// One entry of a [`StubBehavior::Sequence`]: the answer to one
+/// `POST /api/v1/solve`.
+#[derive(Debug, Clone)]
+pub enum StubResponse {
+    /// A 200 success body.
+    Wcs(CannedWcs),
+    /// A structured error envelope, as [`StubBehavior::Error`] returns.
+    Error { code: String, message: String },
+}
+
 /// Canned response variants the stub can return for `POST /api/v1/solve`.
 #[derive(Debug, Clone)]
 pub enum StubBehavior {
@@ -65,13 +75,15 @@ pub enum StubBehavior {
     /// holding each call for `delay`: a slow solve, for scenarios about
     /// rp's outer HTTP timeout.
     Delayed { delay: Duration, wcs: CannedWcs },
-    /// Walk a queue of WCS responses, one per call. After the last
+    /// Walk a queue of responses, one per call. After the last
     /// queued entry is consumed, subsequent calls keep returning the
     /// final entry — this lets `center_on_target` tests express
     /// "first iter outside tolerance, then converged" without having
-    /// to count the exact number of solves the loop will make.
-    /// `responses` must be non-empty.
-    Sequence(Vec<CannedWcs>),
+    /// to count the exact number of solves the loop will make. An
+    /// error entry answers its call with the error envelope, so a
+    /// scenario can place a frame that does not solve between frames
+    /// that do. `responses` must be non-empty.
+    Sequence(Vec<StubResponse>),
     /// Read the request's `fits_path`, parse `CRVAL1` / `CRVAL2` from
     /// the FITS primary header, and return them as the solved
     /// `ra_center` / `dec_center`. The CRVAL round-trip models what
@@ -120,6 +132,12 @@ impl StubBehavior {
     #[must_use]
     pub fn default_canned_wcs() -> Self {
         Self::Canned(default_wcs())
+    }
+
+    /// A [`Sequence`](Self::Sequence) of WCS responses only.
+    #[must_use]
+    pub fn wcs_sequence(responses: Vec<CannedWcs>) -> Self {
+        Self::Sequence(responses.into_iter().map(StubResponse::Wcs).collect())
     }
 
     /// [`default_canned_wcs`](Self::default_canned_wcs)'s body, returned
@@ -282,16 +300,15 @@ async fn solve_handler(
             let idx = state
                 .sequence_cursor
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            responses.get(idx).or_else(|| responses.last()).map_or_else(
-                || {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Sequence behavior with an empty response queue",
-                    )
-                        .into_response()
-                },
-                canned_response,
-            )
+            match responses.get(idx).or_else(|| responses.last()) {
+                Some(StubResponse::Wcs(wcs)) => canned_response(wcs),
+                Some(StubResponse::Error { code, message }) => error_response(code, message),
+                None => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Sequence behavior with an empty response queue",
+                )
+                    .into_response(),
+            }
         }
         StubBehavior::EchoFitsCenter { ref template } => {
             let fits_path = fits_path_owned.as_deref().unwrap_or("");
@@ -319,21 +336,7 @@ async fn solve_handler(
         StubBehavior::Error {
             ref code,
             ref message,
-        } => {
-            let status = match code.as_str() {
-                "invalid_request" => StatusCode::BAD_REQUEST,
-                "fits_not_found" => StatusCode::NOT_FOUND,
-                "solve_failed" => StatusCode::UNPROCESSABLE_ENTITY,
-                "solve_timeout" => StatusCode::GATEWAY_TIMEOUT,
-                // "internal", or any code the stub doesn't model.
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            let body = Json(serde_json::json!({
-                "error": code,
-                "message": message,
-            }));
-            (status, body).into_response()
-        }
+        } => error_response(code, message),
         StubBehavior::Hang => {
             // Park until `stop` flips the release flag, then fail. A
             // `watch` receiver's `wait_for` checks the current value
@@ -348,6 +351,24 @@ async fn solve_handler(
             (StatusCode::INTERNAL_SERVER_ERROR, body).into_response()
         }
     }
+}
+
+/// The wrapper's error envelope for `code`, at the HTTP status the
+/// wrapper maps it to.
+fn error_response(code: &str, message: &str) -> axum::response::Response {
+    let status = match code {
+        "invalid_request" => StatusCode::BAD_REQUEST,
+        "fits_not_found" => StatusCode::NOT_FOUND,
+        "solve_failed" => StatusCode::UNPROCESSABLE_ENTITY,
+        "solve_timeout" => StatusCode::GATEWAY_TIMEOUT,
+        // "internal", or any code the stub doesn't model.
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let body = Json(serde_json::json!({
+        "error": code,
+        "message": message,
+    }));
+    (status, body).into_response()
 }
 
 fn canned_response(wcs: &CannedWcs) -> axum::response::Response {

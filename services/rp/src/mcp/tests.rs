@@ -8262,6 +8262,79 @@ async fn plate_solve_propagates_wrapper_solve_failed_with_details() {
     assert_tool_error(result, "no stars found");
 }
 
+/// What `do_plate_solve` returns when the client fails with `error`.
+async fn do_plate_solve_failure(
+    error: impl Fn() -> SolveError + Send + 'static,
+) -> crate::imaging::tools::center_on_target::SolveFailure {
+    let handler = handler_with_plate_solver(
+        empty_registry(),
+        move |mock| {
+            mock.expect_solve().returning(move |_| Err(error()));
+        },
+        None,
+    );
+    let input = super::internals::DoPlateSolveInput {
+        document_id: None,
+        image_path: Some("/tmp/x.fits"),
+        pointing_hint: None,
+        blind: false,
+        fov_hint_deg: None,
+        search_radius_deg: None,
+        timeout: None,
+    };
+    match handler.do_plate_solve(input).await {
+        Ok(_) => panic!("expected the solve to fail"),
+        Err(failure) => failure,
+    }
+}
+
+fn wrapper_error(code: &'static str) -> impl Fn() -> SolveError + Send + 'static {
+    move || SolveError::Wrapper {
+        code: code.to_string(),
+        message: "ASTAP exited with code 1".to_string(),
+        details: serde_json::Value::Null,
+    }
+}
+
+/// A `solve_failed` is a frame the solver found no solution for, which
+/// `center_on_target` records and moves past (rp.md § `center_on_target`
+/// Contract).
+#[tokio::test]
+async fn do_plate_solve_classes_solve_failed_as_no_solution() {
+    assert_eq!(
+        do_plate_solve_failure(wrapper_error("solve_failed")).await,
+        crate::imaging::tools::center_on_target::SolveFailure::NoSolution(
+            "plate_solve: solve_failed: ASTAP exited with code 1".to_string()
+        )
+    );
+}
+
+#[tokio::test]
+async fn do_plate_solve_classes_every_other_wrapper_code_as_failed() {
+    for code in [
+        "solve_timeout",
+        "internal",
+        "fits_not_found",
+        "invalid_request",
+    ] {
+        assert_eq!(
+            do_plate_solve_failure(wrapper_error(code)).await,
+            crate::imaging::tools::center_on_target::SolveFailure::Failed(format!(
+                "plate_solve: {code}: ASTAP exited with code 1"
+            )),
+        );
+    }
+}
+
+#[tokio::test]
+async fn do_plate_solve_classes_an_unreachable_solver_as_failed() {
+    assert!(matches!(
+        do_plate_solve_failure(|| SolveError::ServiceUnreachable("connection refused".to_string()))
+            .await,
+        crate::imaging::tools::center_on_target::SolveFailure::Failed(_)
+    ));
+}
+
 #[tokio::test]
 async fn plate_solve_maps_service_unreachable_to_distinct_error() {
     let handler = handler_with_plate_solver(
