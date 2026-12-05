@@ -1052,7 +1052,8 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   re-inits and a close and re-open
   ([record](../validation/2026-10-10-qhy-camera-qhy178m-cfw-linux-first-move/README.md)). Power does home a CFW, before any connect: left at
   slot 5 and at slot 4 with its 12 V off, the dev box's wheel read slot 0
-  once the 12 V came back. The homing takes about 20 s. With the 12 V cut
+  once the 12 V came back. A connected wheel homes the same way, under the
+  slot the driver cached (FW9). The homing takes about 20 s. With the 12 V cut
   mid-move and restored 8 s later, the status read at the pace of a wheel in
   transit for 17.4–19.5 s after the power came back, at rest once, in transit
   2.1 s more, and at rest on slot 0 from 19.9–21.9 s on (3 of 3). A command
@@ -2951,13 +2952,16 @@ it is registered and in learning on its connect whether a CFW answers.
   while the move is `IPS_BUSY`. A status read is judged against the move it
   was taken under: one that returns after a later move went out, or after the
   wheel was connected anew, reads as the moving sentinel, since under Linux it
-  may name that move's slot while the wheel still travels there (FW7).
+  may name that move's slot while the wheel still travels there (FW7). A
+  wheel that homed after its 12 V was cut answers the cached slot too, until a
+  write finds it elsewhere (FW9).
 - **FW2.** `set_position` validates `index < filter_count` and commands the SDK;
   out-of-range returns `INVALID_VALUE`. The check runs on the slot as ASCOM
   sends it (a `usize`), *before* it is narrowed to the SDK's `u32`, so a value
   past 2^32 is rejected rather than wrapped onto a real slot. The slot already
   commanded is not sent again, whether or not the wheel has reached it (FW5),
-  unless its move failed (FW8). **A write of another slot while this
+  unless its move failed (FW8), or the wheel had settled there and its status
+  now names another slot (FW9). **A write of another slot while this
   connection's move is under way is refused** with `INVALID_OPERATION` (`the
   filter wheel is still moving to slot 3`): a CFW drops a move sent while it
   travels (FW5), so sending it would strand the wheel. Under way means sent
@@ -3163,6 +3167,52 @@ it is registered and in learning on its connect whether a CFW answers.
   sooner, its status naming the slot the wheel stayed on, at rest, where a
   move under way reads `N` from its first read (FW7). The driver does not act
   on that, so a move fails the same way under both SDKs.
+- **FW9.** **A write of the slot a settled wheel was left on reads the wheel
+  first.** A CFW whose 12 V is cut homes to slot 0 when the power returns
+  (C5). On a camera that stays on USB without its 12 V, nothing tells the
+  driver: the dev box's QHY178M, whose 12 V feeds its cooler and its wheel,
+  answers every call (C9), and a settled `Position` answers the slot cached
+  at the end of the last move (FW1). Taken at its word, a write of that slot
+  would send nothing (FW2), and the next frame would go through slot 0's
+  filter. So the write reads the status first. A status naming the slot is
+  the wheel there, and nothing is sent. A status naming another slot, or
+  none, is a wheel that is not where it was left.
+
+  Measured on the dev box's QHY178M + CFW3 under Linux (SDK 26.06.04), the
+  wheel resting on slot 4, through a 10 s cut of its 12 V and the ≈17 s
+  homing after it (2 of 2): every status read returned in ≈100 ms, against
+  ≈255 ms at rest, and named the slot commanded before the last move (0 in
+  one run, 2 in the other), the Linux SDK's answer for a wheel in transit
+  (FW7). The slot count failed and the plug query answered `false` for the
+  same stretch. Then the wheel rested on slot 0, and the status named it.
+  The status names the slot the wheel was left on during an outage only if
+  the wheel's last move never left it, and then the write is taken at its
+  word.
+
+  A wheel found elsewhere is held on no slot. `Position` answers error
+  `0x500` naming the slot the wheel was left on and the slot its status
+  names, until a write goes out to the wheel, as after a failed move (FW8):
+  read during an outage, the Linux status names a slot the wheel was sent
+  to, which `Position` would otherwise take as the slot it rests on. The
+  failure is logged at `warn!`. The write goes on through the slot the
+  status names, as FW7's prime does. While the wheel has no power or is
+  homing, it drops the prime, and the Linux status then names the slot sent
+  before the prime, so the prime is not confirmed: the write is refused with
+  `INVALID_OPERATION` and the wheel is sent nothing more. Once the wheel has
+  homed, its status names slot 0, the prime is confirmed, and the move goes
+  out. The Windows SDK reports a homing wheel as moving (FW7), so there the
+  move goes out unprimed, the homing drops it, and it fails at its deadline
+  (FW8); that is not measured.
+
+  Only a write asks, not `Position`. Every query that could tell is a serial
+  round trip through the camera: at rest the status takes ≈255 ms, the plug
+  query ≈503 ms and the slot count ≈758 ms, so asking on a settled
+  `Position` read would put it outside ASCOM's 100 ms target (FW1). The plug
+  query also answered `false` once with the wheel at rest, in about 25
+  reads. rp's `set_filter` writes the slot before every frame, the slot the
+  wheel already names included, so the write is where a frame is kept from
+  the wrong filter. A client that writes only a slot other than the one
+  `Position` names is told the cached slot until it writes.
 
 ---
 
@@ -3560,6 +3610,19 @@ Layered per [`testing.md`](../skills/testing.md).
   `filter_wheel.feature` pins the refusal through the service. The simulated
   wheel drops no move, so BDD cannot reach the deadline; the hardware evidence
   is the [move-deadline record](../validation/2026-10-10-qhy-camera-qhy178m-cfw-linux-move-deadline/README.md).
+- **A wheel whose 12 V is cut (FW9)** — `filter_wheel_power.feature` starts
+  the `simulation` binary with the hidden `--simulation-cfw-power-file
+  <path>` flag, which gives the default simulated camera `qhyccd-rs`'s CFW
+  power file: while it holds `off` the wheel drops every command and reports
+  itself moving, and the first wheel call after it holds anything else finds
+  the wheel homed to slot 0, a call during the cut or not. The scenarios
+  write the slot the wheel was left on, then reconnect the wheel, whose
+  connect reads where it rests. The unit tests drive the Linux SDK's answer
+  through `MockFilterWheelHandle::cut_power` / `restore_power`: a status
+  naming the slot commanded before the last one, a prime that is not
+  confirmed, and the refusal and the reported failure that follow. They also
+  cover the slot a write finds the wheel resting on, the wheel homed, and a
+  wheel that reports itself moving.
 - **A camera that leaves the bus (C9, FW4)** — `camera_departure.feature`
   starts the `simulation` binary with the hidden `--simulation-departure-file
   <path>` flag, which builds the default simulated camera

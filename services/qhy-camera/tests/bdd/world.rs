@@ -53,6 +53,10 @@ pub struct CameraWorld {
     /// The file whose existence takes the simulated camera off the bus (C9);
     /// `None` starts a camera that never leaves.
     pub departure_file: Option<std::path::PathBuf>,
+    /// The file that cuts and restores the simulated filter wheel's 12 V
+    /// (FW9), and how many times the scenario has restored it.
+    pub cfw_power_file: Option<std::path::PathBuf>,
+    pub cfw_power_restores: u32,
     /// The file whose content the simulated camera's sensor reads while it
     /// exists (K2); `None` starts a camera whose reading tracks its cooler.
     pub temperature_file: Option<std::path::PathBuf>,
@@ -198,6 +202,10 @@ impl CameraWorld {
         } else if let Some(departure) = &self.departure_file {
             args.push("--simulation-departure-file".to_string());
             args.push(departure.to_str().expect("utf8 departure path").to_string());
+        }
+        if let Some(power) = &self.cfw_power_file {
+            args.push("--simulation-cfw-power-file".to_string());
+            args.push(power.to_str().expect("utf8 power path").to_string());
         }
         if let Some(temperature) = &self.temperature_file {
             args.push("--simulation-temperature-file".to_string());

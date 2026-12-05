@@ -75,6 +75,15 @@ struct Args {
     #[arg(long, hide = true, value_name = "PATH")]
     simulation_departure_file: Option<PathBuf>,
 
+    /// Test-only: the simulated filter wheel's 12 V is cut while this file
+    /// holds `off`, and restored, the wheel homed to slot 0, when it holds
+    /// anything else, to exercise a wheel that loses its power while its
+    /// camera stays on USB (contract FW9). Only meaningful when built with
+    /// `--features simulation`.
+    #[cfg(feature = "simulation")]
+    #[arg(long, hide = true, value_name = "PATH")]
+    simulation_cfw_power_file: Option<PathBuf>,
+
     /// Test-only: while this file exists, the simulated camera's sensor
     /// reads the number written in it, to exercise a reading no sensor can
     /// have (contract K2). Only meaningful when built with
@@ -191,6 +200,7 @@ fn main() -> ServiceResult {
     let simulation = Simulation {
         empty: args.simulation_empty,
         departure_file: args.simulation_departure_file,
+        cfw_power_file: args.simulation_cfw_power_file,
         temperature_file: args.simulation_temperature_file,
         usb_source: qhy_camera::claims::usb_source_from_flag(args.usb_inventory)
             .map_err(qhy_camera::QhyCameraError::UsbInventory)?,
@@ -248,6 +258,7 @@ fn main() -> ServiceResult {
 struct Simulation {
     empty: bool,
     departure_file: Option<PathBuf>,
+    cfw_power_file: Option<PathBuf>,
     temperature_file: Option<PathBuf>,
     usb_source: qhy_camera::UsbSource,
     sdk_library: qhy_camera::SdkLibrary,
@@ -263,10 +274,16 @@ impl Simulation {
             .with_sdk_library(self.sdk_library.clone());
         if self.empty {
             builder.with_sdk(qhyccd_rs::Sdk::new_simulated())
-        } else if self.departure_file.is_some() || self.temperature_file.is_some() {
+        } else if self.departure_file.is_some()
+            || self.cfw_power_file.is_some()
+            || self.temperature_file.is_some()
+        {
             let mut camera = qhyccd_rs::simulation::SimulatedCameraConfig::sdk_default();
             if let Some(departure) = &self.departure_file {
                 camera = camera.with_departure_file(departure);
+            }
+            if let Some(power) = &self.cfw_power_file {
+                camera = camera.with_cfw_power_file(power);
             }
             if let Some(temperature) = &self.temperature_file {
                 camera = camera.with_temperature_file(temperature);
