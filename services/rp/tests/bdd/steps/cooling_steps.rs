@@ -22,15 +22,33 @@ const fn cooling_tuned_for_test_speed(world: &mut RpWorld) {
 #[given(expr = "rp is running with a camera with cooler targets {string} on the simulator")]
 async fn rp_running_with_cooled_camera(world: &mut RpWorld, targets: String) {
     crate::steps::tool_steps::ensure_omnisim(world).await;
-    let ladder: Vec<i32> = targets
+    add_camera_with_targets(world, parse_ladder(&targets));
+    crate::steps::tool_steps::start_rp(world).await;
+}
+
+/// A ladder written as comma-separated degrees.
+fn parse_ladder(targets: &str) -> Vec<i32> {
+    targets
         .split(',')
         .map(|s| {
             s.trim()
                 .parse()
                 .unwrap_or_else(|e| panic!("bad cooler target {s:?}: {e}"))
         })
-        .collect();
-    add_camera_with_targets(world, ladder);
+        .collect()
+}
+
+#[given(
+    expr = "rp is running with imaging train {string} of a camera with cooler targets {string} on the simulator"
+)]
+async fn rp_running_with_cooled_camera_in_train(
+    world: &mut RpWorld,
+    train_id: String,
+    targets: String,
+) {
+    crate::steps::tool_steps::ensure_omnisim(world).await;
+    add_camera_with_targets(world, parse_ladder(&targets));
+    crate::steps::rotator_steps::push_train(world, &train_id, vec!["main-cam".to_string()]);
     crate::steps::tool_steps::start_rp(world).await;
 }
 

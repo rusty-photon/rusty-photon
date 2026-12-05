@@ -163,6 +163,21 @@ impl McpHandler {
         // Only a run found guiding is paused, and only a run the
         // ladder paused is brought back to guiding.
         let guiding_paused = found_state == Some(rp_guider::GuiderState::Guiding);
+        // A ladder that will bring guiding back meets the lease's rule
+        // for guiding before it pauses anything (rp.md § Rotator Tool
+        // Details, step 4): refused at once, nothing paused or moved.
+        let _guiding = if ladder_client.is_some() && guiding_paused {
+            match self.lease_call(
+                "move_rotator",
+                params.lease_id.as_deref(),
+                self.guiding_reach(),
+            ) {
+                Ok(call) => call,
+                Err(e) => return Ok(tool_error!("{}", e)),
+            }
+        } else {
+            None
+        };
 
         // The operation triple starts here: the ladder's pause and
         // pre-move read are part of the move (they issue RPCs on its

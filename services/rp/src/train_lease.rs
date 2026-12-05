@@ -44,6 +44,9 @@ pub const UNNAMED_HOLDER: &str = "unnamed";
 const LEASE_ID_MAX_LEN: usize = 128;
 /// The kind name of a camera in a [`Reach::Device`].
 pub const CAMERA: &str = "camera";
+/// The roster id that names the mount in a [`Reach::Devices`]: a lease
+/// that claims the mount holds it.
+pub const MOUNT_ID: &str = "mount";
 
 const ACQUIRING: &str = "its acquire is still waiting";
 const NEVER_GRANTED: &str = "never granted by this process (a restart forgets every lease)";
@@ -264,6 +267,12 @@ pub enum Reach<'a> {
     /// carries, that holds or drains the guiding train's camera, or
     /// claims the mount.
     Guiding { camera_id: Option<&'a str> },
+    /// The devices a call reaches without naming a train, by roster id
+    /// ([`MOUNT_ID`] for the mount): a power, session, restart or
+    /// cooling tool. Refused by a lease, other than the one the call
+    /// carries, that holds one of them, drains one or claims the mount
+    /// among them.
+    Devices(&'a [&'a str]),
     /// A securing call: never refused, and under the lease it carries
     /// while that lease is held.
     Securing,
@@ -491,7 +500,7 @@ impl Lease {
                 }
                 Some(id.to_string())
             }
-            Reach::Mount | Reach::Guiding { .. } | Reach::Securing => None,
+            Reach::Mount | Reach::Guiding { .. } | Reach::Devices(_) | Reach::Securing => None,
         };
         state.calls = state.calls.saturating_add(1);
         drop(state);
@@ -755,6 +764,19 @@ impl Book {
                             .map(|lease| held_by("the mount", lease))
                     })
             }
+            Reach::Devices(ids) => {
+                let others: Vec<&Arc<Lease>> = others.collect();
+                ids.iter().find_map(|id| {
+                    others.iter().find_map(|lease| {
+                        let held = if *id == MOUNT_ID {
+                            lease.plan.mount
+                        } else {
+                            lease.plan.reserves(id)
+                        };
+                        held.then(|| held_by(&describe_reached(trains, id), lease))
+                    })
+                })
+            }
             Reach::Securing => None,
         }
     }
@@ -793,6 +815,21 @@ fn describe(trains: &TrainModel, kind: &str, id: &str) -> String {
         || format!("{kind} '{id}'"),
         |train| format!("{kind} '{id}' in train '{}'", train.id),
     )
+}
+
+/// A device a tool reaches without naming a train, as a refusal names
+/// it: the mount, or a train's device by its kind.
+fn describe_reached(trains: &TrainModel, id: &str) -> String {
+    if id == MOUNT_ID {
+        return "the mount".to_string();
+    }
+    let kind = trains
+        .trains()
+        .iter()
+        .flat_map(|train| train.devices.iter())
+        .find(|device| device.id == id)
+        .map_or("device", |device| device.kind.name());
+    describe(trains, kind, id)
 }
 
 /// What an acquire asks for, beyond its id and plan.
@@ -919,7 +956,7 @@ impl TrainLeases {
                 .admit_securing()
                 .map_or(Admission::Free, Admission::Under)),
             Reach::Device { .. } => lease.admit(reach).map(Admission::Under),
-            Reach::Mount | Reach::Guiding { .. } => {
+            Reach::Mount | Reach::Guiding { .. } | Reach::Devices(_) => {
                 // The lease's own end first: a call that carries an ended
                 // lease learns that, whoever holds what it reaches now.
                 let ended = lease.not_held_now(&lease.state());
@@ -1535,6 +1572,42 @@ mod tests {
             held
         );
         drop(under(&leases, "a", guiding));
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_reaches_devices_is_refused_by_a_lease_that_holds_one_or_claims_the_mount()
+    {
+        let leases = Arc::new(TrainLeases::default());
+        let guide = granted(&leases, "a", &["guide"], false, DEFAULT_IDLE);
+        let side = granted(&leases, "b", &["side"], true, DEFAULT_IDLE);
+
+        // The EAF the guide lease holds, the main camera it drains.
+        assert_eq!(
+            refusal(&leases, None, Reach::Devices(&["main-fw", "eaf"])),
+            format!(
+                "focuser 'eaf' in train 'main' is held by lease {} (night)",
+                guide.handle
+            )
+        );
+        assert_eq!(
+            refusal(&leases, None, Reach::Devices(&["main-cam"])),
+            format!(
+                "camera 'main-cam' in train 'main' is held by lease {} (night)",
+                guide.handle
+            )
+        );
+        assert_eq!(
+            refusal(&leases, Some("a"), Reach::Devices(&[MOUNT_ID])),
+            format!("the mount is held by lease {} (night)", side.handle)
+        );
+        // Under the lease that holds them, and on what no lease holds,
+        // the call runs.
+        drop(under(&leases, "a", Reach::Devices(&["eaf", "guide-cam"])));
+        free(
+            &leases,
+            Reach::Devices(&["main-fw", "flat-panel", "power-box"]),
+        );
+        drop(under(&leases, "b", Reach::Devices(&[MOUNT_ID, "main-fw"])));
     }
 
     #[tokio::test]

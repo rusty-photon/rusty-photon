@@ -2307,6 +2307,12 @@ knows the angle has changed
    [check of the guider's devices](#guider-service) runs first, and a
    capture through the guide camera that holds the
    [guide camera guard](#the-guide-camera-guard) refuses it at once.
+   A ladder that will bring a run back to guiding, the resume or the
+   start, meets the [train lease](#train-lease)'s rule for guiding
+   before step 1 pauses anything: while a lease other than the one the
+   call carries holds or drains the guide camera or claims the mount,
+   the call is refused at once, naming that lease, and nothing is
+   paused or moved.
 
 A run that step 1 finds paused, star-lost or calibrating is not
 paused, and step 4 leaves it alone: above the threshold it is stopped
@@ -4413,6 +4419,25 @@ schedule calls the last four at dusk and at dawn
 ([session-runner.md § Night Schedule](session-runner.md#night-schedule);
 [daily power cycle plan](../plans/daily-power-cycle.md)).
 
+**Under a train lease.** `disconnect_device`, `connect_device`,
+`set_switch`, `restart_service`, `power_up` and `power_down` take an
+optional `lease_id` and count as actuating on every device they reach
+(§ [Train Lease](#train-lease)): `disconnect_device` and
+`connect_device` the device they name, `set_switch` the devices the map
+puts on the output, switching on or off, `restart_service` every device
+on the service, `power_down` every device on its outputs, and
+`power_up` every device on its outputs and every device on the services
+it restarts. The mount counts as held by a lease that claims it. A call
+is refused at once, before anything is switched, held out or
+restarted, when a lease other than the one it carries holds a device it
+reaches, drains a camera it reaches or claims the mount it reaches,
+naming that lease's handle and holder: *"power_down: camera 'main-cam'
+in train 'main' is held by lease lease-3fa2c1d0 (session-runner night
+2026-12-02)"*. A device no lease holds is free to them. Powering a
+device off is not securing: an operator who must power-cycle a wedged
+device during a night releases the night's lease by its handle first.
+`get_switch` and `get_power_map` are reads.
+
 #### The power map
 
 A `switches[]` entry lists its power box's outputs under `outputs`:
@@ -5176,10 +5201,7 @@ auto-flip.
 The lease below is designed in
 [`docs/plans/train-leases.md`](../plans/train-leases.md)
 ([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md))
-and built, except for one rule: stage L2b builds the refusal of the
-tools that reach devices without naming a train. Until then those tools
-take no `lease_id` and run as they would with no lease anywhere. Stage
-L6 retires the guide camera guard.
+and built. Stage L6 retires the guide camera guard.
 
 A **train lease** is a workflow's claim on the trains it works with. At
 most one workflow holds a train at a time. A workflow takes one lease
@@ -5930,6 +5952,13 @@ stabilization record their actual sensor temperature (see
 [Per-frame recording](#per-frame-recording)), so they are identifiable
 afterwards. The shipped workflow documents call it right after
 `unpark`.
+
+`start_cooldown` takes an optional `lease_id` and counts as actuating on
+every camera with a non-empty ladder (§ [Train Lease](#train-lease)): a
+call is refused at once, before any cooler is commanded, when a lease
+other than the one it carries holds or drains one of those cameras,
+naming that lease's handle and holder. `start_warmup` is a securing
+call and passes every lease.
 
 The tool is idempotent, so a document re-issues it freely — on every
 start, on every resume after a crash or an `rp` restart:
@@ -9092,8 +9121,12 @@ Behavioral specifications for `rp`'s responsibilities:
   claim or the guiding train, naming the handle and holder and never
   the id; a free device; a second lease refused; securing calls let
   through; the id rules; a holder's release, an operator's release by
-  the handle, an idle end and a renewal, each saying why; and the
-  listing
+  the handle, an idle end and a renewal, each saying why; the
+  listing; `start_cooldown` refused on a laddered camera a lease holds;
+  and a rotation that would bring guiding back refused, before
+  anything is paused, while another lease claims the mount. The power
+  tools' refusals of a device a lease holds, and their runs under it,
+  are in `power_switching.feature`
 - Device identity pins (`device_identity.feature`): every device kind
   binds only the device that reports its pinned `UniqueID`, the
   equipment status names the bound device, a pinned camera whose

@@ -41,6 +41,13 @@ fn stub_hosting_camera(world: &mut RpWorld) {
     world.alpaca_stub = Some(AlpacaDeviceStub::start(StubDevice::Camera));
 }
 
+/// The stub camera, alone, as an imaging train: what a train lease on
+/// it holds.
+#[given(expr = "the stub camera is the camera of imaging train {string}")]
+fn stub_camera_in_train(world: &mut RpWorld, train_id: String) {
+    crate::steps::rotator_steps::push_train(world, &train_id, vec!["main-cam".to_string()]);
+}
+
 #[given(expr = "rp's power map puts {string} on the stub power box's {string} output")]
 fn map_puts_device_on_output(world: &mut RpWorld, device_id: String, output: String) {
     add_output(world, json!({ "name": output, "devices": [device_id] }));

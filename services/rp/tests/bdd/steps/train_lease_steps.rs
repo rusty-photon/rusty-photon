@@ -26,7 +26,7 @@ use bdd_infra::rp_harness::OpticalTrainConfig;
 
 use crate::steps::focuser_steps::add_focuser;
 use crate::steps::motion_gate_steps::add_stub_guider;
-use crate::steps::rotator_steps::{add_offline_camera, push_train};
+use crate::steps::rotator_steps::{add_offline_camera, add_sim_rotator, push_train};
 use crate::steps::tool_steps::{
     add_camera, add_filter_wheel, ensure_mcp_client, ensure_omnisim, start_rp,
 };
@@ -95,6 +95,31 @@ async fn rp_with_a_free_wheel(world: &mut RpWorld, train_id: String) {
         &train_id,
         vec!["main-focuser".to_string(), "main-cam".to_string()],
     );
+    start_rp(world).await;
+}
+
+#[given(
+    expr = "rp is running with guiding train {string} of a rotator and a camera on the simulator and imaging train {string} of an offline camera"
+)]
+async fn rp_with_guiding_rotator_and_side_train(
+    world: &mut RpWorld,
+    guide_id: String,
+    side_id: String,
+) {
+    expect_stub_guider(world);
+    ensure_omnisim(world).await;
+    add_sim_rotator(world);
+    add_camera(world);
+    add_offline_camera(world, "side-cam");
+    push_train(
+        world,
+        &guide_id,
+        vec!["main-rotator".to_string(), "main-cam".to_string()],
+    );
+    if let Some(train) = world.optical_trains.last_mut() {
+        train.purpose = Some("guiding".to_string());
+    }
+    push_train(world, &side_id, vec!["side-cam".to_string()]);
     start_rp(world).await;
 }
 
