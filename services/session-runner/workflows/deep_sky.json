@@ -691,6 +691,7 @@
                             "id": "focus-on-filter-change",
                             "if": "params.focus == true && session.target_name == session.pass_target && session.reacquire != true",
                             "then": [
+                              { "set": { "session.imaging": "false" } },
                               {
                                 "log": {
                                   "level": "info",
@@ -999,7 +1000,8 @@
                               }
                             ]
                           }
-                        ]
+                        ],
+                        "else": [{ "set": { "session.imaging": "true" } }]
                       },
                       {
                         "id": "light-frame",

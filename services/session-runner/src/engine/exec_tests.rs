@@ -2898,67 +2898,105 @@ async fn test_golden_deep_sky_follows_plan_rotation_and_records_each_frame() {
     );
 }
 
-/// The golden document's tools for a target whose plan turns within the
-/// target: pass 1 recommends Red@120s, pass 2 Blue@60s on the same
-/// target, pass 3 ends the session. `focus_train` answers from `focus`
-/// in call order.
-fn plan_turn_tools(focus: Vec<Result<Value, ToolCallError>>) -> MockTools {
-    let planner_calls = Mutex::new(0u32);
-    let focus = Mutex::new(VecDeque::from(focus));
-    MockTools::new(move |_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "set_filter"
-        | "center_on_target" | "record_exposure" => Ok(json!({})),
-        "get_train_info" => Ok(json!({ "terminal_focuser_id": "main-focuser" })),
-        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
-        "focus_train" => focus
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("more focus_train calls than the test scripted"),
-        "get_next_target" => {
-            let mut n = planner_calls.lock().unwrap();
-            *n += 1;
-            match *n {
-                1 => Ok(planned_recommendation(json!("Red"), json!(120))),
-                2 => Ok(planned_recommendation(json!("Blue"), json!(60))),
-                _ => Ok(json!({
+/// What a plan-turn test scripts.
+struct PlanTurnScript {
+    /// `get_next_target`'s answers in call order; past the last, the
+    /// planner ends the session.
+    planner: Vec<Value>,
+    /// `focus_train`'s answers in call order; past the last, [`main_walk`].
+    focus: Vec<Result<Value, ToolCallError>>,
+    /// Events pushed while the n-th call (from 1) of a tool is in flight:
+    /// `(tool, n, event, payload)`.
+    events_during: Vec<(&'static str, usize, &'static str, Value)>,
+}
+
+impl PlanTurnScript {
+    /// A target whose plan turns within the target: Red@120s, then
+    /// Blue@60s on the same target, then the end of the session.
+    fn red_then_blue(focus: Vec<Result<Value, ToolCallError>>) -> Self {
+        Self {
+            planner: vec![
+                planned_recommendation(json!("Red"), json!(120)),
+                planned_recommendation(json!("Blue"), json!(60)),
+            ],
+            focus,
+            events_during: Vec::new(),
+        }
+    }
+}
+
+fn plan_turn_tools(script: PlanTurnScript) -> (MockTools, EventIntake) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let planner = Mutex::new(VecDeque::from(script.planner));
+    let focus = Mutex::new(VecDeque::from(script.focus));
+    let calls_per_tool = Mutex::new(std::collections::HashMap::<String, usize>::new());
+    let tools = MockTools::new(move |_, tool, _| {
+        let n = {
+            let mut calls = calls_per_tool.lock().unwrap();
+            let count = calls.entry(tool.to_owned()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        for (during, at, event, payload) in &script.events_during {
+            if *during == tool && *at == n {
+                tx.try_send(EngineEvent {
+                    event: (*event).to_owned(),
+                    payload: payload.clone(),
+                })
+                .expect("the intake must accept the event");
+            }
+        }
+        match tool {
+            "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+            | "set_filter" | "center_on_target" | "record_exposure" => Ok(json!({})),
+            "get_train_info" => Ok(main_train_info()),
+            "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
+            "measure_basic" => Ok(json!({ "hfr": 5.0 })),
+            "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+            "focus_train" => focus
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(main_walk())),
+            "get_next_target" => Ok(planner.lock().unwrap().pop_front().unwrap_or_else(|| {
+                json!({
                     "target": null,
                     "reason": "end_of_session",
                     "exposure": null
-                })),
-            }
+                })
+            })),
+            other => panic!("unexpected tool call `{other}`"),
         }
-        other => panic!("unexpected tool call `{other}`"),
-    })
+    });
+    (tools, EventIntake::new(rx))
 }
 
-/// [`plan_turn_tools`]'s run with focus on and the refocus rules quiet
-/// (no event intake feeds them), with `centering` as given.
-async fn run_plan_turn(
-    focus: Vec<Result<Value, ToolCallError>>,
-    centering: bool,
-) -> (MockTools, RunOutcome, Value) {
+/// Run the golden document against [`plan_turn_tools`] with focus on,
+/// centering off and no frame budget, `overrides` on top.
+async fn run_plan_turn(script: PlanTurnScript, overrides: Value) -> (MockTools, RunOutcome, Value) {
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
-    let params = deep_sky_params(
-        &doc,
-        json!({
-            "focus": true,
-            "centering": centering,
-            "max_frames": 0,
-            "park_on_finish": false
-        }),
-    );
-    let tools = plan_turn_tools(focus);
-    let dir = tempfile::tempdir().unwrap();
-    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+    let mut supplied = json!({
+        "focus": true,
+        "centering": false,
+        "max_frames": 0,
+        "park_on_finish": false
+    });
+    if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
+        for (k, v) in extra {
+            base.insert(k.clone(), v.clone());
+        }
+    }
+    let params = deep_sky_params(&doc, supplied);
+    let (tools, events) = plan_turn_tools(script);
+    let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
     (tools, outcome, session)
 }
 
 #[tokio::test]
 async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_target() {
     let (tools, outcome, _) = run_plan_turn(
-        vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())],
-        false,
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())]),
+        json!({}),
     )
     .await;
 
@@ -3002,8 +3040,8 @@ async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_tar
 #[tokio::test]
 async fn test_golden_deep_sky_the_focus_after_a_filter_change_passes_center_when_centering_is_on() {
     let (tools, outcome, _) = run_plan_turn(
-        vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())],
-        true,
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())]),
+        json!({ "centering": true }),
     )
     .await;
 
@@ -3027,8 +3065,8 @@ async fn test_golden_deep_sky_the_focus_after_a_filter_change_passes_center_when
 #[tokio::test]
 async fn test_golden_deep_sky_the_focus_after_a_filter_change_records_its_focus() {
     let (_, outcome, session) = run_plan_turn(
-        vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())],
-        false,
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())]),
+        json!({}),
     )
     .await;
 
@@ -3045,11 +3083,11 @@ async fn test_golden_deep_sky_the_focus_after_a_filter_change_records_its_focus(
 #[tokio::test]
 async fn test_golden_deep_sky_a_failed_focus_after_a_filter_change_still_takes_the_frame() {
     let (tools, outcome, session) = run_plan_turn(
-        vec![
+        PlanTurnScript::red_then_blue(vec![
             Ok(main_walk()),
             Err(ToolCallError::Failed("not_enough_stars".to_owned())),
-        ],
-        false,
+        ]),
+        json!({}),
     )
     .await;
 
@@ -3071,6 +3109,96 @@ async fn test_golden_deep_sky_a_failed_focus_after_a_filter_change_still_takes_t
         session["last_focus_hfr"],
         json!(1.0),
         "a failed focus records nothing: the acquisition's focus stands"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_loop_rule() {
+    // The in-plan sweep's own frame and a probe reading taken during it,
+    // each judged against Red's focus, would wake a refocus rule: the
+    // frame count at refocus_every, the HFR rule out of its cooldown, and
+    // the temperature 5 °C from Red's focus. The Blue frame after the
+    // sweep is judged against Blue's focus, by the rules awake again.
+    let script = PlanTurnScript {
+        events_during: vec![
+            (
+                "focus_train",
+                2,
+                "exposure_complete",
+                json!({ "document_id": "sweep-1" }),
+            ),
+            (
+                "focus_train",
+                2,
+                "temperature_changed",
+                json!({ "sensor": "main-focuser", "value": 15.0 }),
+            ),
+            (
+                "capture",
+                2,
+                "exposure_complete",
+                json!({ "document_id": "blue-1" }),
+            ),
+        ],
+        ..PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())])
+    };
+    let (tools, outcome, _) = run_plan_turn(script, json!({ "refocus_every": 1 })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let measured: Vec<Value> = calls_to(&tools, "measure_basic")
+        .into_iter()
+        .map(|args| args["document_id"].clone())
+        .collect();
+    assert_eq!(
+        measured,
+        [json!("blue-1")],
+        "the HFR rule measures the Blue frame and never the sweep's: {names:?}"
+    );
+    assert_eq!(
+        calls_to(&tools, "focus_train").len(),
+        3,
+        "the acquisition's focus, the in-plan one, and the HFR rule's after the Blue frame: \
+         {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_target_back_after_a_target_less_pass_has_its_imaging_loop_rules() {
+    // M31, a pass with no target above its floor, then M31 again: the
+    // document keeps the target it never left, and the frame of it
+    // wakes the frame-count rule.
+    let script = PlanTurnScript {
+        planner: vec![
+            planned_recommendation(json!("Red"), json!(120)),
+            json!({ "target": null, "reason": "all_below_min_altitude", "exposure": null }),
+            planned_recommendation(json!("Red"), json!(120)),
+        ],
+        focus: Vec::new(),
+        events_during: vec![(
+            "capture",
+            2,
+            "exposure_complete",
+            json!({ "document_id": "doc-1" }),
+        )],
+    };
+    let (tools, outcome, _) = run_plan_turn(
+        script,
+        json!({ "refocus_every": 1, "refocus_hfr_factor": 0 }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        calls_to(&tools, "slew").len(),
+        1,
+        "the target was never left, so it is not acquired again: {names:?}"
+    );
+    assert_eq!(
+        calls_to(&tools, "focus_train").len(),
+        2,
+        "the acquisition's focus and the frame-count rule's: {names:?}"
     );
 }
 
