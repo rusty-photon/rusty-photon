@@ -36,7 +36,7 @@ use tokio::sync::Notify;
 
 use crate::engine::{EngineEvent, EventIntake, SystemClock};
 use crate::events;
-use crate::lease::{LeasedClient, Persist};
+use crate::lease::{LeaseTerms, LeasedClient, Persist};
 use crate::mcp_client::McpClient;
 use crate::runs::{self, AppState, StartRefused, StartRequest};
 use schedule::{KnownRun, RunSlot};
@@ -47,6 +47,10 @@ pub struct NightStatus {
     state: Mutex<Option<NightState>>,
     /// The run the schedule started, until it sees the run end.
     run: Mutex<Option<String>>,
+    /// Held while `night.json` is written, so the schedule's saves and
+    /// the night's lease recording its id neither undo each other in
+    /// memory nor on disk.
+    pub(crate) writing: tokio::sync::Mutex<()>,
 }
 
 impl NightStatus {
@@ -171,6 +175,7 @@ pub fn lease_persist(status: Arc<NightStatus>, state_dir: std::path::PathBuf) ->
         let status = status.clone();
         let state_dir = state_dir.clone();
         Box::pin(async move {
+            let _writing = status.writing.lock().await;
             let Some(mut state) = status.snapshot() else {
                 debug!("no night.json yet to record the night's lease in");
                 return;
@@ -252,6 +257,10 @@ pub async fn take_up(state: &AppState) {
     if let Some(left) = NightState::load(&state.config.state_dir).await {
         debug!(night = %left.night, phase = ?left.phase, "night.json read");
         if let Some(lease) = &state.night_lease {
+            lease.set_terms(LeaseTerms {
+                train_ids: Vec::new(),
+                holder: format!("session-runner night {}", left.night),
+            });
             lease.adopt(left.lease_id.clone());
         }
         state.night.publish(left);

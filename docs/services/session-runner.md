@@ -1173,7 +1173,10 @@ with no civil darkness that night) is skipped with a `warn!`.
 
 1. **Dusk.** A night with no configured run (an empty `runs`) does
    nothing, at dusk or at dawn: it takes no lease, powers nothing, cools
-   nothing, opens no cover and runs no dawn. An operator who runs a night by hand
+   nothing, opens no cover and runs no dawn. A night the last process
+   left in progress, its `night.json` in any phase but `day`, still runs
+   its dawn and the checks after it once its runs are removed, since its
+   dusk may have powered the rig. An operator who runs a night by hand
    powers up, cools and secures the rig with direct `rp` calls, which
    need no lease on devices no lease holds, and starts each document
    with `POST /runs`, whose run takes its own lease

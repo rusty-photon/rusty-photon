@@ -276,7 +276,7 @@ fn run_conflict(taken: &SlotTaken) -> (StatusCode, Json<Value>) {
             "active_run_id": active,
         }),
         SlotTaken::Night => json!({
-            "error": "the night schedule holds the run slot for its power steps; try again once they are done",
+            "error": "the night schedule holds the run slot: for its power steps at dusk, until dawn when the night has no run left to start, and for dawn's steps",
             "active_run_id": null,
         }),
     };

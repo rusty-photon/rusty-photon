@@ -332,6 +332,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_night_left_in_progress_runs_its_dawn_after_its_runs_are_removed() {
+        let mut h = Harness::new(at(24, 15));
+        h.night.runs.clear();
+        let h = h.leased(None);
+        let mut runs = done_up_to(23);
+        runs.phase = Phase::Runs;
+        h.status.publish(runs);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(h.rp.called("park"), 1);
+        assert_eq!(h.rp.called("power_down"), 1);
+        assert_eq!(h.rp.called("release_train_lease"), 1);
+    }
+
+    #[tokio::test]
     async fn a_night_with_no_configured_run_does_nothing_at_dusk_or_at_dawn() {
         let h = Harness::with_runs(at(24, 1), &[]).leased(None);
         let mut schedule = h.schedule();

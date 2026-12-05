@@ -241,8 +241,13 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
             return TWILIGHT_RETRY;
         };
         // A night with no configured run does nothing, at dusk or at dawn
-        // (design § A night, step 1).
-        if self.night.runs.is_empty() {
+        // (design § A night, step 1), unless the last process left one in
+        // progress: its dawn and the checks after it still run.
+        let in_progress = self
+            .status
+            .snapshot()
+            .is_some_and(|state| state.phase != Phase::Day);
+        if self.night.runs.is_empty() && !in_progress {
             self.keep_on(ahead).await;
             let next = if now >= ahead.dusk {
                 ahead.dawn
@@ -349,8 +354,10 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
     }
 
     /// Write `night.json` and publish it, with the id the night's lease
-    /// is held under.
+    /// is held under, one writer at a time with the lease's own record
+    /// of its id.
     pub(super) async fn save(&self, state: &NightState) {
+        let _writing = self.status.writing.lock().await;
         let mut state = state.clone();
         if let Some(lease) = self.lease {
             state.lease_id = lease.id();

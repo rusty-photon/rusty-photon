@@ -37,6 +37,11 @@ const LEASE_TOOLS: [&str; 4] = [
     "release_train_lease",
     "list_train_leases",
 ];
+/// The end of `rp`'s refusal of an acquire the unsafe transition ended
+/// while it waited for its trains.
+const UNSAFE_BEFORE_GRANTED: &str = "ended before it was granted: ended at the unsafe transition";
+/// The end of `rp`'s refusal of an acquire its shutdown ended.
+const SHUTDOWN_BEFORE_GRANTED: &str = "ended before it was granted: ended at rp's shutdown";
 /// How often one call meets the end of its lease before it is answered
 /// as a failure.
 const MAX_RECOVERIES: usize = 3;
@@ -93,8 +98,8 @@ struct LeaseState {
     terms: LeaseTerms,
     id: Option<String>,
     /// The id a renewal found not held, so the renewals stop until the
-    /// lease is taken again.
-    dead: Option<String>,
+    /// lease is taken again, and `rp`'s refusal of it.
+    dead: Option<(String, String)>,
     /// Why the lease ended for good, once it has.
     ended: Option<String>,
 }
@@ -167,11 +172,21 @@ impl HeldLease {
 
     /// Stop the renewals of `id` until the lease is taken again, unless
     /// it has been already.
-    fn mark_dead(&self, id: String) {
+    fn mark_dead(&self, id: String, message: &str) {
         let mut state = self.state();
         if state.id.as_ref() == Some(&id) {
-            state.dead = Some(id);
+            state.dead = Some((id, message.to_owned()));
         }
+    }
+
+    /// `rp`'s refusal of the id a renewal found released, while it is
+    /// the lease's id: an operator's release a renewal met between two
+    /// calls.
+    fn released_since(&self) -> Option<String> {
+        let state = self.state();
+        let (dead, message) = state.dead.as_ref()?;
+        let released = not_held_why(message, dead).is_some_and(|why| why.starts_with("released"));
+        (released && state.id.as_ref() == Some(dead)).then(|| message.clone())
     }
 
     /// Record `id` as the lease's, here and where the holder resumes from.
@@ -225,7 +240,7 @@ impl HeldLease {
                 info!(holder = %terms.holder, trains = ?terms.train_ids, "took the train lease");
                 // A renewal sent while the acquire waited found it not
                 // yet held; it is held now.
-                self.state().dead.take_if(|dead| *dead == id);
+                self.state().dead.take_if(|(dead, _)| *dead == id);
                 Ok(())
             }
             Err(ToolCallError::Unavailable(message)) => Err(Unheld::Unavailable(message)),
@@ -247,7 +262,9 @@ impl HeldLease {
         let id = {
             let state = self.state();
             match (&state.id, &state.ended) {
-                (Some(id), None) if state.dead.as_ref() != Some(id) => id.clone(),
+                (Some(id), None) if state.dead.as_ref().is_none_or(|(dead, _)| dead != id) => {
+                    id.clone()
+                }
                 _ => return Renewed::Nothing,
             }
         };
@@ -260,7 +277,7 @@ impl HeldLease {
                 Some(why) => {
                     debug!(holder = %self.holder(), why, "a renewal found the train lease not held");
                     let why = why.to_owned();
-                    self.mark_dead(id);
+                    self.mark_dead(id, &message);
                     Renewed::NotHeld { why, message }
                 }
                 None => Renewed::Failed(message),
@@ -298,16 +315,31 @@ impl HeldLease {
                 debug!(holder = %self.holder(), error = %message, "a renewal at the resume failed");
                 Ok(())
             }
-            Renewed::Nothing | Renewed::NotHeld { .. } => self.take_again(rp).await,
+            Renewed::Nothing => match self.released_since() {
+                Some(message) => {
+                    self.end_for_good(&message).await;
+                    Err(ToolCallError::LeaseEnded(message))
+                }
+                None => self.take_again(rp).await,
+            },
+            Renewed::NotHeld { .. } => self.take_again(rp).await,
         }
     }
 
     /// Take the lease again with a fresh id, and end it for good when `rp`
-    /// refuses.
+    /// refuses it. An acquire the unsafe transition or `rp`'s shutdown
+    /// ended before it was granted is no refusal: the run pauses for it
+    /// as for any, and takes the lease again when it resumes.
     async fn take_again<C: ToolClient + Sync>(&self, rp: &C) -> Result<(), ToolCallError> {
         match self.acquire(rp).await {
             Ok(()) => Ok(()),
             Err(Unheld::Unavailable(message)) => Err(ToolCallError::Unavailable(message)),
+            Err(Unheld::Refused(message)) if message.ends_with(UNSAFE_BEFORE_GRANTED) => {
+                Err(ToolCallError::SafetyStopped(message))
+            }
+            Err(Unheld::Refused(message)) if message.ends_with(SHUTDOWN_BEFORE_GRANTED) => {
+                Err(ToolCallError::Unavailable(message))
+            }
             Err(Unheld::Refused(message)) => {
                 self.end_for_good(&message).await;
                 Err(ToolCallError::LeaseEnded(message))
@@ -774,6 +806,58 @@ mod tests {
 
         held.acquire(&rp).await.unwrap();
         assert_eq!(held.renew(&rp).await, Renewed::Held);
+    }
+
+    #[tokio::test]
+    async fn a_release_a_renewal_met_between_two_calls_ends_the_lease_at_the_resume() {
+        let rp = Scripted::default();
+        let (held, _) = lease(Some("a"));
+        rp.answer(
+            "renew_train_lease",
+            Err(not_held(
+                "renew_train_lease",
+                "a",
+                "released by an operator, by its handle",
+            )),
+        );
+        assert!(matches!(held.renew(&rp).await, Renewed::NotHeld { .. }));
+
+        let err = held.hold_again(&rp).await.unwrap_err();
+
+        assert!(
+            matches!(err, ToolCallError::LeaseEnded(m) if m.contains("released by an operator"))
+        );
+        assert_eq!(
+            rp.calls_to("acquire_train_lease"),
+            Vec::<Map<String, Value>>::new()
+        );
+        assert!(held.ended().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_acquire_the_unsafe_transition_ended_pauses_the_run_and_keeps_the_lease_its_takers()
+    {
+        let rp = Scripted::default();
+        let (held, _) = lease(Some("a"));
+        let takes = takes();
+        rp.answer(
+            "capture",
+            Err(not_held("capture", "a", "ended at the unsafe transition")),
+        );
+        rp.answer(
+            "acquire_train_lease",
+            Err(ToolCallError::Failed(
+                "acquire_train_lease: lease 'b' ended before it was granted: ended at the unsafe transition".into(),
+            )),
+        );
+        let client = LeasedClient::new(&rp, &held, &takes);
+
+        let err = client.call("capture", Map::new()).await.unwrap_err();
+
+        assert!(matches!(err, ToolCallError::SafetyStopped(_)), "{err:?}");
+        assert_eq!(held.ended(), None, "the resume takes the lease again");
+        held.hold_again(&rp).await.unwrap();
+        assert!(held.id().is_some());
     }
 
     #[tokio::test]
