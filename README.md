@@ -22,6 +22,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
 | [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView cutouts for the configured optics |
 | [star-adventurer-gti](services/star-adventurer-gti) | ASCOM Telescope | 11117 | Driver for Sky-Watcher Star Adventurer GTi (USB and WiFi/UDP) |
+| [ap-mount](services/ap-mount) | ASCOM Telescope | 11133 | Driver for Astro-Physics GTO mounts (GTOCP4/5/6), spoken to directly over TCP or serial with no APCC between; config-gated |
 | [pa-falcon-rotator](services/pa-falcon-rotator) | ASCOM Rotator + Switch (status) | 11118 | Driver for Pegasus Astro Falcon Rotator (firmware ≥ 1.3) |
 | [pa-scops-oag](services/pa-scops-oag) | ASCOM Focuser | 11123 | Driver for Pegasus Astro Scops OAG (motorized off-axis guider focuser) |
 | [dsd-fp2](services/dsd-fp2) | ASCOM CoverCalibrator | 11119 | Driver for Deep Sky Dad Flat Panel 2 (motorised flat field panel) |
@@ -106,6 +107,12 @@ See [docs/services/sky-survey-camera.md](docs/services/sky-survey-camera.md) for
 ASCOM Alpaca Telescope driver for the Sky-Watcher Star Adventurer GTi, an entry-level GoTo equatorial mount. Speaks the Sky-Watcher motor-controller protocol over USB-CDC serial (115200 baud) and UDP (192.168.4.1:11880 in mount-AP mode). Implements connect/disconnect, RA/Dec reads, sync, async slew, sidereal tracking, software park, abort, pulse guiding and meridian flips; it tracks at the sidereal rate only and has no Alt/Az slew. The shared codec lives in the `skywatcher-motor-protocol` workspace crate so other Sky-Watcher mounts can reuse it.
 
 See [docs/services/star-adventurer-gti.md](docs/services/star-adventurer-gti.md) for design documentation.
+
+### AP Mount
+
+ASCOM Alpaca Telescope driver for Astro-Physics GTO mounts on the GTOCP4/5/6 controllers. Speaks the GTO command language to the controller directly, over its TCP command port or a serial port, with no APCC or vendor driver between. A connect only reads, and a start stops only a move with no end of its own and the blind tracking of a controller that does not know where it points; such a controller is refused motion until the operator initializes it, or, where the configuration lets the rig cut the mount's power, until an `Unpark` resumes it from the park the driver recorded. Parks to Astro-Physics' Park 1–5, syncs as a recalibration, guards tracking against a counterweight-up limit and an altitude floor, chains long guide pulses and translates N.I.N.A.'s Astro-Physics park. Its configuration names the controller and the site and has no default, so the service stays stopped until the operator writes one. The protocol lives in the `ap-gto-protocol` workspace crate.
+
+See [docs/services/ap-mount.md](docs/services/ap-mount.md) for design documentation.
 
 ### Pa Falcon Rotator
 
@@ -262,8 +269,9 @@ rusty-photon/
     rusty-photon-i18n/               Workspace Fluent i18n loader + locale resolver
     rusty-photon-i18n-derive/        Proc-macro deriving LocalizedParser for clap structs
     rusty-photon-service-lifecycle/  Unified lifecycle: runtime + signals + optional Windows SCM
-    rusty-photon-shared-transport/   Refcounted multi-client transport scaffolding (serial + UDP)
+    rusty-photon-shared-transport/   Refcounted multi-client transport scaffolding (serial, UDP, TCP)
     skywatcher-motor-protocol/       Sky-Watcher motor-controller wire protocol codec (USB + UDP)
+    ap-gto-protocol/                 Astro-Physics GTO command language: commands, replies, the power-up signature (pure library)
     transport-doubles/               Test doubles for shared-transport: the reply-holding and send-failing factories
     qhyccd-rs/                       Vendored QHYCCD SDK bindings + nested libqhyccd-sys FFI
     zwo-rs/                          Vendored ZWO ASI/EFW/EAF SDK bindings + nested libzwo-sys FFI
@@ -279,6 +287,7 @@ rusty-photon/
     pa-falcon-rotator/     ASCOM Rotator + Switch — Pegasus Falcon (serial)
     pa-scops-oag/          ASCOM Focuser — Pegasus Scops OAG (serial)
     star-adventurer-gti/   ASCOM Telescope — Sky-Watcher GTi (USB + WiFi/UDP)
+    ap-mount/              ASCOM Telescope — Astro-Physics GTO mounts (TCP + serial)
     sky-survey-camera/     ASCOM Camera simulator backed by NASA SkyView
     qhy-camera/            ASCOM Camera + FilterWheel — QHYCCD hardware (vendored qhyccd-rs bindings)
     zwo-camera/            ASCOM Camera — ZWO ASI hardware (vendored zwo-rs bindings, MIT SDK)

@@ -2295,7 +2295,11 @@ that did not name them, so there is no default file. The operator writes
 one, and the smallest that loads is the `transport` block and
 `mount.site`. Until it exists the service stops cleanly under its
 service manager, which is also how a rig keeps it stopped while APCC
-runs: the procedures move the file aside.
+runs: the procedures move the file aside. The packages are those of a
+config-gated service ([packaging.md](../packaging.md)): the Linux units
+wait on `ConditionPathExists=` and carry the serial drivers' groups, for
+a controller on a serial port, and the Windows service stops itself
+without the file.
 
 ### Device identity
 
