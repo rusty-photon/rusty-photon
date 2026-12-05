@@ -6310,7 +6310,9 @@ Loop:
     → check if dither needed → tools/call dither {pixels: 5}
     → check if temperature drifted → tools/call focus_train {...}
     → check if meridian flip needed → stop guide, flip, re-center, re-focus, start guide
-    → tools/call get_next_target → if target changed, break capture loop
+    → tools/call get_next_target → if target changed, break capture loop;
+      if only the plan's filter changed, set_filter, then focus_train
+      (set_filter moves no focuser, so the new filter's offset needs a focus run)
 
   → tools/call stop_guiding {}
   → continue outer loop with new target
