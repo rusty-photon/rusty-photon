@@ -32,7 +32,7 @@ tracing = { workspace = true }
 # (docs/services/doctor.md § The hardware gatherer, "Serial ports").
 # Crate-local: no other workspace member reads the registry.
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.100.0"
+windows-registry = "0.101.0"
 
 # The macOS and Windows USB collectors shell out under a deadline. The crate is
 # runtime-free, so this stays a synchronous, tokio-free crate. The Linux
