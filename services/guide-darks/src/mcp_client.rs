@@ -12,6 +12,16 @@
 //! The reads of `rp`'s HTTP API (`GET /api/equipment`,
 //! `GET /api/documents/{id}`, `GET /api/images/{id}/pixels`) go to the
 //! server the MCP endpoint is on, under the same credential policy.
+//!
+//! A build's client carries its train lease
+//! (docs/services/guide-darks.md § The train lease) on every call that
+//! acts on the train. A call `rp` refuses because the lease is no longer
+//! held is sent again under a fresh lease of the build's own; under its
+//! caller's lease the refusal ends the build
+//! ([`GuideDarksError::CallersLeaseEnded`]). The closing `open_cover` is
+//! sent again without the lease once it has ended. After an operator's
+//! release the build puts nothing back, and only its securing calls, the
+//! cover closed and the panel off, still go.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,11 +29,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use rmcp::model::CallToolRequestParams;
+use rp_mcp_client::lease::{Call, Carry, Met, RunLease};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::config::Config;
 use crate::error::{GuideDarksError, Result};
@@ -38,13 +49,30 @@ pub const CANCEL_REASON: &str = "the caller cancelled the build of the guide dar
 /// megabytes, so a read that takes longer than this has stalled.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A connection to `rp` bound to one cancellation token.
+/// What a call of `tool` does on the train, for the build's lease: `None`
+/// for a tool that acts on nothing, which carries no lease.
+fn call_kind(tool: &str) -> Option<Call> {
+    match tool {
+        "capture" => Some(Call::Acting),
+        "close_cover" | "calibrator_off" => Some(Call::Securing),
+        "open_cover" => Some(Call::PutBack),
+        _ => None,
+    }
+}
+
+/// How often one call meets the end of the build's own lease before it
+/// is answered as a failure.
+const MAX_TAKES: usize = 3;
+
+/// A connection to `rp` bound to one cancellation token, carrying the
+/// build's train lease when it has one.
 pub struct McpClient {
     inner: Arc<RpMcpClient>,
     http: reqwest::Client,
     base_url: String,
     authorization: Option<HeaderValue>,
     cancel: CancellationToken,
+    lease: Option<Arc<RunLease>>,
 }
 
 /// Result from the `get_cover_state` tool.
@@ -105,11 +133,12 @@ impl McpClient {
             base_url,
             authorization,
             cancel,
+            lease: None,
         })
     }
 
     /// The same connection under a token that never fires, for the
-    /// cleanup a cancellation must not reach.
+    /// cleanup a cancellation must not reach, carrying the same lease.
     #[must_use]
     pub fn uncancellable(&self) -> Self {
         Self {
@@ -118,11 +147,117 @@ impl McpClient {
             base_url: self.base_url.clone(),
             authorization: self.authorization.clone(),
             cancel: CancellationToken::new(),
+            lease: self.lease.clone(),
         }
     }
 
-    /// Call an `rp` tool, apply the result convention, deserialize.
+    /// The same client, its calls on the train made under `lease`.
+    #[must_use]
+    pub fn with_lease(mut self, lease: Arc<RunLease>) -> Self {
+        self.lease = Some(lease);
+        self
+    }
+
+    /// Take the build's own lease, before its checks.
+    ///
+    /// # Errors
+    ///
+    /// `rp`'s refusal, which names the lease that holds a device of the
+    /// train, or a failure to reach `rp`.
+    pub async fn acquire_lease(&self) -> Result<()> {
+        let Some(lease) = self.lease.as_deref().filter(|lease| lease.is_own()) else {
+            return Ok(());
+        };
+        let granted: Result<Value> = self.send("acquire_train_lease", lease.acquire_args()).await;
+        if granted.is_err() {
+            lease.end();
+        }
+        granted.map(|_| ())
+    }
+
+    /// Start the idle window of the lease the build works under again,
+    /// while one is held. A renewal `rp` refuses is left to the next call.
+    pub async fn renew_lease(&self) {
+        let Some(args) = self.lease.as_deref().and_then(RunLease::renew_args) else {
+            return;
+        };
+        if let Err(e) = self.send::<Value>("renew_train_lease", args).await {
+            debug!(error = %e, "a renewal of the train lease failed");
+        }
+    }
+
+    /// Release the build's own lease, the id last sent, whether or not
+    /// `rp` holds it. A release that fails is logged: the lease ends one
+    /// idle window after the build's last call.
+    pub async fn release_lease(&self) {
+        let Some(args) = self.lease.as_deref().and_then(RunLease::release_args) else {
+            return;
+        };
+        if let Err(e) = self.send::<Value>("release_train_lease", args).await {
+            warn!(error = %e, "could not release the train lease; it ends one idle window after the build's last call");
+        }
+    }
+
+    /// Call an `rp` tool under the build's lease when the tool acts on the
+    /// train (see the module docs), apply the result convention,
+    /// deserialize.
     async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<T> {
+        let (Some(lease), Some(call)) = (self.lease.as_deref(), call_kind(tool)) else {
+            return self.send(tool, arguments).await;
+        };
+        for _ in 0..MAX_TAKES {
+            let id = match lease.carry(call) {
+                Carry::Under(id) => id,
+                Carry::Bare => return self.send(tool, arguments).await,
+                Carry::Withheld(refusal) => {
+                    return Err(GuideDarksError::Rp(format!(
+                        "{tool}: not sent, the operator who released the train lease holds the devices now: {refusal}"
+                    )));
+                }
+            };
+            let mut carried = arguments.clone();
+            if let Some(map) = carried.as_object_mut() {
+                map.insert("lease_id".to_owned(), Value::String(id.clone()));
+            }
+            let answer = self.send(tool, carried).await;
+            let Err(GuideDarksError::Rp(message)) = &answer else {
+                return answer;
+            };
+            match lease.meet(message, &id, call) {
+                Met::Answer => return answer,
+                Met::Ended if lease.is_own() => return answer,
+                Met::Ended => return Err(GuideDarksError::CallersLeaseEnded(message.clone())),
+                Met::Bare => {
+                    debug!(
+                        tool,
+                        "the train lease is no longer held; putting back without it"
+                    );
+                    return self.send(tool, arguments).await;
+                }
+                Met::TakeAgain => {
+                    debug!(tool, %message, "the build's train lease ended; taking it again");
+                    let granted: Result<Value> = self
+                        .send("acquire_train_lease", lease.fresh_acquire())
+                        .await;
+                    if let Err(refused) = granted {
+                        lease.end();
+                        return Err(refused);
+                    }
+                }
+            }
+        }
+        Err(GuideDarksError::Rp(format!(
+            "{tool}: the train lease ended under the call {MAX_TAKES} times running"
+        )))
+    }
+
+    /// Call an `rp` tool as given, apply the result convention,
+    /// deserialize.
+    async fn send<T: serde::de::DeserializeOwned>(
         &self,
         tool: &str,
         arguments: Value,

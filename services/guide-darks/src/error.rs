@@ -23,6 +23,13 @@ pub enum GuideDarksError {
     #[error("rp refused the call for safety: {0}")]
     SafetyRefused(String),
 
+    /// `rp` refused a call because the caller's train lease, which the
+    /// build runs under, is no longer held: the build ends, and taking
+    /// the lease again is the caller's
+    /// (docs/services/guide-darks.md § The train lease).
+    #[error("{0}")]
+    CallersLeaseEnded(String),
+
     /// A call to the guider failed: unreachable, an error envelope, or an
     /// answer that was not the expected shape.
     #[error("{0}")]

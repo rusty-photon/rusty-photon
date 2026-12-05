@@ -55,6 +55,9 @@ pub struct GuideDarksWorld {
     pub last_tool_list: Option<Vec<String>>,
     /// Background tool calls by a second client, `(tool, task)`.
     pub background_calls: Vec<(String, JoinHandle<Result<Value, String>>)>,
+    /// The id of the train lease the scenario took for a caller, which
+    /// tool arguments name as `"the held lease"`.
+    pub held_lease: Option<String>,
 
     // --- TLS + auth smoke test (`auth.feature`) ---
     pub tls_auth: TlsAuthState,
@@ -78,6 +81,7 @@ impl Default for GuideDarksWorld {
             last_tool_result: None,
             last_tool_list: None,
             background_calls: Vec::new(),
+            held_lease: None,
             tls_auth: TlsAuthState::default(),
             doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState::default(),
         }
@@ -173,6 +177,19 @@ impl GuideDarksWorld {
         self.mcp_client
             .as_ref()
             .expect("no MCP client: the scenario started no rp")
+    }
+
+    /// `arguments` with a `lease_id` of `"the held lease"` naming the
+    /// lease the scenario took for a caller.
+    pub fn with_held_lease(&self, mut arguments: Value) -> Value {
+        if arguments["lease_id"] == "the held lease" {
+            let id = self
+                .held_lease
+                .clone()
+                .expect("no lease is held — add a 'the workflow … holds rp's train lease' step");
+            arguments["lease_id"] = Value::String(id);
+        }
+        arguments
     }
 
     /// The last tool result, as `Ok(value)` or `Err(message)`.
