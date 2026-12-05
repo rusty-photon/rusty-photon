@@ -26,6 +26,7 @@ use async_trait::async_trait;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rp_mcp_client::lease::{Call, Carry, Met, RunLease};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
+use rp_vocabulary::Binning;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -351,14 +352,19 @@ impl FlatsRig for McpClient {
         &self,
         camera_id: &str,
         duration: Duration,
+        binning: Binning,
         frame: Frame,
     ) -> Result<CaptureResult> {
         // Every frame here is lit by the panel behind the closed cover,
         // which is what lets rp take it while conditions are unsafe
-        // (rp.md § Capture Tool Details, *Light source*).
+        // (rp.md § Capture Tool Details, *Light source*). The binning is
+        // always named: rp writes 1x1 for a call that names none, and
+        // the flats' binning is the record's
+        // (docs/services/calibrator-flats.md § Binning).
         let mut args = serde_json::json!({
             "camera_id": camera_id,
             "duration": humantime::format_duration(duration).to_string(),
+            "binning": binning,
             "light_source": "panel",
         });
         if let (Frame::Flat, Some(map)) = (frame, args.as_object_mut()) {

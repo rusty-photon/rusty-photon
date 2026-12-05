@@ -37,6 +37,8 @@ hostname = { workspace = true }
 if-addrs = { workspace = true }
 rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
+# `Binning`, the `"AxB"` spelling rp's `capture` takes (docs/services/calibrator-flats.md § Binning).
+rp-vocabulary = { workspace = true, features = ["schema"] }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
