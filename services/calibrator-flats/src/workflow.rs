@@ -342,15 +342,38 @@ fn target_adu(max_adu: u32) -> Result<u32> {
 }
 
 /// The proportional step: `current * (target / median)`, doubling when
-/// the median is zero. Unclamped — the caller applies the floor and the
-/// ceiling, because a step *below* the floor is information: it ends
-/// the pass as over-bright.
+/// the median is zero. Unrounded and unclamped — the caller rounds it
+/// and applies the floor and the ceiling, because a step *below* the
+/// floor is information: it ends the pass as over-bright.
 fn proposed_duration(current: Duration, target_adu: u32, last_median: u32) -> Duration {
     if last_median == 0 {
         return current.saturating_mul(2);
     }
     let ratio = f64::from(target_adu) / f64::from(last_median);
     Duration::try_from_secs_f64(current.as_secs_f64() * ratio).unwrap_or(Duration::MAX)
+}
+
+/// A search exposure rounded to the nearest whole millisecond, or below
+/// a millisecond to the nearest whole microsecond, half a step rounding
+/// up. The search converges within `tolerance` (5 % by default), so a
+/// finer duration means nothing for a flat; it would only reach the
+/// record and the flats' file names (docs/services/calibrator-flats.md
+/// § Exposure search).
+fn round_exposure(duration: Duration) -> Duration {
+    let nanos = duration.subsec_nanos();
+    // Both steps divide a second, so what lies under a step is in the
+    // subsecond part.
+    let (step, under) = if duration >= Duration::from_millis(1) {
+        (Duration::from_millis(1), nanos % 1_000_000)
+    } else {
+        (Duration::from_micros(1), nanos % 1_000)
+    };
+    let under = Duration::from_nanos(u64::from(under));
+    let down = duration.saturating_sub(under);
+    if under.saturating_mul(2) < step {
+        return down;
+    }
+    down.checked_add(step).unwrap_or(down)
 }
 
 /// Fractional deviation of a measured median from the target.
@@ -391,7 +414,7 @@ async fn search_pass(
     ticks: &mut u32,
     label: &str,
 ) -> Result<SearchOutcome> {
-    let mut duration = start.max(floor).min(ceiling);
+    let mut duration = round_exposure(start).max(floor).min(ceiling);
     let mut last_median = 0u32;
 
     for iteration in 1..=config.max_iterations {
@@ -433,7 +456,7 @@ async fn search_pass(
             });
         }
 
-        let wanted = proposed_duration(duration, target, last_median);
+        let wanted = round_exposure(proposed_duration(duration, target, last_median));
         if wanted < floor {
             debug!(
                 filter = %label,
@@ -1227,6 +1250,60 @@ mod tests {
         assert_eq!(proposed_duration(Duration::MAX, 60_000, 1), Duration::MAX);
     }
 
+    // --- rounding ----------------------------------------------------
+
+    #[test]
+    fn an_exposure_of_a_millisecond_or_more_rounds_to_the_nearest_millisecond() {
+        assert_eq!(
+            round_exposure(Duration::from_nanos(173_040_769)),
+            Duration::from_millis(173)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(666_673_448)),
+            Duration::from_millis(667)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(1_000_499_999)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_millis(1)),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn an_exposure_under_a_millisecond_rounds_to_the_nearest_microsecond() {
+        assert_eq!(
+            round_exposure(Duration::from_nanos(32_400)),
+            Duration::from_micros(32)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(999_600)),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn half_a_step_rounds_up() {
+        assert_eq!(
+            round_exposure(Duration::from_micros(1_500)),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(32_500)),
+            Duration::from_micros(33)
+        );
+    }
+
+    #[test]
+    fn rounding_the_longest_duration_rounds_down_instead_of_overflowing() {
+        assert_eq!(
+            round_exposure(Duration::MAX),
+            Duration::new(u64::MAX, 999_000_000)
+        );
+    }
+
     #[test]
     fn deviation_is_symmetric_and_zero_on_target() {
         assert_eq!(deviation(32_000, 32_000), 0.0);
@@ -1366,9 +1443,55 @@ mod tests {
         let pass = run_pass(&rig, &config("{}"), MIN, Duration::from_secs(1)).await;
         assert!(pass.converged);
         assert_eq!(pass.iterations, 2);
-        // Half the signal doubles the exposure (to the f64 rounding).
-        let second = durations.lock().unwrap()[1];
-        assert!((second.as_secs_f64() - 2.0).abs() < 1e-3, "{second:?}");
+        // Half the signal doubles the exposure, to the millisecond.
+        assert_eq!(durations.lock().unwrap()[1], Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_pass_exposes_and_converges_at_the_rounded_step() {
+        // 1 s reads 49 150 ADU: the step wants 666.673448 ms, and the
+        // search exposes, and settles on, 667 ms.
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[49_150, TARGET]);
+        let pass = run_pass(&rig, &config("{}"), MIN, Duration::from_secs(1)).await;
+        assert!(pass.converged);
+        assert_eq!(durations.lock().unwrap()[1], Duration::from_millis(667));
+        assert_eq!(pass.duration, Duration::from_millis(667));
+    }
+
+    #[tokio::test]
+    async fn a_pass_starts_at_the_rounded_start() {
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[TARGET]);
+        let pass = run_pass(&rig, &config("{}"), MIN, Duration::new(1, 400)).await;
+        assert_eq!(durations.lock().unwrap()[0], Duration::from_secs(1));
+        assert_eq!(pass.duration, Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_step_that_rounds_to_the_floor_is_taken_at_the_floor() {
+        // 300 ms reads 39 383 ADU: the step wants 249.6026 ms, just
+        // under the 250 ms floor, and rounds to it — the pass exposes
+        // the floor instead of ending over-bright.
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[39_383, TARGET]);
+        let floor = Duration::from_millis(250);
+        let pass = run_pass(&rig, &config("{}"), floor, Duration::from_millis(300)).await;
+        assert!(pass.converged);
+        assert!(!pass.over_bright);
+        assert_eq!(
+            *durations.lock().unwrap(),
+            vec![Duration::from_millis(300), floor]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_raised_to_the_floor_exposes_the_floor_unrounded() {
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[TARGET]);
+        let floor = Duration::from_nanos(250_000_400);
+        run_pass(&rig, &config("{}"), floor, Duration::from_millis(100)).await;
+        assert_eq!(durations.lock().unwrap()[0], floor);
     }
 
     #[tokio::test]

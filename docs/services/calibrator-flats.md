@@ -392,6 +392,18 @@ with a doubling guard for a zero median, clamped above at the camera's
 `exposure_max`. Convergence is a measured deviation within `tolerance`;
 `max_iterations` bounds one pass.
 
+**Rounding**: every exposure the search proposes, a pass's start and
+each proportional step alike, is rounded to the nearest whole
+millisecond, or below a millisecond to the nearest whole microsecond,
+before the floor and the ceiling apply. The search converges within
+`tolerance` of the target, 5 % by default, so a finer duration carries
+nothing for a flat, and the probe the search takes is at the duration
+it stores: the record, the tool results and the flats' file names read
+`173ms`, not `173ms40us769ns`. A step that rounds to the floor is taken
+at the floor. A duration clamped to the floor or the ceiling is that
+bound, unrounded, so rounding never takes an exposure below the
+camera's `exposure_min` or above its `exposure_max`.
+
 **The floor**: a search never exposes shorter than the larger
 of `min_exposure` (default `250ms`) and the camera's `exposure_min`. The
 first exposure of a pass is at least the floor, and a step that *wants*
@@ -599,9 +611,9 @@ credential — and that `tools/list` answers with no `rp` running.
   named, unknown keys rejected, the default store path per platform.
 - Store: round trip, overwrite, the filterless key, reopen, a newer
   schema refused, staleness per field.
-- Workflow, against a `mockall` rig: the proportional step and its
-  clamps, the floor (a start below it is raised, a step below it ends
-  the pass over-bright), the ladder (a refused step ends it and the run
+- Workflow, against a `mockall` rig: the proportional step, its
+  rounding and its clamps, the floor (a start below it is raised, a
+  step below it ends the pass over-bright), the ladder (a refused step ends it and the run
   goes on; any other `calibrator_on` failure fails the run), train resolution and filter
   selection, `take_flats`'s pre-flight refusal actuating nothing, the
   cleanup guard on success, error and cancellation, the refused reopen
