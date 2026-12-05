@@ -116,7 +116,6 @@ fn push_imaging_train(world: &mut RpWorld, default_position_angle_degrees: Optio
         focal_length_mm: None,
         default_position_angle_degrees,
         devices: vec!["main-cam".to_string()],
-        auto_focus: None,
     });
 }
 

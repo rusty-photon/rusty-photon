@@ -124,6 +124,22 @@ async fn start_provider_tool_in_background(world: &mut RpWorld, tool: String) {
         .await;
 }
 
+#[when(
+    expr = "a second MCP client starts the provider tool {string} on train {string} in the background"
+)]
+async fn start_provider_tool_on_train_in_background(
+    world: &mut RpWorld,
+    tool: String,
+    train_id: String,
+) {
+    crate::steps::motion_gate_steps::spawn_background_call(
+        world,
+        &tool,
+        serde_json::json!({ "train_id": train_id }),
+    )
+    .await;
+}
+
 /// Wait until the stub has served a call to `tool` — the background
 /// call has to connect and be dispatched before the safety flip lands.
 #[when(expr = "the tool provider has received a call to {string}")]

@@ -241,6 +241,18 @@ impl EventEnvelope {
         )
     }
 
+    /// Build a `*_failed` envelope whose payload carries more than the
+    /// error: `payload` whole, the error among its fields.
+    #[must_use]
+    pub fn failed_with(
+        operation: &str,
+        operation_id: &str,
+        started_at: DateTime<Utc>,
+        payload: Value,
+    ) -> Self {
+        Self::ended(operation, "failed", operation_id, started_at, payload)
+    }
+
     fn ended(
         operation: &str,
         suffix: &str,

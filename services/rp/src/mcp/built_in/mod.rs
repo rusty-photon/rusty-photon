@@ -7,7 +7,6 @@
 //! new file here, one `pub mod <name>;` line below, and one
 //! `+ Self::tool_router_<name>()` in `McpHandler::merged_tool_router`.
 
-pub mod auto_focus;
 pub mod camera;
 pub mod center_on_target;
 pub mod cooling;

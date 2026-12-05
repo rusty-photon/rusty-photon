@@ -371,7 +371,6 @@ fn push_offline_guiding_train(world: &mut FocusModelWorld, devices: Vec<String>)
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
     // Guiding is mount-scoped, so the guider block needs a mount; it
     // is never actuated by these scenarios.
@@ -761,7 +760,6 @@ fn push_train(world: &mut FocusModelWorld, devices: Vec<String>) {
         focal_length_mm: Some(FOCAL_LENGTH_MM),
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
 }
 

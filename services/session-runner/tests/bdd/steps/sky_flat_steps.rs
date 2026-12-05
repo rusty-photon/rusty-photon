@@ -69,7 +69,6 @@ async fn configure_sky_flat_equipment(world: &mut SessionRunnerWorld) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-fw".to_string(), "main-cam".to_string()],
-        auto_focus: None,
     });
 }
 

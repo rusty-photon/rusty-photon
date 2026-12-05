@@ -28,7 +28,7 @@ pub struct SafetyConfig {
 pub struct GateOverrides {
     /// Tools to treat as gated (refused with `SafetyUnsafe` while
     /// unsafe, cancelled on the unsafe transition) even though the
-    /// built-in table has them ungated — e.g. `auto_focus` on a rig
+    /// built-in table has them ungated — e.g. `move_focuser` on a rig
     /// with a fragile focuser.
     #[serde(default)]
     pub gated: Vec<String>,
@@ -110,12 +110,12 @@ mod tests {
             r#"{
                 "session": {"data_directory": "/tmp/rp-test"},
                 "equipment": {},
-                "safety": {"gate": {"gated": ["auto_focus"], "ungated": ["open_cover"]}},
+                "safety": {"gate": {"gated": ["move_focuser"], "ungated": ["open_cover"]}},
                 "server": { "port": 0 }
             }"#,
         )
         .unwrap();
-        assert_eq!(config.safety.gate.gated, ["auto_focus"]);
+        assert_eq!(config.safety.gate.gated, ["move_focuser"]);
         assert_eq!(config.safety.gate.ungated, ["open_cover"]);
     }
 

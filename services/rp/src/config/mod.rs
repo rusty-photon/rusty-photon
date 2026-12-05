@@ -48,9 +48,7 @@ pub use guiding::{FocusWatchConfig, GuiderDefaults, GuidingConfig};
 pub use imaging::ImagingConfig;
 pub use mount::MountConfig;
 pub use observing_conditions::ObservingConditionsConfig;
-pub use optical_train::{
-    FocalLengthMm, OpticalTrainConfig, PositionAngleDegrees, TrainAutoFocusConfig, TrainPurpose,
-};
+pub use optical_train::{FocalLengthMm, OpticalTrainConfig, PositionAngleDegrees, TrainPurpose};
 pub use plate_solver::PlateSolverConfig;
 pub use rotator::RotatorConfig;
 pub use safety::{GateOverrides, SafetyConfig};

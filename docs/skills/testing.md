@@ -1723,11 +1723,8 @@ focus-model's per-train block
 session-runner's deep-sky scenarios register the provider with it).
 Never leave it to the default and hope.
 
-Two limits are worth knowing. rp **refuses** `threshold_sigma` on a
-guiding train's block — a metric sweep measures the guider's HFD and
-never looks at stars — so those blocks leave it `None`. And a scenario
-that wants the detector's real behaviour wants a fixture, not the
-simulator: `measure_basic` / `detect_stars` / `compute_snr` assert only
+One limit is worth knowing. A scenario that wants the detector's real
+behaviour wants a fixture, not the simulator: `measure_basic` / `detect_stars` / `compute_snr` assert only
 "a non-negative count" against a simulator frame for this same reason,
 and the star-level assertions live in unit tests over synthetic frames.
 

@@ -244,16 +244,6 @@ Feature: Train lease
       | a train rp does not know         | {"lease_id": "lease-a", "train_ids": ["nope"]}                    | train not found: nope                         |
       | an id with a space               | {"lease_id": "lease a", "train_ids": ["main"]}                    | lease_id must be 1 to 128 printable ASCII     |
 
-  Scenario: An auto_focus sweep over a leased light path is refused at once, naming the lease
-    Given a running Alpaca simulator
-    And a stub guider in state "idle"
-    And the stub guider's camera is the simulator's camera
-    And rp is running with guiding train "guide" of a focuser and a camera on the simulator
-    And the MCP client holds train lease "lease-a" on train "guide" for holder "night"
-    When the MCP client calls auto_focus with train "guide", step_size 100 and half_width 200
-    Then the tool call should return an error
-    And the error message should name lease "lease-a" by its handle and holder "night"
-
   Scenario: start_cooldown without the lease is refused while a lease holds a camera with a ladder, and runs under it
     Given rp is running with imaging train "main" of a camera with cooler targets "-10, -5, 0" on the simulator
     And the MCP client holds train lease "lease-a" on train "main" for holder "night"

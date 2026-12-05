@@ -13,9 +13,7 @@
 //! `the MCP client calls {string} with the JSON ...` in
 //! `power_switching_steps.rs`, `the tool result at {string} should be
 //! the JSON ...` in `optical_trains_steps.rs`, the stub guider's Given
-//! in `guider_steps.rs`, the event waits in `event_steps.rs`, and `the
-//! MCP client calls auto_focus with train {string}, step_size {int} and
-//! half_width {int}` in `guide_focus_steps.rs`.
+//! in `guider_steps.rs`, and the event waits in `event_steps.rs`.
 
 use std::time::Duration;
 
@@ -142,7 +140,6 @@ fn push_guiding_train(world: &mut RpWorld, train_id: &str, camera_id: &str) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-focuser".to_string(), camera_id.to_string()],
-        auto_focus: None,
     });
 }
 
