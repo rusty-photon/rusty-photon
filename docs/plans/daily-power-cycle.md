@@ -219,9 +219,10 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
      only once its wheel has been released too (Validation).
    - A QHY178M whose 12 V alone is cut keeps its session, and its wheel
      homes to slot 0 under a cached position: `qhy-camera` answers a settled
-     wheel's `Position` from the slot it cached and does not resend the slot
-     it last commanded (FW1, FW2), and the wheel drops a command sent while
-     it homes.
+     wheel's `Position` from the slot it cached (FW1). A write of that slot
+     reads the wheel first, so rp's `set_filter`, which writes before every
+     frame, is refused while the wheel has no power or homes, and sends it
+     back to the slot once it has homed (FW9).
 
    A fresh connect seeds the mount from its power-up pose, opens the camera
    afresh, and re-reads every cache its handshake fills (`qhy-camera` C6).

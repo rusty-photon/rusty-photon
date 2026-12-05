@@ -24,9 +24,13 @@ Feature: Focus tools served through rp
   probe stands in where the train's own focuser has none, and every
   sweep, and every write that would take it into a record, refuses it
   while the train's own focuser reports a temperature. A sweep that fails after every attempt
-  puts the focuser back where the call found it. Because focus_train
-  is declared a focus tool in the registration, rp brackets each call
-  with the focus event triple it emits around its own sweeps.
+  puts the focuser back where the call found it. Every focus_train
+  walks rp's refocus plan for the train, one sweep per step, each of
+  its focuser through its run train's camera. Because
+  focus_train is declared a focus tool in the registration, rp brackets
+  each call with the focus event triple. The registration leaves
+  focus_train and determine_filter_offsets gated, since on a guiding
+  train they re-centre the target, and the other six ungated.
 
   Every sweep in these scenarios ends in not_enough_stars: the train's
   block pins a detection threshold no simulator frame can clear, so
@@ -41,7 +45,7 @@ Feature: Focus tools served through rp
   with the provider registered) and call the tools through rp's proxy,
   exactly as a session-runner document would.
 
-  Scenario: The focus tools appear in rp's catalog ungated
+  Scenario: The focus tools appear in rp's catalog, the two that sweep gated
     Given a running Alpaca simulator
     And rp is running with a focus train on the simulator and focus-model registered as a tool provider
     And an MCP client connected to rp
@@ -54,8 +58,8 @@ Feature: Focus tools served through rp
     And the tool list should include "get_focus_runs"
     And the tool list should include "set_focus_offsets"
     And the tool list should include "reset_focus_model"
-    And the safety status should not list "focus_train" as gated
-    And the safety status should not list "determine_filter_offsets" as gated
+    And the safety status should list "focus_train" as gated
+    And the safety status should list "determine_filter_offsets" as gated
     And the safety status should not list "calibrate_temperature" as gated
     And the safety status should not list "get_sweep_plan" as gated
     And the safety status should not list "get_focus_model" as gated
@@ -768,10 +772,10 @@ Feature: Focus tools served through rp
     Then the tool call should return an error
     And the stub guider should not have received a pause request
 
-  # A shared walk runs rp's refocus plan step by step. The first
-  # capture step fails against the starless simulator, so the sequence
-  # stops there — and the focuser that step moved is put back.
-  Scenario: A shared walk stops at the failing step
+  # A walk runs rp's refocus plan step by step. The first step fails
+  # against the starless simulator, so the walk stops there — and the
+  # focuser that step moved is put back.
+  Scenario: A walk stops at its failing step and puts that step's focuser back
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "guiding"
@@ -779,15 +783,16 @@ Feature: Focus tools served through rp
     And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
     And an MCP client connected to rp
     And the focuser is at position 25000
-    When the MCP client calls "focus_train" with {"train_id": "main", "shared": true}
+    When the MCP client calls "focus_train" with {"train_id": "main"}
     Then the tool call should return an error
     And the error message should contain "not enough stars"
     And the focuser should be back at position 25000 within 60 seconds
 
   # The guiding train's only focuser is the imaging train's, so rp plans
-  # it through the main camera: the walk is that capture sweep, with no
-  # guide step, and it fails on its stars like any other.
-  Scenario: A shared walk on a guiding train with no focuser of its own sweeps through the imaging camera
+  # it through the main camera: the walk is that one sweep, with nothing
+  # through the guide camera, so the guider is paused, not stopped, and
+  # the sweep fails on its stars like any other.
+  Scenario: A guiding train with no focuser of its own is focused through the imaging camera
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "guiding"
@@ -795,8 +800,11 @@ Feature: Focus tools served through rp
     And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
     And an MCP client connected to rp
     And the focuser is at position 25000
-    When the MCP client calls "focus_train" with {"train_id": "guide", "shared": true}
+    When the MCP client calls "focus_train" with {"train_id": "guide"}
     Then the tool call should return an error
     And the error message should contain "not enough stars"
     And the focuser should be back at position 25000 within 60 seconds
+    And the stub guider should have received a pause request with full false
+    And the stub guider should have received a resume request
+    And the stub guider should not have received a stop request
 

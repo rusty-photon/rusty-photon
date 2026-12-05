@@ -91,6 +91,10 @@ pub struct SimulatedCameraConfig {
     /// **default `None`**, a close always succeeds. Set with
     /// [`with_close_failure_file`](SimulatedCameraConfig::with_close_failure_file).
     pub close_failure_file: Option<PathBuf>,
+    /// A file that says whether the filter wheel's 12 V is cut — **default
+    /// `None`**, the wheel always has power. Set with
+    /// [`with_cfw_power_file`](SimulatedCameraConfig::with_cfw_power_file).
+    pub cfw_power_file: Option<PathBuf>,
     /// How many of the CFW-plugged queries after each open answer "no wheel"
     /// before the wheel is reported — **default `0`**, a configured wheel
     /// answers the first query. Set with
@@ -180,6 +184,7 @@ impl Default for SimulatedCameraConfig {
             even_extent_readout: true,
             departure_file: None,
             close_failure_file: None,
+            cfw_power_file: None,
             cfw_plug_misses: 0,
             temperature_file: None,
         }
@@ -365,6 +370,25 @@ impl SimulatedCameraConfig {
         self
     }
 
+    /// Cuts the filter wheel's 12 V while `path` holds `off`, the state a QHY
+    /// CFW is in when its camera's 12 V is cut while the camera stays on USB.
+    /// Any other content is the power restored, a count of the restores, say
+    /// (`on 1`); with no file the wheel has always had power.
+    ///
+    /// While cut, the wheel drops every command, its status reports it moving,
+    /// as the Windows SDK reports a homing CFW, its slot count cannot be read,
+    /// and [`is_cfw_plugged_in`](crate::Camera::is_cfw_plugged_in) answers
+    /// `false`. The first wheel call that reads a restore it has not read
+    /// before finds the wheel homed: it rests on slot 0, and a move it was
+    /// making is forgotten. So a cut and a restore with no wheel call between
+    /// them home the wheel too, as they do a real one. The file is read on
+    /// every wheel call, like the departure file.
+    #[must_use]
+    pub fn with_cfw_power_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.cfw_power_file = Some(path.into());
+        self
+    }
+
     /// Makes the first `misses` [`is_cfw_plugged_in`](crate::Camera::is_cfw_plugged_in)
     /// queries after each open answer `false` on a camera that has a wheel, the
     /// way a real plug query occasionally misses one. A query that is asked
@@ -453,6 +477,9 @@ pub(crate) struct SimulatedCameraState {
     /// CFW-plugged queries asked since the last open (see
     /// [`with_cfw_plug_misses`](SimulatedCameraConfig::with_cfw_plug_misses)).
     pub cfw_plug_asks: u32,
+    /// The last restore of the filter wheel's 12 V a wheel call read (see
+    /// [`with_cfw_power_file`](SimulatedCameraConfig::with_cfw_power_file)).
+    pub cfw_restore_seen: Option<String>,
 }
 
 /// Ambient (cooler-off) sensor temperature the simulated camera settles at, °C.
@@ -526,7 +553,35 @@ impl SimulatedCameraState {
             filter_wheel_target: 0,
             filter_wheel_settle_polls: 0,
             cfw_plug_asks: 0,
+            cfw_restore_seen: None,
         }
+    }
+
+    /// Whether the filter wheel has its 12 V: always, unless its configured
+    /// power file holds `off` (see
+    /// [`with_cfw_power_file`](SimulatedCameraConfig::with_cfw_power_file)).
+    /// The first check that reads a restore not read before finds the wheel
+    /// homed to slot 0, any move it was making forgotten.
+    pub fn cfw_powered(&mut self) -> bool {
+        let Some(said) = self
+            .config
+            .cfw_power_file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+        else {
+            return true;
+        };
+        let said = said.trim();
+        if said == "off" {
+            return false;
+        }
+        if self.cfw_restore_seen.as_deref() != Some(said) {
+            self.cfw_restore_seen = Some(said.to_string());
+            self.filter_wheel_position = 0;
+            self.filter_wheel_target = 0;
+            self.filter_wheel_settle_polls = 0;
+        }
+        true
     }
 
     /// Whether the camera is on the bus: always, unless its configured
@@ -732,6 +787,10 @@ impl SimulatedCameraState {
             let error = QHYError::InvalidFilterSlot { slot: target };
             tracing::error!(error = ?error);
             return Err(error);
+        }
+        // A wheel with no power drops the command.
+        if !self.cfw_powered() {
+            return Ok(());
         }
         self.filter_wheel_target = target;
         self.filter_wheel_settle_polls = if target == self.filter_wheel_position {

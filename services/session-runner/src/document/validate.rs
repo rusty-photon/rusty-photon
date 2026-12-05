@@ -108,6 +108,12 @@ fn element(ptr: &str, index: usize) -> String {
     format!("{ptr}/{index}")
 }
 
+/// Whether `v` is written as an `{ "$expr": … }` wrapper (well-formed or
+/// not: [`Builder::expr_wrapper`] reports a malformed one).
+fn is_expr_wrapper(v: &Value) -> bool {
+    matches!(v, Value::Object(obj) if obj.contains_key("$expr"))
+}
+
 /// An optional field's validated state: absent is a valid state, not a
 /// failure. Distinguishes "the key is not there" from a field that
 /// validated to a value — the walk-abort case is the outer `Option` of
@@ -547,14 +553,19 @@ impl Builder {
         }
     }
 
-    /// A tool-call (or poll) argument value: an `$expr` wrapper, or
-    /// literal JSON that is guaranteed free of nested `$expr` keys.
+    /// A tool-call (or poll) argument value: an `$expr` wrapper; an
+    /// object written literally whose members include `$expr` wrappers,
+    /// one level deep; or literal JSON that is guaranteed free of nested
+    /// `$expr` keys.
     fn arg_value(&mut self, v: &Value, ptr: &str, scope: Scope) -> Option<ArgValue> {
         if let Value::Object(obj) = v {
             if obj.contains_key("$expr") {
                 return self
                     .expr_wrapper(obj, ptr, scope, "an argument")
                     .map(ArgValue::Expr);
+            }
+            if obj.values().any(is_expr_wrapper) {
+                return self.object_arg(obj, ptr, scope);
             }
         }
         if self.reject_nested_expr(v, ptr) {
@@ -564,18 +575,49 @@ impl Builder {
         }
     }
 
+    /// An object argument with `$expr` members: each member is an
+    /// `$expr` wrapper or literal JSON free of nested `$expr` keys.
+    fn object_arg(
+        &mut self,
+        obj: &Map<String, Value>,
+        ptr: &str,
+        scope: Scope,
+    ) -> Option<ArgValue> {
+        let mut members = BTreeMap::new();
+        let mut ok = true;
+        for (k, inner) in obj {
+            let member_ptr = child(ptr, k);
+            let member = match inner {
+                Value::Object(wrapper) if wrapper.contains_key("$expr") => self
+                    .expr_wrapper(wrapper, &member_ptr, scope, "an argument member")
+                    .map(ArgValue::Expr),
+                _ => self
+                    .reject_nested_expr(inner, &member_ptr)
+                    .then(|| ArgValue::Literal(inner.clone())),
+            };
+            match member {
+                Some(member) => {
+                    members.insert(k.clone(), member);
+                }
+                None => ok = false,
+            }
+        }
+        ok.then_some(ArgValue::Object(members))
+    }
+
     /// Rejects `$expr` keys buried inside a literal value. `$expr` is only
-    /// recognized as a *direct* argument value; letting a nested one pass
-    /// as data would silently send the wrapper object to the tool —
-    /// exactly the kind of no-op misspelling the format forbids.
+    /// recognized as a direct argument value or a member value of an
+    /// object argument; letting a deeper one pass as data would silently
+    /// send the wrapper object to the tool — exactly the kind of no-op
+    /// misspelling the format forbids.
     fn reject_nested_expr(&mut self, v: &Value, ptr: &str) -> bool {
         match v {
             Value::Object(obj) => {
                 let mut clean = if obj.contains_key("$expr") {
                     self.issue(
                         &child(ptr, "$expr"),
-                        "`$expr` is only recognized as a direct argument value — it cannot \
-                         appear inside a literal",
+                        "`$expr` is only recognized as a direct argument value or a member \
+                         value of an object argument — it cannot appear deeper in a literal",
                     );
                     false
                 } else {
