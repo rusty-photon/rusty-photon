@@ -58,7 +58,7 @@ constructor validation*. That is this crate.
 
 ## Scope
 
-In scope — validated domain value types and nothing else:
+In scope — validated domain value types, and one rule:
 
 - **`IcrsCoord`** — a J2000/ICRS pointing, `try_new`-validated to
   `ra_hours ∈ [0,24)`, `dec_degrees ∈ [-90,90]`.
@@ -68,12 +68,18 @@ In scope — validated domain value types and nothing else:
 - **`FrameType`** — `Light | Dark | Flat | Bias`, the capture intent;
   `Display`/`FromStr`, plus `calibration_slug()` (the reserved
   `dark`/`flat`/`bias` bucket slug).
-- **`fold_to_ascii`** — the [ASCII form of a name](#the-ascii-form-of-a-name).
 
 Each type derives `Serialize`/`Deserialize` (validating on the way in),
 and — behind the [`schema` feature](#feature-flags) — `JsonSchema` with
 its constraint encoded, so the generated schema is a true projection of
 the validator.
+
+The one rule is **`fold_to_ascii`**, the
+[ASCII form of a name](#the-ascii-form-of-a-name). It is a function, not
+a type, so it has no serde or schema projection. A rule belongs here only
+when more than one surface must apply it identically, as a target's slug
+and a frame's FITS cards must; any other helper belongs with its one
+caller.
 
 Out of scope — owned elsewhere, listed so the boundary is explicit:
 
