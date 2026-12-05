@@ -9,6 +9,7 @@ exports_files(
 _INTRA_WORKSPACE_DEPS = [
     "//crates/rp-auth:rp-auth",
     "//crates/rusty-photon-config:rusty-photon-config",
+    "//crates/rusty-photon-doctor-checks:rusty-photon-doctor-checks",
     "//crates/rusty-photon-driver:rusty-photon-driver",
     "//crates/rusty-photon-server-config:rusty-photon-server-config",
     "//crates/rusty-photon-setup:rusty-photon-setup",

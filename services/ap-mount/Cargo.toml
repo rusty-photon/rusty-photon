@@ -38,6 +38,7 @@ humantime-serde = { workspace = true }
 maud = { workspace = true }
 rp-auth = { workspace = true }
 rusty-photon-config = { workspace = true }
+rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-driver = { workspace = true }
 rusty-photon-server-config = { workspace = true }
 rusty-photon-setup = { workspace = true }

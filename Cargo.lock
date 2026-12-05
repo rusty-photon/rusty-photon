@@ -139,6 +139,7 @@ dependencies = [
  "reqwest",
  "rp-auth",
  "rusty-photon-config",
+ "rusty-photon-doctor-checks",
  "rusty-photon-driver",
  "rusty-photon-server-config",
  "rusty-photon-service-lifecycle",

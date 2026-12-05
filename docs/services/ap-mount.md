@@ -2317,10 +2317,25 @@ only when the result loads, as `sky-survey-camera` does
 | `--service` | Hidden: run under the Windows service manager |
 
 `ap-mount doctor [--config <file>] [--json]` diagnoses the configuration
-read-only through the load a start uses
-([doctor.md § Per-service doctors](doctor.md)); doctor's hardware check
-for the service is whether the configured host answers on its port, or
-the serial port exists.
+read-only through the load a start uses, the rules that span fields
+included, and exits 0, 1 or 2 by doctor's shared contract
+([doctor.md § The per-service subcommand](doctor.md#the-per-service-subcommand)).
+It runs before logging is set up, mints no identity, opens no state
+record and no link to the controller, so it sends nothing and is safe
+to run beside a running service. An absent file is `ok`, as for every
+service: the config gate, not the subcommand, owns that state.
+
+Central doctor's hardware check for the service follows the transport.
+On `serial` it checks the configured port as every serial driver's
+(`hardware.serial-node`, and on a packaged Linux host
+`hardware.serial-access`). On `tcp` it checks nothing: doctor opens no
+device and makes no connection to one
+([doctor.md § Architecture](doctor.md#architecture)), and the
+controller's command port is the link a running service holds. Whether
+the controller answers is the running service's to report: its
+transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared: the
+controller's USB side has not been read from a bus, and a serial link
+may be any RS-232 adapter.
 
 ### Setup pages
 
@@ -2480,8 +2495,7 @@ of imaging logs its slews and parks at `debug!`.
 The strategy follows [testing.md](../skills/testing.md): the scenarios
 are the contract, unit tests cover the arithmetic and the state
 machines, ConformU checks ASCOM compliance. Every commitment is a
-scenario, written under `@wip` at stage A2 and turned on as each piece
-lands.
+scenario.
 
 ### The simulator
 
@@ -2616,12 +2630,11 @@ while slewing answers are the model's, and say so.
 | The resume | `power_cut_resume.feature` | The record held, voided by each cause, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
 | N.I.N.A.'s park | `nina_park.feature` | Each pose's sequence from a parked and an unparked mount; Park 0; a closing `:KA` after a refused park; joined to and superseded by a park to the configured pose; a string outside the park refused |
 | Custom Actions | `actions.feature` | `SupportedActions`; each Action's answer and refusals; an unknown name |
-| Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | The pages' fields, a save that reloads and sends nothing, the rules that span fields and a field's range refused; each command and refusal of the controller page, its outcome shown once |
+| Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | The pages' fields, a save that reloads and sends nothing, the rules that span fields and a field's range refused; `doctor`'s report clean on a valid file naming a host that does not resolve, and failing on an unknown key and on a rule that spans fields, naming it; each command and refusal of the controller page, its outcome shown once |
 
-A scenario is tagged `@wip`, which the runner skips, until the piece it
-covers lands: `doctor.feature` is, until the `doctor` subcommand lands
-with the workspace integration (stage A4). `tests/step_match.rs` holds
-every scenario to the step definitions, `@wip` ones included: every step
+A scenario tagged `@wip` is skipped by the runner; none is.
+`tests/step_match.rs` holds every scenario to the step definitions,
+`@wip` ones included: every step
 of every scenario, outlines expanded, matches exactly one definition,
 without starting the service.
 
@@ -2783,7 +2796,7 @@ services/ap-mount/
     lib.rs                   ServerBuilder, BoundServer, the reload hand-over
     config.rs                the configuration's types; CliOverrides
     setup.rs                 the setup pages' driver half (ConfigurableDriver)
-    doctor.rs                the doctor subcommand (stage A4)
+    doctor.rs                the doctor subcommand
     error.rs                 the service's error and its ASCOM mapping
     units.rs                 the service's pointing frames (MechHa, HourAngle)
     codec.rs                 ap-gto-protocol's shapes onto the transport's reply specs
