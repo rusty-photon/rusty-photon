@@ -2848,7 +2848,8 @@ services/ap-mount/
     conformu_integration.rs  ConformU (feature "conformu")
   pkg/
     doctor.toml              doctor's catalog entry, embedded in doctor's
-                             catalog; the service's tests pin its values
+                             catalog; the service's tests pin its port,
+                             class, gates and pointers
     postinst, postrm         the shared package scripts
     deb/, rpm/               the systemd unit for each package, gated on
                              the configuration
