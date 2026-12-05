@@ -84,6 +84,10 @@ pub struct PolarAlignWorld {
     /// Another MCP client's call of `rp`'s `slew`, while a run holds the
     /// mount.
     pub other_slew: Option<Result<Value, String>>,
+
+    /// The mount's declination and tracking before a run, to tell a run
+    /// that moved nothing.
+    pub recorded_mount: Option<(f64, bool)>,
 }
 
 impl PolarAlignWorld {

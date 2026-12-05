@@ -87,9 +87,10 @@ between two of the run's solves but the operator's adjusters.
   lease, and nothing has moved.
 - **Calls under it.** Every call of the run that acts on the train or
   the mount carries the lease's id: `unpark`, `set_tracking`, `slew`
-  and `capture`. The reads need none. The cleanup's `abort_slew` is a
-  securing call, which `rp` admits past every lease, so it stops a slew
-  in flight whether the lease is still held or not.
+  and `capture`. The reads need none. The cleanup's `abort_slew` stops
+  the run's own slew while the run holds its lease; it is a securing
+  call, which `rp` admits past every lease, so a run that never held its
+  lease, or lost it, sends none and leaves the mount to its holder.
 - **Kept alive.** A call in flight keeps the lease alive. Between two
   calls the run renews it with `renew_train_lease`: through a plate
   solve and a star detection, which act on no device and carry no id,
@@ -104,9 +105,10 @@ between two of the run's solves but the operator's adjusters.
   `rp`'s safety gate still refuses whatever needs the sky while
   conditions are unsafe. A
   re-acquire refused because another workflow took the train or the
-  mount in between ends the run in `phase: "error"`, as a failed step
-  does, and so does a lease an operator released: the refusal's reason
-  tells a release from the unsafe transition and a restart.
+  mount in between ends the run in `phase: "error"` at once, as a failed
+  step does, the adjustment loop included, and so does a lease an
+  operator released: the refusal's reason tells a release from the
+  unsafe transition and a restart.
 - **The release.** The run releases its lease when it ends: at
   `/adjust/finish` or `adjustment.max_duration`, and after a failure's
   cleanup, an acquire that was refused included, so that a lease `rp`
@@ -252,8 +254,9 @@ message naming the step, after stop-class cleanup (tenet 3):
 `manual_rotation` skips the `abort_slew` — the plugin never
 commanded motion, so there is nothing stop-class to stop (and a
 manual-only rig may register no mount tools at all). `abort_slew` is a
-securing call, which `rp` admits past every lease, and the release of
-the run's lease follows the cleanup.
+securing call, which `rp` admits past every lease, so a run that never
+held its lease, or lost it, sends none: the mount stays with whoever holds it
+now. The release of the run's lease follows the cleanup.
 
 ### Adjustment phase
 

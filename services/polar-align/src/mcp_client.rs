@@ -226,6 +226,15 @@ impl McpClient {
         }
     }
 
+    /// Whether the run holds its lease now, or works under none. A run
+    /// that lost it leaves the train and the mount to whoever holds them.
+    #[must_use]
+    pub fn holds_lease(&self) -> bool {
+        self.lease
+            .as_deref()
+            .is_none_or(|lease| matches!(lease.carry(Call::Securing), Carry::Under(_)))
+    }
+
     /// The camera of `train_id`, as `get_train_info` names it.
     ///
     /// # Errors
@@ -468,7 +477,7 @@ impl McpClient {
                 Carry::Under(id) => id,
                 Carry::Bare => return self.send(tool_name, arguments).await,
                 Carry::Withheld(refusal) => {
-                    return Err(PolarAlignError::ToolCall(format!(
+                    return Err(PolarAlignError::LeaseEnded(format!(
                         "{tool_name}: not sent, the operator who released the train lease holds the devices now: {refusal}"
                     )));
                 }
@@ -482,7 +491,8 @@ impl McpClient {
                 return answer;
             };
             match lease.meet(message, &id, call) {
-                Met::Answer | Met::Ended | Met::Bare => return answer,
+                Met::Answer | Met::Bare => return answer,
+                Met::Ended => return Err(PolarAlignError::LeaseEnded(message.clone())),
                 Met::TakeAgain => {
                     debug!(tool = tool_name, %message, "the run's train lease ended; taking it again");
                     let granted: Result<Value> = self
@@ -490,7 +500,7 @@ impl McpClient {
                         .await;
                     if let Err(refused) = granted {
                         lease.end();
-                        return Err(refused);
+                        return Err(PolarAlignError::LeaseEnded(refused.to_string()));
                     }
                 }
             }

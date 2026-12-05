@@ -36,12 +36,13 @@ Feature: A polar-alignment run under rp's train lease
     And a stub plate solver choreographed for an axis error of 30.0 arcminutes east and -20.0 arcminutes in altitude
     And rp is running with a camera, a mount, the stub plate solver, and the polar-align orchestrator
     And the workflow "guide-darks" holds rp's train lease on train "main"
+    And the mount's declination and tracking are recorded
     When a run is started
     And the polar-align workflow reaches the "error" phase
     Then the polar-align status error should mention "is held by lease"
     And the polar-align status error should mention "(guide-darks)"
     And the stub plate solver should have received no solve request
-    And rp lists no train lease held by "polar-align" within 10 seconds
+    And the mount should keep its recorded declination and tracking
 
   Scenario: An operator's release of the run's lease by its handle ends the run in error, naming the release
     Given a running Alpaca simulator
@@ -50,6 +51,7 @@ Feature: A polar-alignment run under rp's train lease
     When a run is started
     And the polar-align workflow reaches the "adjusting" phase
     And an operator releases the lease of "polar-align" by its handle
-    And the polar-align workflow reaches the "error" phase
+    And the polar-align workflow reaches the "error" phase within 5 seconds
     Then the polar-align status error should mention "released by an operator, by its handle"
+    And the polar-align status error should not mention "consecutive adjustment solves failed"
     And the polar-align run has ended

@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use serde_json::Value;
+
 use bdd_infra::rp_harness::{train_leases, McpTestClient};
 use cucumber::{given, then, when};
 use serde_json::json;
@@ -76,4 +78,86 @@ async fn stub_received_none(world: &mut PolarAlignWorld) {
         .expect("plate solver stub not started");
     let requests = stub.requests().await;
     assert_eq!(requests.len(), 0, "solve requests: {requests:?}");
+}
+
+/// The mount's declination and tracking as `rp` reads them.
+async fn mount_state(world: &PolarAlignWorld) -> (f64, bool) {
+    let rp = rp(world).await;
+    let position = rp
+        .call_tool("get_mount_position", json!({}))
+        .await
+        .expect("rp reads the mount's position");
+    let tracking = rp
+        .call_tool("get_tracking", json!({}))
+        .await
+        .expect("rp reads the mount's tracking");
+    (
+        position["dec"]
+            .as_f64()
+            .expect("the position carries a dec"),
+        tracking["tracking"]
+            .as_bool()
+            .expect("the answer carries tracking"),
+    )
+}
+
+#[given("the mount's declination and tracking are recorded")]
+async fn mount_recorded(world: &mut PolarAlignWorld) {
+    world.recorded_mount = Some(mount_state(world).await);
+}
+
+#[then("the mount should keep its recorded declination and tracking")]
+async fn mount_kept(world: &mut PolarAlignWorld) {
+    let (dec, tracking) = world
+        .recorded_mount
+        .expect("the mount's state was not recorded");
+    let (now_dec, now_tracking) = mount_state(world).await;
+    assert!(
+        (now_dec - dec).abs() < 0.01,
+        "the mount's declination moved from {dec} to {now_dec}"
+    );
+    assert_eq!(now_tracking, tracking, "the mount's tracking changed");
+}
+
+#[when(expr = "the polar-align workflow reaches the {string} phase within {int} seconds")]
+async fn reaches_phase_within(world: &mut PolarAlignWorld, expected: String, seconds: u64) {
+    let url = format!("{}/status", world.polar_align_url());
+    let client = reqwest::Client::new();
+    let mut last = Value::Null;
+    let reached = tokio::time::timeout(Duration::from_secs(seconds), async {
+        loop {
+            if let Ok(body) = client.get(&url).send().await {
+                if let Ok(status) = body.json::<Value>().await {
+                    if status.get("phase").and_then(Value::as_str) == Some(expected.as_str()) {
+                        return;
+                    }
+                    last = status;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "polar-align did not reach phase '{expected}' within {seconds}s: {last}"
+    );
+}
+
+#[then(expr = "the polar-align status error should not mention {string}")]
+async fn error_does_not_mention(world: &mut PolarAlignWorld, needle: String) {
+    let status: Value = reqwest::get(format!("{}/status", world.polar_align_url()))
+        .await
+        .expect("failed to GET /status")
+        .json()
+        .await
+        .expect("failed to parse /status");
+    let error = status
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        !error.contains(&needle),
+        "the error mentions {needle:?}: {error}"
+    );
 }

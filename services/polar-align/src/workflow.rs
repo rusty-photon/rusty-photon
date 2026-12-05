@@ -250,7 +250,9 @@ pub async fn run(
         // Manual rotation never commands motion (and its rig may
         // register no mount tools at all), so there is nothing to
         // stop.
-        if config.measurement.mode != MeasurementMode::ManualRotation {
+        // A run that never held its lease, or lost it, leaves the mount to
+        // whoever holds it now: an abort would stop their slew.
+        if config.measurement.mode != MeasurementMode::ManualRotation && mcp.holds_lease() {
             if let Err(abort_err) = mcp.abort_slew().await {
                 debug!(error = %abort_err, "cleanup abort_slew reported (expected when no slew is in flight)");
             }
@@ -390,6 +392,8 @@ async fn run_inner(
                 status.measurement = Some(measurement);
                 status.adjustment = Some(adjustment);
             }
+            // The end of the lease ends the run at once: no solve failed.
+            Err(e @ PolarAlignError::LeaseEnded(_)) => return Err(e),
             Err(e) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
                 debug!(
