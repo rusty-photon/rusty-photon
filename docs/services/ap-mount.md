@@ -2179,8 +2179,8 @@ margin); `INVALID_OPERATION` for the safety work stopped;
 `SlewToTarget`, `SyncToTarget` before both target properties are written);
 `INVALID_WHILE_PARKED`; `INVALID_OPERATION` for the state (slewing, not
 tracking, a park in flight, a pulse in flight); `INVALID_VALUE` for a
-limit (the horizon at the target, or a meridian limit under a meridian
-delay). Each message names the gate, and for the
+limit (the horizon at the target); `INVALID_OPERATION` for a target the
+controller would take past a meridian limit under a meridian delay. Each message names the gate, and for the
 uninitialized controller the way back.
 
 ## Custom Actions
@@ -2314,9 +2314,9 @@ The serial variant of `transport`:
 | `mount.park.resume_after_power_cut` | The operator's standing word that the rig may cut the mount's power while it is parked, and that nothing moves it while unpowered ([§ The resume after a power cut](#the-resume-after-a-power-cut)) | `false` | |
 | `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
 | `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
-| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, on either side, at every declination | `0.5` | finite, [0, 6); refused beside `meridian_limits` |
+| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, on either side, at every declination | `0.5`, where no table is written | finite, [0, 6); refused beside `meridian_limits` |
 | `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); refused beside `west_limit_hours` |
-| `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0` | finite, [−90, 90]; refused beside `horizon`; a negative floor is logged at `info!` at start |
+| `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0`, where no profile is written | finite, [−90, 90]; refused beside `horizon`; a negative floor is logged at `info!` at start |
 | `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; refused beside `min_altitude_degrees`; a negative point is logged at `info!` at start |
 | `mount.guard.tracking_grace` | How long `Tracking = true` past a limit holds for the slew that follows ([§ The guard](#the-guard)) | `60s` | [5 s, 10 min] |
 | `mount.watchdog.enabled` | Whether the driver feeds the servo's watchdog | `false` | refused while A0 has not captured the commands ([§ The servo's watchdog](#the-servos-watchdog)) |
@@ -2413,7 +2413,7 @@ TLS and Basic Auth, with the origin check on every `POST`
 | Path | Holds |
 |---|---|
 | `/setup` | The `transport` section: a selector of the two kinds, `tcp` and `serial`, and each kind's fields with the timings (the command timeout, the polling and slow-read intervals, the goto's silence and settle), each control named by its kind (`transport:tcp.host`, `transport:serial.baud_rate`), the unchosen kind's starting from its defaults; the `server` section, `server.tls` named as edited in the file; the Security section (`server.auth`); the device list |
-| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, and its profile and table where configured, shown read-only and named as edited in the file (a single value a table replaces is not drawn, and a save keeps the table as the file holds it), the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
+| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, each an optional number drawn blank while the file holds none, and its profile and table where configured, shown read-only and named as edited in the file (a save keeps the table as the file holds it, and a single value left blank beside it persists `null`, which is no value), the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
 | `/setup/v1/telescope/0/setup?controller` | The controller page, below |
 
 The shared pages draw no Timings disclosure: the timings sit among the
@@ -2508,7 +2508,12 @@ polling interval and at most a third of `mount.watchdog.interval`. A
 single value and its table written together (`west_limit_hours` with
 `meridian_limits`, `min_altitude_degrees` with `horizon`) are refused
 by the guard block's `try_from`, naming both, since either alone is
-the rig's limit and the pair does not say which one is meant. The
+the rig's limit and the pair does not say which one is meant. So the
+single values are optional in the file: absent or `null` is no value,
+and their defaults apply only where the file holds no table either. A
+file the page saved before a table was added holds the single values,
+and adding a table to it means removing the value it replaces, which
+the refusal names. The
 page adds the rules the start path or the form owns: `mount.unique_id`
 non-empty (a save must not blank it, though the start mints a missing
 one); a username needs a password, submitted or stored, and the repeat
