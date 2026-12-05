@@ -49,7 +49,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
+use crate::packaging::{
+    self, io, tries_device_at_start, GATED, HEALTH_PROBED, SERIAL, UNCONFIGURED_503,
+};
 use crate::process::{self, Clock, Cmd, Runner};
 
 /// The MSI a run verifies, and how.
@@ -1129,17 +1131,20 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
 /// `configured`, the serial drivers that try their device at start
 /// ([`tries_device_at_start`]), and the rest, which all run and serve. A
 /// gated serial service sorts as gated: without its config it starts
-/// nothing.
+/// nothing. The serial list keeps [`SERIAL`]'s order, because its first is
+/// the restart probe, which must exit on an absent device.
 fn kinds(services: &[String], configured: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let gated: Vec<String> = services
         .iter()
         .filter(|service| GATED.contains(&service.as_str()) && !configured.contains(service))
         .cloned()
         .collect();
-    let serial: Vec<String> = services
+    let serial: Vec<String> = SERIAL
         .iter()
-        .filter(|service| tries_device_at_start(service))
-        .cloned()
+        .filter(|service| {
+            tries_device_at_start(service) && services.iter().any(|name| name == *service)
+        })
+        .map(|service| (*service).to_owned())
         .collect();
     let active = services
         .iter()
@@ -2354,6 +2359,19 @@ mod tests {
         assert_eq!(gated, ["ap-mount"]);
         assert_eq!(serial, ["ppba-driver"]);
         assert_eq!(active, ["filemonitor"]);
+    }
+
+    /// The first serial driver is the one `restarted_after_error` probes, so
+    /// it must exit on an absent device: ppba-driver, not dsd-fp2, which
+    /// serves unpowered, though the services come in alphabetical order.
+    #[test]
+    fn the_restart_probe_is_a_driver_that_exits_on_an_absent_device() {
+        let services: Vec<String> = ["ap-mount", "dsd-fp2", "ppba-driver"]
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect();
+        let (_, serial, _) = kinds(&services, &[]);
+        assert_eq!(serial.first().map(String::as_str), Some("ppba-driver"));
     }
 
     /// A gated service with its config runs and serves like the rest.

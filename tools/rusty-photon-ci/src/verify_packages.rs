@@ -13,10 +13,11 @@
 //! macOS ([`crate::verify_brew`]):
 //! - a [`GATED`] service waits for its config with `ConditionPathExists`:
 //!   enabled, neither active nor failed, and no config;
-//! - a serial driver that is not gated ([`tries_device_at_start`]) exits on
-//!   its absent device and systemd restarts
-//!   it: it is checked for its handshake attempt in the journal and its
-//!   config, and held to serving only if it settles active;
+//! - a serial driver that is not gated ([`tries_device_at_start`]) creates
+//!   its config at first start and tries its device; most exit on an
+//!   absent device and systemd restarts them, and dsd-fp2 serves unpowered
+//!   instead: each is checked for its handshake attempt in the journal and
+//!   its config, and held to serving only if it settles active;
 //! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
 //!   its `/health` answers 503, which still shows its listener serves;
 //! - svbony-camera's package does not ship the SDK it links: the

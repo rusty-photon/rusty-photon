@@ -14,9 +14,11 @@
 //! - a [`GATED`] service is installed and never started, since macOS has no
 //!   `ConditionPathExists`: started without a config, it would exit and
 //!   launchd would restart it, again and again;
-//! - a serial driver that is not gated ([`tries_device_at_start`]) exits on
-//!   its absent device, so it is checked for
-//!   its config and its handshake attempt in the log, not a probe;
+//! - a serial driver that is not gated ([`tries_device_at_start`]) creates
+//!   its config at first start and tries its device; most exit on an
+//!   absent device, and dsd-fp2 serves unpowered instead, so each is
+//!   checked for its config and its handshake attempt in the log, not a
+//!   probe;
 //! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
 //!   its `/health` answers 503, which still shows its listener serves;
 //! - zwo-focuser finds its focuser through the HID APIs, which under launchd
