@@ -26,7 +26,7 @@ use cucumber::{given, then, when};
 
 use bdd_infra::rp_harness::{
     AlpacaDeviceStub, CannedWcs, ComputedSky, IcrsCoord, OmniSimHandle, OpticalTrainConfig,
-    PlateSolverConfig, PlateSolverStub, StubBehavior, StubDevice, TrainAutoFocusConfig,
+    PlateSolverConfig, PlateSolverStub, StubBehavior, StubDevice,
 };
 
 use crate::steps::infrastructure::{
@@ -205,12 +205,11 @@ pub async fn mount_matches_site_and_target(world: &mut SessionRunnerWorld) {
 // Given steps: guiding trains
 // ---------------------------------------------------------------------------
 
-/// The guiding train the watch events name: the simulator's focuser as
-/// its terminal focuser (the metric sweep moves it) and the guide
-/// camera (see [`add_guide_camera`]).
-#[given(
-    expr = "a guiding train {string} on the simulator's focuser with a metric auto_focus block"
-)]
+/// The guiding train the watch's event names, sharing no focuser with
+/// the imaging train: the simulator's focuser as its own terminal
+/// focuser and the guide camera (see [`add_guide_camera`]), so its
+/// plan is that focuser's step through the guide camera.
+#[given(expr = "a guiding train {string} on the simulator's focuser")]
 async fn guiding_train_on_simulator_focuser(world: &mut SessionRunnerWorld, train_id: String) {
     ensure_omnisim(world).await;
     world.focusers.push(bdd_infra::rp_harness::FocuserConfig {
@@ -232,19 +231,13 @@ async fn guiding_train_on_simulator_focuser(world: &mut SessionRunnerWorld, trai
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["guide-focuser".to_string(), GUIDE_CAMERA_ID.to_string()],
-        auto_focus: Some(TrainAutoFocusConfig {
-            step_size: 50,
-            half_width: 100,
-            frames_per_step: Some(2),
-        }),
+        auto_focus: None,
     });
 }
 
 /// A guiding train whose only focuser is the imaging train's, as behind
-/// an unmotorised OAG: its plan is that focuser's capture step in the
-/// imaging train and no guide step, so the escalation walks
-/// `focus_train {shared: true}` and rp refuses the guide-only metric
-/// `auto_focus` on it. The walk measures through the imaging camera.
+/// an unmotorised OAG: its plan is that focuser's step through the
+/// imaging camera and no step of its own.
 #[given(expr = "a guiding train {string} sharing the imaging train's focuser")]
 async fn guiding_train_sharing_imaging_focuser(world: &mut SessionRunnerWorld, train_id: String) {
     ensure_omnisim(world).await;
@@ -274,8 +267,7 @@ const GUIDE_CAMERA_UNIQUE_ID: &str = "bdd-guide-camera";
 /// it. rp holds a session with it, and the stub guider reports it as
 /// its camera, so rp's check of the guider's devices before the
 /// document's `start_guiding` finds the guider's camera to be the
-/// guiding train's. Neither the metric sweep nor the document captures
-/// through it.
+/// guiding train's. The document captures nothing through it.
 fn add_guide_camera(world: &mut SessionRunnerWorld) {
     crate::steps::guider_steps::guider_stub(world)
         .set_camera_unique_id(Some(GUIDE_CAMERA_UNIQUE_ID));

@@ -16,6 +16,11 @@
 //!    schema (with `required` and top-level `additionalProperties`
 //!    stripped, since checks 2–3 already cover them for both argument
 //!    kinds and `$expr` values are absent from the validated object).
+//!    An object argument with `$expr` members takes part as the object
+//!    of its literal members, checked against its property's object
+//!    schema with that schema's `required` and `additionalProperties`
+//!    stripped: check 3b applies those two to every member name,
+//!    literal or `$expr`, as checks 2–3 do at the top level.
 //!
 //! Issues carry JSON-Pointer locations into the **document**. The typed
 //! model does not store source pointers, so this walk re-derives them —
@@ -183,7 +188,118 @@ fn check_tool_call(
         }
     }
 
+    check_object_members(tool, schema, args, &args_ptr, issues);
     check_literal_values(tool, schema, args, node_ptr, &args_ptr, issues);
+}
+
+/// Check 3b: an object argument with `$expr` members against its
+/// property's object schema, by member name: every name that schema
+/// marks `required` is present, literal or `$expr`, and when it pins
+/// `additionalProperties: false`, every member name is a declared
+/// property.
+fn check_object_members(
+    tool: &str,
+    schema: &Map<String, Value>,
+    args: &BTreeMap<String, ArgValue>,
+    args_ptr: &str,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for (name, arg) in args {
+        let ArgValue::Object(members) = arg else {
+            continue;
+        };
+        let Some(object) = property_object_schema(schema, name) else {
+            continue;
+        };
+        let object_ptr = child(args_ptr, name);
+        if let Some(Value::Array(required)) = object.get("required") {
+            for member in required.iter().filter_map(Value::as_str) {
+                if !members.contains_key(member) {
+                    issues.push(ValidationIssue {
+                        pointer: object_ptr.clone(),
+                        message: format!(
+                            "argument `{name}` of tool `{tool}` requires member `{member}`"
+                        ),
+                        expr_span: None,
+                    });
+                }
+            }
+        }
+        if object.get("additionalProperties") == Some(&Value::Bool(false)) {
+            let properties = object.get("properties").and_then(Value::as_object);
+            for member in members.keys() {
+                if !properties.is_some_and(|p| p.contains_key(member)) {
+                    issues.push(ValidationIssue {
+                        pointer: child(&object_ptr, member),
+                        message: format!(
+                            "argument `{name}` of tool `{tool}` has no member `{member}`"
+                        ),
+                        expr_span: None,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The one object schema the input schema's property `name` admits: its
+/// own schema, a local `$ref` followed, or the single branch of an
+/// `anyOf` / `oneOf` that is not `{"type": "null"}` — the shape an
+/// optional nested struct publishes. `None` when the property is
+/// undeclared or its schema does not reduce to one object schema; such
+/// an argument's members are then checked by name and value against
+/// nothing, and the call's own validation is all there is.
+fn property_object_schema<'s>(
+    schema: &'s Map<String, Value>,
+    name: &str,
+) -> Option<&'s Map<String, Value>> {
+    let property = schema.get("properties")?.as_object()?.get(name)?;
+    let mut current = property.as_object()?;
+    // A bound on the `$ref` / branch steps, so a schema whose
+    // references form a cycle cannot loop.
+    for _ in 0..8 {
+        if let Some(reference) = current.get("$ref").and_then(Value::as_str) {
+            current = resolve_local_ref(schema, reference)?;
+            continue;
+        }
+        let branches = current
+            .get("anyOf")
+            .or_else(|| current.get("oneOf"))
+            .and_then(Value::as_array);
+        if let Some(branches) = branches {
+            let mut objects = branches
+                .iter()
+                .filter(|branch| branch.get("type") != Some(&Value::from("null")));
+            let (Some(only), None) = (objects.next(), objects.next()) else {
+                return None;
+            };
+            current = only.as_object()?;
+            continue;
+        }
+        let is_object = current.get("type") == Some(&Value::from("object"))
+            || current.contains_key("properties");
+        return is_object.then_some(current);
+    }
+    None
+}
+
+/// A `#/…` JSON Pointer reference resolved against the input schema.
+fn resolve_local_ref<'s>(
+    schema: &'s Map<String, Value>,
+    reference: &str,
+) -> Option<&'s Map<String, Value>> {
+    let mut tokens = reference.strip_prefix("#/")?.split('/');
+    let first = tokens.next()?;
+    let mut current = schema.get(&unescape(first))?;
+    for token in tokens {
+        current = current.get(unescape(token))?;
+    }
+    current.as_object()
+}
+
+/// Undoes RFC 6901's escaping of one reference token.
+fn unescape(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
 }
 
 /// Check 2b: addressing alternatives. A top-level `oneOf` whose
@@ -237,7 +353,9 @@ fn check_addressing_alternatives(
 /// Check 4: literal values against the schema, with `required` and
 /// top-level `additionalProperties` stripped (covered by checks 2/2b/3
 /// for both argument kinds; `$expr` values are absent from the object
-/// validated here).
+/// validated here), and an object argument with `$expr` members as the
+/// object of its literal members, against its property's object schema
+/// stripped the same way (check 3b covers the two for its members).
 fn check_literal_values(
     tool: &str,
     schema: &Map<String, Value>,
@@ -246,19 +364,44 @@ fn check_literal_values(
     args_ptr: &str,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    let literals: Map<String, Value> = args
-        .iter()
-        .filter_map(|(name, arg)| match arg {
-            ArgValue::Literal(value) => Some((name.clone(), value.clone())),
-            ArgValue::Expr(_) => None,
-        })
-        .collect();
-    if literals.is_empty() {
-        return;
-    }
     let mut stripped = schema.clone();
     stripped.remove("required");
     stripped.remove("additionalProperties");
+    let mut literals = Map::new();
+    for (name, arg) in args {
+        match arg {
+            ArgValue::Literal(value) => {
+                literals.insert(name.clone(), value.clone());
+            }
+            ArgValue::Expr(_) => {}
+            ArgValue::Object(members) => {
+                // Check 3b has applied the object schema's `required` and
+                // `additionalProperties` to every member name; its
+                // property constraints are applied here to the literal
+                // members alone.
+                let Some(object) = property_object_schema(schema, name) else {
+                    continue;
+                };
+                let mut object = object.clone();
+                object.remove("required");
+                object.remove("additionalProperties");
+                if let Some(Value::Object(properties)) = stripped.get_mut("properties") {
+                    properties.insert(name.clone(), Value::Object(object));
+                }
+                let literal_members = members
+                    .iter()
+                    .filter_map(|(member, value)| match value {
+                        ArgValue::Literal(value) => Some((member.clone(), value.clone())),
+                        ArgValue::Expr(_) | ArgValue::Object(_) => None,
+                    })
+                    .collect();
+                literals.insert(name.clone(), Value::Object(literal_members));
+            }
+        }
+    }
+    if literals.is_empty() {
+        return;
+    }
     if presence_one_of(&stripped).is_some() {
         // Check 2b enforced the presence combinator against both
         // argument kinds; validating it here against the literal-only

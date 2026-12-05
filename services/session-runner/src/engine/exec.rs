@@ -263,12 +263,10 @@ where
     async fn exec_tool(&mut self, ins: &'a Instruction, call: &'a ToolCall) -> ExecResult {
         let mut args = Map::new();
         for (name, arg) in &call.args {
-            let value = match arg {
-                ArgValue::Literal(v) => v.clone(),
-                ArgValue::Expr(expr) => {
-                    integral_arg(self.eval(ins, expr, &format!("tool argument `{name}`"))?)
-                }
-            };
+            let value = arg.resolve(name, &mut |name, expr| {
+                self.eval(ins, expr, &format!("tool argument `{name}`"))
+                    .map(integral_arg)
+            })?;
             args.insert(name.clone(), value);
         }
         let max_attempts = call.retry.as_ref().map_or(1, |r| r.max_attempts);
@@ -939,17 +937,14 @@ where
     ) -> Option<Map<String, Value>> {
         let mut call_args = Map::new();
         for (name, arg) in args {
-            let value = match arg {
-                ArgValue::Literal(v) => v.clone(),
-                ArgValue::Expr(expr) => match expr.eval(&self.ctx()) {
-                    Ok(v) => integral_arg(v),
-                    Err(e) => {
+            let value = arg
+                .resolve(name, &mut |name, expr| {
+                    expr.eval(&self.ctx()).map(integral_arg).map_err(|e| {
                         debug!(trigger = %trigger.id, argument = %name, error = %e,
                                "poll argument failed to evaluate; skipping this cycle");
-                        return None;
-                    }
-                },
-            };
+                    })
+                })
+                .ok()?;
             call_args.insert(name.clone(), value);
         }
         Some(call_args)

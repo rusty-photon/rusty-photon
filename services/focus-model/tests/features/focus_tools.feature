@@ -26,8 +26,7 @@ Feature: Focus tools served through rp
   while the train's own focuser reports a temperature. A sweep that fails after every attempt
   puts the focuser back where the call found it. Every focus_train
   walks rp's refocus plan for the train, one sweep per step, each of
-  its focuser through its run train's camera; a shared argument, which
-  a document may still send, is accepted and ignored. Because
+  its focuser through its run train's camera. Because
   focus_train is declared a focus tool in the registration, rp brackets
   each call with the focus event triple. The registration leaves
   focus_train and determine_filter_offsets gated, since on a guiding
@@ -792,9 +791,8 @@ Feature: Focus tools served through rp
   # The guiding train's only focuser is the imaging train's, so rp plans
   # it through the main camera: the walk is that one sweep, with nothing
   # through the guide camera, so the guider is paused, not stopped, and
-  # the sweep fails on its stars like any other. A shared argument
-  # changes nothing.
-  Scenario Outline: A guiding train with no focuser of its own is focused through the imaging camera, <with>
+  # the sweep fails on its stars like any other.
+  Scenario: A guiding train with no focuser of its own is focused through the imaging camera
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "guiding"
@@ -802,16 +800,11 @@ Feature: Focus tools served through rp
     And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
     And an MCP client connected to rp
     And the focuser is at position 25000
-    When the MCP client calls "focus_train" with <arguments>
+    When the MCP client calls "focus_train" with {"train_id": "guide"}
     Then the tool call should return an error
     And the error message should contain "not enough stars"
     And the focuser should be back at position 25000 within 60 seconds
     And the stub guider should have received a pause request with full false
     And the stub guider should have received a resume request
     And the stub guider should not have received a stop request
-
-    Examples:
-      | with                        | arguments                             |
-      | asked for alone             | {"train_id": "guide"}                 |
-      | shared accepted and ignored | {"train_id": "guide", "shared": true} |
 
