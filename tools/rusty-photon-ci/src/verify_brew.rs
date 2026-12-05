@@ -14,7 +14,8 @@
 //! - a [`GATED`] service is installed and never started, since macOS has no
 //!   `ConditionPathExists`: started without a config, it would exit and
 //!   launchd would restart it, again and again;
-//! - a [`SERIAL`] driver exits on its absent device, so it is checked for
+//! - a serial driver that is not gated ([`tries_device_at_start`]) exits on
+//!   its absent device, so it is checked for
 //!   its config and its handshake attempt in the log, not a probe;
 //! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
 //!   its `/health` answers 503, which still shows its listener serves;
@@ -34,7 +35,7 @@ use std::time::Duration;
 
 use crate::brew_formulas::{self, Channel};
 use crate::build_tarballs::tarball;
-use crate::packaging::{self, io, GATED, HEALTH_PROBED, SERIAL, UNCONFIGURED_503};
+use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
 use crate::process::{self, Cmd, Runner};
 
 /// The scratch tap the formulas are rendered into.
@@ -516,7 +517,7 @@ impl<R: Runner> Run<'_, R> {
         let has_config = |run: &mut Self| {
             fs::metadata(run.config_file(service)).is_ok_and(|meta| meta.len() > 0)
         };
-        if SERIAL.contains(&service) {
+        if tries_device_at_start(service) {
             // It starts, creates its config and fails on the absent device,
             // not before: a loader or config problem would end it before
             // the handshake.

@@ -13,7 +13,8 @@
 //! - a [`GATED`] service with no config, started on install like the rest,
 //!   stops at once with exit code 0, which the failure actions leave alone,
 //!   and its log says why;
-//! - a [`SERIAL`] driver writes its config and logs its handshake attempt,
+//! - a serial driver that is not gated ([`tries_device_at_start`]) writes
+//!   its config and logs its handshake attempt,
 //!   and the first of them a second attempt, which only a restart makes;
 //! - the rest run, write their config and answer their port, an
 //!   [`UNCONFIGURED_503`] service's `/health` with 503 while its config
@@ -48,7 +49,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::packaging::{self, io, GATED, HEALTH_PROBED, SERIAL, UNCONFIGURED_503};
+use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
 use crate::process::{self, Clock, Cmd, Runner};
 
 /// The MSI a run verifies, and how.
@@ -1124,18 +1125,21 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
     }
 }
 
-/// The services by kind: the [`GATED`] ones but those `configured`, the
-/// [`SERIAL`] drivers, and the rest, which all run and serve.
+/// The services by kind, each in one: the [`GATED`] ones but those
+/// `configured`, the serial drivers that try their device at start
+/// ([`tries_device_at_start`]), and the rest, which all run and serve. A
+/// gated serial service sorts as gated: without its config it starts
+/// nothing.
 fn kinds(services: &[String], configured: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let gated: Vec<String> = services
         .iter()
         .filter(|service| GATED.contains(&service.as_str()) && !configured.contains(service))
         .cloned()
         .collect();
-    let serial: Vec<String> = SERIAL
+    let serial: Vec<String> = services
         .iter()
-        .filter(|service| services.iter().any(|name| name == *service))
-        .map(|service| (*service).to_owned())
+        .filter(|service| tries_device_at_start(service))
+        .cloned()
         .collect();
     let active = services
         .iter()
@@ -2336,6 +2340,20 @@ mod tests {
                 "zwo-focuser"
             ]
         );
+    }
+
+    /// A gated serial service sorts once, as gated, and is neither tried
+    /// as a serial driver nor expected to serve.
+    #[test]
+    fn sorts_a_gated_serial_service_once_as_gated() {
+        let services: Vec<String> = ["ap-mount", "ppba-driver", "filemonitor"]
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect();
+        let (gated, serial, active) = kinds(&services, &[]);
+        assert_eq!(gated, ["ap-mount"]);
+        assert_eq!(serial, ["ppba-driver"]);
+        assert_eq!(active, ["filemonitor"]);
     }
 
     /// A gated service with its config runs and serves like the rest.

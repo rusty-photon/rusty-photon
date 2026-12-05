@@ -21,9 +21,13 @@ use sha2::{Digest, Sha256};
 
 use crate::process::{self, Cmd, Runner};
 
-/// Serial drivers. They exit on an absent device, so a service manager
-/// restarts them, and a verifier checks they tried the device rather than
-/// that they serve.
+/// Services that open a serial port. Their units carry the serial groups.
+///
+/// One that is not also [`GATED`] creates its config at its first start and
+/// exits on an absent device, so a service manager restarts it, and a
+/// verifier checks it tried the device rather than that it serves
+/// ([`tries_device_at_start`]). One that is gated waits for its config like
+/// every gated service, and tries nothing.
 pub const SERIAL: &[&str] = &[
     "ppba-driver",
     "upbv2-driver",
@@ -33,6 +37,7 @@ pub const SERIAL: &[&str] = &[
     "pa-scops-oag",
     "dsd-fp2",
     "star-adventurer-gti",
+    "ap-mount",
 ];
 
 /// Services with no config they can default.
@@ -51,12 +56,16 @@ pub const GATED: &[&str] = &[
     "polar-align",
 ];
 
-/// [`GATED`] services that may open a serial port.
+/// Whether `service`'s first start creates its config and tries its serial
+/// device: a [`SERIAL`] service that is not [`GATED`].
 ///
-/// Their units are the serial drivers' pair, with the serial drivers'
-/// groups, but they are not [`SERIAL`]: with no config they try no device,
-/// so a verifier judges them as gated.
-pub const GATED_SERIAL: &[&str] = &["ap-mount"];
+/// For how a service starts, gated wins: a gated service starts nothing
+/// without its config, so it never tries a device a verifier could wait
+/// for. Being serial adds only its units and groups.
+#[must_use]
+pub fn tries_device_at_start(service: &str) -> bool {
+    SERIAL.contains(&service) && !GATED.contains(&service)
+}
 
 /// Services that answer `/health` rather than the Alpaca management API.
 pub const HEALTH_PROBED: &[&str] = &[
@@ -634,14 +643,22 @@ mod tests {
     use super::*;
     use crate::process::Fake;
 
-    /// A gated serial service is gated and never a serial driver: the
-    /// verifiers sort a service into one kind.
+    /// ap-mount opens a serial port and has no config it can default.
     #[test]
-    fn a_gated_serial_service_is_gated_and_not_a_serial_driver() {
-        for service in GATED_SERIAL {
-            assert!(GATED.contains(service), "{service} is not in GATED");
-            assert!(!SERIAL.contains(service), "{service} is in SERIAL");
-        }
+    fn ap_mount_is_serial_and_gated() {
+        assert!(SERIAL.contains(&"ap-mount"));
+        assert!(GATED.contains(&"ap-mount"));
+    }
+
+    /// Gated wins for how a service starts: a gated serial service tries no
+    /// device, a serial driver does, and a gated service with no serial port
+    /// does not.
+    #[test]
+    fn only_an_ungated_serial_service_tries_its_device_at_start() {
+        assert!(!tries_device_at_start("ap-mount"));
+        assert!(tries_device_at_start("ppba-driver"));
+        assert!(!tries_device_at_start("plate-solver"));
+        assert!(!tries_device_at_start("filemonitor"));
     }
 
     #[test]

@@ -46,7 +46,7 @@ installed.
 | upbv2-driver | 11127 | serial (dialout; deb adds plugdev) |
 | guider | 11129 | guider: Alpaca client of a camera and a mount; `/health` answers 503 while they are not named |
 | gemini-powerbox-adv3-driver | 11132 | serial (dialout; deb adds plugdev) |
-| ap-mount | 11133 | config-gated; serial groups for its serial transport (dialout; deb adds plugdev) |
+| ap-mount | 11133 | config-gated and serial (dialout; deb adds plugdev) |
 | plate-solver | 11131 | config-gated; needs ASTAP (below) |
 | calibrator-flats | 11170 | config-gated |
 | session-runner | 11171 | config-gated |
@@ -291,7 +291,8 @@ shipped providers up first. It is ordering only, not a requirement — an
 config-gated provider unit with no config file is simply skipped.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`, `gemini-powerbox-adv3-driver`,
-`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`) validate their
+`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`, and the
+config-gated `ap-mount`) validate their
 hardware eagerly at startup and exit if the device is missing — by design,
 so a broken device is never advertised on the network. Until the device is
 attached (and its path matches the config), the unit sits in a
@@ -299,6 +300,9 @@ restart-every-5s loop; it comes up by itself once the hardware appears.
 `dsd-fp2` validates its flat panel at startup too, but serves the panel as
 not connected when that fails, and opens it at a client's connect.
 The cameras and the network-only services serve with no hardware attached.
+`ap-mount` is gated first: until its config exists the unit waits on
+its condition and nothing starts; once it exists, a controller that does
+not answer, over TCP or serial, fails its start the same way.
 
 ## First wiring: rusty-photon-doctor
 

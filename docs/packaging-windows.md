@@ -108,7 +108,7 @@ sc.exe start rusty-photon-<svc>
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`,
 `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-`pa-scops-oag`, `star-adventurer-gti`)
+`pa-scops-oag`, `star-adventurer-gti`, and the config-gated `ap-mount`)
 validate their hardware eagerly at startup and exit if the device is
 missing — by design, so a broken device is never advertised on the
 network. Until the device is attached (and its COM port matches the
@@ -117,7 +117,9 @@ restart-every-5s loop driven by the failure actions; it comes up by
 itself once the hardware appears. `dsd-fp2` validates its flat panel at
 startup too, but serves the panel as not connected when that fails, and
 opens it at a client's connect. The cameras and the network-only
-services serve with no hardware attached.
+services serve with no hardware attached. `ap-mount` is gated first: without its config it starts nothing;
+once the config exists, a controller that does not answer, over TCP or
+serial, fails its start the same way.
 
 ## First wiring: rusty-photon-doctor
 

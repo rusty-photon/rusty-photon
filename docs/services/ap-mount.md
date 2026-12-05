@@ -2337,9 +2337,9 @@ device and makes no connection to one
 ([doctor.md § Architecture](doctor.md#architecture)), and the
 controller's command port is the link a running service holds. Whether
 the controller answers is the running service's to report: its
-transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared: the
-controller's USB side has not been read from a bus, and a serial link
-may be any RS-232 adapter.
+transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared yet:
+the controller's USB side has not been read from a bus, and stage A5
+reads it from rig2, read-only, and records it in `pkg/doctor.toml`.
 
 ### Setup pages
 

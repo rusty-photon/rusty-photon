@@ -21,7 +21,7 @@ state_file = "ap-mount.state.json"
 # first USB-serial adapter and COM port, as the other serial drivers
 # declare, and stand only for a file that names none, which the service
 # refuses to load. No usb_vendor: the controller's USB side has not been
-# read from a bus, and a serial link may be any RS-232 adapter.
+# read from a bus yet; stage A5 reads it from rig2 and records it here.
 serial_pointer = "/transport/port"
 serial_default_unix = "/dev/ttyUSB0"
 serial_default_windows = "COM3"
