@@ -87,6 +87,48 @@ struct Rest {
 }
 
 impl MountDevice {
+    /// Whether the poll's last status reads the mount parked.
+    fn reads_parked(&self) -> bool {
+        self.manager
+            .controller()
+            .lock()
+            .readings
+            .status
+            .get()
+            .is_some_and(|s| s.park_state() == ParkState::Parked)
+    }
+
+    /// `IsPulseGuiding`: true while a pulse runs on either axis, and until
+    /// the pointing read after the last pulse ran out is stored, so that a
+    /// client that reads the position once it reads false finds where the
+    /// pulse left the mount. When no read since then is stored, the
+    /// pointing is read for this request.
+    ///
+    /// # Errors
+    ///
+    /// `NOT_CONNECTED` without a client; the reads' failure.
+    pub(super) async fn pulse_guiding(&self) -> Result<bool, ApMountError> {
+        let now = Instant::now();
+        let pulses = &self.motion.pulses;
+        if pulses.any_busy(now) {
+            return Ok(true);
+        }
+        let Some(end) = pulses.last_end() else {
+            return Ok(false);
+        };
+        let read_since = |c: &crate::controller::Controller| {
+            let r = &c.readings;
+            r.right_ascension.read_at().is_some_and(|at| at > end)
+                && r.declination.read_at().is_some_and(|at| at > end)
+        };
+        if read_since(&self.manager.controller().lock()) {
+            return Ok(false);
+        }
+        debug!("IsPulseGuiding reads the pointing the last pulse left");
+        on_session!(self, session => self.manager.fresh_reading(session))?;
+        Ok(false)
+    }
+
     /// `PulseGuide`: its gates, the axis's claim and the first segment,
     /// returning once that is written; a chain's further segments are sent
     /// by a task of their own.
@@ -102,6 +144,12 @@ impl MountDevice {
             ))
         })?;
         if total == 0 {
+            if self.reads_parked() {
+                debug!("PulseGuide of 0 ms refused: the mount is parked");
+                return Err(ApMountError::Parked(
+                    "the mount is parked: PulseGuide is refused while it is parked".to_owned(),
+                ));
+            }
             debug!("a pulse of 0 ms sends nothing");
             return Ok(());
         }

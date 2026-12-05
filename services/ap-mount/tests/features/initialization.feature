@@ -148,7 +148,6 @@ Feature: Initialization
     And the error names "parked"
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: The controller page initializes with its boxes ticked and redirects to the outcome
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
@@ -163,7 +162,6 @@ Feature: Initialization
     And the controller is now "parked"
     And the state record holds "verdict" as "initialized"
 
-  @wip
   Scenario: The controller page refuses an unticked box with 422
     Given the controller is "uninitialized and parked"
     And a running ap-mount service
@@ -173,6 +171,17 @@ Feature: Initialization
       | field        | value  |
       | source       | park_3 |
       | power_cycled | on     |
+    Then the controller page answers 422
+    And the controller received nothing but reads since the note
+
+  Scenario: The controller page refuses an unticked power-cycle box with 422
+    Given the controller is "uninitialized and parked"
+    And a running ap-mount service
+    And the command log is noted
+    When the operator runs "initialize" on the controller page with:
+      | field   | value  |
+      | source  | park_3 |
+      | at_pose | on     |
     Then the controller page answers 422
     And the controller received nothing but reads since the note
 

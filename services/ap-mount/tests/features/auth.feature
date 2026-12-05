@@ -1,4 +1,3 @@
-@wip
 @serial
 Feature: TLS and HTTP Basic Auth smoke
   With `server.tls` and `server.auth` configured the service serves HTTPS and

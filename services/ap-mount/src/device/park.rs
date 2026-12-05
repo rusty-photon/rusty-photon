@@ -487,7 +487,7 @@ impl MountDevice {
 
     /// Reads the status until `shown` holds, within `wait`, and says
     /// whether it did.
-    async fn read_until(
+    pub(super) async fn read_until(
         &self,
         session: &Session<GtoCodec>,
         wait: Duration,
@@ -711,6 +711,8 @@ impl MountDevice {
             if settings.resume_after_power_cut && holds {
                 let resumed = self.resume(session).await;
                 drop(motion_lock);
+                self.last_outcome
+                    .record("the resume after a power cut".to_owned(), &resumed);
                 if resumed.is_ok() {
                     self.record_written("the resume").await;
                 }
@@ -818,6 +820,13 @@ impl MountDevice {
     /// `INVALID_OPERATION` for each refusal, with nothing sent, and for a
     /// step that failed, naming it.
     pub async fn initialize(&self, request: InitRequest) -> Result<Initialized, ApMountError> {
+        let done = self.initialize_now(request).await;
+        self.last_outcome
+            .record(format!("the initialization from {}", request.source), &done);
+        done
+    }
+
+    async fn initialize_now(&self, request: InitRequest) -> Result<Initialized, ApMountError> {
         if !request.power_cycled {
             return Err(refused(
                 "power_cycled must be true: confirm the controller has been power-cycled since \
@@ -1081,7 +1090,7 @@ fn step_failed(what: &str, step: &str, e: &ApMountError) -> ApMountError {
 }
 
 /// Closes a session the driver acquired for its own sequence.
-async fn close(session: Session<GtoCodec>) {
+pub(super) async fn close(session: Session<GtoCodec>) {
     if let Err(e) = session.close().await {
         debug!("closing the driver's own session failed: {e}");
     }

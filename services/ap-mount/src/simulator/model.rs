@@ -409,16 +409,18 @@ impl Model {
 
     /// Runs the model forward to `now`: a goto that has arrived ends, a
     /// timed move that has run out moves the mount, a tracking mount past
-    /// the fixed limit stops.
+    /// the fixed limit stops. A goto ends at the instant it arrives, however
+    /// long before `now` that was, so a tracking mount has tracked since.
     pub fn advance(&mut self, now: Duration) {
         if let Some(goto) = self.goto {
-            if now >= goto.start.saturating_add(goto.duration) {
+            let arrived = goto.start.saturating_add(goto.duration);
+            if now >= arrived {
                 let ha = self.goto_end_ha(&goto);
                 self.goto = None;
                 self.declination = goto.to_dec;
                 self.side = goto.side;
                 self.anchor = Anchor::HourAngle(ha);
-                self.re_anchor(now);
+                self.re_anchor(arrived);
             }
         }
         for pulse in [self.ra_pulse, self.dec_pulse].into_iter().flatten() {
@@ -1596,6 +1598,36 @@ mod tests {
         assert!((view.declination_degrees - 45.0).abs() < 1e-9);
         assert_eq!(view.pier_side, Side::West);
         assert_eq!(view.tracking, Some(Rate::Sidereal));
+    }
+
+    #[test]
+    fn test_goto_to_a_right_ascension_ends_there_however_late_it_is_read() {
+        let mut m = Model::default();
+        let mut long = true;
+        m.apply(
+            T0,
+            &StatePatch {
+                mount: Some(MountSeed::Tracking),
+                slew_degrees_per_second: Some(10.0),
+                ..StatePatch::default()
+            },
+        );
+        let target = fold24(m.view(T0).sidereal_time_hours + 1.0);
+        let (h, rest) = (target.trunc(), target.fract() * 60.0);
+        let frame = format!(
+            ":Sr{:02}:{:02}:{:05.2}#",
+            h,
+            rest.trunc(),
+            rest.fract() * 60.0
+        );
+        assert_eq!(reply(&mut m, T0, frame.as_bytes(), &mut long), "1");
+        assert_eq!(reply(&mut m, T0, b":Sd+10*00:00.0#", &mut long), "1");
+        assert_eq!(reply(&mut m, T0, b":MS#", &mut long), "0");
+        m.advance(secs(100));
+        let view = m.view(secs(100));
+        assert!(!view.motion.slewing);
+        let off_seconds = (view.right_ascension_hours - target) * 3_600.0;
+        assert!(off_seconds.abs() < 0.01, "{off_seconds} s from the target");
     }
 
     #[test]

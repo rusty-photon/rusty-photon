@@ -164,6 +164,8 @@ pub struct ApMountWorld {
     pub nina_answers: Vec<(String, Option<String>)>,
     /// The last controller-page response: its status and body.
     pub page: Option<(u16, String)>,
+    /// Where the last controller-page `POST` redirected to, if it did.
+    pub page_location: Option<String>,
     pub setup_pages: SetupPagesState,
     pub tls_auth: TlsAuthState,
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
@@ -583,8 +585,24 @@ impl ApMountWorld {
     }
 
     pub async fn get_page(&mut self) {
+        let url = self.controller_page();
+        self.get_page_at(url).await;
+    }
+
+    /// Opens the address the last `POST` redirected to, which is relative
+    /// to the mount's setup page.
+    pub async fn follow_page_redirect(&mut self) {
+        let location = self
+            .page_location
+            .clone()
+            .expect("the last POST did not redirect");
+        let url = format!("{}/setup/v1/telescope/0/setup{location}", self.base_url());
+        self.get_page_at(url).await;
+    }
+
+    async fn get_page_at(&mut self, url: String) {
         let response = debug_client()
-            .get(self.controller_page())
+            .get(url)
             .send()
             .await
             .expect("GET the controller page");
@@ -618,6 +636,11 @@ impl ApMountWorld {
             .await
             .expect("POST the controller page");
         let status = response.status().as_u16();
+        self.page_location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|l| l.to_str().ok())
+            .map(str::to_owned);
         self.page = Some((status, response.text().await.unwrap_or_default()));
     }
 

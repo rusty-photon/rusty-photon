@@ -18,7 +18,7 @@ use ap_gto_protocol::ParkState;
 use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tracing::{debug, info};
+use tracing::debug;
 
 use super::park::{InitRequest, InitSource};
 use super::MountDevice;
@@ -132,8 +132,7 @@ impl MountDevice {
             INITIALIZE_CONTROLLER => self.initialize_controller(params).await?,
             WATCHDOG_STATE => self.watchdog_state(),
             DISARM_WATCHDOG => {
-                self.record_disarm(true).await;
-                info!("the operator disarmed the servo's watchdog; the park record is void");
+                self.disarm_watchdog().await;
                 self.watchdog_state()
             }
             _ => self.arm_watchdog(params).await?,
@@ -144,7 +143,7 @@ impl MountDevice {
     /// `ParkMatchesPowerUpPose`: whether a cut of the mount's power now
     /// leaves it resumable at the next `Unpark`. It takes no parameters,
     /// ignores any it is sent, moves nothing and writes nothing.
-    fn park_matches_power_up_pose(&self) -> Value {
+    pub(super) fn park_matches_power_up_pose(&self) -> Value {
         let settings = self.manager.park();
         let record = self.manager.controller().record().park_record();
         let holds = record.as_ref().is_some_and(|r| settings.record_holds(r));
@@ -253,14 +252,13 @@ impl MountDevice {
                     .to_owned(),
             ));
         }
-        self.record_disarm(false).await;
-        info!("the operator armed the servo's watchdog again");
+        self.arm_watchdog_on_word().await;
         Ok(self.watchdog_state())
     }
 
     /// Records the operator's disarm, or its clearing, and answers once the
     /// state record's file holds it, or once the wait for the disk ends.
-    async fn record_disarm(&self, disarmed: bool) {
+    pub(super) async fn record_disarm(&self, disarmed: bool) {
         self.manager
             .controller()
             .record()
@@ -270,7 +268,7 @@ impl MountDevice {
 
     /// `WatchdogState`: the feed and why it is not armed. The feed is not
     /// built, so it never reads armed, and no action or reset is known.
-    fn watchdog_state(&self) -> Value {
+    pub(super) fn watchdog_state(&self) -> Value {
         let config = self.config.watchdog;
         let disarmed = self.manager.controller().record().watchdog_disarmed();
         let firmware_fixed = self

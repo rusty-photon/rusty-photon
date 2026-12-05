@@ -39,7 +39,6 @@ Feature: Slews and a goto's reply
     And TargetRightAscension reads "5"
     And TargetDeclination reads "20"
 
-  @wip
   Scenario: A goto refused below the horizon answers INVALID_OPERATION naming the reason
     Given the controller changes with:
       | field         | value |
@@ -97,7 +96,6 @@ Feature: Slews and a goto's reply
     And the error names "60"
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: A target below the altitude floor is refused, naming both
     Given the configuration sets "mount.guard.min_altitude_degrees" to "20.0"
     And a setup-page save reloads the service
@@ -118,7 +116,6 @@ Feature: Slews and a goto's reply
       | 5.0  | 90.5  |
       | 5.0  | -91.0 |
 
-  @wip
   Scenario: Slewing stays true across a status that lags the acceptance, and through the settle
     Given the configuration sets "mount.settle_after_slew" to "3s"
     And a setup-page save reloads the service

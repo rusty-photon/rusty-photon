@@ -23,12 +23,17 @@ Feature: Blocking slews
     And Slewing reads "false"
     And the controller is now "unparked and tracking"
 
+  Scenario: Once a blocking slew returns the pointing reads where the goto left the mount
+    When a client slews and waits to right ascension 5.0 h and declination 20.0 degrees
+    Then the request succeeds
+    And RightAscension reads the controller's right ascension
+    And Declination reads the controller's declination
+
   Scenario: A blocking slew is refused as the asynchronous slew is
     Given a client sets Tracking to "false"
     When a client slews and waits to right ascension 5.0 h and declination 20.0 degrees
     Then the request fails with INVALID_OPERATION
 
-  @wip
   Scenario: The deadline's error leaves the goto going on
     Given the configuration sets "mount.slew.blocking_deadline_floor" to "10s"
     And the configuration sets "mount.slew.blocking_deadline_factor" to "1.0"
@@ -67,7 +72,6 @@ Feature: Blocking slews
     Then Slewing reads "true"
     And the controller did not receive ":Q#" since the note
 
-  @wip
   Scenario: A reload ends the wait at once, the goto going on on the controller
     Given the controller changes with:
       | field                   | value |

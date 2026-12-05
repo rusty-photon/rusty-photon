@@ -313,6 +313,7 @@ impl MountDevice {
                 manager: Arc::clone(&self.manager),
                 status_lag: self.config.slew.status_lag,
                 settle: self.settle(),
+                polling_interval: self.manager.polling_interval(),
             };
             tokio::spawn(watch.run(id, accepted_at, seen));
         }
@@ -1071,6 +1072,20 @@ mod served {
             .await
             .unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::INVALID_VALUE);
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_a_client_that_connects_after_a_disconnect_finds_no_target() {
+        let rig = rig(json!({}), &tracking()).await;
+        rig.device.set_target_right_ascension(5.0).await.unwrap();
+        rig.device.set_target_declination(12.5).await.unwrap();
+        rig.device.set_connected(false).await.unwrap();
+        rig.device.set_connected(true).await.unwrap();
+        let err = rig.device.target_right_ascension().await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        let err = rig.device.target_declination().await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
         rig.shutdown().await;
     }
 

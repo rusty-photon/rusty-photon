@@ -397,7 +397,9 @@ the driver keeps no motion of its own that would run on without a
 client (it sends no open-ended move; pulses are timed by the
 controller). A slew, a park or a pulse in flight runs to its end after
 its client disconnects, watched by the driver, because a safety park
-whose client went away must still end parked.
+whose client went away must still end parked. The release forgets the
+target (`TargetRightAscension`, `TargetDeclination`), which is a
+client's, not the mount's.
 
 ### Reconnect
 
@@ -1215,7 +1217,15 @@ that shows no slew right after acceptance does not end it: the watch
 opens at the first status read that shows the slew, or
 `mount.slew.status_lag` (2 s by default) after acceptance, whichever
 comes first, and from then the first status read that shows no slew and
-no axis moving ends the goto. Then `SlewSettleTime`
+no axis moving ends the goto, once the right ascension and the
+declination read after that status are stored: the poll reads them in
+the same tick, a few milliseconds later, so a client that reads the
+position as soon as `Slewing` turns false reads where the goto left the
+mount, not the tick before it. The watch waits for them no longer than
+the larger of `mount.slew.status_lag` and two polling intervals after
+that status: a tick whose position reads fail does not hold the slew's
+claim, and `Slewing`, for ever, and the goto then ends without them,
+logged at `debug!`. Then `SlewSettleTime`
 (`mount.settle_after_slew`, or the value a client wrote) passes, and
 `Slewing` turns false.
 
@@ -1637,11 +1647,13 @@ true` then fails the load, naming the reason.
   not tracking (`INVALID_OPERATION`, ITelescopeV4), with a pulse already
   in flight on the same axis (`INVALID_OPERATION`), and with a negative
   duration or an unknown direction (`INVALID_VALUE`).
-- **A duration of 0** is a success with nothing sent, answered once the
-  device is connected and before the gates that follow, since it moves
-  nothing. The driver never sends a zero duration: "If xxx has a value
-  of zero, motion is continuous and requires a quit command to
-  terminate" ([CMD]).
+- **A duration of 0** sends nothing. Once the device is connected it is
+  refused `INVALID_WHILE_PARKED` where the poll's last status reads the
+  mount parked, as ITelescopeV4 refuses `PulseGuide` on a parked mount
+  and ConformU checks with a zero duration, and is otherwise a success
+  before the gates that follow, since it moves nothing. The driver never
+  sends a zero duration: "If xxx has a value of zero, motion is
+  continuous and requires a quit command to terminate" ([CMD]).
 - **Up to 999 ms** is one timed command (`:Mn`, `:Ms`, `:Me` or `:Mw`
   with three digits, [CMD]), sent after the fresh parked gate.
 - **Longer** is a chain of ⌈duration ÷ 999⌉ segments of equal length to
@@ -1658,7 +1670,13 @@ true` then fails the load, naming the reason.
   allows; A6 checks that the controller runs them together, and the
   driver refuses the overlap, naming the limitation, if it does not.
 - **`IsPulseGuiding`** is true from the call until the last segment's
-  time has passed. `Slewing` never reads true for a pulse.
+  time has passed and the right ascension and the declination read after
+  that instant are stored, so a client that reads the position once it
+  reads false finds where the pulse left the mount, as ConformU does when
+  it checks each pulse's motion to an arcsecond, and as any client that
+  reads the mount's position after a pulse expects. Where the poll has not read them since, `IsPulseGuiding`
+  reads the pointing for that request (`:GS#`, `:GR#`, `:GD#`, `:pS#`)
+  and then answers false. `Slewing` never reads true for a pulse.
 
 **What ends a chain:** `AbortSlew`; a park of the driver's; a slew or
 sync the driver starts; the guard's stop; a status showing the mount
@@ -2059,8 +2077,8 @@ The device is Telescope 0, at the `InterfaceVersion` the pinned
 | `Tracking`, `TrackingRate` | The status; [§ Tracking](#tracking) |
 | `RightAscensionRate`, `DeclinationRate` | `:Rr#`, `:Rd#` while the rate is sidereal, 0 otherwise; 0 while A0 has not recorded their reply format, which the driver does not read until then |
 | `GuideRateRightAscension`, `GuideRateDeclination` | The status's guide rate |
-| `IsPulseGuiding` | The driver's pulses |
-| `TargetRightAscension`, `TargetDeclination` | The last slew's, sync's or write's; `INVALID_OPERATION` before any |
+| `IsPulseGuiding` | The driver's pulses, until the pointing read after the last one is stored ([§ PulseGuide](#pulseguide)) |
+| `TargetRightAscension`, `TargetDeclination` | The last slew's, sync's or write's since the device was connected; `INVALID_OPERATION` before any |
 | `SiteLatitude`, `SiteLongitude` | `:Gt#`, `:Gg#` |
 | `SiteElevation` | `mount.site.elevation_metres` |
 | `UTCDate` | The controller's clock |
@@ -2068,13 +2086,16 @@ The device is Telescope 0, at the `InterfaceVersion` the pinned
 | `DeviceState` | The ITelescopeV4 operational properties, from the same sources |
 
 Reads come from the poll's last tick. Before the first tick on a new
-conduit a read answers as the handshake left it.
+conduit a read answers as the handshake left it. The end of a goto and
+of a pulse waits for the pointing read after it, so a read once
+`Slewing` or `IsPulseGuiding` turns false is never the tick's before
+the motion ended.
 
 ### Writes and methods
 
 | Member | Behaviour |
 |---|---|
-| `Connected`, `Connect`, `Disconnect` | Acquire or release a session; nothing on the wire |
+| `Connected`, `Connect`, `Disconnect` | Acquire or release a session; nothing on the wire. The release forgets the target, so a client that connects next finds none set, as ITelescopeV4's first use of `TargetRightAscension` and `TargetDeclination` expects |
 | `SlewToCoordinatesAsync`, `SlewToTargetAsync` | [§ Slew](#slew) |
 | `SlewToCoordinates`, `SlewToTarget` | [§ Blocking slews](#blocking-slews) |
 | `SlewToAltAz`, `SlewToAltAzAsync`, `SyncToAltAz`, `MoveAxis`, `FindHome`, `SetPark` | `NOT_IMPLEMENTED` |
@@ -2311,9 +2332,13 @@ TLS and Basic Auth, with the origin check on every `POST`
 
 | Path | Holds |
 |---|---|
-| `/setup` | The `transport` section (the kind selector, the chosen kind's fields, the timings: the command timeout, the polling and slow-read intervals, the goto's silence and settle), the `server` section, the Security section (`server.auth`), the device list |
-| `/setup/v1/telescope/0/setup` | The `mount` section: name, description, `enabled`, the site, the settle, the pole margin, the park pose (a dropdown of `park_1` to `park_5`) and `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard with its grace, the watchdog's `enabled`, interval and reset cadence, the PEM step; under a collapsed Timings disclosure the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, and N.I.N.A.'s park's timeout and match windows; and `unique_id` under a collapsed Identity disclosure; a link to the controller page |
+| `/setup` | The `transport` section: a selector of the two kinds, `tcp` and `serial`, and each kind's fields with the timings (the command timeout, the polling and slow-read intervals, the goto's silence and settle), each control named by its kind (`transport:tcp.host`, `transport:serial.baud_rate`), the unchosen kind's starting from its defaults; the `server` section, `server.tls` named as edited in the file; the Security section (`server.auth`); the device list |
+| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard with its grace, the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
 | `/setup/v1/telescope/0/setup?controller` | The controller page, below |
+
+The shared pages draw no Timings disclosure: the timings sit among the
+other fields, each under its own label, in the order the walker gives
+every service's fields.
 
 A save edits configuration and nothing else: it sends nothing to the
 controller, and a change of a field reloads the service in process
@@ -2368,6 +2393,31 @@ Each command is an operator's act on a page, which
 [tenet 3](../workspace.md#project-tenets) permits; no path from a start,
 a connect, a save or a supervisory transition reaches one.
 
+- **The stop, the initialization and the declaration** each run on a
+  session of the driver's own, so the page needs no client connected.
+  The stop serves while the safety work has stopped, as a stop must; a
+  parked mount is sent nothing whatever the driver claims, a park whose
+  claim is still held after its `:KA#` included.
+- **The initialization** is the `InitializeController` Action's own path
+  ([§ Initialization](#initialization)), its refusals, motion lock and
+  record waits with it. Its form preselects no source, a placeholder
+  asking for the pose the mount is at: the configured park pose need not
+  be where the mount stands after a power cut, so the operator chooses
+  it. The page checks its boxes and source first (`422`, a form with no
+  source chosen included); a refusal of the initialization, an
+  initialized controller included, is the `409` banner.
+- **The declaration** is refused (`409`) for a controller not judged
+  uninitialized, with nothing to clear, and for one whose declination and
+  date, read for the request, show the signature. Nothing is written to
+  the controller.
+- **The disarm and the arm** are the Actions' own: the state record, its
+  wait and the `info!` line. While A0 has not captured the watchdog's
+  commands the driver feeds no watchdog, and the page says that neither
+  changes anything on the controller.
+- **The outcome** of the last initialization, resume or declaration is
+  kept by the running server, from the page, the Action or an `Unpark`,
+  refusals included; a reload or a restart starts with none.
+
 #### Validation rules
 
 The typed load checks every range in the table above, and a save runs
@@ -2378,8 +2428,11 @@ polling interval and at most a third of `mount.watchdog.interval`. The
 page adds the rules the start path or the form owns: `mount.unique_id`
 non-empty (a save must not blank it, though the start mints a missing
 one); a username needs a password, submitted or stored, and the repeat
-must match. A rule on the chosen transport kind's field is shown beside
-it, named by the kind (`transport:tcp.host`).
+must match. The transport's rules are its typed load's (a TCP host not
+empty, a port of 1 to 65535, a serial path not empty, a baud rate above
+0): a save that breaks one is refused with the rule above the form,
+naming the kind's control (`transport:tcp.host`), and the file is left
+as it was.
 
 ### TLS, authentication and discovery
 
@@ -2551,24 +2604,26 @@ while slewing answers are the model's, and say so.
 | Unpark | `unpark.feature` | Parked to unparked and not tracking; not parked to nothing sent; the record voided first |
 | Request order | `request_order.feature` | Each row of the table; a late abort |
 | Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the floor at the target; `Slewing` across the lag and the settle |
-| Blocking slews | `blocking_slew.feature` | Returns once the goto has ended and `Slewing` reads false; each refusal as the asynchronous slew's; the deadline's error with the goto going on; an `AbortSlew` and a superseding `Park` during the wait; a client that hangs up leaves the slew running; a shutdown ends the wait; an `AbortSlew` taken while a call waits |
+| Blocking slews | `blocking_slew.feature` | Returns once the goto has ended and `Slewing` reads false, the pointing then reading where the goto left the mount; each refusal as the asynchronous slew's; the deadline's error with the goto going on; an `AbortSlew` and a superseding `Park` during the wait; a client that hangs up leaves the slew running; a shutdown ends the wait; an `AbortSlew` taken while a call waits |
 | Abort | `abort.feature` | Parked, idle, slewing, moving; `Slewing` until still |
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
 | The guard | `guard.feature` | Each limit stops tracking and is confirmed; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
-| Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration; each refusal; what ends a chain; `IsPulseGuiding` |
+| Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
 | The resume | `power_cut_resume.feature` | The record held, voided by each cause, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
 | N.I.N.A.'s park | `nina_park.feature` | Each pose's sequence from a parked and an unparked mount; Park 0; a closing `:KA` after a refused park; joined to and superseded by a park to the configured pose; a string outside the park refused |
 | Custom Actions | `actions.feature` | `SupportedActions`; each Action's answer and refusals; an unknown name |
-| Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | Each command and refusal of the controller page |
+| Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | The pages' fields, a save that reloads and sends nothing, the rules that span fields and a field's range refused; each command and refusal of the controller page, its outcome shown once |
 
-Every feature is tagged `@wip`, which the runner skips, until the piece
-it covers lands. `tests/step_match.rs` holds them to the step
-definitions meanwhile: every step of every scenario, outlines expanded,
-matches exactly one definition, without starting the service.
+A scenario is tagged `@wip`, which the runner skips, until the piece it
+covers lands: `doctor.feature` is, until the `doctor` subcommand lands
+with the workspace integration (stage A4). `tests/step_match.rs` holds
+every scenario to the step definitions, `@wip` ones included: every step
+of every scenario, outlines expanded, matches exactly one definition,
+without starting the service.
 
 ### The tenet-3 matrix
 
@@ -2616,10 +2671,17 @@ by its class.
 ConformU runs against the `mock` binary in the nightly `conformu`
 rotation on Linux, macOS and Windows, through
 `[package.metadata.conformu]`, its full test set by
-`bdd_infra::run_conformu`, as for the siblings. Its configuration sets a
-latitude past ConformU's side-of-pier gate and guard values that let its
-targets through; an error or an issue in its report is a driver
-regression. On a real mount ConformU slews to hour angles on both
+`bdd_infra::run_conformu`, as for the siblings
+(`tests/conformu_integration.rs`). Its configuration sets a latitude
+past ConformU's side-of-pier gate, with the guard's defaults; the
+simulator starts initialized, unparked and still at the same site, its
+sidereal time the host's clock's at that longitude, as an initialized
+controller's is, and its gotos at 20° a second, so a full run takes
+about five minutes. An error or an issue in its report is a driver
+regression. Three of its checks hold the driver to what this document
+states: a zero-duration `PulseGuide` on a parked mount is refused, the
+pointing read once a goto or a pulse has ended is the pointing after it,
+and a client that connects finds no target set. On a real mount ConformU slews to hour angles on both
 sides, so it runs on rig2 only with the roof open and the owner there,
 at A6.
 
@@ -2720,8 +2782,8 @@ services/ap-mount/
     main.rs                  the runner: config gate, reload, restart on request
     lib.rs                   ServerBuilder, BoundServer, the reload hand-over
     config.rs                the configuration's types; CliOverrides
-    setup.rs                 the setup pages' driver half and the controller page
-    doctor.rs                the doctor subcommand
+    setup.rs                 the setup pages' driver half (ConfigurableDriver)
+    doctor.rs                the doctor subcommand (stage A4)
     error.rs                 the service's error and its ASCOM mapping
     units.rs                 the service's pointing frames (MechHa, HourAngle)
     codec.rs                 ap-gto-protocol's shapes onto the transport's reply specs
@@ -2749,6 +2811,9 @@ services/ap-mount/
                              watchdog's commands
       actions.rs             the custom Actions, the watchdog's arm and
                              disarm among them
+      page.rs                the controller page: its view, its commands
+                             and their outcomes, and the Controller section
+                             on the mount's page
       nina.rs                N.I.N.A.'s park through CommandString: the
                              translation's sequence and its pose match
       test_rig.rs            (tests, feature "mock") the device served

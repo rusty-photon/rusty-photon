@@ -110,7 +110,8 @@ fn main() -> ServiceResult {
                 let timeout = config.transport.command_timeout;
                 let builder = ServerBuilder::new(config, state_record_path.clone())
                     .with_restart(restart.clone())
-                    .with_carried(Arc::clone(&carried));
+                    .with_carried(Arc::clone(&carried))
+                    .with_setup_pages(config_path.clone(), reload.clone(), overrides.clone());
                 #[cfg(feature = "mock")]
                 let builder = builder
                     .with_factory(Arc::new(ap_mount::simulator::SimulatorFactory::new(

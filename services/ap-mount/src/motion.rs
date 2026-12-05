@@ -524,6 +524,13 @@ impl Pulses {
         lock(&self.chains).all().any(|c| c.busy_until > now)
     }
 
+    /// When the pulse that runs out last, on either axis, runs out, or ran
+    /// out: `None` before any pulse.
+    #[must_use]
+    pub fn last_end(&self) -> Option<Instant> {
+        lock(&self.chains).all().map(|c| c.busy_until).max()
+    }
+
     /// Claims `axis` at `now` for a chain expected to run until `until`, or
     /// `None` while a pulse runs on it or once the chains are retired.
     pub fn start(&self, axis: Axis, now: Instant, until: Instant) -> Option<u64> {
@@ -640,6 +647,11 @@ impl Motion {
         lock(&self.targets).1 = Some(degrees);
     }
 
+    /// Forgets the target: a client that connects next finds none set.
+    pub fn clear_targets(&self) {
+        *lock(&self.targets) = (None, None);
+    }
+
     /// The client's choices.
     #[must_use]
     pub fn choices(&self) -> Choices {
@@ -669,15 +681,38 @@ pub struct Watch {
     pub manager: Arc<MountManager>,
     pub status_lag: Duration,
     pub settle: Duration,
+    /// `transport.polling_interval`, which bounds how long the watch waits
+    /// for the pointing read after a goto's end.
+    pub polling_interval: Duration,
 }
 
 impl Watch {
+    /// How long after the status that showed a goto over the watch waits
+    /// for the pointing read after it: the larger of the status lag and two
+    /// polling intervals, so a tick whose position reads fail does not hold
+    /// the slew's claim for ever.
+    fn pointing_wait(&self) -> Duration {
+        self.status_lag.max(self.polling_interval.saturating_mul(2))
+    }
+
+    /// Whether the right ascension and the declination have been read
+    /// since `at`.
+    fn pointing_read_after(&self, at: Instant) -> bool {
+        let c = self.manager.controller().lock();
+        c.readings.right_ascension.read_at().is_some_and(|r| r > at)
+            && c.readings.declination.read_at().is_some_and(|r| r > at)
+    }
+
     /// Watches claim `id`'s goto, accepted at `accepted_at`, to its end and
     /// through the settle, then ends the claim. `seen` is the instant of a
-    /// status read that already showed the slew, which opens the watch.
+    /// status read that already showed the slew, which opens the watch. The
+    /// goto has ended once a status shows it over and the pointing read
+    /// after that status is stored, so a client that reads the position
+    /// once the slew ends finds where the goto left the mount.
     pub async fn run(self, id: u64, accepted_at: Instant, seen: Option<Instant>) {
         let slot = &self.motion.slot;
         let mut opened = seen;
+        let mut ended_at: Option<Instant> = None;
         let mut settle_until: Option<Instant> = None;
         loop {
             if !slot.holds(id) {
@@ -697,6 +732,19 @@ impl Watch {
                     slot.end(id, SlewEnd::Ended);
                     return;
                 }
+            } else if let Some(end) = ended_at {
+                let read = self.pointing_read_after(end);
+                if read || now.saturating_duration_since(end) >= self.pointing_wait() {
+                    if !read {
+                        debug!(
+                            claim = id,
+                            "the pointing read after the goto's end never came; the goto ends \
+                             without it"
+                        );
+                    }
+                    debug!(claim = id, settle = ?self.settle, "the goto has ended; the settle runs");
+                    settle_until = Some(now.checked_add(self.settle).unwrap_or(now));
+                }
             } else {
                 let (status, read_at) = {
                     let c = self.manager.controller().lock();
@@ -715,8 +763,8 @@ impl Watch {
                         opened = Some(now);
                     }
                     (Some(o), Some(s), Some(r)) if r > o && !s.is_slewing() && !s.is_moving() => {
-                        debug!(claim = id, settle = ?self.settle, "the goto has ended; the settle runs");
-                        settle_until = Some(now.checked_add(self.settle).unwrap_or(now));
+                        debug!(claim = id, "a status shows the goto over");
+                        ended_at = Some(r);
                     }
                     _ => {}
                 }
@@ -1017,5 +1065,133 @@ mod tests {
         assert!(pulses
             .start(Axis::Declination, now, after(now, 500))
             .is_none());
+    }
+}
+
+/// The watch of a goto against a manager whose poll never runs, the
+/// readings stored by hand.
+#[cfg(all(test, feature = "mock"))]
+mod watched {
+    use ap_gto_protocol::{Command, Read, Received};
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::controller::ControllerCell;
+    use crate::simulator::{Simulator, SimulatorFactory};
+
+    fn store(manager: &MountManager, read: Read, bytes: &[u8]) {
+        let reply = Command::Read(read)
+            .decode_reply(Received::Bytes(bytes))
+            .unwrap();
+        assert!(!manager
+            .controller()
+            .lock()
+            .readings
+            .store(&reply, Instant::now()));
+    }
+
+    /// A goto whose ending status the watch has seen ends its claim only
+    /// once the right ascension and the declination read after that status
+    /// are stored.
+    #[tokio::test(start_paused = true)]
+    async fn test_watch_ends_the_claim_once_the_pointing_after_the_end_is_read() {
+        let config: Config = serde_json::from_value(json!({
+            "transport": {"kind": "tcp", "host": "simulator.invalid", "port": 23},
+            "mount": {"site": {"latitude_degrees": 31.5, "longitude_degrees": -99.4}}
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (record, _) = crate::state_record::StateRecord::open(dir.path().join("r.json"));
+        let motion = Arc::new(Motion::new(Arc::new(Mutex::new(Choices::default()))));
+        let factory = Arc::new(SimulatorFactory::new(
+            Simulator::new(),
+            Duration::from_secs(2),
+        ));
+        let manager = MountManager::new(
+            &config,
+            factory,
+            ControllerCell::new(Arc::new(record)),
+            Arc::clone(&motion),
+        );
+        let claim = motion.slot.try_claim().unwrap();
+        let accepted_at = Instant::now();
+        sleep(WATCH_GAP).await;
+        store(&manager, Read::RightAscension, b"05:00:00.00#");
+        store(&manager, Read::Declination, b"+20*00:00.0#");
+        sleep(WATCH_GAP).await;
+        store(&manager, Read::Status, b"020000261P000039#");
+        let watch = watch(&motion, &manager);
+        let watching = tokio::spawn(watch.run(claim.id(), accepted_at, Some(accepted_at)));
+        sleep(WATCH_GAP * 4).await;
+        assert!(
+            motion.slot.holds(claim.id()),
+            "the pointing held was read before the goto's end"
+        );
+        store(&manager, Read::RightAscension, b"05:00:00.00#");
+        store(&manager, Read::Declination, b"+20*00:00.0#");
+        watching.await.unwrap();
+        assert!(!motion.slot.holds(claim.id()));
+    }
+
+    /// A tick whose position reads never land after the ending status does
+    /// not hold the claim past the bound: the larger of the status lag and
+    /// two polling intervals.
+    #[tokio::test(start_paused = true)]
+    async fn test_watch_ends_the_claim_at_its_bound_without_the_pointing_read() {
+        let (motion, manager, _dir) = parts();
+        let claim = motion.slot.try_claim().unwrap();
+        let accepted_at = Instant::now();
+        store(&manager, Read::RightAscension, b"05:00:00.00#");
+        store(&manager, Read::Declination, b"+20*00:00.0#");
+        sleep(WATCH_GAP).await;
+        store(&manager, Read::Status, b"020000261P000039#");
+        let watch = watch(&motion, &manager);
+        let bound = watch.pointing_wait();
+        assert_eq!(
+            bound,
+            Duration::from_secs(2),
+            "the status lag is the larger"
+        );
+        let watching = tokio::spawn(watch.run(claim.id(), accepted_at, Some(accepted_at)));
+        sleep(bound.saturating_sub(WATCH_GAP * 2)).await;
+        assert!(motion.slot.holds(claim.id()), "the bound has not passed");
+        sleep(WATCH_GAP * 4).await;
+        assert!(!motion.slot.holds(claim.id()), "the bound has passed");
+        watching.await.unwrap();
+    }
+
+    fn watch(motion: &Arc<Motion>, manager: &Arc<MountManager>) -> Watch {
+        Watch {
+            motion: Arc::clone(motion),
+            manager: Arc::clone(manager),
+            status_lag: Duration::from_secs(2),
+            settle: Duration::ZERO,
+            polling_interval: Duration::from_millis(500),
+        }
+    }
+
+    /// A slot and a manager whose poll never runs, and the state record's
+    /// directory.
+    fn parts() -> (Arc<Motion>, Arc<MountManager>, tempfile::TempDir) {
+        let config: Config = serde_json::from_value(json!({
+            "transport": {"kind": "tcp", "host": "simulator.invalid", "port": 23},
+            "mount": {"site": {"latitude_degrees": 31.5, "longitude_degrees": -99.4}}
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (record, _) = crate::state_record::StateRecord::open(dir.path().join("r.json"));
+        let motion = Arc::new(Motion::new(Arc::new(Mutex::new(Choices::default()))));
+        let factory = Arc::new(SimulatorFactory::new(
+            Simulator::new(),
+            Duration::from_secs(2),
+        ));
+        let manager = MountManager::new(
+            &config,
+            factory,
+            ControllerCell::new(Arc::new(record)),
+            Arc::clone(&motion),
+        );
+        (motion, manager, dir)
     }
 }

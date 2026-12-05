@@ -38,7 +38,6 @@ Feature: The servo's watchdog
       | disarmed_by_operator | true  |
     And the state record holds "watchdog_disarmed" as "true"
 
-  @wip
   Scenario: The operator's disarm survives a reload
     Given a running ap-mount service
     And a client is connected

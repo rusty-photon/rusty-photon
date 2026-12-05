@@ -251,6 +251,55 @@ async fn polling_intervals_pass(world: &mut ApMountWorld, n: u32) {
     world.wait_polling_intervals(n).await;
 }
 
+/// Reads `IsPulseGuiding` until it reads false, as a guider waits for its
+/// pulse; the read itself is the signal waited on.
+#[when("a client waits until IsPulseGuiding reads false")]
+async fn wait_until_not_pulse_guiding(world: &mut ApMountWorld) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    while world.mount().is_pulse_guiding().await.unwrap() {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "IsPulseGuiding still reads true after 30 s"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `Declination` reads what the controller holds now, to an arcsecond.
+#[then("Declination reads the controller's declination")]
+async fn declination_reads_the_controllers(world: &mut ApMountWorld) {
+    let read = world.mount().declination().await.unwrap();
+    let held = world.state().await["declination_degrees"].as_f64().unwrap();
+    let off = (read - held).abs() * 3_600.0;
+    assert!(
+        off < 1.0,
+        "Declination reads {read}°, {off:.1}″ from the controller's {held}°"
+    );
+}
+
+/// `RightAscension` reads what the controller holds now, to a tenth of a
+/// second of time.
+#[then("RightAscension reads the controller's right ascension")]
+async fn right_ascension_reads_the_controllers(world: &mut ApMountWorld) {
+    let read = world.mount().right_ascension().await.unwrap();
+    let held = world.state().await["right_ascension_hours"]
+        .as_f64()
+        .unwrap();
+    let off = ((read - held + 12.0).rem_euclid(24.0) - 12.0).abs() * 3_600.0;
+    assert!(
+        off < 0.1,
+        "RightAscension reads {read} h, {off:.2} s from the controller's {held} h"
+    );
+}
+
+/// Two of the poll's status reads land after this step begins, counted in
+/// the command log: the poll has read what changed before it.
+#[given("the poll has read the controller twice")]
+async fn poll_read_twice(world: &mut ApMountWorld) {
+    let from = world.log_len().await;
+    world.wait_for_ticks_after(from, 2).await;
+}
+
 #[when(expr = "{int} seconds pass")]
 async fn seconds_pass(_world: &mut ApMountWorld, seconds: u64) {
     sleep(Duration::from_secs(seconds)).await;

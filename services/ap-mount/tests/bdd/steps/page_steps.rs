@@ -37,6 +37,44 @@ async fn operator_runs_from(world: &mut ApMountWorld, command: String, origin: S
     world.post_page(&command, &[], Some(&origin)).await;
 }
 
+/// The setup page last opened links to the controller page.
+#[then("the page links to the controller page")]
+fn page_links_to_controller_page(world: &mut ApMountWorld) {
+    let body = &world.setup_pages.last_body;
+    assert!(
+        bdd_infra::setup_pages::dom::hrefs(body, "a")
+            .iter()
+            .any(|h| h == "?controller"),
+        "no link to the controller page:\n{body}"
+    );
+}
+
+/// The initialization's source dropdown has no option marked selected, so
+/// the placeholder shows.
+#[then("the controller page selects no source")]
+fn page_selects_no_source(world: &mut ApMountWorld) {
+    let (_, body) = world.page.as_ref().expect("the page was not requested");
+    let select = bdd_infra::setup_pages::dom::select(body, "source")
+        .unwrap_or_else(|| panic!("no source dropdown:\n{body}"));
+    assert_eq!(
+        select.chosen.as_deref(),
+        Some(""),
+        "the dropdown offers {:?}",
+        select.options
+    );
+}
+
+#[when("the operator opens the page the redirect names")]
+async fn operator_follows_redirect(world: &mut ApMountWorld) {
+    world.follow_page_redirect().await;
+}
+
+#[then(expr = "the controller page does not show {string}")]
+fn page_does_not_show(world: &mut ApMountWorld, text: String) {
+    let (_, body) = world.page.as_ref().expect("the page was not requested");
+    assert!(!body.contains(&text), "the page shows {text:?}");
+}
+
 #[then(expr = "the controller page answers {int}")]
 fn page_answers(world: &mut ApMountWorld, status: u16) {
     let (got, body) = world.page.as_ref().expect("the page was not requested");
