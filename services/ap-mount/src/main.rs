@@ -7,6 +7,8 @@
 //! fails naming it. A binary built with `mock` serves the controller
 //! simulator in place of its configured link, starting in the state
 //! `--simulator-state <file>` names, and mounts `/debug/v1/mock-*`.
+//! `ap-mount doctor` diagnoses the configuration and exits, before any
+//! logging, server or link is set up.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +26,13 @@ use tracing::{debug, Level};
 #[command(name = "ap-mount")]
 #[command(about = "ASCOM Alpaca driver for Astro-Physics GTO mounts (GTOCP4/5/6)")]
 #[command(version)]
+// A top-level `--config` beside the subcommand would parse and be ignored
+// (the subcommand carries its own), so the mixed form is refused.
+#[command(args_conflicts_with_subcommands = true)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// The configuration file; the platform's configuration directory by
     /// default (`ap-mount.json`)
     #[arg(short, long)]
@@ -49,6 +57,23 @@ struct Args {
     service: bool,
 }
 
+/// Subcommands; running with none starts the driver.
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Diagnose this service's configuration without starting it
+    /// (docs/services/doctor.md). Read-only; exits 1 on failing checks.
+    Doctor {
+        /// The configuration file; the platform's configuration directory
+        /// by default (`ap-mount.json`)
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Print the report as JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 fn parse_log_level(s: &str) -> Result<Level, String> {
     s.parse()
         .map_err(|_| format!("Invalid log level: {s}. Use: trace, debug, info, warn, error"))
@@ -67,6 +92,9 @@ fn simulator(
 
 fn main() -> ServiceResult {
     let args = Args::parse();
+    if let Some(Command::Doctor { config, json }) = args.command {
+        ap_mount::doctor::run(config, json);
+    }
     let _tracing_guard = rusty_photon_service_lifecycle::init_service_tracing(
         "ap-mount",
         args.log_level,

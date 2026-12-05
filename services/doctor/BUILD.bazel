@@ -21,6 +21,7 @@ _INTRA_WORKSPACE_DEPS = [
 # tests/tree_parity.rs holds catalog.rs's list to services/*/pkg under
 # Cargo.
 _CATALOG_METADATA = [
+    "//services/ap-mount:pkg/doctor.toml",
     "//services/calibrator-flats:pkg/doctor.toml",
     "//services/dsd-fp2:pkg/doctor.toml",
     "//services/filemonitor:pkg/doctor.toml",

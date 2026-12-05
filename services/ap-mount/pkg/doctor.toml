@@ -1,0 +1,29 @@
+# Catalog metadata for rusty-photon-doctor (docs/services/doctor.md).
+# This service's own unit tests assert these values match its config defaults.
+class = "alpaca"
+port = 11133
+
+# The configuration names the controller and the site and has no default,
+# so the unit waits for an operator-written file
+# (docs/services/ap-mount.md §Configuration).
+config_gated = true
+
+# The state record the driver writes beside its config
+# (docs/services/ap-mount.md §The state record): runtime state, which doctor
+# must never take for a misnamed config.
+state_file = "ap-mount.state.json"
+
+# Hardware identity (docs/services/doctor.md §Hardware). The serial checks
+# apply only on transport.kind = "serial"; on "tcp" the same pointer holds
+# the controller's TCP port number, and doctor checks nothing, since it
+# makes no connection to a device (docs/services/ap-mount.md §Command line).
+# The serial port has no default: the defaults below are the platforms'
+# first USB-serial adapter and COM port, as the other serial drivers
+# declare, and stand only for a file that names none, which the service
+# refuses to load. No usb_vendor: the controller's USB side has not been
+# read from a bus yet; stage A5 reads it from rig2 and records it here.
+serial_pointer = "/transport/port"
+serial_default_unix = "/dev/ttyUSB0"
+serial_default_windows = "COM3"
+serial_gate_pointer = "/transport/kind"
+serial_gate_value = "serial"

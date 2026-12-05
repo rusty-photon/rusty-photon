@@ -16,7 +16,8 @@
 //!   on SIGHUP ([`RELOADING`]) has the `ExecReload` that sends it, and one
 //!   with no config it can default ([`GATED`]) waits for its config with
 //!   `ConditionPathExists`.
-//! - **Groups.** A serial driver ([`SERIAL`]) keeps a Debian unit with
+//! - **Groups.** A service that opens a serial port ([`SERIAL`]), gated or
+//!   not, keeps a Debian unit with
 //!   `SupplementaryGroups=dialout plugdev` and an rpm unit with `dialout`
 //!   alone, the same otherwise, and its `Cargo.toml` ships each flavor's. A
 //!   camera-class package ([`CAMERAS`]) gives its devices to the
@@ -85,6 +86,7 @@ const RELOADING: &[&str] = &[
     "pa-scops-oag",
     "dsd-fp2",
     "star-adventurer-gti",
+    "ap-mount",
     "qhy-camera",
     "zwo-camera",
     "zwo-focuser",
@@ -421,7 +423,8 @@ fn problems(repo: &Repo) -> Vec<String> {
     check.problems
 }
 
-/// The units a service ships: one, or a serial driver's two.
+/// The units a service ships: one, or the two of a service that opens a
+/// serial port.
 fn unit_paths(service: &Service) -> Vec<String> {
     let (pkg, package) = (service.pkg(), service.package());
     if service.is(SERIAL) {
@@ -468,7 +471,8 @@ fn units(check: &mut Check, service: &Service) {
     }
 }
 
-/// The serial drivers' two units, and the camera-class packages' group.
+/// The two units of a service that opens a serial port, and the
+/// camera-class packages' group.
 fn groups(check: &mut Check, service: &Service) {
     let (svc, pkg, package) = (&service.name, service.pkg(), service.package());
     if service.is(SERIAL) {

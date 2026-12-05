@@ -13,9 +13,11 @@
 //! macOS ([`crate::verify_brew`]):
 //! - a [`GATED`] service waits for its config with `ConditionPathExists`:
 //!   enabled, neither active nor failed, and no config;
-//! - a [`SERIAL`] driver exits on its absent device and systemd restarts
-//!   it: it is checked for its handshake attempt in the journal and its
-//!   config, and held to serving only if it settles active;
+//! - a serial driver that is not gated ([`tries_device_at_start`]) creates
+//!   its config at first start and tries its device; most exit on an
+//!   absent device and systemd restarts them, and dsd-fp2 serves unpowered
+//!   instead: each is checked for its handshake attempt in the journal and
+//!   its config, and held to serving only if it settles active;
 //! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
 //!   its `/health` answers 503, which still shows its listener serves;
 //! - svbony-camera's package does not ship the SDK it links: the
@@ -46,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::build_packages::RUNPATH;
-use crate::packaging::{self, io, GATED, HEALTH_PROBED, SERIAL, UNCONFIGURED_503};
+use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
 use crate::process::{self, Clock, Cmd, Runner};
 
 /// The packages a run verifies, and how.
@@ -347,7 +349,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         if service == SVBONY {
             self.operator_sdk(service)?;
         }
-        if SERIAL.contains(&service) {
+        if tries_device_at_start(service) {
             return self.serial(service);
         }
         self.serves(service)

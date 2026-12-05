@@ -2,13 +2,17 @@ load("@cr//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 exports_files(
-    ["Cargo.toml"],
+    [
+        "Cargo.toml",
+        "pkg/doctor.toml",
+    ],
     visibility = ["//visibility:public"],
 )
 
 _INTRA_WORKSPACE_DEPS = [
     "//crates/rp-auth:rp-auth",
     "//crates/rusty-photon-config:rusty-photon-config",
+    "//crates/rusty-photon-doctor-checks:rusty-photon-doctor-checks",
     "//crates/rusty-photon-driver:rusty-photon-driver",
     "//crates/rusty-photon-server-config:rusty-photon-server-config",
     "//crates/rusty-photon-setup:rusty-photon-setup",
@@ -85,6 +89,7 @@ rust_test(
         normal_dev = True,
         proc_macro_dev = True,
     ),
+    compile_data = ["pkg/doctor.toml"],
     crate = ":ap-mount_lib_mock",
     crate_features = ["mock"],
     proc_macro_deps = all_crate_deps(
@@ -193,6 +198,14 @@ rust_test(
     ),
     rustc_env = {"CARGO_PKG_NAME": "ap-mount"},
     deps = _BDD_DEPS,
+)
+
+# pkg/, which the tools crate's packaging guard reads
+# (tools/rusty-photon-ci/src/pkg_assets.rs).
+filegroup(
+    name = "pkg",
+    srcs = glob(["pkg/**"]),
+    visibility = ["//tools/rusty-photon-ci:__pkg__"],
 )
 
 # The files the tools crate's bare-reference guard reads

@@ -49,6 +49,7 @@ pub mod codec;
 pub mod config;
 pub mod controller;
 pub mod device;
+pub mod doctor;
 pub mod error;
 pub mod guard;
 pub mod manager;
