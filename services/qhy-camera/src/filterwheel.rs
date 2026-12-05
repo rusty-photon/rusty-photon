@@ -134,13 +134,50 @@ struct FilterWheelState {
     /// goes out with the move it serves, and a connect cannot clear a move
     /// sent beside it.
     last_sent: Mutex<Option<u32>>,
+    /// The last two slots this connection sent the wheel, the prime's
+    /// included (FW9). While the wheel has no power or homes, the Linux SDK's
+    /// status names the slot commanded before the last one, or slot 0 before
+    /// the process has commanded any, so a status naming a slot can be that
+    /// answer rather than the wheel at rest unless the slot sent before the
+    /// last is known and differs. Cleared at every connect and by a send that
+    /// fails.
+    sends: Mutex<Sends>,
     /// The wheel has reported itself moving (`'N'`, FW7), so its status never
     /// names a slot in transit and no move needs a prime. That is the SDK
     /// build's doing, so it holds for as long as the service runs.
     reports_moving: AtomicBool,
 }
 
+/// The last two slots a connection sent the wheel; `None` where it has not
+/// sent that many, or a send failed since (FW9).
+#[derive(Debug, Default, Clone, Copy)]
+struct Sends {
+    before_last: Option<u32>,
+    last: Option<u32>,
+}
+
 impl FilterWheelState {
+    /// Whether a status naming `slot` could be what the Linux SDK answers for
+    /// a wheel with no power, or homing, rather than the wheel at rest there:
+    /// so unless the slot sent before the last is known and is another (FW9).
+    fn could_be_unanswered(&self, slot: u32) -> bool {
+        self.sends
+            .lock()
+            .before_last
+            .is_none_or(|before_last| before_last == slot)
+    }
+
+    /// Whether the wheel answers for its slot count, which it does at rest and
+    /// does not while it has no power, homes or travels (FW8, FW9). Held to
+    /// the rest a status read is (FW5): it is a round trip to the wheel too.
+    fn answers_at_rest(&self, h: &dyn FilterWheelHandle) -> bool {
+        let mut last_read = self.last_status_read.lock();
+        let count = h.get_number_of_filters();
+        *last_read = Some(Instant::now());
+        drop(last_read);
+        count.is_ok()
+    }
+
     /// Read what the wheel's status reports, noting when the read returned
     /// (FW5) and whether it said the wheel is moving (FW7).
     fn read_status(&self, h: &dyn FilterWheelHandle) -> Result<CfwStatus, BackendError> {
@@ -246,9 +283,14 @@ impl FilterWheelState {
         } else {
             None
         };
-        let (mut commanded, under_way, mut held) = {
+        let (mut commanded, under_way, mut held, reported) = {
             let wheel = self.wheel.lock();
-            (wheel.target, wheel.sent_at.is_some(), wheel.settled)
+            (
+                wheel.target,
+                wheel.sent_at.is_some(),
+                wheel.settled,
+                wheel.failed.clone(),
+            )
         };
         let mut found_elsewhere = None;
         if commanded == Some(slot) {
@@ -264,6 +306,15 @@ impl FilterWheelState {
                 None => self.read_status(h)?,
             };
             if named_slot(status, count) == Some(slot) {
+                // The answer for a wheel with no power, or homing, can name the
+                // slot too; one that answers for its slot count is at rest.
+                if self.could_be_unanswered(target) && !self.answers_at_rest(h) {
+                    return Err(self.unanswered(slot));
+                }
+                debug!(
+                    slot,
+                    "the wheel's status names the slot it was left on; nothing sent"
+                );
                 return Ok(Write::AlreadyCommanded);
             }
             found_elsewhere = Some(self.found_elsewhere(slot, status, count));
@@ -293,15 +344,26 @@ impl FilterWheelState {
                 ),
             }
             .and_then(|slot| u32::try_from(slot).ok());
+            // A status naming the slot asked for, with no slot held, can be
+            // the answer for a wheel with no power, or homing: primed through
+            // it, a dropped prime and move would both read as arrived (FW9).
+            if held.is_none()
+                && stands_at == Some(target)
+                && self.could_be_unanswered(target)
+                && !self.answers_at_rest(h)
+            {
+                return Err(self.unanswered(slot));
+            }
             if let Some(stands_at) = stands_at {
                 *last_sent = None;
                 // A wheel found elsewhere that does not take the prime has no
                 // power, or is homing: it drops every command (FW9).
-                self.prime(h, stands_at)
-                    .map_err(|e| match &found_elsewhere {
+                self.prime(h, stands_at).map_err(|e| {
+                    match found_elsewhere.as_ref().or(reported.as_ref()) {
                         Some(reason) => BackendError(format!("{reason}; {e}")),
                         None => e,
-                    })?;
+                    }
+                })?;
             }
         }
         let sent = self.command_slot(h, target);
@@ -335,13 +397,31 @@ impl FilterWheelState {
             "the filter wheel is not on slot {slot}, where it was left; its status names {names}"
         );
         warn!(%reason, "filter wheel found off the slot it was left on: its 12 V was cut and it homed, or it is homing");
+        self.hold_on_no_slot(&reason);
+        reason
+    }
+
+    /// Hold the wheel on no slot, as [`Self::found_elsewhere`] does, for a
+    /// wheel whose status named `slot` but which does not answer for its slot
+    /// count: it has no power, or it homes (FW9). The write is refused with the
+    /// reason, and nothing is sent: a prime would read as confirmed.
+    fn unanswered(&self, slot: usize) -> BackendError {
+        let reason = format!(
+            "the filter wheel does not answer for its slot count, so it is not known to be on slot {slot}: its 12 V is cut, or it is homing"
+        );
+        warn!(%reason, "filter wheel does not answer");
+        self.hold_on_no_slot(&reason);
+        BackendError(reason)
+    }
+
+    /// No slot is held for the wheel, and `Position` reports `reason` until a
+    /// write goes out (FW8, FW9).
+    fn hold_on_no_slot(&self, reason: &str) {
         let mut wheel = self.wheel.lock();
         wheel.target = None;
         wheel.settled = None;
         wheel.sent_at = None;
-        wheel.failed = Some(reason.clone());
-        drop(wheel);
-        reason
+        wheel.failed = Some(reason.to_string());
     }
 
     /// Send the wheel to the slot it stands on, which does not move it, and
@@ -359,7 +439,7 @@ impl FilterWheelState {
             }
         }
         Err(BackendError(format!(
-            "the wheel's status did not name slot {stands_at}, the one it stands on"
+            "the wheel's status did not name slot {stands_at} once it was sent there"
         )))
     }
 
@@ -379,6 +459,16 @@ impl FilterWheelState {
         }
         let sent = h.set_position(slot);
         drop(last_read);
+        let mut sends = self.sends.lock();
+        *sends = match sent {
+            Ok(()) => Sends {
+                before_last: sends.last,
+                last: Some(slot),
+            },
+            // Whether the SDK took it is not known.
+            Err(_) => Sends::default(),
+        };
+        drop(sends);
         sent
     }
 }
@@ -436,6 +526,7 @@ impl QhyFilterWheelDevice {
                 wheel: Mutex::new(Wheel::default()),
                 last_status_read: Mutex::new(None),
                 last_sent: Mutex::new(None),
+                sends: Mutex::new(Sends::default()),
                 reports_moving: AtomicBool::new(false),
             }),
             move_deadline: MOVE_DEADLINE,
@@ -635,8 +726,9 @@ impl QhyFilterWheelDevice {
             };
         }
         // The SDK keeps the slot it was last sent across a close and re-open,
-        // and this connection does not know which that is (FW7).
+        // and this connection does not know which that is (FW7, FW9).
         *last_sent = None;
+        *self.state.sends.lock() = Sends::default();
         drop(last_sent);
         debug!(filter_wheel = %self.unique_id, slots = count, "filter wheel connected");
         Ok(())
@@ -1564,7 +1656,7 @@ mod tests {
         assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
         assert_eq!(
             err.message,
-            "the wheel's status did not name slot 0, the one it stands on"
+            "the wheel's status did not name slot 0 once it was sent there"
         );
         assert_eq!(handle.commands(), vec![0], "the move itself was not sent");
         assert_eq!(device.position().await.unwrap(), Some(0));
@@ -2061,6 +2153,7 @@ mod tests {
         let handle = Arc::new(MockFilterWheelHandle::new("SIM-QHY178M", 7));
         let device = resting_on_three(&handle).await;
         let reads = handle.get_position_calls.load(Ordering::SeqCst);
+        let counts = handle.handshake_calls.load(Ordering::SeqCst);
 
         device.set_position(3).await.unwrap();
 
@@ -2069,6 +2162,11 @@ mod tests {
             handle.get_position_calls.load(Ordering::SeqCst),
             reads + 1,
             "one read found the wheel on the slot"
+        );
+        assert_eq!(
+            handle.handshake_calls.load(Ordering::SeqCst),
+            counts,
+            "the slot sent before the last, slot 0, rules out the answer for a wheel with no power"
         );
         assert_eq!(device.position().await.unwrap(), Some(3));
     }
@@ -2111,7 +2209,7 @@ mod tests {
         assert_eq!(
             err.message,
             "the filter wheel is not on slot 3, where it was left; its status names slot 0; \
-             the wheel's status did not name slot 0, the one it stands on"
+             the wheel's status did not name slot 0 once it was sent there"
         );
         assert_eq!(handle.commands(), vec![0, 3, 0], "only the prime went out");
         let reported = device.position().await.unwrap_err();
@@ -2121,11 +2219,69 @@ mod tests {
             "the filter wheel is not on slot 3, where it was left; its status names slot 0"
         );
 
+        // Its status now names slot 3, the slot commanded before the dropped
+        // prime: the wheel's slot count settles that it is not there.
+        let again = device.set_position(3).await.unwrap_err();
+        assert_eq!(
+            again.message,
+            "the filter wheel does not answer for its slot count, so it is not known to be on \
+             slot 3: its 12 V is cut, or it is homing"
+        );
+        assert_eq!(handle.commands(), vec![0, 3, 0], "nothing more went out");
+
         handle.restore_power();
         device.set_position(3).await.unwrap();
 
         assert_eq!(handle.commands(), vec![0, 3, 0, 0, 3]);
         assert_eq!(device.position().await.unwrap(), Some(3));
+    }
+
+    /// A wheel this connection has never moved: while it has no power, the
+    /// Linux SDK's status names slot 0, the answer before the process has
+    /// commanded any, which is also the slot it rests on. Only its slot count
+    /// tells the two apart.
+    #[tokio::test]
+    async fn a_write_of_the_slot_a_wheel_never_moved_rests_on_asks_its_slot_count() {
+        let handle = Arc::new(MockFilterWheelHandle::new("SIM-QHY178M", 7));
+        let device = QhyFilterWheelDevice::new(handle.clone(), None, None);
+        device.connect().await.unwrap();
+        let counts = handle.handshake_calls.load(Ordering::SeqCst);
+
+        device.set_position(0).await.unwrap();
+
+        assert_eq!(handle.commands(), Vec::<u32>::new(), "nothing was sent");
+        assert_eq!(
+            handle.handshake_calls.load(Ordering::SeqCst),
+            counts + 1,
+            "the slot count was read"
+        );
+        assert_eq!(device.position().await.unwrap(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_write_of_the_slot_a_wheel_never_moved_was_left_on_is_refused_while_it_has_no_power()
+    {
+        let handle = Arc::new(MockFilterWheelHandle::new("SIM-QHY178M", 7));
+        let device = QhyFilterWheelDevice::new(handle.clone(), None, None);
+        device.connect().await.unwrap();
+        handle.cut_power();
+        let refusal = "the filter wheel does not answer for its slot count, so it is not known \
+                       to be on slot 0: its 12 V is cut, or it is homing";
+
+        let err = device.set_position(0).await.unwrap_err();
+
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(err.message, refusal);
+        assert_eq!(device.position().await.unwrap_err().message, refusal);
+        // Held on no slot, a write reads the status afresh: it names slot 0,
+        // the slot asked for, and a prime through it would read as confirmed.
+        assert_eq!(device.set_position(0).await.unwrap_err().message, refusal);
+        assert_eq!(handle.commands(), Vec::<u32>::new(), "nothing was sent");
+
+        handle.restore_power();
+        device.set_position(0).await.unwrap();
+
+        assert_eq!(device.position().await.unwrap(), Some(0));
     }
 
     /// The Windows SDK reports a homing wheel as moving (FW7), so a write of

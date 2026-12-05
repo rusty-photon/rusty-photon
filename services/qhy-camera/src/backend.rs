@@ -2400,6 +2400,12 @@ pub(crate) mod mock {
             if self.fail_handshake.load(Ordering::SeqCst) {
                 return Err(BackendError("simulated handshake failure".to_string()));
             }
+            // A wheel with no 12 V does not answer for its slot count (FW9).
+            if self.unpowered.load(Ordering::SeqCst) {
+                return Err(BackendError(
+                    "simulated slot count with no power".to_string(),
+                ));
+            }
             Ok(self.filters)
         }
         fn get_position(&self) -> BackendResult<CfwStatus> {
