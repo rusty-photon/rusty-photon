@@ -21,9 +21,14 @@ use sha2::{Digest, Sha256};
 
 use crate::process::{self, Cmd, Runner};
 
-/// Serial drivers. They exit on an absent device, so a service manager
-/// restarts them, and a verifier checks they tried the device rather than
-/// that they serve.
+/// Services that open a serial port. Their units carry the serial groups.
+///
+/// One that is not also [`GATED`] creates its config at its first start and
+/// tries its device ([`tries_device_at_start`]). Most exit on an absent
+/// device, so a service manager restarts them, and a verifier checks they
+/// tried the device rather than that they serve; dsd-fp2 serves unpowered
+/// instead. One that is gated waits for its config like every gated
+/// service, and tries nothing.
 pub const SERIAL: &[&str] = &[
     "ppba-driver",
     "upbv2-driver",
@@ -33,6 +38,7 @@ pub const SERIAL: &[&str] = &[
     "pa-scops-oag",
     "dsd-fp2",
     "star-adventurer-gti",
+    "ap-mount",
 ];
 
 /// Services with no config they can default.
@@ -42,6 +48,7 @@ pub const SERIAL: &[&str] = &[
 /// until `brew services start`.
 pub const GATED: &[&str] = &[
     "sky-survey-camera",
+    "ap-mount",
     "plate-solver",
     "calibrator-flats",
     "focus-model",
@@ -49,6 +56,17 @@ pub const GATED: &[&str] = &[
     "session-runner",
     "polar-align",
 ];
+
+/// Whether `service`'s first start creates its config and tries its serial
+/// device: a [`SERIAL`] service that is not [`GATED`].
+///
+/// For how a service starts, gated wins: a gated service starts nothing
+/// without its config, so it never tries a device a verifier could wait
+/// for. Being serial adds only its units and groups.
+#[must_use]
+pub fn tries_device_at_start(service: &str) -> bool {
+    SERIAL.contains(&service) && !GATED.contains(&service)
+}
 
 /// Services that answer `/health` rather than the Alpaca management API.
 pub const HEALTH_PROBED: &[&str] = &[
@@ -91,6 +109,7 @@ pub const PORTS: &[(&str, u16)] = &[
     ("guider", 11129),
     ("plate-solver", 11131),
     ("gemini-powerbox-adv3-driver", 11132),
+    ("ap-mount", 11133),
     ("calibrator-flats", 11170),
     ("session-runner", 11171),
     ("polar-align", 11172),
@@ -624,6 +643,24 @@ pub fn write_sums(dir: &Path, suffixes: &[&str]) -> Result<(), Error> {
 mod tests {
     use super::*;
     use crate::process::Fake;
+
+    /// ap-mount opens a serial port and has no config it can default.
+    #[test]
+    fn ap_mount_is_serial_and_gated() {
+        assert!(SERIAL.contains(&"ap-mount"));
+        assert!(GATED.contains(&"ap-mount"));
+    }
+
+    /// Gated wins for how a service starts: a gated serial service tries no
+    /// device, a serial driver does, and a gated service with no serial port
+    /// does not.
+    #[test]
+    fn only_an_ungated_serial_service_tries_its_device_at_start() {
+        assert!(!tries_device_at_start("ap-mount"));
+        assert!(tries_device_at_start("ppba-driver"));
+        assert!(!tries_device_at_start("plate-solver"));
+        assert!(!tries_device_at_start("filemonitor"));
+    }
 
     #[test]
     fn asks_git_for_the_repository_root() {

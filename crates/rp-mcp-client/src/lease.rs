@@ -100,6 +100,7 @@ pub struct RunLease {
     train_ids: Vec<String>,
     holder: String,
     own: bool,
+    claim_mount: bool,
     state: Mutex<State>,
 }
 
@@ -113,8 +114,17 @@ impl RunLease {
             train_ids: vec![train_id.to_owned()],
             holder: holder.to_owned(),
             own,
+            claim_mount: false,
             state: Mutex::new(State::Held(id)),
         }
+    }
+
+    /// The same lease, claiming the mount when the run takes it: a run
+    /// that moves the mount holds it against every other caller.
+    #[must_use]
+    pub const fn claiming_mount(mut self) -> Self {
+        self.claim_mount = true;
+        self
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -142,13 +152,15 @@ impl RunLease {
     }
 
     /// The arguments of `acquire_train_lease` for the id held now: the
-    /// run's train, no mount claim, `rp`'s default idle window.
+    /// run's train, the mount when the lease claims it, `rp`'s default
+    /// idle window.
     #[must_use]
     pub fn acquire_args(&self) -> Value {
         let id = self.state().last().to_owned();
         json!({
             "lease_id": id,
             "train_ids": self.train_ids,
+            "claim_mount": self.claim_mount,
             "holder": self.holder,
         })
     }
@@ -260,9 +272,19 @@ mod tests {
         let id = held(&lease);
         assert_eq!(
             lease.acquire_args(),
-            json!({ "lease_id": id, "train_ids": ["guide"], "holder": "guide-darks" })
+            json!({
+                "lease_id": id, "train_ids": ["guide"], "claim_mount": false,
+                "holder": "guide-darks"
+            })
         );
         assert_eq!(lease.release_args(), Some(json!({ "lease_id": id })));
+    }
+
+    #[test]
+    fn a_lease_claiming_the_mount_asks_for_it_at_every_acquire() {
+        let lease = RunLease::for_call(None, "main", "polar-align").claiming_mount();
+        assert_eq!(lease.acquire_args()["claim_mount"], json!(true));
+        assert_eq!(lease.fresh_acquire()["claim_mount"], json!(true));
     }
 
     #[test]

@@ -128,8 +128,10 @@ async fn running_alpaca_simulator(world: &mut PolarAlignWorld) {
 )]
 async fn stub_solver_choreographed(world: &mut PolarAlignWorld, east: f64, alt: f64) {
     // Scope ~5° off-axis, as the dec-85 near-pole sweep produces.
-    let stub =
-        PlateSolverStub::start(StubBehavior::Sequence(choreograph_solves(east, alt, 5.0))).await;
+    let stub = PlateSolverStub::start(StubBehavior::wcs_sequence(choreograph_solves(
+        east, alt, 5.0,
+    )))
+    .await;
     world.plate_solver = Some(bdd_infra::rp_harness::PlateSolverConfig {
         url: stub.url.clone(),
         timeout: None,
@@ -145,8 +147,10 @@ async fn stub_solver_choreographed(world: &mut PolarAlignWorld, east: f64, alt: 
 async fn stub_solver_choreographed_mid_sky(world: &mut PolarAlignWorld, east: f64, alt: f64) {
     // Boresight 35° from the axis — the start-from-anywhere case the
     // attitude-based measurement exists for.
-    let stub =
-        PlateSolverStub::start(StubBehavior::Sequence(choreograph_solves(east, alt, 35.0))).await;
+    let stub = PlateSolverStub::start(StubBehavior::wcs_sequence(choreograph_solves(
+        east, alt, 35.0,
+    )))
+    .await;
     world.plate_solver = Some(bdd_infra::rp_harness::PlateSolverConfig {
         url: stub.url.clone(),
         timeout: None,
@@ -167,7 +171,7 @@ async fn stub_solver_loses_matrix(world: &mut PolarAlignWorld) {
     for solve in solves.iter_mut().skip(2) {
         solve.wcs_matrix = None;
     }
-    let stub = PlateSolverStub::start(StubBehavior::Sequence(solves)).await;
+    let stub = PlateSolverStub::start(StubBehavior::wcs_sequence(solves)).await;
     world.plate_solver = Some(bdd_infra::rp_harness::PlateSolverConfig {
         url: stub.url.clone(),
         timeout: None,
@@ -235,7 +239,7 @@ async fn stub_solver_choreographed_omnisim_site(world: &mut PolarAlignWorld, eas
     // must equal OmniSim's default) — measuring these solves against
     // any other site is degrees wrong, so the 2′ recovery assertion
     // only passes if the site really came from rp.
-    let stub = PlateSolverStub::start(StubBehavior::Sequence(choreograph_solves_at(
+    let stub = PlateSolverStub::start(StubBehavior::wcs_sequence(choreograph_solves_at(
         OMNISIM_SITE_LATITUDE_DEG,
         OMNISIM_SITE_LONGITUDE_DEG,
         east,

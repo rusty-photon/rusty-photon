@@ -1204,7 +1204,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `plate_solve_complete` | ra_center, dec_center, pixel_scale_arcsec, rotation_deg, solver | Plate solve succeeded |
 | `plate_solve_failed` | error | Plate solve failed |
 | `centering_started` | camera_id, ra, dec, tolerance_arcsec, max_attempts | Plate-solve + correct loop begins |
-| `centering_iteration` | camera_id, document_id, residual_arcsec, solved_ra, solved_dec, action | One centering iteration completed |
+| `centering_iteration` | camera_id, document_id, action, and residual_arcsec, solved_ra, solved_dec (a solved frame) or error (an `unsolved` one) | One centering iteration completed; the fields are the iteration's entry in the result's `iterations` (see [`center_on_target` Contract](#center_on_target-contract)) |
 | `centering_complete` | camera_id, final_error_arcsec, attempts, final_ra, final_dec | Centering converged |
 | `centering_failed` | error | Centering failed |
 | `focus_started` | train_id, camera_id, focuser_id, position, temperature | Auto-focus begins. rp emits it in the bracket it puts around a provider tool declared in a registration's `focus_tools` map (§ [Tool Provider Registration](#tool-provider-registration)): the train the call names, its terminal camera and focuser, and the focuser's position and temperature read before the call (`null` when a read fails) |
@@ -1642,7 +1642,7 @@ boundary — but expose the same MCP tool surface as any other tool.
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. `train_id` resolves the train's terminal camera. Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
+| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. A frame the solver finds no solution for uses up an attempt and the loop takes the next one; an error the loop ends with carries the iterations so far. `train_id` resolves the train's terminal camera. Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
 
 **Planner — Ephemeris primitives**
 
@@ -6594,8 +6594,8 @@ implement its own centering loop.
   `"500ms"`). Per-iteration exposure. No default: the right value
   depends on focal ratio, sky brightness, and target field, none
   of which `center_on_target` can infer. Every iteration uses the
-  same `duration`; if low star count blocks a solve, the caller
-  re-runs with a longer duration.
+  same `duration`; if too few stars block every solve, the loop ends
+  with `no_solution` and the caller re-runs with a longer duration.
 - `tolerance_arcsec` — required, positive `f64`. Convergence
   threshold on the great-circle residual between the solved center
   and `(ra, dec)`. No default: the right value depends on rig
@@ -6629,28 +6629,35 @@ exactly one mount.
 - `final_error_arcsec` (f64) — great-circle residual at the
   iteration where convergence fired (i.e. the iteration whose
   `action` is `"converged"`).
-- `attempts` (usize) — number of iterations executed. `≥ 1` and
-  `≤ max_attempts` on success.
+- `attempts` (usize) — number of iterations executed, unsolved
+  frames included. `≥ 1` and `≤ max_attempts` on success.
 - `final_ra` (f64) — solved RA at the converged iteration, in
   decimal degrees (matches `plate_solve`'s output unit, **not**
   the input's hours).
 - `final_dec` (f64) — solved Dec at the converged iteration, in
   decimal degrees.
-- `iterations` — array of
-  `{document_id: string, residual_arcsec: f64, solved_ra: f64,
-  solved_dec: f64, action: "sync" | "slew" | "converged"}`,
-  one entry per iteration in execution order. Each
+- `iterations` — array, one entry per iteration in execution
+  order. A solved frame's entry is
+  `{document_id: string, action: "sync" | "slew" | "converged",
+  residual_arcsec: f64, solved_ra: f64, solved_dec: f64}`; an
+  unsolved frame's is `{document_id: string, action: "unsolved",
+  error: string}`, `error` being the `plate_solve` error the frame
+  met, as that tool returns it (see
+  [`plate_solve` Contract](#plate_solve-contract)). Each solved
   `document_id` carries the per-iteration capture's `wcs` section
   (written by the embedded `plate_solve`); the
   [`/api/documents/{id}`](#document-resolution) endpoint gives
-  callers per-step provenance. `action` is the *terminal* action
-  for that iteration: `"sync"` only ever appears on iter 1 (and
-  only if iter 1 also slewed — i.e. `iterations[0].action ==
-  "sync"` means iter 1 fired sync followed by slew); `"converged"`
-  appears at most once and is always the last entry; every other
-  entry is `"slew"`. The iter-1-converged-after-sync case
-  collapses to `action: "converged"` on the single record (sync
-  fired, residual was already inside tolerance, no slew issued).
+  callers per-step provenance, for the unsolved frames too.
+  `action` is the *terminal* action for that iteration:
+  `"sync"` only ever appears on the first solved iteration (and
+  only if it also slewed — i.e. `action == "sync"` means that
+  iteration fired sync followed by slew); `"unsolved"` marks a
+  frame the solver found no solution for, after which the loop
+  neither synced nor slewed; `"converged"` appears at most once
+  and is always the last entry; every other entry is `"slew"`.
+  The first-solve-converged-after-sync case collapses to
+  `action: "converged"` on that record (sync fired, residual was
+  already inside tolerance, no slew issued).
 
 **Algorithm**:
 1. Resolve the camera (`camera_id`, or the terminal camera of
@@ -6674,17 +6681,33 @@ exactly one mount.
       [`plate_solve` Contract](#plate_solve-contract)). Yields
       `(solved_ra_deg, solved_dec_deg)` and writes a `wcs` section
       to the document as a side effect.
-   3. If `iter == 0`: `sync_mount(solved_ra_deg, solved_dec_deg)`.
-      The first solve is the absolute pointing reference;
-      subsequent iterations rely on the mount honouring relative
-      slews instead of re-syncing on every pass. Repeated syncs
-      interact badly with model-building drivers (each sync gets
-      treated as a new pointing-model entry, polluting the model)
-      and are unnecessary once the absolute position is
-      established. Sync fires *unconditionally* on iter 1, even if
-      the residual is already inside tolerance — the mount's
-      pointing model is calibrated for any caller that follows
-      centering with further targeted slews.
+
+      A solve that ends in the wrapper's `solve_failed` — the
+      solver ran and the frame gave it no usable solution
+      ([plate-solver.md § HTTP API](plate-solver.md#http-api)) —
+      makes this an unsolved frame: record an `iterations[iter]`
+      entry with `action = "unsolved"` and the solve's error, emit
+      `centering_iteration`, and go on to the next iteration
+      without syncing or slewing. One frame thinned by passing
+      cloud or smeared by a gust then costs an attempt, not the
+      whole centering; the mount still points where the last slew
+      left it, so the next frame is taken from there. Every other
+      solve failure — no solver configured, the document or its
+      file not found, the solver unreachable, its `solve_timeout`
+      or `internal`, the call cancelled — ends the loop (see Error
+      cases).
+   3. If no earlier frame solved: `sync_mount(solved_ra_deg,
+      solved_dec_deg)`. The first solve is the absolute pointing
+      reference, whichever iteration it comes on; later iterations
+      rely on the mount honouring relative slews instead of
+      re-syncing on every pass. Repeated syncs interact badly with
+      model-building drivers (each sync gets treated as a new
+      pointing-model entry, polluting the model) and are
+      unnecessary once the absolute position is established. Sync
+      fires *unconditionally* on the first solve, even if the
+      residual is already inside tolerance — the mount's pointing
+      model is calibrated for any caller that follows centering
+      with further targeted slews.
    4. Compute `residual_arcsec = haversine(solved_ra_deg,
       solved_dec_deg, ra·15.0, dec)` (the input `ra` is hours; the
       solved values are degrees, so convert the input to degrees
@@ -6695,12 +6718,15 @@ exactly one mount.
       return.
    6. Otherwise: `slew(ra, dec)` honouring the mount's
       `settle_after_slew` config; record an `iterations[iter]`
-      entry with `action = "slew"` (or `action = "sync"` on
-      iter 1 if the slew was preceded by a sync — see Output's
-      collapse rule); emit `centering_iteration` and continue.
+      entry with `action = "slew"` (or `action = "sync"` on the
+      first solved iteration, whose slew was preceded by a sync —
+      see Output's collapse rule); emit `centering_iteration` and
+      continue.
 3. If the loop exits without firing `"converged"`, return a
-   `tolerance_not_reached` error carrying the last residual and
-   `max_attempts`. The mount is left at its last commanded
+   `tolerance_not_reached` error carrying the last solved frame's
+   residual and `max_attempts` — or, when no frame solved at all,
+   a `no_solution` error carrying `max_attempts` and the last
+   frame's solve error. The mount is left at its last commanded
    position; `center_on_target` does not auto-recover.
 
 **Error cases**:
@@ -6718,11 +6744,12 @@ exactly one mount.
 - `max_attempts > MAX_ATTEMPTS` (50) → MCP error before any
   motion or exposure.
 - No mount configured / mount not connected → MCP error.
-- Mid-loop `capture`, `plate_solve`, `sync_mount`, or `slew`
-  failure → propagates the underlying error and aborts the loop.
-  The mount is left where the failed step left it; partial
-  `iterations[]` entries are not returned (the failure surfaces as
-  an MCP error, not a partial success).
+- Mid-loop `capture`, `sync_mount`, or `slew` failure, or a
+  `plate_solve` failure other than `solve_failed` (Algorithm
+  step 2.2) → propagates the underlying error and aborts the loop.
+  The mount is left where the failed step left it. The failure
+  surfaces as an MCP error, not a partial success, and carries the
+  iterations recorded before it (below).
 - Unresponsive device → bounded, never an indefinite hang. Every
   Alpaca request `rp` sends carries a 5 s connect timeout and a 10 s
   read timeout (`equipment::alpaca`), so a device that accepts the
@@ -6750,7 +6777,22 @@ exactly one mount.
   still running, and cancelling it, belong to the in-flight registry
   (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
 - Loop exits without convergence → `tolerance_not_reached` error
-  citing the last residual and `max_attempts`.
+  citing the last solved frame's residual and `max_attempts`, or
+  `no_solution` citing `max_attempts` and the last frame's solve
+  error when no frame solved.
+
+**Errors carry the iterations.** An error the loop ends with —
+`tolerance_not_reached`, `no_solution`, or a mid-loop failure — is
+a tool error whose text is as above and whose structured content
+is `{"iterations": [...]}`: every iteration the loop recorded
+before it stopped, in the Output's shape and order. The iteration
+in progress when a failure struck is not among them, so a capture
+that fails on the first frame carries `[]`. A caller sees whether
+the loop was converging when it stopped — the residuals falling,
+the frames that did not solve — and can decide whether calling
+again is worth the night time. A parameter or device-resolution
+error, refused before the loop starts, carries no structured
+content.
 
 **Persistence**: `center_on_target` does **not** write a section
 on any single exposure document. Each per-iteration capture gets
@@ -6772,9 +6814,18 @@ sections.
   improving but keeps barely missing tolerance burns through
   `max_attempts` before erroring. The parameter is added when a
   workflow needs it.
-- There is no per-iteration exposure scaling. If the first solve
-  fails for star-count reasons, the caller re-runs with a longer
-  `duration` rather than letting the tool widen automatically.
+- There is no per-iteration exposure scaling. An unsolved frame
+  is retried at the same `duration`, which rides out a passing
+  cloud but not an exposure too short for the field; when no frame
+  solves, the caller re-runs with a longer `duration` rather than
+  letting the tool widen automatically.
+- `solve_failed` covers every way the solver can run and return no
+  usable solution, a non-zero exit among them, so a fault of the
+  solver's own that shows only as a non-zero exit also yields
+  unsolved frames, `max_attempts` of them, before the loop ends
+  with `no_solution` naming the solver's error. The wrapper's
+  `/health` reports a missing binary or star database before any
+  solve ([plate-solver.md § `GET /health`](plate-solver.md#get-health)).
 - `center_on_target` is a built-in compound tool; a tool-provider
   plugin advertising the same `center_on_target` name fails startup
   per [Config-Time Validation](#config-time-validation). An
@@ -6800,20 +6851,30 @@ Orchestrator: tools/call center_on_target {
       residual_arcsec = haversine(...)               → 45.0    (> tolerance)
       slew(ra=10.6847, dec=41.2689)                  # iter-1 action: "sync"
     iter 1:
-      capture → {document_id: "doc-c02"}
+      capture → {document_id: "doc-c02"}             # cloud passing
       plate_solve(document_id="doc-c02")
+                                                     → solve_failed
+                                                     # action: "unsolved"; no sync, no slew
+    iter 2:
+      capture → {document_id: "doc-c03"}
+      plate_solve(document_id="doc-c03")
                                                      → {ra_center: 160.270°, dec_center: 41.2685°}
       residual_arcsec                                → 2.1     (≤ tolerance)
                                                      # action: "converged"
-  ← {final_error_arcsec: 2.1, attempts: 2,
+  ← {final_error_arcsec: 2.1, attempts: 3,
      final_ra: 160.270, final_dec: 41.2685,
      iterations: [
        {document_id: "doc-c01", residual_arcsec: 45.0, solved_ra: 160.230,
         solved_dec: 41.265,  action: "sync"},
-       {document_id: "doc-c02", residual_arcsec: 2.1,  solved_ra: 160.270,
+       {document_id: "doc-c02", action: "unsolved",
+        error: "plate_solve: solve_failed: solve failed: ASTAP exited with code 1 (details: …)"},
+       {document_id: "doc-c03", residual_arcsec: 2.1,  solved_ra: 160.270,
         solved_dec: 41.2685, action: "converged"},
      ]}
 ```
+
+Had the run ended without converging, the tool error's structured
+content would carry the same `iterations` array.
 
 #### Third-party alternatives
 

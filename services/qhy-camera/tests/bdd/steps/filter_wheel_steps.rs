@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cucumber::{given, then, when};
 
-use crate::world::CameraWorld;
+use crate::world::{ascom_code, CameraWorld};
 
 #[given(regex = r"^filterwheel device (\d+) is connected$")]
 async fn filter_wheel_connected(world: &mut CameraWorld, device: u32) {
@@ -56,6 +56,20 @@ async fn reports_position(world: &mut CameraWorld, device: u32, position: usize)
     assert_eq!(
         world.wheel(device).position().await.unwrap(),
         Some(position)
+    );
+}
+
+#[then(regex = r"^reading Position from filterwheel device (\d+) is rejected with ASCOM (\w+)$")]
+async fn position_rejected(world: &mut CameraWorld, device: u32, code: String) {
+    let error = world
+        .wheel(device)
+        .position()
+        .await
+        .expect_err("Position answered instead of refusing");
+    assert_eq!(
+        error.code.raw(),
+        ascom_code(&code),
+        "Position refused with the wrong code: {error}"
     );
 }
 

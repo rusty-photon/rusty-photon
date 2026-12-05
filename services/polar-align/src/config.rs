@@ -265,7 +265,9 @@ pub struct PolarAlignConfig {
     /// `/runs` answers `400`.
     #[serde(default)]
     pub mcp_server_url: Option<String>,
-    pub camera_id: String,
+    /// The optical train whose camera takes the alignment exposures, and
+    /// that the run's train lease holds; `rp` resolves the train's camera.
+    pub train_id: String,
     pub mount_id: String,
     /// Observer site. Optional: when absent, each workflow resolves
     /// the site from rp's `get_site` tool; an explicit block wins.
@@ -499,7 +501,7 @@ mod tests {
 
     fn minimal_json() -> String {
         r#"{
-            "camera_id": "main-cam",
+            "train_id": "main",
             "mount_id": "mount",
             "site": { "latitude_deg": 48.1, "longitude_deg": -122.8 }
         }"#
@@ -543,7 +545,7 @@ mod tests {
     #[test]
     fn measurement_dec_folds_positive_in_the_north() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "dec_deg": -85.0 }
         }"#;
@@ -553,7 +555,7 @@ mod tests {
 
     #[test]
     fn the_site_block_is_optional() {
-        let json = r#"{ "camera_id": "c", "mount_id": "m" }"#;
+        let json = r#"{ "train_id": "t", "mount_id": "m" }"#;
         let config = parse_with_cross_field(json).unwrap();
         assert!(config.site.is_none(), "absent site resolves from rp");
     }
@@ -561,7 +563,7 @@ mod tests {
     #[test]
     fn measurement_mode_manual_rotation_parses_with_its_timeout() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "measurement": { "mode": "manual_rotation", "manual_timeout": "3m" }
         }"#;
         let config = parse_with_cross_field(json).unwrap();
@@ -572,7 +574,7 @@ mod tests {
     #[test]
     fn latitude_out_of_range_names_the_field() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 91.0, "longitude_deg": 0.0 }
         }"#;
         let err = serde_json::from_str::<PolarAlignConfig>(json).unwrap_err();
@@ -582,7 +584,7 @@ mod tests {
     #[test]
     fn equatorial_latitude_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 0.5, "longitude_deg": 0.0 }
         }"#;
         let err = serde_json::from_str::<PolarAlignConfig>(json).unwrap_err();
@@ -592,7 +594,7 @@ mod tests {
     #[test]
     fn longitude_out_of_range_names_the_field() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 181.0 }
         }"#;
         let err = serde_json::from_str::<PolarAlignConfig>(json).unwrap_err();
@@ -602,7 +604,7 @@ mod tests {
     #[test]
     fn first_point_ha_out_of_range_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "first_point_ha_deg": 0.5 }
         }"#;
@@ -613,7 +615,7 @@ mod tests {
     #[test]
     fn sweep_out_of_range_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "sweep_deg": 80.0 }
         }"#;
@@ -624,7 +626,7 @@ mod tests {
     #[test]
     fn sweep_span_over_150_degrees_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "first_point_ha_deg": 40.0, "sweep_deg": 60.0 }
         }"#;
@@ -635,7 +637,7 @@ mod tests {
     #[test]
     fn dec_at_the_exact_pole_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "dec_deg": 90.0 }
         }"#;
@@ -646,7 +648,7 @@ mod tests {
     #[test]
     fn unknown_field_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "polar_scope": true
         }"#;
@@ -657,7 +659,7 @@ mod tests {
     #[test]
     fn measurement_mode_current_position_parses() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "mode": "current_position" }
         }"#;
@@ -668,7 +670,7 @@ mod tests {
     #[test]
     fn measurement_mode_unknown_variant_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "mode": "somewhere_nice" }
         }"#;
@@ -706,7 +708,7 @@ mod tests {
         std::fs::write(
             &path,
             r#"{
-                "camera_id": "c", "mount_id": "m",
+                "train_id": "t", "mount_id": "m",
                 "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
                 "measurement": { "dec_deg": 30.0 }
             }"#,

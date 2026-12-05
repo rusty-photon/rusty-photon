@@ -89,8 +89,8 @@ impl Severity {
 
 /// Classify an envelope: `*_failed` and `safety_changed:unsafe` are bad,
 /// `*_complete`/`*_settled` ok, `*_started` live, `stream_error`,
-/// `guide_stopped` and `guide_star_lost` warn; other point events are
-/// neutral.
+/// `guide_stopped`, `guide_star_lost` and an unsolved
+/// `centering_iteration` warn; other point events are neutral.
 fn severity_of(env: &EventEnvelope) -> Severity {
     match env.event.as_str() {
         "safety_changed" => {
@@ -101,6 +101,11 @@ fn severity_of(env: &EventEnvelope) -> Severity {
             }
         }
         "stream_error" | "guide_stopped" | "guide_star_lost" => Severity::Warn,
+        "centering_iteration"
+            if env.payload.get("action").and_then(Value::as_str) == Some("unsolved") =>
+        {
+            Severity::Warn
+        }
         event if event.ends_with("_failed") => Severity::Bad,
         event if event.ends_with("_complete") || event.ends_with("_settled") => Severity::Ok,
         event if event.ends_with("_started") => Severity::Live,
@@ -318,6 +323,8 @@ fn imaging_card(event: &str, p: &Value) -> Option<(String, Vec<String>)> {
                 .chain(field(p, "max_attempts").map(|n| format!("≤ {n} attempts")))
                 .collect(),
         ),
+        // A solved frame carries its residual and solve, an unsolved one
+        // the solver's error.
         "centering_iteration" => (
             join_parts("Centering iteration", &[field(p, "camera_id")]),
             [
@@ -327,6 +334,7 @@ fn imaging_card(event: &str, p: &Value) -> Option<(String, Vec<String>)> {
             .into_iter()
             .flatten()
             .chain(coords(p, "solved_ra", "solved_dec"))
+            .chain(error_detail(p))
             .collect(),
         ),
         "centering_complete" => (
@@ -915,6 +923,13 @@ mod tests {
                 "sev-ok",
                 "Centering iteration · main-cam",
                 Some("residual 12.4″ · nudge · RA 10.49 · Dec 41.21"),
+            ),
+            case(
+                "centering_iteration",
+                json!({"camera_id": "main-cam", "document_id": "d2", "action": "unsolved", "error": "plate_solve: solve_failed: no stars"}),
+                "sev-warn",
+                "Centering iteration · main-cam",
+                Some("unsolved · plate_solve: solve_failed: no stars"),
             ),
             case(
                 "centering_complete",

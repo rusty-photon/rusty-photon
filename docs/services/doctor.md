@@ -85,7 +85,7 @@ config_gated = false
 
 # Optional: a file the service writes beside its config, holding runtime
 # state rather than configuration — star-adventurer-gti's mount state
-# record, pa-falcon-rotator's sync-offset record. `inventory.unknown-config`
+# record, pa-falcon-rotator's sync-offset record, ap-mount's state record. `inventory.unknown-config`
 # counts it as the service's own file instead of a misnamed config. A bare
 # file name.
 state_file = "star-adventurer-gti.mount-state.json"
@@ -110,7 +110,10 @@ usb_model = "UPBv2"                   # optional product-descriptor substring �
                                       # publishes "UPBv2 revA" while answering
                                       # `P#` with "UPB2_OK"
 serial_gate_pointer = "/transport/kind"  # optional: the serial checks apply only
-serial_gate_value = "usb"                # when this pointer holds this value
+serial_gate_value = "usb"                # when this pointer holds this value; an
+                                         # absent value counts as it, but for a
+                                         # config_gated service, which has no
+                                         # default transport
 ```
 
 Everything else is derived from the directory name: the config file is
@@ -131,11 +134,11 @@ Three guards keep the catalog honest:
    skip that service's whole TLS/auth diagnosis. Services declaring serial
    metadata extend the same test: the pointer resolves in their own default
    config shape and the declared defaults equal their `DEFAULT_SERIAL_PORT`
-   constants. The six config-gated services (below) assert `config_gated`
-   is `true` in the same test. `star-adventurer-gti` and `pa-falcon-rotator`
-   assert their declared `state_file` is the name of the record each writes
-   beside its packaged config: the mount state record and the sync-offset
-   record. A drifted copy fails that service's tests, not
+   constants. The config-gated services (below) assert `config_gated`
+   is `true` in the same test. `star-adventurer-gti`, `pa-falcon-rotator`
+   and `ap-mount` assert their declared `state_file` is the name of the
+   record each writes beside its packaged config: the mount state record,
+   the sync-offset record and the state record. A drifted copy fails that service's tests, not
    doctor's.
 2. **Doctor embeds the files at build time** and a doctor unit test asserts
    the embedded set parses, ports are unique, and the table matches the files.
@@ -147,12 +150,12 @@ Three guards keep the catalog honest:
    declared `usb_vendor` equals the `ATTRS{idVendor}` its own rule matches —
    one source of truth for the USB checks, drift-guarded against the rule.
    A third doctor unit test pins `config_gated` against the known set
-   (`calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
+   (`ap-mount`, `calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
    `polar-align`, `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
    is not measured from hardware, so a plain assertion is enough. Another
    pins the declared `state_file`s the same way: `star-adventurer-gti`'s
-   mount state record and `pa-falcon-rotator`'s sync-offset record are the
-   only ones.
+   mount state record, `pa-falcon-rotator`'s sync-offset record and
+   `ap-mount`'s state record are the only ones.
    Three further doctor unit tests pin every declared `usb_model` against a
    table of descriptors transcribed from the fleet's own buses (the Pi rig's
    sysfs `product`, rig2's bus-reported device description): each model must
@@ -171,7 +174,7 @@ USB identity declarations are measured from real hardware (the values a
 device reports on the bus), so the code-parity guard cannot cover them;
 the vendor-vs-rule assertion, the transcribed-descriptor table above, and the
 on-rig verification leg do.
-Every device-bearing service declares its identity. Three of them
+Every device-bearing service but `ap-mount` declares its USB identity. Three of them
 declare a VID:PID and deliberately no `usb_model`: `qhy-focuser` is a
 GigaDevice GD32 publishing the stock `GD32-CDC_ACM`, `star-adventurer-gti`
 is an STM32 publishing ST's stock `STM32 Virtual ComPort`, and
@@ -186,8 +189,13 @@ paths embed the unit's own serial number; the Gemini's CH340 has no serial
 number, so its `by-id` name is shared with every other such CH340 and the
 driver's own `>H#` handshake is what tells the hub from them
 ([gemini-powerbox-adv3-driver.md](gemini-powerbox-adv3-driver.md#device-identity)).
+`ap-mount` does not yet declare a USB identity: its controller's USB side
+has not been read from a bus, and stage A5 reads it from rig2 and records
+it ([the plan](../plans/astro-physics-mount.md#staging)). Until then it
+declares only the serial pointer, gated on `kind: "serial"`
+([ap-mount.md § Command line](ap-mount.md#command-line)).
 
-The catalog (24 packaged services):
+The catalog (26 packaged services):
 
 | Service | Class | Default port |
 |---|---|---|
@@ -211,6 +219,7 @@ The catalog (24 packaged services):
 | guider | core | 11129 |
 | plate-solver | core | 11131 |
 | gemini-powerbox-adv3-driver | alpaca | 11132 |
+| ap-mount | alpaca | 11133 |
 | calibrator-flats | core | 11170 |
 | session-runner | core | 11171 |
 | polar-align | core | 11172 |
@@ -705,7 +714,7 @@ service-scoped where applicable so the report groups naturally.
 |---|---|---|
 | `inventory.unit-without-config` | warn | A `rusty-photon-*` unit is installed but `<svc>.json` does not exist. For a self-defaulting service that has never started (it self-creates config on first run) — or its state directory is wrong; for a `config_gated` service (§The derived catalog) it hard-requires a hand-written file and cannot start without one. The remedy names the actual `ConditionPathExists=` gate on Linux, else falls back to the catalog's `config_gated` flag (the only portable signal — Windows/macOS carry no equivalent fact) so the suggestion never wrongly claims a gated service self-creates. |
 | `inventory.config-without-unit` | warn | `<svc>.json` exists for a catalog service whose unit is not installed. Leftover from a removed package, or a hand-copied file. |
-| `inventory.unknown-config` | warn | A `*.json` in the config dir matches no catalog service, no service's declared `state_file` (`star-adventurer-gti.mount-state.json`, `pa-falcon-rotator.sync-offset.json`), and no known non-service file (`acme.json`; the `pki/` tree is ignored). Catches typo'd filenames that a service will silently never read. A state file is never flagged: the remedy, renaming or removing the file, would destroy the state the service keeps there. |
+| `inventory.unknown-config` | warn | A `*.json` in the config dir matches no catalog service, no service's declared `state_file` (`star-adventurer-gti.mount-state.json`, `pa-falcon-rotator.sync-offset.json`, `ap-mount.state.json`), and no known non-service file (`acme.json`; the `pki/` tree is ignored). Catches typo'd filenames that a service will silently never read. A state file is never flagged: the remedy, renaming or removing the file, would destroy the state the service keeps there. |
 | `inventory.unit-and-config` | ok | Unit installed and config present — the healthy pairing, reported so an empty report is never mistaken for a clean one. |
 
 ### Config parsing
@@ -740,7 +749,7 @@ The catalog gives each service one port, its top-level `server.port`.
 | Check | Status | Trigger |
 |---|---|---|
 | `units.failed` | fail | The service manager is holding a `rusty-photon-*` unit in a failed state — one row per unit, tagged with the catalog service when the unit runs one. Linux reads it from one `systemctl list-units --state=failed` query (a failed unit is loaded, so the listing sees it, and the alternative is an `is-failed` per unit); macOS reads brew's `error` status, which costs nothing extra. Windows leaves the fact ungathered — a Scheduled Task's last result lives outside `Win32_Service` — and the check then emits no row at all rather than a green one it cannot back up. The case that motivates it is the **renewal one-shot**: a daemon that dies is eventually noticed because nothing answers it, but `rusty-photon-renew` failing means only that certificates quietly stop renewing, and sentinel deliberately does not supervise it (supervising a job would restart-loop a failed 3am run), so its row names that consequence explicitly. Suggestion-only: doctor starts and resets no units. |
-| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, focus-model, and guide-darks — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same seven services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
+| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, focus-model, guide-darks and ap-mount — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same eight services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
 | `sentinel.privilege-path` | fail | Sentinel's unit is installed and no rule under `/etc/polkit-1/rules.d/` or `/usr/share/polkit-1/rules.d/` (where the sentinel packages ship theirs) grants the `rusty-photon` user `org.freedesktop.systemd1.manage-units` for `rusty-photon-*` units — the packaged unit runs unprivileged with `NoNewPrivileges=yes`, so every restart sentinel attempts will be denied at the privilege boundary. The suggestion points at the scoped rule the sentinel deb and rpm ship under `/usr/share/polkit-1/rules.d/`, or one added under `/etc/polkit-1/rules.d/`. Detection is a heuristic (scan for the action id, unit prefix, and user literal in the rules files) and the detail says so. |
 
 ### Name joins
@@ -1005,7 +1014,7 @@ the device is powered off, not missing, and the check is `ok`
 
 | Check | Platforms | Trigger |
 |---|---|---|
-| `hardware.serial-node` | Linux, macOS, Windows | The effective serial device — the config value at the catalog's `serial_pointer`, else the platform's declared default — does not exist, or exists but is not a character device (Unix). On Windows: the configured name is not among the host's present COM ports (compared without regard to ASCII case; the detail lists them, or says `none present`). **When the COM-port listing could not be read the check fails, whatever the unit's state, and reports that instead of an absence**, naming the failure and calling it a fault on the host; its suggestion stays on the host — find the port under *Ports (COM & LPT)* in Device Manager (repointing the config if it is listed under another name), fix what the reason names, re-run doctor — and never says to plug the device in: a listing that could not be read says nothing about whether the device is attached. A service with a `serial_gate_pointer` participates only while its config holds the gate value (star-adventurer-gti on `kind: "udp"` has no serial device to check — the same pointer is a UDP port number there). |
+| `hardware.serial-node` | Linux, macOS, Windows | The effective serial device — the config value at the catalog's `serial_pointer`, else the platform's declared default — does not exist, or exists but is not a character device (Unix). On Windows: the configured name is not among the host's present COM ports (compared without regard to ASCII case; the detail lists them, or says `none present`). **When the COM-port listing could not be read the check fails, whatever the unit's state, and reports that instead of an absence**, naming the failure and calling it a fault on the host; its suggestion stays on the host — find the port under *Ports (COM & LPT)* in Device Manager (repointing the config if it is listed under another name), fix what the reason names, re-run doctor — and never says to plug the device in: a listing that could not be read says nothing about whether the device is attached. A service with a `serial_gate_pointer` participates only while its config holds the gate value (star-adventurer-gti on `kind: "udp"` has no serial device to check — the same pointer is a UDP port number there, and ap-mount on `kind: "tcp"`, where it is the controller's TCP port). An absent value counts as the gate value, the default transport, except for a `config_gated` service: with no default transport, and no device opened without a config, ap-mount participates only while its config names `kind: "serial"`. No check judges whether a network device answers: doctor makes no connection to one (§Architecture). |
 | `hardware.serial-access` | Linux (packaged) | The node exists but the `rusty-photon` user cannot open it, judged from the node's owner/group/mode and the identity the kernel actually grants the process: the user's uid/gid, the unit's `SupplementaryGroups=`, **and** the account's own supplementary memberships from the group database — systemd initializes the process group list from the union, so a node openable only via an account-level membership passes, with the granting mechanism named in the detail (the packaged intent is the unit file; account-level grants are host-local state worth seeing). The fail suggestion distinguishes a membership neither source confers (add `SupplementaryGroups=` to the unit) from a mode/ownership problem (udev-rule surgery). |
 | `hardware.usb-device` | Linux, macOS, Windows | No device on the bus matches the service's declared USB identity: `usb_vendor`, plus `usb_product` when declared, plus `usb_model` as a substring of the product descriptor the device publishes on the bus, when declared. The substring is what makes the check honest for devices behind generic bridge chips — the four Pegasus devices all report FTDI's `0403:6015` and the FP2 reports the RP2040's `2e8a:000a`, so VID:PID alone would confuse "the Falcon is plugged in" with "the PPBA is plugged in". The declared value must come from an observed descriptor: a device's serial protocol may name it differently (the UPBv2 answers `P#` with `UPB2_OK` and publishes `UPBv2 revA`), and a model taken from the protocol side matches nothing, which this check can only report as an absent device. The match runs over the **inventory** — working devices only. When no working device matches but a **fault** does (the scan found the device but it is not working — no driver, failed to start, disabled), the detail says so, naming the fault's record and reason instead of the unplugged-cable wording, and the check is **always `warn`**, whatever the unit's state: doctor does not fail because a device is not working, only because the scan failed. A working match takes precedence over a fault, so a dead twin never hides a live device. **When the USB inventory is unavailable the check fails and reports that instead of an absence**, naming the collector failure: a scan that could not run says nothing about whether the device is plugged in, and reporting "not on the bus" from a failed scan sends the operator to look at a cable when the fault is on the host. |
 | `hardware.usb-fault` | Linux, macOS, Windows | Host-level, one `warn` per fault the USB scan reported — a record on the bus that is not a working device (see "USB inventory" above for what makes one on each platform): the record's platform name, plus the ids and location it carries when the name does not already spell them out, and the reason. **Always `warn`, never `fail`**, whatever units are enabled: the fault is left out of the inventory, every working device is still inventoried and judged, and the operator decides whether the dead device matters — a service that needs it is already reported by its own `hardware.usb-device` check. Nothing is reported when there are no faults, or when the scan failed (a failed scan reports no faults). |

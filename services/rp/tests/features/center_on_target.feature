@@ -6,15 +6,21 @@ Feature: Center on target compound tool
   sits at or below tolerance_arcsec. ra is decimal hours [0, 24); dec is
   decimal degrees [-90, 90]; the input is converted to degrees once for
   the residual check (the solved values are degrees on the wire). On the
-  first iteration the tool issues sync_mount with the solved center
-  unconditionally — the first solve is the absolute pointing reference
-  and subsequent iterations rely on the mount honouring relative slews
-  rather than re-syncing. After sync, if the residual is already inside
-  tolerance the loop returns without slewing; otherwise it slews to
-  (ra, dec) and continues. Subsequent iterations skip the sync, slew on
-  miss, and return on hit. The loop errors with tolerance_not_reached
-  after max_attempts and propagates any per-iteration capture /
-  plate_solve / sync_mount / slew failure verbatim. center_on_target
+  first iteration whose frame solves, the tool issues sync_mount with
+  the solved center unconditionally — the first solve is the absolute
+  pointing reference and later iterations rely on the mount honouring
+  relative slews rather than re-syncing. After sync, if the residual is
+  already inside tolerance the loop returns without slewing; otherwise
+  it slews to (ra, dec) and continues. Later iterations skip the sync,
+  slew on miss, and return on hit. A frame the plate solver finds no
+  solution for (solve_failed) is recorded as an "unsolved" iteration,
+  with no sync and no slew, and uses up one of max_attempts. The loop
+  errors with tolerance_not_reached after max_attempts, or with
+  no_solution when no frame solved, and propagates any other
+  per-iteration capture / plate_solve / sync_mount / slew failure
+  verbatim. Every error the loop ends with carries, as its structured
+  content, the iterations recorded before it stopped; a parameter or
+  device error refused before the loop carries none. center_on_target
   does not write a section on any single exposure document — each
   per-iteration capture's wcs section is written by the embedded
   plate_solve, and the compound result is returned via MCP plus
@@ -85,17 +91,85 @@ Feature: Center on target compound tool
     And the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.270 duration "100ms" tolerance_arcsec 1 max_attempts 2
     Then the tool call should return an error
     And the error message should contain "tolerance_not_reached"
+    And the center_on_target error should carry 2 iterations
+    And the center_on_target iterations[0] action should be "sync"
+    And the center_on_target iterations[1] action should be "slew"
 
-  Scenario: Mid-loop plate_solve failure aborts and propagates
+  Scenario: A frame that does not solve uses an attempt and the loop takes the next frame
+    Given a running Alpaca simulator
+    And a stub plate solver returning these per-call responses:
+      | response     | ra_center | dec_center |
+      | wcs          | 10.7095   | 41.289     |
+      | solve_failed |           |            |
+      | wcs          | 10.6845   | 41.269     |
+    And rp is running with a camera and a mount on the simulator
+    And the mount tracking is set to true
+    And an MCP client connected to rp
+    When the MCP client calls "sync_mount" with ra "0.7123" dec "41.269"
+    And the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
+    Then the tool call should succeed
+    And the center_on_target result should report attempts 3
+    And the center_on_target iterations[0] action should be "sync"
+    And the center_on_target iterations[1] action should be "unsolved"
+    And the center_on_target iterations[1] error should contain "solve_failed"
+    And the center_on_target iterations[2] action should be "converged"
+    And the stub plate solver should have received 3 solve calls
+
+  # The unsolved first frame is the first centering_iteration event, so
+  # the event steps (which read a type's first event) see its payload.
+  Scenario: The first frame that solves does the sync when an earlier frame did not solve
+    Given a running Alpaca simulator
+    And a test webhook receiver subscribed to "centering_iteration"
+    And a stub plate solver returning these per-call responses:
+      | response     | ra_center | dec_center |
+      | solve_failed |           |            |
+      | wcs          | 10.7095   | 41.289     |
+      | wcs          | 10.6845   | 41.269     |
+    And rp is running with a camera and a mount on the simulator
+    And the mount tracking is set to true
+    And an MCP client connected to rp
+    When the MCP client calls "sync_mount" with ra "0.7123" dec "41.269"
+    And the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
+    Then the tool call should succeed
+    And the center_on_target result should report attempts 3
+    And the center_on_target iterations[0] action should be "unsolved"
+    And the center_on_target iterations[1] action should be "sync"
+    And the center_on_target iterations[2] action should be "converged"
+    And the "centering_iteration" event payload field "action" should be "unsolved"
+    And the "centering_iteration" event payload field "error" should contain "solve_failed"
+    And the "centering_iteration" event payload should not contain a "residual_arcsec"
+
+  Scenario: A run in which no frame solves ends with no_solution after max_attempts
     Given a running Alpaca simulator
     And a stub plate solver returning error code "solve_failed" with message "ASTAP exited with code 1"
     And rp is running with a camera and a mount on the simulator
     And the mount tracking is set to true
     And an MCP client connected to rp
     When the MCP client calls "sync_mount" with ra "0.7123" dec "41.269"
+    And the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 3
+    Then the tool call should return an error
+    And the error message should contain "no_solution"
+    And the error message should contain "ASTAP exited with code 1"
+    And the stub plate solver should have received 3 solve calls
+    And the center_on_target error should carry 3 iterations
+    And the center_on_target iterations[2] action should be "unsolved"
+
+  Scenario: A plate solve that times out ends the call with the iterations made so far
+    Given a running Alpaca simulator
+    And a stub plate solver returning these per-call responses:
+      | response      | ra_center | dec_center |
+      | wcs           | 10.7095   | 41.289     |
+      | solve_timeout |           |            |
+    And rp is running with a camera and a mount on the simulator
+    And the mount tracking is set to true
+    And an MCP client connected to rp
+    When the MCP client calls "sync_mount" with ra "0.7123" dec "41.269"
     And the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
     Then the tool call should return an error
-    And the error message should contain "solve_failed"
+    And the error message should contain "solve_timeout"
+    And the stub plate solver should have received 2 solve calls
+    And the center_on_target error should carry 1 iteration
+    And the center_on_target iterations[0] action should be "sync"
 
   Scenario: Mid-loop equipment failure (tracking off) aborts and propagates
     Given a running Alpaca simulator
@@ -116,6 +190,7 @@ Feature: Center on target compound tool
     When the MCP client calls center_on_target with camera "main-cam" ra 0.7123 dec 41.270 duration "100ms" tolerance_arcsec 1 max_attempts 5
     Then the tool call should return an error
     And the error message should contain "failed to sync mount"
+    And the center_on_target error should carry 0 iterations
 
   Scenario: Three-iteration multi-iter run records sync, slew, then converged
     Given a running Alpaca simulator
@@ -180,6 +255,7 @@ Feature: Center on target compound tool
     When the MCP client calls center_on_target with camera "nonexistent" ra 0.7123 dec 41.269 duration "100ms" tolerance_arcsec 60 max_attempts 5
     Then the tool call should return an error
     And the error message should contain "camera not found"
+    And the center_on_target error should carry no iterations
 
   Scenario: Disconnected camera returns error
     Given a running Alpaca simulator
@@ -236,6 +312,7 @@ Feature: Center on target compound tool
     When the MCP client calls center_on_target with override "<field>" set to <value>
     Then the tool call should return an error
     And the error message should contain "<field>"
+    And the center_on_target error should carry no iterations
 
     Examples:
       | field            | value |

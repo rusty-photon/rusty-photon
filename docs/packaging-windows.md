@@ -31,7 +31,7 @@ the GitHub Releases page. The installer presents a feature tree:
 Every selected service installs
 `%ProgramFiles%\rusty-photon\rusty-photon-<svc>.exe` and registers a
 Windows service named `rusty-photon-<svc>` (LocalSystem; Automatic,
-started on install — the config-gated six too, see below)
+started on install — the config-gated services too, see below)
 with restart-after-5s failure actions — the systemd
 `Restart=on-failure`/`RestartSec=5` parity the serial drivers' eager
 hardware validation depends on — plus an inbound firewall exception on
@@ -57,6 +57,7 @@ its port:
 | upbv2-driver | 11127 | `Upbv2Driver` | serial (COM port) |
 | guider | 11129 | `Guider` | guider: Alpaca client of a camera and a mount; `/health` answers 503 while they are not named |
 | gemini-powerbox-adv3-driver | 11132 | `GeminiPowerboxAdv3Driver` | serial (COM port; Windows needs the vendor's CH341SER driver for the CH340 bridge) |
+| ap-mount | 11133 | `ApMount` | config-gated; the controller over TCP or a COM port |
 | plate-solver | 11131 | `PlateSolver` | config-gated; needs ASTAP (below) |
 | calibrator-flats | 11170 | `CalibratorFlats` | config-gated |
 | session-runner | 11171 | `SessionRunner` | config-gated |
@@ -93,7 +94,7 @@ list). Azure Trusted Signing is the noted post-1.0 path.
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`) have no sensible default config. Each checks for its own when it starts, as
+`guide-darks`, `ap-mount`) have no sensible default config. Each checks for its own when it starts, as
 the Linux units' `ConditionPathExists=` does: without
 `%ProgramData%\rusty-photon\<svc>.json` it stops at once with exit code 0,
 which the failure actions leave alone, and its log says the config does
@@ -107,7 +108,7 @@ sc.exe start rusty-photon-<svc>
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`,
 `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-`pa-scops-oag`, `star-adventurer-gti`)
+`pa-scops-oag`, `star-adventurer-gti`, and the config-gated `ap-mount`)
 validate their hardware eagerly at startup and exit if the device is
 missing — by design, so a broken device is never advertised on the
 network. Until the device is attached (and its COM port matches the
@@ -116,7 +117,9 @@ restart-every-5s loop driven by the failure actions; it comes up by
 itself once the hardware appears. `dsd-fp2` validates its flat panel at
 startup too, but serves the panel as not connected when that fails, and
 opens it at a client's connect. The cameras and the network-only
-services serve with no hardware attached.
+services serve with no hardware attached. `ap-mount` is gated first: without its config it starts nothing;
+once the config exists, a controller that does not answer, over TCP or
+serial, fails its start the same way.
 
 ## First wiring: rusty-photon-doctor
 
@@ -199,7 +202,7 @@ match it, the build refuses a mismatch.)
 
 The MSI ships no config files. Daemons self-create their config on first
 start at `%ProgramData%\rusty-photon\<svc>.json` (the Windows analogue of
-the Linux `/etc/rusty-photon` path). Exceptions: the config-gated six
+the Linux `/etc/rusty-photon` path). Exceptions: the config-gated services
 (above) never write one. To change settings:
 
 ```powershell
@@ -211,7 +214,7 @@ Restart-Service rusty-photon-<svc>              # the rest
 Reload-capable (SCM `ParamChange`, the SIGHUP analogue): filemonitor,
 ppba-driver, upbv2-driver, gemini-powerbox-adv3-driver, qhy-focuser,
 sky-survey-camera, pa-falcon-rotator, pa-scops-oag, dsd-fp2,
-star-adventurer-gti, qhy-camera, zwo-camera, zwo-focuser,
+star-adventurer-gti, ap-mount, qhy-camera, zwo-camera, zwo-focuser,
 planetarium-bridge.
 A service's setup page (`/setup`) rewrites its file when a page is saved —
 hand-edits and page edits share the same file.

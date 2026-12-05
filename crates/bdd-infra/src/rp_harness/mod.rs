@@ -67,7 +67,9 @@ pub use guider_stub::{
 pub use launcher::{start_rp, wait_for_rp_healthy, write_temp_config_file};
 pub use mcp_client::McpTestClient;
 pub use omnisim::OmniSimHandle;
-pub use plate_solver_stub::{CannedWcs, CannedWcsMatrix, PlateSolverStub, StubBehavior};
+pub use plate_solver_stub::{
+    CannedWcs, CannedWcsMatrix, PlateSolverStub, StubBehavior, StubResponse,
+};
 pub use power_box_stub::PowerBoxStub;
 pub use sse::{SseClient, SseFrame};
 pub use tool_provider_stub::ToolProviderStub;

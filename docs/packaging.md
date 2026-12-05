@@ -46,6 +46,7 @@ installed.
 | upbv2-driver | 11127 | serial (dialout; deb adds plugdev) |
 | guider | 11129 | guider: Alpaca client of a camera and a mount; `/health` answers 503 while they are not named |
 | gemini-powerbox-adv3-driver | 11132 | serial (dialout; deb adds plugdev) |
+| ap-mount | 11133 | config-gated and serial (dialout; deb adds plugdev) |
 | plate-solver | 11131 | config-gated; needs ASTAP (below) |
 | calibrator-flats | 11170 | config-gated |
 | session-runner | 11171 | config-gated |
@@ -270,11 +271,16 @@ curl http://localhost:<port>/management/apiversions   # Alpaca services
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`) have
+`guide-darks`, `ap-mount`) have
 no sensible default config, so their units carry `ConditionPathExists=`
 on the config file: on a fresh install the unit stays inactive (not
 failed) until you write `/etc/rusty-photon/<svc>.json`, then
-`systemctl start rusty-photon-<svc>`.
+`systemctl start rusty-photon-<svc>`. `ap-mount`'s file names the
+controller, over TCP or serial, and the site
+([ap-mount.md § Configuration](services/ap-mount.md#configuration)), and
+moving it aside is how a rig keeps the service stopped while APCC runs.
+Its units carry the serial drivers' groups, for a controller on a serial
+port; on TCP it needs none.
 
 **Tool-provider ordering.** `rusty-photon-rp.service` carries
 `After=rusty-photon-calibrator-flats.service rusty-photon-focus-model.service rusty-photon-guide-darks.service`:
@@ -285,7 +291,8 @@ shipped providers up first. It is ordering only, not a requirement — an
 config-gated provider unit with no config file is simply skipped.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`, `gemini-powerbox-adv3-driver`,
-`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`) validate their
+`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`, and the
+config-gated `ap-mount`) validate their
 hardware eagerly at startup and exit if the device is missing — by design,
 so a broken device is never advertised on the network. Until the device is
 attached (and its path matches the config), the unit sits in a
@@ -293,6 +300,9 @@ restart-every-5s loop; it comes up by itself once the hardware appears.
 `dsd-fp2` validates its flat panel at startup too, but serves the panel as
 not connected when that fails, and opens it at a client's connect.
 The cameras and the network-only services serve with no hardware attached.
+`ap-mount` is gated first: until its config exists the unit waits on
+its condition and nothing starts; once it exists, a controller that does
+not answer, over TCP or serial, fails its start the same way.
 
 ## First wiring: rusty-photon-doctor
 
@@ -338,7 +348,7 @@ daemon to supervise.
 Packages ship no config files. Daemons self-create their config on first
 start at `/var/lib/rusty-photon/.config/rusty-photon/<svc>.json` (the
 shared user's XDG path), reachable via the `/etc/rusty-photon` symlink.
-Exceptions: the config-gated six (above) never write one. To change
+Exceptions: the config-gated services (above) never write one. To change
 settings:
 
 ```sh
@@ -349,8 +359,8 @@ sudo systemctl restart rusty-photon-<svc>   # the rest
 
 Reload-capable (SIGHUP): filemonitor, ppba-driver, upbv2-driver,
 gemini-powerbox-adv3-driver, qhy-focuser, sky-survey-camera,
-pa-falcon-rotator, pa-scops-oag, dsd-fp2, star-adventurer-gti, qhy-camera,
-zwo-camera, svbony-camera, zwo-focuser, planetarium-bridge. Note that a service's setup page (`/setup`) rewrites
+pa-falcon-rotator, pa-scops-oag, dsd-fp2, star-adventurer-gti, ap-mount,
+qhy-camera, zwo-camera, svbony-camera, zwo-focuser, planetarium-bridge. Note that a service's setup page (`/setup`) rewrites
 its file when a page is saved — hand-edits and page edits share the same
 file.
 
