@@ -218,11 +218,22 @@ async fn the_opened_stream_has_tcp_nodelay_set() {
 
 #[tokio::test]
 async fn a_refused_connect_is_an_open_error() {
-    // Bound and never listening, so the port is this test's and every
-    // connect to it is refused.
+    // The local port of a connection this test holds: the port stays
+    // this test's while the connection stands, and nothing listens on
+    // it, so every connect to it is refused. A port that is only bound
+    // is not refused on macOS, whose TCP drops a SYN that reaches a
+    // socket neither listening nor connected and sends no reset. Bound
+    // before it connects, because Linux never hands a port bound that
+    // way to an outgoing connect as its source, so the connect below
+    // cannot be given this port and reach itself.
+    let (peer_port, _connections) = listen().await;
     let socket = TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
+    let held = socket
+        .connect(format!("127.0.0.1:{peer_port}").parse().unwrap())
+        .await
+        .unwrap();
+    let port = held.local_addr().unwrap().port();
 
     let err = open_tcp_stream("127.0.0.1", port, CONNECT_TIMEOUT)
         .await

@@ -842,6 +842,15 @@ Do **not** probe by binding `:0` and releasing it. Two things go wrong:
   connecting instead**: a refused connect is the same "nobody is there" answer
   and leaves nothing behind.
 
+A test that dials the refused port itself, rather than handing it to a
+child, does not need the band: it holds a port of its own, the local port
+of a loopback connection it keeps open, where nothing listens. A socket
+that is only bound holds a port too, but a connect to it is not refused on
+macOS, whose TCP drops a SYN that reaches a socket neither listening nor
+connected and sends no reset: the connect waits out its timeout.
+`a_refused_connect_is_an_open_error` in
+`crates/rusty-photon-shared-transport/tests/tcp.rs` is the reference.
+
 A child that cannot bind port 0 and report the port it got is told a band
 port. Pebble's harness is the one such case: Pebble and `pebble-challtestsrv`
 both log the address they were configured with, `127.0.0.1:0` included, never
