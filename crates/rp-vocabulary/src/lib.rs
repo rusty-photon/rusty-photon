@@ -11,7 +11,9 @@
 //! construction, and that one constructor is the single validator every
 //! surface shares. The crate holds no logic — no store, no template
 //! engine, no ephemeris math, no protocol endpoints; only the validated
-//! nouns those layers exchange.
+//! nouns those layers exchange, and one rule more than one surface must
+//! apply identically: [`fold_to_ascii`], the ASCII form of a name that a
+//! target's slug and a FITS card are both written from.
 //!
 //! See [`docs/crates/rp-vocabulary.md`](https://github.com/rusty-photon/rusty-photon/blob/main/docs/crates/rp-vocabulary.md)
 //! for the design and the reasoning.
@@ -44,8 +46,10 @@
 
 mod binning;
 mod coord;
+mod fold;
 mod frame_type;
 
 pub use binning::{Binning, BinningParseError};
 pub use coord::{CoordError, IcrsCoord};
+pub use fold::fold_to_ascii;
 pub use frame_type::{FrameType, FrameTypeParseError};

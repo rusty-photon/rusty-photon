@@ -15,6 +15,7 @@ workspace = true
 serde = { workspace = true }
 thiserror = { workspace = true }
 derive_more = { workspace = true }
+unicode-normalization = { workspace = true }
 # Optional: JsonSchema derives for the wire projection (the plan-data
 # schema/validate protocol). Off by default so pure-value
 # consumers — e.g. rp-targets, the store leaf — stay schemars-free; rp
