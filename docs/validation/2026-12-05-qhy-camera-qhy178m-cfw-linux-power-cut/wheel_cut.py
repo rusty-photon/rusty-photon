@@ -90,6 +90,9 @@ def main():
         assert write(slot, "settle") == 0, "precondition: the settle write goes out"
         assert poll("settle", 30, until=slot), f"precondition: the wheel reaches slot {slot}"
     time.sleep(2)
+    write(slot, "rested")
+    poll("rested", 1)
+    time.sleep(1)
     dc3(False)
     time.sleep(cut / 2)
     write(slot, "unpowered")

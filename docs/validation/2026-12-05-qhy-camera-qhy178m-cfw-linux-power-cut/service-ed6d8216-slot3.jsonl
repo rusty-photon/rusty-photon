@@ -1,0 +1,20 @@
+{"t": 0.3, "utc": "07:27:18", "ev": "connect", "device": "camera", "error": 0, "message": "", "took": 0.3}
+{"t": 1.32, "utc": "07:27:19", "ev": "connect", "device": "filterwheel", "error": 0, "message": "", "took": 1.01}
+{"t": 1.32, "utc": "07:27:19", "ev": "position", "tag": "connected", "value": 0, "error": 0, "message": ""}
+{"t": 2.34, "utc": "07:27:20", "ev": "write", "tag": "settle", "slot": 3, "error": 0, "message": "", "took": 1.022}
+{"t": 2.44, "utc": "07:27:20", "ev": "position", "tag": "settle", "value": -1, "error": 0, "message": "", "took": 0.101}
+{"t": 6.19, "utc": "07:27:24", "ev": "position", "tag": "settle", "value": 3, "error": 0, "message": "", "took": 0.245}
+{"t": 8.45, "utc": "07:27:26", "ev": "write", "tag": "rested", "slot": 3, "error": 0, "message": "", "took": 0.257}
+{"t": 8.45, "utc": "07:27:26", "ev": "position", "tag": "rested", "value": 3, "error": 0, "message": "", "took": 0.001}
+{"t": 10.58, "utc": "07:27:28", "ev": "dc3", "state": false, "error": 0}
+{"t": 16.75, "utc": "07:27:35", "ev": "write", "tag": "unpowered", "slot": 3, "error": 1035, "message": "the filter wheel is not on slot 3, where it was left; its status names slot 0; the wheel's status did not name slot 0 once it was sent there", "took": 1.175}
+{"t": 16.75, "utc": "07:27:35", "ev": "position", "tag": "unpowered", "value": null, "error": 1280, "message": "the filter wheel is not on slot 3, where it was left; its status names slot 0", "took": 0.001}
+{"t": 21.38, "utc": "07:27:39", "ev": "dc3", "state": true, "error": 0}
+{"t": 22.58, "utc": "07:27:40", "ev": "write", "tag": "homing", "slot": 3, "error": 1035, "message": "the filter wheel does not answer for its slot count, so it is not known to be on slot 3: its 12 V is cut, or it is homing", "took": 0.202}
+{"t": 22.58, "utc": "07:27:40", "ev": "position", "tag": "homing", "value": null, "error": 1280, "message": "the filter wheel does not answer for its slot count, so it is not known to be on slot 3: its 12 V is cut, or it is homing", "took": 0.0}
+{"t": 52.65, "utc": "07:28:10", "ev": "write", "tag": "homed", "slot": 3, "error": 0, "message": "", "took": 1.279}
+{"t": 52.76, "utc": "07:28:11", "ev": "position", "tag": "homed", "value": -1, "error": 0, "message": "", "took": 0.101}
+{"t": 56.76, "utc": "07:28:15", "ev": "position", "tag": "homed", "value": 3, "error": 0, "message": "", "took": 0.496}
+{"t": 56.76, "utc": "07:28:15", "ev": "reconnect", "connected": "false", "error": 0, "message": "", "took": 0.0}
+{"t": 57.77, "utc": "07:28:16", "ev": "reconnect", "connected": "true", "error": 0, "message": "", "took": 1.01}
+{"t": 57.77, "utc": "07:28:16", "ev": "position", "tag": "reconnected", "value": 3, "error": 0, "message": ""}

@@ -3178,16 +3178,28 @@ it is registered and in learning on its connect whether a CFW answers.
   the wheel there, and nothing is sent. A status naming another slot, or
   none, is a wheel that is not where it was left.
 
-  Measured on the dev box's QHY178M + CFW3 under Linux (SDK 26.06.04), the
-  wheel resting on slot 4, through a 10 s cut of its 12 V and the ≈17 s
-  homing after it (2 of 2): every status read returned in ≈100 ms, against
-  ≈255 ms at rest, and named the slot commanded before the last move (0 in
-  one run, 2 in the other), the Linux SDK's answer for a wheel in transit
-  (FW7). The slot count failed and the plug query answered `false` for the
-  same stretch. Then the wheel rested on slot 0, and the status named it.
-  The status names the slot the wheel was left on during an outage only if
-  the wheel's last move never left it, and then the write is taken at its
-  word.
+  Measured on the dev box's QHY178M + CFW3 under Linux (SDK 26.06.04),
+  through a 10 s cut of its 12 V and the 17–22 s homing after it (3 of 3):
+  every status read returned in ≈100 ms, against ≈255 ms at rest, and named
+  the slot commanded before the last move, the Linux SDK's answer for a
+  wheel in transit (FW7). With the wheel resting on slot 4 that was slot 0
+  in one run and slot 2 in the other. With the wheel resting on slot 0 and
+  nothing commanded in the process, it was slot 0, the slot the wheel rests
+  on. The slot count failed and the plug query answered `false` for the same
+  stretch, 153 reads of each. Then the wheel rested on slot 0, and the status
+  named it.
+
+  So a status naming the slot is the wheel there only where that answer
+  cannot name it too: where the slot sent before the last is known to this
+  connection and is another. A connection that has not moved the wheel, as
+  on a night spent on slot 0 after dusk's power-up, knows no such slot. Nor
+  does one whose last two sends named the same slot. There the write also
+  reads the slot count, which the wheel answers at rest and not while it has
+  no power, homes or travels (FW8). A wheel that answers is there, and
+  nothing is sent; the write takes ≈1 s instead of 256 ms. A wheel that does
+  not answer is held on no slot, `Position` reports why until a write goes
+  out, and the write is refused with `INVALID_OPERATION`, sending nothing: a
+  prime through the slot the status names would read as confirmed.
 
   A wheel found elsewhere is held on no slot. `Position` answers error
   `0x500` naming the slot the wheel was left on and the slot its status
@@ -3198,17 +3210,26 @@ it is registered and in learning on its connect whether a CFW answers.
   status names, as FW7's prime does. While the wheel has no power or is
   homing, it drops the prime, and the Linux status then names the slot sent
   before the prime, so the prime is not confirmed: the write is refused with
-  `INVALID_OPERATION` and the wheel is sent nothing more. Once the wheel has
-  homed, its status names slot 0, the prime is confirmed, and the move goes
-  out. Through the service, with the wheel left on slot 3 and then on slot 5
-  and its 12 V cut for 10.8 s (2 of 2): a write of that slot 5 s into the cut
-  and another 1 s after the power returned were refused in 1.17 s, `Position`
-  answering the failure meanwhile, and one 30 s after the power returned went
-  out in 1.28 s through slot 0; the wheel reconnected on the slot written.
-  Without the read, each write returns in 1 ms, `Position` names the slot
+  `INVALID_OPERATION` and the wheel is sent nothing more. A write while the
+  wheel is held on no slot reads the status afresh, as after a failed move
+  (FW8), and one naming the slot asked for is held to the slot count first,
+  for the same reason. Once the wheel has homed, its status names slot 0, the
+  prime is confirmed, and the move goes out.
+
+  Through the service, the wheel's 12 V cut for about 11 s: with the wheel
+  left on slot 3, and on slot 5, by a move of the connection's (3 of 3), a
+  write of that slot 5 s into the cut and another 1 s after the power
+  returned were refused, `Position` answering the failure meanwhile, and one
+  30 s after the power returned went out in 1.28 s through slot 0. With the
+  wheel resting on slot 0 and never moved (1 of 1), a write of slot 0 before
+  the cut was accepted in 1.02 s with nothing sent, writes in the cut and
+  1.3 s after it were refused in 0.20 s and 0.33 s, and one 32 s after it
+  was accepted. Each time the wheel reconnected on the slot written. Without
+  the read, each write returns in 1 ms, `Position` names the slot
   throughout, and a reconnect finds the wheel on slot 0
   ([record](../validation/2026-12-05-qhy-camera-qhy178m-cfw-linux-power-cut/README.md)).
-  A write of the slot a wheel rests on takes one status read, 256 ms. The
+  A write of the slot a wheel rests on takes one status read, 256 ms, once
+  the connection has moved the wheel. The
   Windows SDK reports a homing wheel as moving (FW7), so there the
   move goes out unprimed, the homing drops it, and it fails at its deadline
   (FW8); that is not measured.
@@ -3217,7 +3238,8 @@ it is registered and in learning on its connect whether a CFW answers.
   round trip through the camera: at rest the status takes ≈255 ms, the plug
   query ≈503 ms and the slot count ≈758 ms, so asking on a settled
   `Position` read would put it outside ASCOM's 100 ms target (FW1). The plug
-  query also answered `false` once in 62 reads with the wheel at rest. rp's
+  query also answered `false` twice in 88 reads with the wheel at rest, so it
+  is not the check a write makes. rp's
   `set_filter` writes the slot before every frame, the slot the
   wheel already names included, so the write is where a frame is kept from
   the wrong filter. A client that writes only a slot other than the one
@@ -3630,8 +3652,10 @@ Layered per [`testing.md`](../skills/testing.md).
   through `MockFilterWheelHandle::cut_power` / `restore_power`: a status
   naming the slot commanded before the last one, a prime that is not
   confirmed, and the refusal and the reported failure that follow. They also
-  cover the slot a write finds the wheel resting on, the wheel homed, and a
-  wheel that reports itself moving.
+  cover the slot a write finds the wheel resting on, the wheel homed, a
+  wheel that reports itself moving, and a wheel the connection has never
+  moved, whose slot count a write reads, at rest and with no power (the
+  mock's slot count fails while its power is cut).
 - **A camera that leaves the bus (C9, FW4)** — `camera_departure.feature`
   starts the `simulation` binary with the hidden `--simulation-departure-file
   <path>` flag, which builds the default simulated camera
