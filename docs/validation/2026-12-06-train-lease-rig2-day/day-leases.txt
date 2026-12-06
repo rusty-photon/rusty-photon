@@ -1,0 +1,20 @@
+trains: guide (guiding), main (imaging)
+connected: rmcp 3.12.0, protocol 2025-03-26
+[15:56:51.735Z] list_train_leases (before) (ok)
+  {"leases":[]}
+[15:56:51.751Z] acquire_train_lease all trains + mount (ok)
+  {"cameras":["qhy5iii678m","qhy600m"],"devices":["flat-panel","focuslynx","qhy5iii678m","qhy600m-cfw","qhy600m"],"handle":"lease-27ee31f4","holder":"L7 day check (stand-in for a night)","idle":"5m","lease_id":"d5e4571f-bae9-4a62-9267-918ea1b9c1b4","mount":true,"trains":["guide","main"]}
+[15:56:51.751Z] list_train_leases (held) (ok)
+  {"leases":[{"granted_at":"2026-12-06T15:56:51Z","handle":"lease-27ee31f4","holder":"L7 day check (stand-in for a night)","in_flight":false,"last_call_at":null,"mount":true,"trains":["guide","main"]}]}
+[15:56:51.767Z] renew_train_lease (ok)
+  {"idle":"5m","lease_id":"d5e4571f-bae9-4a62-9267-918ea1b9c1b4"}
+[15:56:51.767Z] acquire_train_lease 'main' by a second workflow (expect refused) (TOOL ERROR)
+  acquire_train_lease: cover calibrator 'flat-panel' in train 'main' is held by lease lease-27ee31f4 (L7 day check (stand-in for a night))
+[15:56:51.863Z] take_flats 'main' R x1 with no lease_id (expect refused at its acquire) (TOOL ERROR)
+  acquire_train_lease: acquire_train_lease: cover calibrator 'flat-panel' in train 'main' is held by lease lease-27ee31f4 (L7 day check (stand-in for a night))
+[15:56:51.863Z] list_train_leases (after the refusals) (ok)
+  {"leases":[{"granted_at":"2026-12-06T15:56:51Z","handle":"lease-27ee31f4","holder":"L7 day check (stand-in for a night)","in_flight":false,"last_call_at":null,"mount":true,"trains":["guide","main"]}]}
+[15:56:51.879Z] release_train_lease (stand-in) (ok)
+  {"released":true}
+[15:56:51.879Z] list_train_leases (after release) (ok)
+  {"leases":[]}

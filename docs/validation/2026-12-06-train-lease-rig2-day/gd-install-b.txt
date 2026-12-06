@@ -1,0 +1,17 @@
+[16:05:43Z] doctor --fix:
+  doctor: rusty-photon units are installed, so their services may be running while fixes are written — a concurrent config change can lose one write; re-run doctor to verify, and restart services to pick up fixed configs
+  rusty-photon-doctor 0.1.0 — mode: packaged, config dir: C:\ProgramData\rusty-photon
+  FIXED tls.absent — guide-darks.json: set /server/tls
+  FIXED auth.absent — guide-darks.json: set /server/auth
+  FIXED joins.client-auth — guide-darks.json: set /guider/auth
+  FIXED server.advertised-url — guide-darks.json: set /server/advertised_url to "https://guide-darks.pier2.outthereobservatory.com:11174"
+  FIXED joins.client-transport — rp.json: set /plugins/2/mcp_server_url to "http://guide-darks.pier2.outthereobservatory.com:11174/mcp"
+  FIXED auth.absent — guide-darks.json: set /service_auth
+  FIXED joins.client-transport — rp.json: set /plugins/2/mcp_server_url to "https://guide-darks.pier2.outthereobservatory.com:11174/mcp"
+  summary: 68 ok, 0 warn, 0 fail
+[16:05:59Z] guide-darks: Running
+[16:06:14Z] rp: Running
+[16:06:29Z] rp: Running
+[16:06:44Z] rp: Running
+[16:06:59Z] rp: Running
+[16:06:59Z] done
