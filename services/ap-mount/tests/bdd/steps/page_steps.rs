@@ -114,3 +114,15 @@ fn log_holds(world: &mut ApMountWorld, level: String, text: String) {
         "no {level} line names {text:?}"
     );
 }
+
+/// The setup page last opened draws `name` as file-only, with an entry
+/// that shows `text`.
+#[then(expr = "the page shows the file-only list {string} with an entry showing {string}")]
+fn page_shows_file_only_list(world: &mut ApMountWorld, name: String, text: String) {
+    let body = &world.setup_pages.last_body;
+    let css = format!(r#"div.file-only[id="{name}"]"#);
+    assert!(
+        bdd_infra::setup_pages::dom::text_contains(body, &css, &text),
+        "the page draws no file-only list {name:?} showing {text:?}"
+    );
+}

@@ -10,7 +10,7 @@ use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use tokio::time::sleep;
 
-use crate::world::{ApMountWorld, ERROR_CODES, POLLING_INTERVAL};
+use crate::world::{hour_angle_and_declination, ApMountWorld, ERROR_CODES, POLLING_INTERVAL};
 
 fn code_of(name: &str) -> u16 {
     ERROR_CODES
@@ -151,6 +151,34 @@ async fn client_slews_to_altitude(world: &mut ApMountWorld, degrees: f64, side: 
     let altitude = if side == "below" { -degrees } else { degrees };
     let (ra, dec) = target_at_altitude(world, altitude).await;
     let result = world.mount().slew_to_coordinates_async(ra, dec).await;
+    world.record(result);
+}
+
+#[when(expr = "a client slews to hour angle {float} h and declination {float} degrees")]
+async fn client_slews_to_hour_angle(world: &mut ApMountWorld, ha: f64, dec: f64) {
+    let lst = world.mount().sidereal_time().await.expect("SiderealTime");
+    let result = world
+        .mount()
+        .slew_to_coordinates_async((lst - ha).rem_euclid(24.0), dec)
+        .await;
+    world.record(result);
+}
+
+/// A target at `azimuth` and `altitude`, from the controller's sidereal
+/// time and the configured latitude.
+#[when(expr = "a client slews to a target at azimuth {float} degrees and altitude {float} degrees")]
+async fn client_slews_to_azimuth_and_altitude(
+    world: &mut ApMountWorld,
+    azimuth: f64,
+    altitude: f64,
+) {
+    let lst = world.mount().sidereal_time().await.expect("SiderealTime");
+    let latitude = world.mount().site_latitude().await.expect("SiteLatitude");
+    let (ha, dec) = hour_angle_and_declination(azimuth, altitude, latitude);
+    let result = world
+        .mount()
+        .slew_to_coordinates_async((lst - ha).rem_euclid(24.0), dec)
+        .await;
     world.record(result);
 }
 
@@ -295,6 +323,7 @@ async fn right_ascension_reads_the_controllers(world: &mut ApMountWorld) {
 /// Two of the poll's status reads land after this step begins, counted in
 /// the command log: the poll has read what changed before it.
 #[given("the poll has read the controller twice")]
+#[when("the poll has read the controller twice")]
 async fn poll_read_twice(world: &mut ApMountWorld) {
     let from = world.log_len().await;
     world.wait_for_ticks_after(from, 2).await;

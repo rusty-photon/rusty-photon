@@ -19,6 +19,15 @@ fn configuration_sets(world: &mut ApMountWorld, path: String, value: String) {
     set_path(world.config_mut(), &path, json_value(&value));
 }
 
+/// A value too shaped for a quoted string, a table of the guard's among
+/// them: the docstring is JSON.
+#[given(expr = "the configuration sets {string} to:")]
+fn configuration_sets_to_docstring(world: &mut ApMountWorld, path: String, step: &Step) {
+    let text = step.docstring.as_ref().expect("a docstring");
+    let value: Value = serde_json::from_str(text).expect("the docstring is JSON");
+    set_path(world.config_mut(), &path, value);
+}
+
 #[given("the state record holds:")]
 fn state_record_holds(world: &mut ApMountWorld, step: &Step) {
     let text = step.docstring.as_ref().expect("a docstring");
@@ -220,6 +229,7 @@ async fn setup_page_save_reloads(world: &mut ApMountWorld) {
     reload(world).await;
 }
 
+#[given("the service restarts")]
 #[when("the service restarts")]
 async fn service_restarts(world: &mut ApMountWorld) {
     world.stop_service().await;

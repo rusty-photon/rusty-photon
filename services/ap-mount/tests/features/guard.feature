@@ -57,8 +57,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | west     |
     When the service starts
-    And 2 polling intervals pass
-    Then the controller received ":RT9#" since the note
+    Then ":RT9#" reaches the controller after the note
 
   Scenario: Tracking true past a limit opens a grace for the slew that follows
     Given the configuration sets "mount.guard.tracking_grace" to "5s"
@@ -111,3 +110,244 @@ Feature: The guard
     Then the request succeeds
     When 2 polling intervals pass
     Then the controller is now "unparked and still"
+
+  # Stage A8: the meridian table and the horizon profile, each in its
+  # single value's place. The rows hold where :pS# reads West; where it
+  # reads East the guard's W is the smallest west_hours of any row.
+
+  @wip
+  Scenario: The west limit at a declination between two rows is interpolated between them
+    Given the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [
+        { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },
+        { "declination_degrees": 40.0, "west_hours": 1.5, "east_hours": 0.5 }
+      ]
+      """
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | 0.9      |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    When the service starts
+    And the poll has read the controller twice
+    Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
+    Given the command log is noted
+    When the controller changes with:
+      | field            | value |
+      | hour_angle_hours | 1.1   |
+      | pier_side        | west  |
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "meridian_limits"
+
+  @wip
+  Scenario: Beyond the last row the last row's west limit holds, not one extrapolated past it
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [
+        { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },
+        { "declination_degrees": 40.0, "west_hours": 1.5, "east_hours": 0.5 }
+      ]
+      """
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | 1.7      |
+      | declination_degrees | 60.0     |
+      | pier_side           | west     |
+    When the service starts
+    Then ":RT9#" reaches the controller after the note
+
+  @wip
+  Scenario: A single value beside its table goes unused, and the start says so
+    Given the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [ { "declination_degrees": 0.0, "west_hours": 2.0, "east_hours": 0.5 } ]
+      """
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | 1.0      |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    When the service starts
+    And the poll has read the controller twice
+    Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
+    And the service log holds an info line naming "west_limit_hours"
+
+  @wip
+  Scenario: A row whose east limit exceeds the table's smallest west limit refuses the start, naming the row
+    Given the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [
+        { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.25 },
+        { "declination_degrees": 30.0, "west_hours": 2.0, "east_hours": 1.0 }
+      ]
+      """
+    When the service starts and fails
+    Then the start fails, naming "meridian_limits"
+    And the start fails, naming "declination 30"
+
+  @wip
+  Scenario: A table out of declination order refuses the start
+    Given the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [
+        { "declination_degrees": 40.0, "west_hours": 1.0, "east_hours": 0.5 },
+        { "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.5 }
+      ]
+      """
+    When the service starts and fails
+    Then the start fails, naming "meridian_limits"
+
+  @wip
+  Scenario: A mount tracked past straight up is still inside the zone
+    Given the controller is seeded with:
+      | field               | value    |
+      | fixed_limit_hours   | 6.5      |
+      | mount               | tracking |
+      | hour_angle_hours    | 6.2      |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    When the service starts
+    Then ":RT9#" reaches the controller after the note
+
+  @wip
+  Scenario: An east excursion within the west limit is left tracking
+    Given the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -0.3     |
+      | declination_degrees | 20.0     |
+      | pier_side           | east     |
+    When the service starts
+    And the poll has read the controller twice
+    Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
+
+  @wip
+  Scenario: An east excursion deeper than the west limit has its tracking stopped
+    Given the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -1.0     |
+      | declination_degrees | 20.0     |
+      | pier_side           | east     |
+    When the service starts
+    Then ":RT9#" reaches the controller after the note
+
+  @wip
+  Scenario Outline: Where :pS# reads East the smallest west limit of the table holds
+    The smallest W, 0.75 h at dec 20, differs from the first row's, the
+    row at the mount's declination and the single value, unused beside
+    the table: only the smallest stops the East-side mount at 1.0 h. The
+    East-side mount sits below the horizon, so the floor is lowered out
+    of the way.
+
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.min_altitude_degrees" to "-90.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [
+        { "declination_degrees": 0.0, "west_hours": 1.5, "east_hours": 0.25 },
+        { "declination_degrees": 20.0, "west_hours": 0.75, "east_hours": 0.25 },
+        { "declination_degrees": 40.0, "west_hours": 2.0, "east_hours": 0.25 }
+      ]
+      """
+    And the controller is seeded with:
+      | field               | value        |
+      | mount               | tracking     |
+      | hour_angle_hours    | <hour_angle> |
+      | declination_degrees | 40.0         |
+      | pier_side           | <side>       |
+    When the service starts
+    And the poll has read the controller twice
+    Then the controller <outcome> ":RT9#" since the note
+
+    Examples:
+      | side | hour_angle | outcome         |
+      | west | 1.0        | did not receive |
+      | east | -11.0      | received        |
+
+  @wip
+  Scenario: An east excursion is judged against W, not E
+    The excursion of 0.5 h is past the row's E of 0.25 h and within its
+    W of 1.0 h: the guard leaves it tracking.
+
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [ { "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.25 } ]
+      """
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -0.5     |
+      | declination_degrees | 20.0     |
+      | pier_side           | east     |
+    When the service starts
+    And the poll has read the controller twice
+    Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
+
+  @wip
+  Scenario: Below the horizon profile between two points, tracking is stopped
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 0.0, "altitude_degrees": 10.0 },
+        { "azimuth_degrees": 180.0, "altitude_degrees": 30.0 }
+      ]
+      """
+    And a running ap-mount service
+    And the command log is noted
+    When the controller changes to tracking at azimuth 90.0 degrees and altitude 15.0 degrees
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "horizon"
+
+  @wip
+  Scenario: Above the horizon profile between two points, tracking goes on
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 0.0, "altitude_degrees": 10.0 },
+        { "azimuth_degrees": 180.0, "altitude_degrees": 30.0 }
+      ]
+      """
+    And a running ap-mount service
+    And the command log is noted
+    When the controller changes to tracking at azimuth 90.0 degrees and altitude 25.0 degrees
+    And the poll has read the controller twice
+    Then the controller did not receive ":RT9#" since the note
+
+  @wip
+  Scenario: The horizon profile is interpolated across north
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 90.0, "altitude_degrees": 5.0 },
+        { "azimuth_degrees": 270.0, "altitude_degrees": 25.0 }
+      ]
+      """
+    And a running ap-mount service
+    And the command log is noted
+    When the controller changes to tracking at azimuth 10.0 degrees and altitude 12.0 degrees
+    Then ":RT9#" reaches the controller after the note
+
+  @wip
+  Scenario: The altitude floor beside a profile goes unused
+    Given the configuration sets "mount.guard.min_altitude_degrees" to "40.0"
+    And the configuration sets "mount.guard.horizon" to:
+      """
+      [ { "azimuth_degrees": 0.0, "altitude_degrees": 0.0 } ]
+      """
+    And a running ap-mount service
+    And the command log is noted
+    When the controller changes to tracking at azimuth 90.0 degrees and altitude 20.0 degrees
+    And the poll has read the controller twice
+    Then the controller did not receive ":RT9#" since the note
+    And the service log holds an info line naming "min_altitude_degrees"
