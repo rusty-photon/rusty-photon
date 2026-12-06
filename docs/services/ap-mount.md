@@ -1498,7 +1498,11 @@ single value a table leaves unused at `info!`
 
 A table holds no more than 360 rows or points, and a profile with a
 point above 90° or a table with a limit outside [0, 6) h is refused,
-as the single values' ranges are. Neither the profile nor the table
+as the single values' ranges are. A row whose `east_hours` exceeds its
+`west_hours` is refused, naming the row: the guard judges an east
+excursion against W, so an E above W would let a slew under a meridian
+delay land where the next tick stops its tracking, and an E at most W
+only narrows the slews W allows. Neither the profile nor the table
 moves with the controller's site: each describes the rig's sky and its
 pier, and a rig moved to another site writes its own.
 
@@ -2330,7 +2334,7 @@ The serial variant of `transport`:
 | `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
 | `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
 | `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, and past which a slew under a meridian delay is refused east of the meridian, at every declination | `0.5` | finite, [0, 6); unused beside `meridian_limits` |
-| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); takes `west_limit_hours`' place |
+| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); `east_hours` at most `west_hours` in each row; takes `west_limit_hours`' place |
 | `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0` | finite, [−90, 90]; unused beside `horizon`; a negative floor is logged at `info!` at start |
 | `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; takes `min_altitude_degrees`' place; a negative point is logged at `info!` at start |
 | `mount.guard.tracking_grace` | How long `Tracking = true` past a limit holds for the slew that follows ([§ The guard](#the-guard)) | `60s` | [5 s, 10 min] |
@@ -2428,7 +2432,7 @@ TLS and Basic Auth, with the origin check on every `POST`
 | Path | Holds |
 |---|---|
 | `/setup` | The `transport` section: a selector of the two kinds, `tcp` and `serial`, and each kind's fields with the timings (the command timeout, the polling and slow-read intervals, the goto's silence and settle), each control named by its kind (`transport:tcp.host`, `transport:serial.baud_rate`), the unchosen kind's starting from its defaults; the `server` section, `server.tls` named as edited in the file; the Security section (`server.auth`); the device list |
-| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, each labelled as unused where a table is written, and its profile and table where configured, shown read-only and named as edited in the file (a save keeps the table as the file holds it), the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
+| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, each labelled as unused where a table is written, and its profile and table where configured, shown read-only with their rows and points and named as edited in the file (a save keeps the table as the file holds it); both need [rusty-photon-setup](../crates/rusty-photon-setup.md) to grow two things A8's code adds to it for every service, since a file-only field today shows only its name and its hints are the schema's static text: a file-only list of objects drawn read-only with its entries, and a field note that depends on what the file holds, the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
 | `/setup/v1/telescope/0/setup?controller` | The controller page, below |
 
 The shared pages draw no Timings disclosure: the timings sit among the
@@ -2743,7 +2747,8 @@ by its class.
   target's east excursion against E under a meridian delay;
 - the tables' interpolation: between rows and points, beyond the first
   and last row, across north, a single row or point, and the edges of
-  each range; a table taking its single value's place; a table out of
+  each range; a table taking its single value's place; a row with E
+  above W refused; a table out of
   order, with a repeat, empty or over 360 entries;
 - a target's azimuth from its hour angle, declination and latitude, in
   both hemispheres;
