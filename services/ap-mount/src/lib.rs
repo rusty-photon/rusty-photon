@@ -77,6 +77,7 @@ use tracing::{debug, info, warn};
 use crate::config::{CliOverrides, Config};
 use crate::controller::ControllerCell;
 use crate::device::{ControllerPages, MountDevice};
+use crate::guard::GuardLimits;
 use crate::manager::MountManager;
 use crate::motion::{Carried, Choices, Motion};
 use crate::setup::ApMountDriver;
@@ -337,12 +338,17 @@ fn report_controller(config: &Config, manager: &MountManager) {
             config.transport.link
         );
     }
-    let floor = config.mount.guard.min_altitude_degrees;
-    if floor < 0.0 {
+    let guard = GuardLimits::from(config.mount.guard.clone());
+    let lowest = guard.lowest_horizon();
+    if lowest < 0.0 {
+        let (_, field) = guard.horizon_at(0.0);
         info!(
-            "the guard's altitude floor (mount.guard.min_altitude_degrees) is {floor}°, below the \
-             horizon: tracking stops only below it"
+            "the guard's horizon ({field}) reaches {lowest}°, below the horizon: tracking stops \
+             only below it"
         );
+    }
+    for field in guard.unused_single_values() {
+        info!("{field} is unused: the guard's table in its place holds this limit");
     }
     if let (Some(lat), Some(lon)) = site {
         let (lat, lon) = (lat.degrees(), lon.east_degrees());

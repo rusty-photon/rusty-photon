@@ -276,7 +276,7 @@ impl MountManager {
             motion: Arc::clone(&motion),
             driver_motion,
             park: ParkSettings::from_config(config),
-            guard: GuardLimits::from(config.mount.guard),
+            guard: GuardLimits::from(config.mount.guard.clone()),
             polling_interval: config.transport.polling_interval,
             slow_read_interval: config.transport.slow_read_interval,
             start_stop_wait: config.mount.start_stop_wait,

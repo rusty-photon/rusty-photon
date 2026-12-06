@@ -1,9 +1,10 @@
 @serial
 Feature: The guard
-  The guard holds two limits: mount.guard.west_limit_hours, the
-  counterweight-up excursion in the mechanical hour angle (the zone is
-  west_limit to 12 - west_limit), and mount.guard.min_altitude_degrees,
-  against :GA#. At every tick, client or none, on an initialized
+  The guard holds two limits, each a single value or a table in its
+  place: the counterweight-up excursion in the mechanical hour angle
+  (mount.guard.west_limit_hours or mount.guard.meridian_limits; the zone
+  is W to 12 - W), and the horizon (mount.guard.min_altitude_degrees or
+  mount.guard.horizon), against :GA# at :GZ#. At every tick, client or none, on an initialized
   controller that is not parked, tracks and is not slewing, a reading in
   the zone or below the floor makes the guard take the motion lock, read
   again, end every pulse chain and send :RT9#; the next tick confirms
@@ -111,11 +112,10 @@ Feature: The guard
     When 2 polling intervals pass
     Then the controller is now "unparked and still"
 
-  # Stage A8: the meridian table and the horizon profile, each in its
-  # single value's place. The rows hold where :pS# reads West; where it
+  # The meridian table and the horizon profile, each in its single
+  # value's place. The rows hold where :pS# reads West; where it
   # reads East the guard's W is the smallest west_hours of any row.
 
-  @wip
   Scenario: The west limit at a declination between two rows is interpolated between them
     Given the configuration sets "mount.guard.meridian_limits" to:
       """
@@ -142,7 +142,6 @@ Feature: The guard
     Then ":RT9#" reaches the controller after the note
     And the service log holds a warn line naming "meridian_limits"
 
-  @wip
   Scenario: Beyond the last row the last row's west limit holds, not one extrapolated past it
     Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
     And the configuration sets "mount.guard.meridian_limits" to:
@@ -161,7 +160,6 @@ Feature: The guard
     When the service starts
     Then ":RT9#" reaches the controller after the note
 
-  @wip
   Scenario: A single value beside its table goes unused, and the start says so
     Given the configuration sets "mount.guard.meridian_limits" to:
       """
@@ -179,7 +177,6 @@ Feature: The guard
     And the controller is now "unparked and tracking"
     And the service log holds an info line naming "west_limit_hours"
 
-  @wip
   Scenario: A row whose east limit exceeds the table's smallest west limit refuses the start, naming the row
     Given the configuration sets "mount.guard.meridian_limits" to:
       """
@@ -192,7 +189,6 @@ Feature: The guard
     Then the start fails, naming "meridian_limits"
     And the start fails, naming "declination 30"
 
-  @wip
   Scenario: A table out of declination order refuses the start
     Given the configuration sets "mount.guard.meridian_limits" to:
       """
@@ -204,7 +200,6 @@ Feature: The guard
     When the service starts and fails
     Then the start fails, naming "meridian_limits"
 
-  @wip
   Scenario: A mount tracked past straight up is still inside the zone
     Given the controller is seeded with:
       | field               | value    |
@@ -216,7 +211,6 @@ Feature: The guard
     When the service starts
     Then ":RT9#" reaches the controller after the note
 
-  @wip
   Scenario: An east excursion within the west limit is left tracking
     Given the controller is seeded with:
       | field               | value    |
@@ -229,7 +223,6 @@ Feature: The guard
     Then the controller did not receive ":RT9#" since the note
     And the controller is now "unparked and tracking"
 
-  @wip
   Scenario: An east excursion deeper than the west limit has its tracking stopped
     Given the controller is seeded with:
       | field               | value    |
@@ -240,7 +233,6 @@ Feature: The guard
     When the service starts
     Then ":RT9#" reaches the controller after the note
 
-  @wip
   Scenario Outline: Where :pS# reads East the smallest west limit of the table holds
     The smallest W, 0.75 h at dec 20, differs from the first row's, the
     row at the mount's declination and the single value, unused beside
@@ -273,7 +265,6 @@ Feature: The guard
       | west | 1.0        | did not receive |
       | east | -11.0      | received        |
 
-  @wip
   Scenario: An east excursion is judged against W, not E
     The excursion of 0.5 h is past the row's E of 0.25 h and within its
     W of 1.0 h: the guard leaves it tracking.
@@ -294,7 +285,6 @@ Feature: The guard
     Then the controller did not receive ":RT9#" since the note
     And the controller is now "unparked and tracking"
 
-  @wip
   Scenario: Below the horizon profile between two points, tracking is stopped
     Given the configuration sets "mount.guard.horizon" to:
       """
@@ -309,7 +299,6 @@ Feature: The guard
     Then ":RT9#" reaches the controller after the note
     And the service log holds a warn line naming "horizon"
 
-  @wip
   Scenario: Above the horizon profile between two points, tracking goes on
     Given the configuration sets "mount.guard.horizon" to:
       """
@@ -324,7 +313,6 @@ Feature: The guard
     And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
 
-  @wip
   Scenario: The horizon profile is interpolated across north
     Given the configuration sets "mount.guard.horizon" to:
       """
@@ -338,7 +326,6 @@ Feature: The guard
     When the controller changes to tracking at azimuth 10.0 degrees and altitude 12.0 degrees
     Then ":RT9#" reaches the controller after the note
 
-  @wip
   Scenario: The altitude floor beside a profile goes unused
     Given the configuration sets "mount.guard.min_altitude_degrees" to "40.0"
     And the configuration sets "mount.guard.horizon" to:
