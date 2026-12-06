@@ -218,17 +218,18 @@ fn extract_ap_park(
 /// Read-as-`Value` + atomic-rename pattern: load the file as
 /// `serde_json::Value`, mutate **only** the `mount.park_ra_ticks` and
 /// `mount.park_dec_ticks` keys, serialise pretty-printed, write via a
-/// `tempfile::NamedTempFile` in the same directory, `persist` to swap
-/// it in atomically. Every other field of the JSON file — known and
-/// unknown — is preserved as a JSON value. Operator-level formatting
+/// `tempfile::NamedTempFile` in the same directory, rename it into place
+/// atomically ([`write_atomically`]). Every other field of the JSON
+/// file — known and unknown — is preserved as a JSON value.
+/// Operator-level formatting
 /// (insertion-order of unrelated keys, custom indentation, comments
 /// disguised as fields) is not preserved byte-for-byte because the
 /// round-trip pretty-prints the whole document; the *semantic* content
 /// outside the two park keys is unchanged.
 ///
-/// Durability: fsync the staged file before rename (`tempfile::persist`
-/// uses POSIX `rename(2)`), then fsync the parent directory after
-/// rename so the directory entry update is itself durable. Mirrors
+/// Durability: fsync the staged file before the rename, then fsync the
+/// parent directory after it so the directory entry update is itself
+/// durable. Mirrors
 /// `services/rp/src/persistence/document.rs::write_sidecar_sync`.
 ///
 /// The driver never re-serialises its in-memory typed `Config` here:
@@ -259,15 +260,16 @@ pub(super) fn write_park_to_config(
 /// Read-as-`Value` + atomic-rename pattern: load the file as
 /// `serde_json::Value`, mutate **only** the listed `mount` keys,
 /// serialise pretty-printed, write via a `tempfile::NamedTempFile` in
-/// the same directory, `persist` to swap it in atomically. Every other
-/// field — known and unknown — is preserved as a JSON value. Operator
+/// the same directory, rename it into place atomically
+/// ([`write_atomically`]). Every other field — known and unknown — is
+/// preserved as a JSON value. Operator
 /// formatting (key order, indentation) is not preserved byte-for-byte
 /// because the round-trip pretty-prints the whole document; the
 /// *semantic* content outside the listed keys is unchanged.
 ///
-/// Durability: fsync the staged file before rename (`tempfile::persist`
-/// uses POSIX `rename(2)`), then fsync the parent directory after
-/// rename so the directory entry update is itself durable. Mirrors
+/// Durability: fsync the staged file before the rename, then fsync the
+/// parent directory after it so the directory entry update is itself
+/// durable. Mirrors
 /// `services/rp/src/persistence/document.rs::write_sidecar_sync`.
 ///
 /// The driver never re-serialises its in-memory typed `Config` here:
@@ -339,7 +341,7 @@ pub fn write_atomically(path: &Path, contents: &str) -> crate::error::Result<()>
         .map_err(|e| StarAdvError::Config(format!("fsync temp file: {e}")))?;
     // Replaces the file even while another process holds it open for
     // reading, which `tempfile`'s own `persist` cannot on Windows.
-    rusty_photon_config::persist_replacing(tmp.into_temp_path(), path)
+    rusty_photon_config::persist_replacing(tmp, path)
         .map_err(|e| StarAdvError::Config(format!("atomic rename to {}: {e}", path.display())))?;
     // fsync the parent directory so the rename itself is durable.
     // Windows can't open a directory as a regular file handle, so this

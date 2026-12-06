@@ -817,8 +817,7 @@ fn write_sidecar_sync(final_path: &Path, body: &[u8]) -> Result<()> {
     tmp.as_file().sync_all()?;
     // Replaces the sidecar even while another process holds it open for
     // reading, which `tempfile`'s own `persist` cannot on Windows.
-    rusty_photon_config::persist_replacing(tmp.into_temp_path(), final_path)
-        .map_err(RpError::Io)?;
+    rusty_photon_config::persist_replacing(tmp, final_path).map_err(RpError::Io)?;
     // fsync the parent directory so the rename itself is durable. Windows
     // can't open a directory as a regular file handle, so this is unix-only.
     #[cfg(unix)]

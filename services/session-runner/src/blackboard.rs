@@ -384,7 +384,7 @@ pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), Blackbo
         .map_err(|e| write_err(e.to_string()))?;
     // Replaces the file even while a reader of the blackboard holds it
     // open, which `tempfile`'s own `persist` cannot on Windows.
-    rusty_photon_config::persist_replacing(tmp.into_temp_path(), final_path)
+    rusty_photon_config::persist_replacing(tmp, final_path)
         .map_err(|e| write_err(e.to_string()))?;
     // fsync the parent directory so the rename itself is durable. Windows
     // cannot open a directory as a regular file handle, so unix-only.

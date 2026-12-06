@@ -76,7 +76,7 @@ where
     staged.as_file().sync_all()?;
 
     // Atomic rename, which removes the staging file if it fails.
-    rusty_photon_config::persist_replacing(staged.into_temp_path(), path).map_err(FitsError::Io)?;
+    rusty_photon_config::persist_replacing(staged, path).map_err(FitsError::Io)?;
 
     // fsync the parent directory entry. Windows can't open a directory
     // as a regular file handle, so unix-only.
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn failed_persist_cleans_up_staging_file() {
-        // Force `persist` to fail by parking a directory at the target
+        // Force the rename to fail by parking a directory at the target
         // path — `rename(file, dir)` is rejected on both POSIX and
         // Windows.
         let dir = tempfile::tempdir().unwrap();
