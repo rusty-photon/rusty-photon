@@ -204,7 +204,8 @@ qhyccd-rs = { path = "crates/qhyccd-rs" }
 # `main` with every change of ours that upstream does not have yet —
 # `Connecting` counts in-flight operations, non-finite float parameters are
 # refused, the setup pages sit on the specification's paths, the client matches
-# a listed `DeviceType` without regard to case, and a duration in seconds
+# a listed `DeviceType` without regard to case and reads a response without
+# `ErrorNumber` / `ErrorMessage` as a success, and a duration in seconds
 # serializes as the closest double. Drop the fork for upstream once all of them
 # are merged there (docs/workspace.md "Build Notes").
 ascom-alpaca = { git = "https://github.com/rusty-photon/ascom-alpaca-rs.git", branch = "integration", default-features = false }

@@ -1023,8 +1023,13 @@ green-PR/red-nightly gap at no cost: `display` adds only
   `rusty-photon/ascom-alpaca-rs.git` (branch `integration`,
   `default-features = false`) — an org fork of `RReverser/ascom-alpaca-rs`
   whose `integration` branch is upstream `main` with every change of ours
-  upstream does not have yet, so the pin follows one branch. Each change also
-  lives on a branch of its own in the fork:
+  upstream does not have yet, so the pin follows one branch. It moves forward
+  by merge only, so every commit a lock has pinned stays on it. Each change
+  also has a branch of its own in the fork, an upstream pull request's source;
+  the setup pages' branch (`feature/spec-setup-pages`) and the
+  DurationInSec fix's (`fix/duration-in-sec-closest-double`, stacked on it)
+  still carry an older copy of the `Connecting` fix, which an upstream pull
+  request from them leaves out:
   - **`Connecting` counts operations.** Upstream tracks in-flight Platform 7
     `Connect` / `Disconnect` operations in a set keyed by device, so several
     outstanding at once collapse to one entry and the first to finish reports
@@ -1066,6 +1071,15 @@ green-PR/red-nightly gap at no cost: `display` adds only
     `LastExposureDuration` reaches clients as `1.1179999999999999`. The fork
     parses the exact decimal `"{secs}.{nanos:09}"` into the `f64`. Not
     offered upstream yet.
+  - **A response without `ErrorNumber` and `ErrorMessage` is a success.**
+    The specification puts both fields on every response, and upstream's
+    client refuses one without them (``missing field `ErrorNumber` ``), so
+    rp can neither connect nor read a device whose server leaves them out —
+    as Starfront's site safety monitors and weather station do on every
+    reply. The fork reads a missing number as success and a missing message
+    as empty, as ASCOM's own clients do; a number given alone still reports
+    its error. Branch `fix/tolerate-missing-error-fields`, not offered
+    upstream yet.
 
   The branch also carries a documentation correction to the crate's ConformU
   `settings_file` docs, offered upstream as
