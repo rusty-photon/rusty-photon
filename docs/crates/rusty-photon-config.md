@@ -25,10 +25,11 @@ and this document does not.
 - Save atomically, keeping the replaced file's owner and mode (`save`).
 - Rename a staged file into place, replacing the file there even while
   another process holds it open for reading (`persist_replacing`). Every
-  atomic write in the workspace commits through it, and `clippy.toml`
-  disallows `tempfile`'s `persist`: on Windows that is a bare `MoveFileExW`,
-  refused with `ERROR_ACCESS_DENIED` while any other handle holds the
-  destination open.
+  write that stages a `tempfile::NamedTempFile` commits through it, and
+  `clippy.toml` disallows `tempfile`'s `persist`: on Windows that is a bare
+  `MoveFileExW`, refused with `ERROR_ACCESS_DENIED` while any other handle
+  holds the destination open. Writers that stage a sibling file by name and
+  call `std::fs::rename` themselves get the same replace.
 
 ## `ConfigFile`: what a config file must hold
 

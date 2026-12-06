@@ -449,8 +449,9 @@ pub fn save(path: &Path, value: &Value) -> std::io::Result<()> {
 /// Rename the staged file onto `path`, replacing the file there — even one another process holds
 /// open for reading.
 ///
-/// Every atomic write in the workspace commits through this; `clippy.toml` disallows
-/// `tempfile`'s `persist` in its favour.
+/// Every write that stages a `tempfile::NamedTempFile` commits through this, and `clippy.toml`
+/// disallows `tempfile`'s `persist` in its favour. Writers that stage a sibling file by name and
+/// call [`std::fs::rename`] themselves get the same replace.
 ///
 /// On Windows `persist` is a bare `MoveFileExW`, which is refused with `ERROR_ACCESS_DENIED` while
 /// any other handle holds the destination open (a reader of the file, a test polling it, an
