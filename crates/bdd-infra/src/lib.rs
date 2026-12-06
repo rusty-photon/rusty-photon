@@ -256,6 +256,9 @@ pub use conformu::{run_conformu, run_conformu_from_settings, ConformuRun, FullRu
 #[cfg(feature = "tls-auth")]
 pub mod tls_auth;
 
+#[cfg(feature = "tls-auth")]
+pub mod mcp_host_allowlist;
+
 #[cfg(feature = "setup-pages")]
 pub mod setup_pages;
 

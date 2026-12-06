@@ -9,6 +9,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use bdd_infra::mcp_host_allowlist::{McpHostAllowlistState, McpHostAllowlistWorld};
 use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{McpTestClient, OmniSimHandle};
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
@@ -61,6 +62,8 @@ pub struct GuideDarksWorld {
 
     // --- TLS + auth smoke test (`auth.feature`) ---
     pub tls_auth: TlsAuthState,
+    /// The status the MCP `Host` allowlist probe was answered with.
+    pub mcp_host_allowlist: McpHostAllowlistState,
 
     /// Doctor-subcommand smoke state (staged config file + run output)
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
@@ -83,6 +86,7 @@ impl Default for GuideDarksWorld {
             background_calls: Vec::new(),
             held_lease: None,
             tls_auth: TlsAuthState::default(),
+            mcp_host_allowlist: McpHostAllowlistState::default(),
             doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState::default(),
         }
     }
@@ -107,6 +111,12 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for GuideDarksWorld {
 
     fn valid_config(&self) -> Value {
         provider_config("http://127.0.0.1:1/mcp", "http://127.0.0.1:1")
+    }
+}
+
+impl McpHostAllowlistWorld for GuideDarksWorld {
+    fn mcp_host_allowlist(&mut self) -> &mut McpHostAllowlistState {
+        &mut self.mcp_host_allowlist
     }
 }
 

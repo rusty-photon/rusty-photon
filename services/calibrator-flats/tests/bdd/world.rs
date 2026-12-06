@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bdd_infra::mcp_host_allowlist::{McpHostAllowlistState, McpHostAllowlistWorld};
 use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{
     build_calibrator_flats_config, CameraConfig, CoverCalibratorConfig, FilterWheelConfig,
@@ -71,6 +72,8 @@ pub struct CalibratorFlatsWorld {
 
     // --- TLS + auth smoke test (`auth.feature`) ---
     pub tls_auth: TlsAuthState,
+    /// The status the MCP `Host` allowlist probe was answered with.
+    pub mcp_host_allowlist: McpHostAllowlistState,
 
     /// Doctor-subcommand smoke state (staged config file + run output)
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
@@ -99,6 +102,7 @@ impl Default for CalibratorFlatsWorld {
             background_calls: Vec::new(),
             held_lease: None,
             tls_auth: TlsAuthState::default(),
+            mcp_host_allowlist: McpHostAllowlistState::default(),
             doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState::default(),
         }
     }
@@ -114,6 +118,12 @@ impl bdd_infra::doctor_smoke::DoctorSmokeWorld for CalibratorFlatsWorld {
         let mut config = TlsAuthSmokeWorld::base_test_config(self);
         config["server"] = serde_json::json!({ "port": 0 });
         config
+    }
+}
+
+impl McpHostAllowlistWorld for CalibratorFlatsWorld {
+    fn mcp_host_allowlist(&mut self) -> &mut McpHostAllowlistState {
+        &mut self.mcp_host_allowlist
     }
 }
 
