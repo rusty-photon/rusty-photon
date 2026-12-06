@@ -26,7 +26,7 @@ but PHD2 could expose on it while guiding. The native guider
 ([guider.md](../services/guider.md)) is an Alpaca client of a guide
 camera that its vendor driver serves to `rp` too, and `rp` already
 captures through it while the guider is idle
-([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard)).
+([rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard)).
 The provider's training run on a guiding train does exactly that. What
 the guide-metric sweep still offers is focus without stopping guiding,
 and that costs more than it saves:

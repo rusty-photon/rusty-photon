@@ -252,7 +252,7 @@ here.
 | [rusty-photon-process](../crates/rusty-photon-process/) | `crates/rusty-photon-process` | Bounded subprocess execution: `Bounded` runs a command to completion under a deadline, drains each output stream while it runs (whole up to a limit, its head or tail, not at all, or passed through, plus an optional line callback), and on expiry sends the graceful signal, waits a grace period and force-kills the child's whole tree — its own session's process group on Unix, its job object on Windows — then reaps it. Also owns `shell`, the one `sh -c` / `cmd /C` builder. Blocking (`run`) or awaitable (`spawn()?.await`) from one runtime-free implementation, so the synchronous `rusty-photon-doctor-checks` uses it without tokio. Long-lived supervised children (`ServiceHandle`, OmniSim) are out of scope. Used by `rusty-photon-doctor-checks`, `doctor`, `plate-solver`, `sentinel`, and `bdd-infra`'s `conformu` feature. See [`docs/crates/rusty-photon-process.md`](crates/rusty-photon-process.md). |
 | [rusty-photon-rolling-stats](../crates/rusty-photon-rolling-stats/) | `crates/rusty-photon-rolling-stats` | Time-windowed rolling statistics over timestamped samples: `SensorMean`, the sliding-window mean an `ObservingConditions` device serves its readings from. Dependency-free `std`-only by design — a rolling mean is wanted anywhere something is sampled on a cadence, so no consumer should inherit `ascom-alpaca` to get one. The window is applied on *read*, so a sampler that stops reads as "no value" rather than as an aged-out average. Its `observing_conditions` module holds the policy the three drivers share: `AveragePeriod` onto a window (zero, and any period shorter than three poll intervals, becomes the instantaneous window) and the empty-name `TimeSinceLastUpdate` over several means. `SquareSums` is the cumulative counterpart: a count and sum of squares never reset, read at both ends of an interval and subtracted into its RMS. Used by `ppba-driver`, `upbv2-driver` and `gemini-powerbox-adv3-driver` (the means), and `rp` and the `guider` service (the guide error's running totals). See [`docs/crates/rusty-photon-rolling-stats.md`](crates/rusty-photon-rolling-stats.md). |
 | [rusty-photon-config](../crates/rusty-photon-config/) | `crates/rusty-photon-config` | Shared config-path resolution, first-run `UniqueID` materialization, loading a config file as the service's `ConfigFile` type, and the per-service half of the setup pages (`driver`: the `ConfigurableDriver` trait, `FieldError`, `DeviceSection`, `SaveDisposition`). See [`docs/crates/rusty-photon-config.md`](crates/rusty-photon-config.md) for the bootstrap and loading, [`docs/crates/rusty-photon-setup.md`](crates/rusty-photon-setup.md) for the pages. |
-| [rusty-photon-server-config](../crates/rusty-photon-server-config/) | `crates/rusty-photon-server-config` | The `server` block of every service's config, in three `deny_unknown_fields` shapes: `ServerConfig` for a plain HTTP API, `AlpacaServerConfig` for an Alpaca driver (adding the discovery responder's port) and `AdvertisingServerConfig` for a service that advertises its own URL (adding `advertised_url`; `rp`). Every service and `doctor` take the block from here, so the shape a service accepts is the shape doctor checks. It also holds the `doctor.toml` parser that doctor and every service's parity test share (`doctor_toml`), the guard against explicit nulls in a persisted config (`unset`), and the operator switch-label map the three powerbox drivers embed (`switch_labels`). |
+| [rusty-photon-server-config](../crates/rusty-photon-server-config/) | `crates/rusty-photon-server-config` | The `server` block of every service's config, in three `deny_unknown_fields` shapes: `ServerConfig` for a plain HTTP API, `AlpacaServerConfig` for an Alpaca driver (adding the discovery responder's port) and `AdvertisingServerConfig` for a service whose MCP endpoint another process dials by a name the service cannot derive (adding `advertised_url`, whose authority joins the endpoint's `Host` allowlist; `rp` and the tool providers `calibrator-flats`, `focus-model`, `guide-darks`). Every service and `doctor` take the block from here, so the shape a service accepts is the shape doctor checks. It also holds the `doctor.toml` parser that doctor and every service's parity test share (`doctor_toml`), the guard against explicit nulls in a persisted config (`unset`), and the operator switch-label map the three powerbox drivers embed (`switch_labels`). |
 | [rusty-photon-service-lifecycle](../crates/rusty-photon-service-lifecycle/) | `crates/rusty-photon-service-lifecycle` | Unified service lifecycle: tokio runtime + signal handlers + optional Windows SCM, exposing a single `Shutdown` handle across the workspace. See [`docs/crates/rusty-photon-service-lifecycle.md`](crates/rusty-photon-service-lifecycle.md). |
 | [rusty-photon-setup](../crates/rusty-photon-setup/) | `crates/rusty-photon-setup` | The HTML setup pages a service serves for its own configuration — the two the Alpaca Management API defines, `/setup` and `/setup/v1/{type}/{n}/setup`: the schema walker and the form coercion, the renderer with its inline stylesheet, the save (the submission overlaid on the page's section of the *file*, typed, validated, persisted, the reload fired after the response), the cross-site check every `POST` passes, and the Security section that turns a username and password into `server.auth` with an Argon2id hash. Depends on neither `ascom-alpaca` nor any service: a driver reaches it through `rusty-photon-driver`'s glue (`device_setup_request`, `ServerPages`). Every Alpaca driver, `rp` and `ui-htmx` serve their own pages on it. See [`docs/crates/rusty-photon-setup.md`](crates/rusty-photon-setup.md). |
 | [rusty-photon-doctor-checks](../crates/rusty-photon-doctor-checks/) | `crates/rusty-photon-doctor-checks` | What central `doctor` and the per-service `doctor` subcommands share: the SDK-free hardware facts and predicates behind the `hardware.*` checks, the report schema, the text renderer, and the runner every service binary's `doctor` subcommand calls. See [doctor.md](services/doctor.md). |
@@ -261,7 +261,7 @@ here.
 | [rp-plate-solver](../crates/rp-plate-solver/) | `crates/rp-plate-solver` | HTTP client for the `plate-solver` rp-managed service, used by `rp`'s `plate_solve` MCP tool. See [ADR-005](decisions/005-plate-solver.md). |
 | [rp-mcp-client](../crates/rp-mcp-client/) | `crates/rp-mcp-client` | The MCP client of `rp`'s `/mcp` endpoint that every first-party consumer builds through: rmcp's streamable HTTP over a `rusty-photon-tls` client, the observatory credential sent only over verified HTTPS, `rp`'s result convention with request failures, tool failures and the safety refusal kept apart, a pinned protocol revision, and the train lease a tool provider's run works under (`lease`). Used by `calibrator-flats`, `focus-model`, `guide-darks`, `planetarium-bridge`, `polar-align`, `session-runner`, `ui-htmx` and `rp`. See [ADR-017](decisions/017-standard-mcp-client-construction.md) and [ADR-027](decisions/027-mcp-credentials-ride-https-verified-by-pin-or-platform-roots.md). |
 | [rp-image-analysis](../crates/rp-image-analysis/) | `crates/rp-image-analysis` | The image kernels `rp` and the guider share, pure and generic over the pixel type (`u16`, `i32`) of an `ArrayView2`: the sigma-clipped background, star detection and centroids, the half-flux radius, aperture measurement at detected or listed positions, the 2-D Gaussian fit, the saturation level, per-star and median signal-to-noise ratio, and frame statistics. Used by `rp`'s measuring tools and by the guider's core, `rp-guiding`. `cargo run --release -p rp-image-analysis --example kernel_timing` times them on synthetic guide frames. |
-| [rp-guider](../crates/rp-guider/) | `crates/rp-guider` | The types and HTTP client of the guider's contract ([`guider.md`](services/guider.md) § HTTP API), used by `rp`'s guiding MCP tools, its guide run watch, its guide camera guard and the safety enforcer's stop-guiding-on-unsafe step. |
+| [rp-guider](../crates/rp-guider/) | `crates/rp-guider` | The types and HTTP client of the guider's contract ([`guider.md`](services/guider.md) § HTTP API), used by `rp`'s guiding MCP tools, its guide run watch and the safety enforcer's stop-guiding-on-unsafe step. |
 | [rp-guiding](../crates/rp-guiding/) | `crates/rp-guiding` | The guider's core, without I/O ([`guider.md`](services/guider.md) § Pieces). It holds the frame a guider measures (a camera's frame read for its sensor type, an RGGB mosaic summed 2 × 2, its full-scale pixels marked, its background from a sample of at least 50,000 pixels), the selection of up to `stars.max` guide stars, and their measurement in each frame after it: which are usable by the signal-to-noise test and by where the other stars place them or the flux test, and the frame's offset, the median of theirs. It holds the calibration too: its legs of pulses, each axis's angle and rate, the cross-checks, and when a record serves a run. And it holds the control: the RA and Dec controllers, the minimum move, the pulse bounds, the runaway stop, dither and settling, tested in closed-loop runs through `guide-simulator`. The `guider` service uses it, and holds the states and the statistics itself. `guide-darks` uses its Alpaca ImageBytes codec and its sampled background to make and send each master dark. |
 | [qhyccd-rs](../crates/qhyccd-rs/) | `crates/qhyccd-rs` (+ nested `libqhyccd-sys`) | Vendored first-party safe bindings for the proprietary QHYCCD SDK; `libqhyccd-sys` holds the raw FFI. Used by `qhy-camera`. See [ADR-009](decisions/009-vendor-qhyccd-rs.md). |
 | [zwo-rs](../crates/zwo-rs/) | `crates/zwo-rs` (+ nested `libzwo-sys`) | Vendored first-party safe bindings for the ZWO ASI camera + EFW filter-wheel + EAF focuser SDK (MIT); `libzwo-sys` holds the raw FFI. Used by `zwo-camera` and `zwo-focuser`. See [ADR-008](decisions/008-zwo-camera-native-sdk-ffi.md) + [ADR-010](decisions/010-vendor-zwo-rs.md). |
@@ -1020,15 +1020,22 @@ green-PR/red-nightly gap at no cost: `display` adds only
 ## Build Notes
 
 - The `ascom-alpaca` crate is a git dependency on
-  `rusty-photon/ascom-alpaca-rs.git` (branch `feature/spec-setup-pages`,
+  `rusty-photon/ascom-alpaca-rs.git` (branch `integration`,
   `default-features = false`) — an org fork of `RReverser/ascom-alpaca-rs`
-  carrying **two** server-side fixes, stacked on one branch:
+  whose `integration` branch is upstream `main` with every change of ours
+  upstream does not have yet, so the pin follows one branch. Each change also
+  lives on a branch of its own in the fork:
   - **`Connecting` counts operations.** Upstream tracks in-flight Platform 7
     `Connect` / `Disconnect` operations in a set keyed by device, so several
     outstanding at once collapse to one entry and the first to finish reports
-    `Connecting == false` on behalf of the rest. The fork counts them instead.
-    Offered upstream as
+    `Connecting == false` on behalf of the rest. The fork counts them instead,
+    and exposes Platform 7 `Connect` and `Disconnect` on the `Device` trait,
+    with defaults that keep every implementor working. Offered upstream as
     [ascom-alpaca-rs pull request 23](https://github.com/RReverser/ascom-alpaca-rs/pull/23).
+  - **Non-finite float parameters are refused.** A `NaN` or infinite value
+    in a float parameter is answered `INVALID_VALUE` rather than passed to
+    the device. Offered upstream as
+    [ascom-alpaca-rs pull request 25](https://github.com/RReverser/ascom-alpaca-rs/pull/25).
   - **The setup pages where the specification puts them.** Upstream serves the
     device setup page at `/api/v1/{type}/{n}/setup`, a path no specification
     defines, answers 404 on the Management API's
@@ -1043,10 +1050,30 @@ green-PR/red-nightly gap at no cost: `display` adds only
     action route, and has the client fetch the specification's path. Not
     offered upstream yet; when it is, it goes as two pull requests, one for
     the paths and statuses and one for the hooks.
+  - **The client matches a listed `DeviceType` without regard to case.**
+    Upstream's client accepts only the PascalCase variant names in
+    `configureddevices`, so a third-party server that lists the lower-case
+    path spelling (`"rotator"`, as the Pegasus Astro Falcon Rotator 2 does,
+    and `"safetymonitor"`, as Starfront's site safety monitors do) is
+    skipped as an unsupported type, and rp finds no device on it. The
+    Management API describes the field only by example ("such as Telescope,
+    Camera, Focuser"); its lower-case rule is for the URL path. The fork
+    compares each listed name with the kind's path name ignoring ASCII case;
+    serialization is unchanged. Not offered upstream yet.
+  - **A duration in seconds serializes as the closest double.** Upstream
+    writes a camera duration through `Duration::as_secs_f64()`, which rounds
+    twice when the duration has whole seconds, so a 1.118 s
+    `LastExposureDuration` reaches clients as `1.1179999999999999`. The fork
+    parses the exact decimal `"{secs}.{nanos:09}"` into the `f64`. Not
+    offered upstream yet.
 
-  **When both merge upstream, point the pin back at upstream `main`.**
-  Once upstream publishes a crates.io release containing both, switch to
-  a versioned dependency. The pin's own comment in the workspace
+  The branch also carries a documentation correction to the crate's ConformU
+  `settings_file` docs, offered upstream as
+  [ascom-alpaca-rs pull request 26](https://github.com/RReverser/ascom-alpaca-rs/pull/26).
+
+  **When every change merges upstream, point the pin back at upstream
+  `main`.** Once upstream publishes a crates.io release containing them,
+  switch to a versioned dependency. The pin's own comment in the workspace
   `Cargo.toml` says the same; keep the two in step.
 - `.cargo/config.toml` sets `AWS_LC_SYS_USE_SYSTEM=0` for every Cargo build.
   Left unset, `aws-lc-sys`'s build script probes `OPENSSL_DIR` and then

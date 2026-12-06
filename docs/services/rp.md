@@ -1564,7 +1564,7 @@ Operators can move any tool across the line with `safety.gate`
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `start_guiding` | Gated | recalibrate (optional), settle_pixels / settle_time / settle_timeout (optional; per-call > `equipment.mount.guiding` config > service default, field by field), lease_id (optional, a held [train lease](#train-lease)) | state, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, sample_count | Start guiding and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use; what a start keeps of a run it finds is in [guider.md § `guiding/start`](guider.md#post-apiv1guidingstart). Refused when the guider's camera or mount is not the one `rp` holds (§ [Guider Service](#guider-service)), at once without the lease when a [train lease](#train-lease) holds the guiding train or claims the mount, and at once while a capture through the guide camera holds the [guide camera guard](#the-guide-camera-guard), until stage L6 retires it |
+| `start_guiding` | Gated | recalibrate (optional), settle_pixels / settle_time / settle_timeout (optional; per-call > `equipment.mount.guiding` config > service default, field by field), lease_id (optional, a held [train lease](#train-lease)) | state, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, sample_count | Start guiding and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use; what a start keeps of a run it finds is in [guider.md § `guiding/start`](guider.md#post-apiv1guidingstart). Refused when the guider's camera or mount is not the one `rp` holds (§ [Guider Service](#guider-service)), and at once without the lease when a [train lease](#train-lease) holds the guiding train or claims the mount |
 | `stop_guiding` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | state | Stop the guider's run or loop and block until its exposure has ended and no pulse is in flight (idempotent) |
 | `dither` | Gated | pixels (optional; falls back to the guiding config's `dither_pixels`), unit (optional: `guide_px` default \| `main_px` \| `arcsec`), ra_only (optional), settle_* as in `start_guiding`, lease_id (optional, a held [train lease](#train-lease)) | as `start_guiding` | Move the guider's lock and block until re-settled. `unit` says how the per-call `pixels` amount is read — see the note below. The guider refuses a dither outside `guiding`, a paused or star-lost run included. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
 | `pause_guiding` | Ungated | full (optional), lease_id (optional; a securing call passes every [train lease](#train-lease)) | state | Pause guide corrections (e.g., during readout); `full` also stops the guide frames |
@@ -1889,22 +1889,16 @@ Captures through different cameras never wait for each other.
   permit and never delays a pending slew or dither. Nothing in `rp`
   holds the gate and then waits for a camera, so the two waits cannot
   deadlock.
-- **The guide camera, under the guide camera guard.** The guider
-  exposes on the guiding train's camera whenever a client has asked it
-  to loop, calibrate or guide, so a capture through that camera holds
-  the [guide camera guard](#the-guide-camera-guard) for as long as it
-  holds the camera's slot, under a [train lease](#train-lease) or not.
-  It takes the guard after the slot, and reads the guider's state
-  before it takes the gate. A start of guiding in flight, a guider that
-  is not `idle` and a guider whose state cannot be read each fail the
-  capture at once, naming the start, the state or the error, before
-  anything is written to the camera. A guider that restarts mid-exposure does
-  not end the capture: a guider starts idle and exposes only when
-  asked. With no guider configured the capture runs as any other.
-  Stage L6 retires the guard ([Train Lease](#train-lease)): a lease
-  keeps other workflows off the guiding train, and a workflow that
-  captures through the guide camera while it guides stops guiding
-  first.
+- **The guide camera.** The guider exposes on the guiding train's
+  camera whenever a client has asked it to loop, calibrate or guide,
+  and Alpaca gives a camera one exposure, one image slot and one set of
+  settings for all its clients, so a capture through that camera and a
+  run of the guider's must not overlap. Keeping them apart is the
+  holder's: a [train lease](#train-lease) keeps every other workflow off
+  the guiding train, and a workflow that captures through the guide
+  camera while it guides stops guiding first. `rp` reads the guider's
+  state before no capture, and refuses no capture or start of guiding
+  for the camera's sake ([Guider Service](#guider-service)).
 - **Cancel-aware.** The wait is raced against the call's cancellation,
   like the motion-gate acquire ([In-Flight Tool
   Calls](#in-flight-tool-calls)). A call cancelled while it waits — its
@@ -2309,10 +2303,8 @@ knows the angle has changed
    guiding config's settle values, which calibrates at the new
    angle. The tool waits for that start as `start_guiding` does, the
    calibration included, on top of the move's own ceiling. The start
-   is checked and guarded as `start_guiding` is: the
-   [check of the guider's devices](#guider-service) runs first, and a
-   capture through the guide camera that holds the
-   [guide camera guard](#the-guide-camera-guard) refuses it at once.
+   is checked as `start_guiding` is: the
+   [check of the guider's devices](#guider-service) runs first.
    A ladder that will bring a run back to guiding, the resume or the
    start, meets the [train lease](#train-lease)'s rule for guiding
    before step 1 pauses anything: while a lease other than the one the
@@ -4098,7 +4090,10 @@ supervisor's re-establish (§ [Device Session
 Recovery](#device-session-recovery)):
 
 1. `rp` reads the server's `configureddevices` list and takes the entry
-   at `device_number` among the entries of the kind. That is the read
+   at `device_number` among the entries of the kind. The kind is matched
+   against the listed `DeviceType` without regard to case: the
+   specification's examples are PascalCase, and a third-party server may
+   list the lower-case path spelling (`"rotator"`). That is the read
    that locates the device anyway, so the pin adds no request, and the
    identity checked is the one listed for the very entry whose device
    URL `rp` binds.
@@ -4754,8 +4749,8 @@ other boxes.
 camera whose first exposure after a power cycle under a live SDK reads
 out for a minute or more and returns an all-zero frame
 ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
-decision 11). It takes the camera's capture slot and the guide camera
-guard as `capture` does, and keeps nothing: it writes no FITS file and
+decision 11). It takes the camera's capture slot as `capture` does,
+and keeps nothing: it writes no FITS file and
 no exposure document, and emits no exposure events, because a test
 frame is no data and would land among the night's darks.
 
@@ -5009,10 +5004,9 @@ focus tool. A focuser an imaging train holds is focused through the
 imaging camera alone, the guide camera being taken as parfocal with it,
 so the AF sequence runs such a focuser in an imaging train; only a
 focuser no imaging train holds is swept through the guide camera. A
-client's capture through a guiding train's camera holds the
-[guide camera guard](#the-guide-camera-guard) and goes ahead only with
-the guider `idle`, under a [train lease](#train-lease) or not, until
-stage L6 retires the guard. A focus provider's sweep through the guide
+client that captures through a guiding train's camera while it guides
+stops guiding first, since `rp` keeps no guard between the two. A
+focus provider's sweep through the guide
 camera stops a guiding run before it, and re-centres the target and
 starts guiding again after it, all under the run's lease, which keeps
 every other workflow off the train
@@ -5208,7 +5202,7 @@ auto-flip.
 The lease below is designed in
 [`docs/plans/train-leases.md`](../plans/train-leases.md)
 ([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md))
-and built. Stage L6 retires the guide camera guard.
+and built.
 
 A **train lease** is a workflow's claim on the trains it works with. At
 most one workflow holds a train at a time. A workflow takes one lease
@@ -5309,8 +5303,7 @@ the call in flight on it, if any, to finish, so a capture or a move
 already under way ends before the lease is granted; the wait is bounded
 by that call's own deadline, and can be cancelled. A cancellation or a
 release gives back what was already taken and fails the acquire. The
-lease takes no motion gate permit and no guide camera guard, and reads
-no guider.
+lease takes no motion gate permit, and reads no guider.
 
 **The lease's life.** A lease has no fixed duration.
 
@@ -5458,11 +5451,10 @@ train, drains its camera or claims the mount, and runs otherwise: the
 workflow that holds them carries its lease's id, and the guider exposes
 on the guide camera under it. A night
 takes one lease for the main and the guiding train and the mount, and
-calls `start_guiding` with it. Until stage L6, the
-[guide camera guard](#the-guide-camera-guard) still keeps a capture
-through the guide camera and a start of guiding apart, call by call, and
-no lease holds it. From L6 there is no guard: a workflow that captures
-through the guide camera while it guides stops guiding first.
+calls `start_guiding` with it. A workflow that captures through the
+guide camera while it guides stops guiding first: `rp` keeps no guard
+between a capture through the guide camera and the guider's run
+([Guider Service](#guider-service)).
 
 **The listing and the force release.** `list_train_leases` lists every
 live lease: its `handle`, its trains, whether it claims the mount, its
@@ -5518,9 +5510,7 @@ the observatory credential once the guider's own `server.auth` is on
 **The guider service is built** ([`guider.md`](guider.md)) and has not
 yet guided on sky, so no rig guides under `rp` yet. `rp`'s side of its
 contract is built: the guider tools, the check and the
-watch below, the [guide camera guard](#the-guide-camera-guard) that a
-capture through the guide camera and a start of guiding hold until
-stage L6 of the [train leases plan](../plans/train-leases.md), the
+watch below, the
 rotate-while-guiding ladder
 ([Rotator Tool Details](#rotator-tool-details)) and the sidecar's
 `guiding` block ([Rig state](#rig-state)). Its scenarios run against
@@ -5539,8 +5529,8 @@ mechanism as any other equipment.
 configured apart: the guider's in its own `devices` block, `rp`'s in
 its roster. A guider that exposes on a roster camera other than the
 guiding train's collides with the captures `rp` makes through it,
-which the [guide camera guard](#the-guide-camera-guard) does not
-cover, and a guider on another mount corrects the wrong one. So before
+outside the guiding train that a workflow's lease holds, and a guider
+on another mount corrects the wrong one. So before
 `rp` asks the guider to start guiding, for `start_guiding` or the
 rotate-while-guiding ladder, it reads the guider's
 [`GET /api/v1/devices`](guider.md#get-apiv1devices) and compares the
@@ -5550,7 +5540,7 @@ session bound (§ [Device Identity Pin](#device-identity-pin)):
 - the guider's mount is `rp`'s mount;
 - the guider's camera is the guiding train's camera. On a rig with no
   guiding train it is none of the cameras `rp` holds a session with,
-  since `rp` guards no camera there.
+  since no train lease holds a guide camera there.
 
 A difference refuses the call, naming both ids. So does an id that is
 missing or blank where one is needed: the guider reports none until a
@@ -5558,9 +5548,7 @@ device poll of its own has read the server's device list, and `rp` has
 none for a device it holds no session with. An identity that cannot be
 checked never passes. The check reads and compares, and sends no
 device anything. A capture and a train lease run no such check: every
-run `rp` starts is on the guiding train's camera by it, and, until
-stage L6, the guard's read of the guider's state refuses whatever run
-the guider has.
+run `rp` starts is on the guiding train's camera by it.
 
 **Deadlines.** `timeout` (default `"90s"`) bounds a request the guider
 answers at once: a stop, a pause, a resume, a read. The
@@ -5582,9 +5570,7 @@ Beyond the tools, rp consumes more of the guider's API internally
 - the per-frame **metrics** window, for the
   [Guide Focus Watch](#guide-focus-watch);
 - **stats**, which every capture reads at both ends of its exposure
-  for the sidecar's `guiding` block ([Rig state](#rig-state)), which
-  the [guide camera guard](#the-guide-camera-guard) reads before a
-  capture through the guide camera until stage L6, and
+  for the sidecar's `guiding` block ([Rig state](#rig-state)), and
   which the [Guide Run Watch](#guide-run-watch) reads while it watches
   a run;
 - **devices**, for the check above;
@@ -5593,97 +5579,35 @@ Beyond the tools, rp consumes more of the guider's API internally
 - **dither/abort**, for a cancelled `dither`
   (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
 
-#### The guide camera guard
-
-The guard retires at stage L6 of
-[`docs/plans/train-leases.md`](../plans/train-leases.md)
-([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)):
-a [train lease](#train-lease) keeps every other workflow off the
-guiding train, and a workflow that captures through the guide camera
-while it guides stops guiding first. Until then it stands as below,
-and from stage L2 no train lease holds it.
+#### The guide camera and the guider's run
 
 The guider and `rp` are both Alpaca clients of the guiding train's
 camera, **the guide camera**, through the one driver that serves it.
 Alpaca gives a camera one exposure in flight, one settings cache, one
 image slot and one `AbortExposure` for all its clients, and no session
 that would tell them apart, so a capture of `rp`'s through the guide
-camera and a run of the guider's must not overlap. `rp` keeps them
-apart on its own, with the guide camera guard, which lives in its
-memory; the guider serves nothing for it.
-The guard exists while `equipment.mount.guiding` is configured, on the
-guiding train's camera. With no guider configured, or no guiding train,
-there is no guard, and nothing reads the guider for a capture.
+camera and a run of the guider's must not overlap.
 
-**Its holders.**
-
-- A **capture through the guide camera**: a `capture` that names the
-  camera or the guiding train, or an internal capture of
-  `center_on_target`, under a [train lease](#train-lease) or not. It
-  takes the guard right after it has the camera's capture slot, its
-  own or its lease's, before anything is written to the camera, and
-  gives it back with the slot:
-  once its image is downloaded or, for a cancelled capture, once the
-  camera has stopped exposing
-  ([Capture Tool Details](#capture-tool-details), Concurrency).
-- A **start of guiding**: `start_guiding`, and the start of the
-  rotate-while-guiding ladder
-  ([Rotator Tool Details](#rotator-tool-details)). It takes the guard
-  after the check of the guider's devices above and before
-  `guide_started`, so a refusal is an error with no event, and holds
-  it until the call ends, the stop that undoes a cancelled start
-  included.
-
-Captures are `rp`'s own users of the camera, and hold the guard
-together: they already take turns on the camera's capture slot. A start
-holds it alone. No train lease holds it: a lease takes no guard and
-reads no guider.
-
-**Nobody waits on the guard.** Whichever finds it held by the other
-kind is refused at once, naming the holder:
-
-- A start that finds a capture:
-  *"the guide camera '<camera_id>' is in use by a capture"*. The
-  start's tool leads the error, as it leads the device check's:
-  `start_guiding: …`, `move_rotator: …`.
-- A capture or a second start that finds a start:
-  *"the guide camera '<camera_id>' is in use by start_guiding"*, or
-  *"… by move_rotator"* for the ladder's start. Two starts are never
-  in flight at once.
-
-**The guider idle.** Having taken the guard, a capture reads the
-guider's
-[`GET /api/v1/guiding/stats`](guider.md#get-apiv1guidingstats) and is
-refused unless the state is `idle`: *"the guider is <state>; rp uses
-the guide camera '<camera_id>' only while the guider is idle"*. A read
-that fails refuses it too: *"could not read the guider's state before
-using the guide camera '<camera_id>': <error>"*. The read is bounded by
-`timeout` (Deadlines, above), and it is the only request the guard
-sends the guider. Every capture through the guide camera reads, one
-under a train lease included. A refused capture has written nothing to
-the camera and emits no `exposure_started`.
-
-Within `rp` this leaves no window: a start cannot take the guard while
-a capture holds it, so no start of `rp`'s lands between the read and
-the exposure. Between two captures, another workflow's start is
-refused by the lease that holds the guiding train.
-
-**What takes no guard.** `dither`, `pause_guiding`, `resume_guiding`
-and the ladder's re-selection and resume act on a run or a loop, which
-an idle guider does not have. The ladder's `calibration/clear` exposes
-nothing. `stop_guiding`, the ladder's stop and the
-safety enforcer's stop are stop-class commands, which nothing holds
-back. Reads take none.
-
-**What it does not cover.** The guard binds `rp`'s own calls. A client
-of the guider's HTTP API other than `rp`, such as a person's `curl`, a
-script or a second `rp`, can still start the guider while `rp`
-exposes. The two then meet as two clients of any camera do: the driver
-refuses the second `StartExposure`, and one's settings writes can
-reach the other's frame. A restart of `rp` forgets the guard, and a
-capture the restart cut short can leave the camera exposing to the end
-of its frame. Both are accepted
-([ADR-026](../decisions/026-rp-keeps-its-guide-camera-captures-and-the-guider-apart.md)).
+Keeping them apart is the holder's
+([train-leases.md](../plans/train-leases.md) D11,
+[ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)).
+A [train lease](#train-lease) on the guiding train keeps every other
+workflow's captures and starts of guiding off it, and a workflow that
+captures through the guide camera while it guides stops guiding first,
+as a focus provider's sweep through the guide camera does. The guide
+camera's dark build stops no guiding: it refuses to start unless the
+guider reads `idle`, so a caller that guides under the lease it passes
+stops guiding before it calls
+([guide-darks.md § The train lease](guide-darks.md#the-train-lease)).
+`rp` reads the guider's state before no
+capture, and refuses no capture or start of guiding for the camera's
+sake. A workflow that captures while its own guiding runs, an operator
+who captures through the guide camera on a train no lease holds while
+the guider runs, a client of the guider's HTTP API other than `rp`
+that starts it while `rp` exposes, and a guide run that outlived its
+lease are each the error of whoever made them. The two clients then
+meet as two clients of any camera do: the driver refuses the second
+`StartExposure`, and one's settings writes can reach the other's frame.
 
 ### Guide Run Watch
 
@@ -6384,9 +6308,9 @@ each `{focuser_id, run_train_id, camera_id}`:
   guide corrections around such steps (`pause_guiding` /
   `resume_guiding`), since the guide camera keeps exposing while the
   focuser moves, and stops guiding before a step through the guide
-  camera, which captures only with the guider `idle`
-  ([the guide camera guard](#the-guide-camera-guard)); whether guiding
-  is active is its runtime check, not this read's.
+  camera, whose capture and the guider's run must not overlap
+  ([The guide camera and the guider's run](#the-guide-camera-and-the-guiders-run));
+  whether guiding is active is its runtime check, not this read's.
 
 ```json
 {
@@ -8840,11 +8764,6 @@ services/rp/src/
                         memory, the leases' reservation table, each
                         lease's holdings, its handle and its keeper
                         task (the idle window, the give-back)
-  guide_camera.rs       The guide camera guard (§ The guide camera
-                        guard): its holders, the refusals naming them,
-                        and the read of the guider's state before a
-                        capture through the guide camera (retired at
-                        stage L6)
   guide_run_watch.rs    Guide Run Watch (§ Guide Run Watch): reads the
                         guider's stats while a settled run lasts,
                         guide_stopped / guide_star_lost emission —
@@ -9232,11 +9151,11 @@ Behavioral specifications for `rp`'s responsibilities:
   `guider_devices_check.feature` the check before a start that the
   guider's camera and mount are `rp`'s; `guiding_dither.feature` the dither and its
   refusals; `guide_run_watch.feature` the watch's `guide_stopped` and
-  `guide_star_lost`; `guide_camera_guard.feature` the guide camera
-  guard until stage L6: a capture through the guide camera and a start
-  refusing each other at once, the read of the guider's state before a
-  capture, and a train lease and another camera's capture that take no
-  guard;
+  `guide_star_lost`; `guide_camera.feature` that `rp` keeps
+  no guard between them: a capture through the guide camera goes ahead
+  whatever the guider does, a start of guiding and a capture in flight
+  do not refuse each other, and a train lease asks nothing of the
+  guider;
   `rotate_while_guiding.feature` the
   ladder; and `guide_focus.feature` the guide focus watch, over a
   degrading guide focus and a steady one
@@ -9249,10 +9168,8 @@ Behavioral specifications for `rp`'s responsibilities:
   that guides on a camera other than the guiding train's;
   `get_guiding_stats`, pause and resume, a dither and a stop reach the
   guider's run; the watch reports the guider's own stop when the mount
-  slews and a loss when the stars leave the frame; the guide camera
-  guard refuses a capture through the guide camera while the guider
-  guides; a frame of another camera records the guide error over its
-  exposure; the safety stop ends the guider's run and parks the mount;
+  slews and a loss when the stars leave the frame; a frame of another
+  camera records the guide error over its exposure; the safety stop ends the guider's run and parks the mount;
   and a start the guider refuses reaches the caller with its code.
   These scenarios hold the guider's figures to how they relate, not to
   values. The stub stays for what the service cannot be made to give

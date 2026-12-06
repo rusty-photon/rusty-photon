@@ -206,7 +206,7 @@ main and the guiding train and the mount, and calls `start_guiding`
 with it.
 
 The guide camera guard
-([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard))
+(formerly in rp.md; [rp.md § The guide camera and the guider's run](../services/rp.md#the-guide-camera-and-the-guiders-run) states what holds in its place)
 retires. It exists so that a start of guiding cannot land in another
 workflow's use of the guide camera, and the lease now refuses that
 start (D6). Alpaca still gives a camera one exposure, one image slot and
@@ -409,8 +409,8 @@ first, BDD second, code third.
 | **L2** | `rp`: the new lease and its refusals, the `lease_id` on every actuating tool, renewal and the listing; `focus-model` moved onto it in the same change, since its BDD drives the lease. In two slices. L2a: the lease, its four tools, the refusals of the calls on a train's devices, the mount claim, guiding and `center_on_target`, the securing calls' `lease_id`, and `focus-model`. L2b: the tools that reach devices without naming a train (D6), refused where another lease holds a device they reach. L2a comes first: it replaces the current lease's hold on the motion gate and the guard with the mount claim and the guiding refusal, while the current lease holds no power tool, so nothing it holds goes unheld between the two | Merged 2026-12-04: [stage L2a](https://github.com/rusty-photon/rusty-photon/pull/2032), [stage L2b](https://github.com/rusty-photon/rusty-photon/pull/2034) |
 | **L3** | `session-runner`: the night's lease from dusk to dawn, its id in `night.json`, a run's own lease outside a night with its id in the run's record, the id on every call, renewal across waits, re-acquire after an unsafe spell, an idle end or an `rp` restart, and a night with no configured run that powers nothing. A provider call that meets the lease's end inside it is a workflow error the document decides on (D7) | Merged 2026-12-05: [stage L3](https://github.com/rusty-photon/rusty-photon/pull/2039) |
 | **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Merged 2026-12-05: [stage L4](https://github.com/rusty-photon/rusty-photon/pull/2044) |
-| **L5** | `polar-align`: a run's lease on its train, claiming the mount, and its configuration naming a train | In progress |
-| **L6** | `rp`: the guide camera guard retires (D11). Until then a capture and a start of guiding still refuse each other through it, and from L2 no lease holds it | Not started |
+| **L5** | `polar-align`: a run's lease on its train, claiming the mount, and its configuration naming a train | Merged 2026-12-05: [stage L5](https://github.com/rusty-photon/rusty-photon/pull/2046) |
+| **L6** | `rp`: the guide camera guard retires (D11). Until then a capture and a start of guiding still refuse each other through it, and from L2 no lease holds it | In progress |
 | **L7** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../validation/README.md) | Not started |
 
 L1 comes first and L2 next. L3, L4 and L5 need L2 and run in any order.

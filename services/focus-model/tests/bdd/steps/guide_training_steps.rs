@@ -138,9 +138,9 @@ async fn focuser_still_at(world: &mut FocusModelWorld, expected: i64) {
 }
 
 /// The guider was read, and every request it received was a read of
-/// its state: rp's guide camera guard reads `guiding/stats` before each
-/// capture through the guide camera, and the provider's handshake reads
-/// it through rp. Nothing paused, started or stopped the guider.
+/// its state: rp reads `guiding/stats` at both ends of each capture for
+/// the frame's guiding block, and the provider's handshake reads it
+/// through rp. Nothing paused, started or stopped the guider.
 #[then("the stub guider should have received state reads and no other request")]
 fn stub_received_only_state_reads(world: &mut FocusModelWorld) {
     let requests = world.guider().requests();

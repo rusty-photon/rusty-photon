@@ -23,10 +23,6 @@ Feature: Building the guide camera's dark library
   A failed capture ends the build: the result names its exposure and
   each one after it in `failed`, and keeps the masters already sent in
   `built`. Partial success is a normal result, not a tool error. A
-  guider asked to loop in the middle of a build, a client of the camera
-  outside rp, ends it so: rp refuses the next dark while the guider is not
-  idle, and a dark already exposing can be spoiled by the guider's own
-  exposure first. A
   cancelled build puts the cover back, and the masters already sent stay
   in the guider's library.
 
@@ -157,23 +153,6 @@ Feature: Building the guide camera's dark library
     And the tool result "/cover" should be "closed"
     And the tool result "/warnings" should contain an entry mentioning "open_cover was refused"
     And the cover should be closed
-
-  Scenario: A guider started mid-build ends the build at its next dark, and the masters already sent are kept
-    Given the cover starts open
-    And a guider on the simulated camera and mount
-    And rp is running with the simulated camera in a guiding train behind the cover calibrator and guide-darks registered
-    And the simulated camera is covered
-    When a second MCP client starts "build_guide_darks" with {"train_id": "guide", "exposures": ["1s", "2s"], "frames": 3} in the background
-    And the guider's library holds a master of "200ms"
-    And a client asks the guider to loop
-    And the background build answers
-    Then the tool call should succeed
-    And the build should have built masters of "200ms", each of 3 darks
-    And the tool result "/failed/0/exposure" should be "1s"
-    And the tool result "/failed/0/error" should contain "capture: "
-    And the tool result "/failed/1" should be the JSON {"exposure": "2s", "error": "not taken: the build ended when a dark of 1s failed"}
-    And the tool result "/cover" should be "reopened"
-    And the cover should be open
 
   Scenario: A cancelled build reopens the cover, and the masters already sent are kept
     Given the cover starts open

@@ -444,7 +444,7 @@ How the options sit against the written rules:
   focus sweep. Alpaca has no session that tells two clients apart.
   `rp` keeps its own captures through the guide camera and the
   guider's runs apart, with a guard in its memory
-  ([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard),
+  ([rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard),
   decision 14).
 
 A variant of L1 sends frames directly and pulses through `rp`, so that
@@ -629,7 +629,7 @@ the guide camera and the guider's runs apart on its own. Its captures
 through the camera and a guiding train's lease go ahead only with the
 guider read `idle`, and they and a start of guiding refuse each other
 at once
-([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard)).
+([rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard)).
 What that binds is again only `rp`'s own calls, and the owner accepted
 it: a client of the guider's API other than `rp` can still start the
 guider while `rp` exposes.
@@ -1187,7 +1187,7 @@ on 2026-11-27, on what G7a found.
     `rp`'s captures through the guide camera and a guiding train's
     train lease go ahead only with the guider read `idle`, and they and
     a start of guiding refuse each other at once, in `rp`'s memory
-    ([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard)).
+    ([rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard)).
     The owner accepted what that does not cover: a client of the
     guider's API other than `rp` can still start it while `rp`
     exposes, and a restart of `rp` forgets what it held.

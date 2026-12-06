@@ -67,6 +67,25 @@ Feature: The flip orchestrator — doctor tls flip-to-acme
     And the config file "ui-htmx.json" has the string "https://rp.pier1.example.com:11115" at "/rp/base_url"
     And the config file "ui-htmx.json" has no value at "/rp/ca_cert_path"
 
+  Scenario: The flip gives a registered tool provider the public name rp dials it by
+    Given a config file "rp.json" containing:
+      """
+      { "server": { "port": 11115 },
+        "plugins": [ { "name": "focus-model", "type": "tool_provider",
+                       "mcp_server_url": "http://127.0.0.1:11173/mcp" } ] }
+      """
+    And a config file "focus-model.json" containing:
+      """
+      { "server": { "port": 11173 }, "mcp_server_url": "http://127.0.0.1:11115/mcp" }
+      """
+    And doctor has already run with --fix
+    And an acme.json for the domain "pier1.example.com"
+    And an ACME wildcard certificate pair expiring in 60 days
+    When I run doctor tls flip-to-acme
+    Then doctor exits with code 0
+    And the config file "focus-model.json" has the string "https://focus-model.pier1.example.com:11173" at "/server/advertised_url"
+    And the config file "rp.json" has the string "https://focus-model.pier1.example.com:11173/mcp" at "/plugins/0/mcp_server_url"
+
   Scenario: A second flip applies nothing
     Given a config file "rp.json" containing:
       """

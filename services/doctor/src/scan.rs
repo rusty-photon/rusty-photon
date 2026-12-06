@@ -41,8 +41,9 @@ pub enum ServerBlock {
     BlockAbsent,
     /// Parsed. `discovery_port` is `None` for core services;
     /// `advertised_url` is `None` for everything but the advertising
-    /// class (rp), whose `core()` view drops it — the ACME convergence
-    /// check `rp.advertised-url` is why it is carried here.
+    /// class (rp and the tool providers), whose `core()` view drops it —
+    /// the ACME convergence check `server.advertised-url` is why it is
+    /// carried here.
     Parsed {
         server: ServerConfig,
         discovery_port: Option<u16>,

@@ -14313,8 +14313,8 @@ async fn a_check_of_a_leased_camera_without_the_lease_is_a_tool_error_not_a_verd
 }
 
 /// A fake guider, idle, whose camera is the fixture camera "cam".
-fn lease_guider() -> Arc<crate::guide_camera::test_support::FakeGuider> {
-    let guider = crate::guide_camera::test_support::FakeGuider::default();
+fn lease_guider() -> Arc<crate::test_guider::FakeGuider> {
+    let guider = crate::test_guider::FakeGuider::default();
     *guider.devices.lock().unwrap() =
         Some(guider_devices(Some(MOCK_UNIQUE_ID), Some(MOCK_UNIQUE_ID)));
     Arc::new(guider)
@@ -14324,54 +14324,30 @@ fn lease_guider() -> Arc<crate::guide_camera::test_support::FakeGuider> {
 /// configured.
 fn guided_handler(
     cam: Arc<dyn ascom_alpaca::api::Camera>,
-    guider: &Arc<crate::guide_camera::test_support::FakeGuider>,
+    guider: &Arc<crate::test_guider::FakeGuider>,
 ) -> McpHandler {
     let client: Arc<dyn rp_guider::GuiderClient> = guider.clone();
     lease_handler(cam, "guiding").with_guider(Some(client), GuiderDefaults::default())
 }
 
 /// [`guided_handler`] over a mock camera.
-fn guided_lease_handler(guider: &Arc<crate::guide_camera::test_support::FakeGuider>) -> McpHandler {
+fn guided_lease_handler(guider: &Arc<crate::test_guider::FakeGuider>) -> McpHandler {
     guided_handler(Arc::new(MockCamera::default()), guider)
 }
 
-fn set_guider_stats(
-    guider: &crate::guide_camera::test_support::FakeGuider,
-    stats: crate::guide_camera::test_support::Stats,
-) {
+fn set_guider_stats(guider: &crate::test_guider::FakeGuider, stats: crate::test_guider::Stats) {
     *guider.stats.lock().unwrap() = stats;
 }
 
-/// Whether a start of guiding through `handler` finds the guide camera
-/// guard on "cam" free, giving it back at once when it does.
-fn guard_is_free(handler: &McpHandler) -> bool {
-    handler
-        .guide_camera
-        .take_for_start("cam", "start_guiding")
-        .is_ok()
-}
-
-/// Waits, at most 5 s, for the guide camera guard to be given back.
-async fn guard_given_back(handler: &McpHandler) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !guard_is_free(handler) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the guide camera guard stayed held");
-}
-
 #[tokio::test]
-async fn a_guiding_trains_lease_takes_no_guard_and_reads_no_guider() {
-    use crate::guide_camera::test_support::Stats;
+async fn a_guiding_trains_lease_reads_no_guider() {
+    use crate::test_guider::Stats;
     let guider = lease_guider();
     set_guider_stats(&guider, Stats::In(rp_guider::GuiderState::Looping));
     let handler = guided_lease_handler(&guider);
 
     ok_text(acquire_lease(&handler, "a").await);
 
-    assert!(guard_is_free(&handler), "a lease took the guard");
     assert_eq!(guider.stats_reads(), 0, "a lease read the guider");
 }
 
@@ -14398,153 +14374,50 @@ async fn a_start_of_guiding_without_the_lease_is_refused_while_a_lease_holds_the
         result,
         "start_guiding: camera 'cam' in train 'main' is held by lease lease-",
     );
-    assert!(guard_is_free(&handler), "a refused start took the guard");
 }
 
+/// `rp` keeps no guard between a capture through the guide camera and
+/// the guider's run (rp.md § The guide camera and the guider's run):
+/// keeping them apart is the workflow's.
 #[tokio::test]
-async fn a_capture_through_the_guide_camera_is_refused_unless_the_guider_reads_idle() {
-    use crate::guide_camera::test_support::Stats;
-    for (stats, expected) in [
-        (
-            Stats::In(rp_guider::GuiderState::Guiding),
-            "the guider is guiding; rp uses the guide camera 'cam' only while the guider is idle",
-        ),
-        (
-            Stats::Unreachable,
-            "could not read the guider's state before using the guide camera 'cam': \
-             service unreachable: connection refused",
-        ),
+async fn a_capture_through_the_guide_camera_goes_ahead_whatever_the_guider_reads() {
+    use crate::test_guider::Stats;
+    for stats in [
+        Stats::In(rp_guider::GuiderState::Guiding),
+        Stats::In(rp_guider::GuiderState::Looping),
+        Stats::Unreachable,
     ] {
         let cam = Arc::new(MockCamera::default());
         let guider = lease_guider();
         set_guider_stats(&guider, stats);
         let handler = guided_handler(cam.clone(), &guider);
 
-        let err = handler
+        handler
             .do_capture(capture_request("cam", 1), None, &Cancel::never())
             .await
-            .unwrap_err();
+            .unwrap_or_else(|e| panic!("a capture with the guider {stats:?} was refused: {e}"));
 
-        assert_eq!(err, expected);
-        assert_eq!(calls(&cam.start_exposure_calls), 0);
-        assert!(guard_is_free(&handler), "a refused capture kept the guard");
+        assert_eq!(calls(&cam.start_exposure_calls), 1, "{stats:?}");
     }
 }
 
 #[tokio::test]
-async fn a_capture_through_the_guide_camera_is_refused_at_once_while_a_start_holds_the_guard() {
-    let cam = Arc::new(MockCamera::default());
-    let guider = lease_guider();
-    let handler = guided_handler(cam.clone(), &guider);
-    let start = handler
-        .guide_camera
-        .take_for_start("cam", "move_rotator")
-        .unwrap();
-
-    let err = handler
-        .do_capture(capture_request("cam", 1), None, &Cancel::never())
-        .await
-        .unwrap_err();
-
-    assert_eq!(err, "the guide camera 'cam' is in use by move_rotator");
-    assert_eq!(calls(&cam.start_exposure_calls), 0);
-    assert_eq!(guider.stats_reads(), 0, "a refused capture read the guider");
-    drop(start);
-}
-
-#[tokio::test]
-async fn a_capture_through_the_guide_camera_gives_the_guard_back_when_it_succeeds_or_fails() {
-    for cam in [
-        MockCamera::default(),
-        MockCamera {
-            fail_start_exposure: true,
-            ..Default::default()
-        },
-        MockCamera {
-            fail_image_array: true,
-            ..Default::default()
-        },
-    ] {
-        let guider = lease_guider();
-        let handler = guided_handler(Arc::new(cam), &guider);
-
-        let _ = handler
-            .do_capture(capture_request("cam", 1), None, &Cancel::never())
-            .await;
-
-        assert!(
-            guard_is_free(&handler),
-            "a capture that ended kept the guard"
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cancelled_capture_through_the_guide_camera_keeps_the_guard_until_the_camera_idles() {
-    let cam = Arc::new(MockCamera {
-        never_ready: true,
-        ..Default::default()
-    });
-    let guider = lease_guider();
-    let handler = guided_handler(cam.clone(), &guider);
-    let cancel = Cancel::never();
-    cancel_later(&cancel, super::inflight::CancelReason::ClientDisconnected);
-
-    handler
-        .do_capture(capture_request("cam", 1), None, &cancel)
-        .await
-        .expect_err("a cancelled capture must fail");
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(
-        !guard_is_free(&handler),
-        "the guard went back while the camera was still exposing"
-    );
-
-    cam.idle_now
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    guard_given_back(&handler).await;
-}
-
-#[tokio::test]
-async fn a_capture_under_a_guiding_trains_lease_reads_the_guider_too() {
-    use crate::guide_camera::test_support::Stats;
+async fn a_capture_under_a_guiding_trains_lease_goes_ahead_while_the_guider_guides() {
+    use crate::test_guider::Stats;
     let cam = Arc::new(MockCamera::default());
     let guider = lease_guider();
     let handler = guided_handler(cam.clone(), &guider);
     ok_text(acquire_lease(&handler, "a").await);
-
-    // Another client of the guider's started it after the lease's read.
     set_guider_stats(&guider, Stats::In(rp_guider::GuiderState::Guiding));
-    let result = handler
-        .capture_inner(lease_capture(Some("a")), None, &Cancel::never())
-        .await;
 
-    assert_tool_error(
-        result,
-        "the guider is guiding; rp uses the guide camera 'cam' only while the guider is idle",
+    ok_text(
+        handler
+            .capture_inner(lease_capture(Some("a")), None, &Cancel::never())
+            .await
+            .unwrap(),
     );
-    assert_eq!(calls(&cam.start_exposure_calls), 0);
-}
 
-#[tokio::test]
-async fn a_capture_through_another_camera_takes_no_guard_whatever_the_guider_does() {
-    use crate::guide_camera::test_support::Stats;
-    let cam = Arc::new(MockCamera::default());
-    let guider = lease_guider();
-    set_guider_stats(&guider, Stats::In(rp_guider::GuiderState::Guiding));
-    let client: Arc<dyn rp_guider::GuiderClient> = guider.clone();
-    let handler =
-        lease_handler(cam, "imaging").with_guider(Some(client), GuiderDefaults::default());
-    let start = handler
-        .guide_camera
-        .take_for_start("cam", "start_guiding")
-        .unwrap();
-
-    handler
-        .do_capture(capture_request("cam", 1), None, &Cancel::never())
-        .await
-        .unwrap();
-    drop(start);
+    assert_eq!(calls(&cam.start_exposure_calls), 1);
 }
 
 #[tokio::test(start_paused = true)]

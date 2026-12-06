@@ -6,14 +6,15 @@ Feature: The guider's camera and mount are rp's
   device with the one its own session bound. The guider's mount has to
   be rp's mount. The guider's camera has to be the guiding train's
   camera, and on a rig with no guiding train it has to be none of the
-  cameras rp holds a session with, since rp guards no camera there. A
-  difference refuses the call, naming both ids. An id that is missing
-  or blank on either side refuses it too: an identity that cannot be
-  checked never passes. A refused call has sent the guider no start. A
-  stop, a pause and a resume run no check, and neither do a capture
-  through the guide camera and a guiding train's lease: a run rp
-  started is on the guide camera by the check, and the guide camera
-  guard's read refuses whatever run the guider has.
+  cameras rp holds a session with, since no train lease holds a guide
+  camera there. A difference refuses the call, naming both ids. An id
+  that is missing or blank on either side refuses it too: an identity
+  that cannot be checked never passes. A refused call has sent the
+  guider no start. A stop, a pause and a resume run no check, and
+  neither do a capture through the guide camera and a guiding train's
+  lease: a run rp started is on the guide camera by the check, and rp
+  refuses no capture for the guider's sake, since keeping a capture and
+  the guider's run apart is the lease holder's job.
 
   The stub guider's device report names the simulator's mount and a
   camera of its own unless a scenario gives it another.

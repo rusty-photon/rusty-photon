@@ -33,8 +33,9 @@ cycle. So the driver is a translator with four pieces of its own:
 
 - **The park**, to one of Astro-Physics' Park 1 to 5 poses (Park 3 by
   default), slewed to by hour angle and declination and then parked.
-- **The guard**, which stops tracking past a counterweight-up limit or
-  below an altitude floor.
+- **The guard**, which stops tracking past a counterweight-up limit,
+  a single value or a table by declination, or
+  below the horizon, a floor or a profile by azimuth.
 - **The watchdog's feed**, which keeps the servo's countdown from
   parking the mount while the driver lives, so that it parks the mount
   in place when the driver or its host dies.
@@ -1135,10 +1136,11 @@ SlewToCoordinatesAsync(ra, dec)        SlewToTargetAsync() uses the target
   │    parked → INVALID_WHILE_PARKED
   │    not tracking → INVALID_OPERATION (ITelescopeV4)
   │    a slew or park of the driver's in flight → INVALID_OPERATION
-  │    the target's altitude below the guard's floor → INVALID_VALUE,
-  │      naming both
+  │    the target's altitude below the guard's horizon at the target's
+  │      azimuth → INVALID_VALUE, naming both
   │    with a meridian delay read as not zero: a target the controller would
-  │      take counterweight-up past the west limit → INVALID_OPERATION
+  │      take counterweight-up past the meridian limit on its side, at the
+  │      target's declination → INVALID_OPERATION
   ├─ claim the slew slot; end every pulse chain
   ├─ TargetRightAscension, TargetDeclination ← (ra, dec)
   ├─ :Sr <ra>, :Sd <dec>  (each answers 1), :MS#
@@ -1153,9 +1155,10 @@ SlewToCoordinatesAsync(ra, dec)        SlewToTargetAsync() uses the target
   slew and `rp`'s `slew` expects ("Tracking must be on; ASCOM error
   propagates otherwise"). The controller tracks at its selected rate
   when the goto ends, so the driver restores nothing.
-- **The target's altitude** is computed from its hour angle (the
-  controller's sidereal time less `ra`), its declination and the
-  controller's latitude. Only the target is checked, never where the
+- **The target's altitude and azimuth** are computed from its hour
+  angle (the controller's sidereal time less `ra`), its declination and
+  the controller's latitude, and the altitude is judged against the
+  horizon at that azimuth. Only the target is checked, never where the
   mount stands, so a slew out of a limit is never blocked
   ([§ The guard](#the-guard)).
 - **A second slew while one runs is refused**, not queued and not sent
@@ -1430,35 +1433,106 @@ meridian delay and the custom rates in APCC before APCC stops (its
 
 ## The guard
 
-The guard stands in for APCC's limits until the driver's horizon
-profile and meridian table (stage A8). It holds two limits from the
-configuration:
+The guard holds the driver's limits, the ones APCC holds for a rig that
+runs it, whatever client runs. It holds two, each
+from the configuration in one of two shapes: a single value, which
+suits a rig with an open sky and a pier with room, or a table, which
+suits a rig with obstructions and a pier that is tighter on some
+declinations than others. A table, where one is configured, takes the
+single value's place: the single value then holds nothing, so that a
+file the setup page saved, which writes every single value, takes a
+table added by hand without an edit beside it, and the start logs each
+single value a table leaves unused at `info!`
+([§ Configuration](#configuration)).
 
-- **`guard.west_limit_hours`**, the counterweight-up excursion, in the
-  mechanical hour angle of ADR-006's convention: the controller's hour
-  angle on the side it takes for a target east of the meridian (`:pS#`
-  reading `West`), and that hour angle plus 12 h on the other side,
-  folded into [−12, +12) h, so that 0 is the counterweight shaft level
-  and +6 h straight up. The pointing state is what the hour angle is
-  measured against: it changes only when the declination axis passes
-  the pole, so tracking past the meridian keeps it, and the hour angle
-  past the meridian on it is the excursion. The guard's zone is
-  (`west_limit_hours`, 12 − `west_limit_hours`), the shape
-  `star-adventurer-gti`'s exclusion zone has
-  ([star-adventurer-gti.md § Safety envelope](star-adventurer-gti.md#safety-envelope-cw-exclusion-zone)).
-- **`guard.min_altitude_degrees`**, the floor, against the controller's
-  `:GA#`.
+- **The meridian limits**, the counterweight-up excursion allowed on
+  each side of the meridian, in the mechanical hour angle of ADR-006's
+  convention: the controller's hour angle on the side it takes for a
+  target east of the meridian (`:pS#` reading `West`), and that hour
+  angle plus 12 h on the other side, folded into [−12, +12) h, so that
+  0 is the counterweight shaft level and +6 h straight up. The pointing
+  state is what the hour angle is measured against: it changes only
+  when the declination axis passes the pole, so tracking past the
+  meridian keeps it, and the hour angle past the meridian on it is the
+  excursion. A mechanical hour angle in (0, 6] h is an excursion west
+  of the meridian, the one tracking makes; one in [6, 12) h is an
+  excursion of 12 h less that hour angle east of it, the one a goto
+  makes only under a meridian delay, which the driver never writes but
+  another program may have left ([§ What APCC leaves in the servo](#what-apcc-leaves-in-the-servo)).
+  With the west limit W and the east limit E at the mount's declination
+  (`:GD#`), the guard's zone is (W, 12 − W) h: the west excursion past
+  W, which tracking deepens, and the arc beyond straight up that a
+  mount tracking past 6 h enters, so that crossing 6 h never takes a
+  mount out of the zone. The east limit is not a tracking limit:
+  tracking carries a mechanical hour angle in [6, 12) h toward 12, so it
+  shrinks an east excursion, and a mount there is judged against W
+  alone: an excursion deeper than W is stopped, and one within W tracks
+  on out of it. E bounds the slews
+  instead, refusing under a meridian delay a target the controller would
+  take counterweight-up east past it
+  ([§ Slews, syncs and tracking](#slews-syncs-and-tracking)), the
+  meaning APCC gives its own east limits, as guides for its slews.
+  - **`guard.west_limit_hours`**, the single value, is W and E at every
+    declination.
+  - **`guard.meridian_limits`**, the table, is a list of rows
+    `{declination_degrees, west_hours, east_hours}`, sorted by
+    declination with none repeated. W and E at a declination between two
+    rows are interpolated linearly between them, and beyond the first
+    or last row are that row's: a pier that clears the counterweights
+    differently at each declination is described by a row at each
+    declination where its clearance changes, and a single row is a
+    single value with its own east limit. A row describes the pier's
+    clearance on the pointing state a goto lands in; how the table
+    holds on the other pointing state, which tracking from Park 1
+    reaches with the tube past the pole, is settled with A8's scenarios.
+- **The horizon**, the altitude below which tracking stops, against the
+  controller's `:GA#` at its `:GZ#`.
+  - **`guard.min_altitude_degrees`**, the single value, is a floor at
+    every azimuth.
+  - **`guard.horizon`**, the profile, is a list of points
+    `{azimuth_degrees, altitude_degrees}`, azimuth from north through
+    east, sorted by azimuth in [0, 360) with none repeated. The altitude
+    at an azimuth between two points is interpolated linearly between
+    them, and the profile wraps: between the last point and the first
+    it is interpolated across north. A single point is a floor.
+
+A table holds no more than 360 rows or points, and a profile with a
+point above 90° or a table with a limit outside [0, 6) h is refused,
+as the single values' ranges are. A row whose `east_hours` exceeds its
+`west_hours` is refused, naming the row: the guard judges an east
+excursion against W, so an E above W would let a slew under a meridian
+delay land where the next tick stops its tracking, and an E at most W
+only narrows the slews W allows. Neither the profile nor the table
+moves with the controller's site: each describes the rig's sky and its
+pier, and a rig moved to another site writes its own.
+
+```json
+"guard": {
+  "meridian_limits": [
+    { "declination_degrees": -30.0, "west_hours": 0.25, "east_hours": 0.0 },
+    { "declination_degrees": 40.0, "west_hours": 1.0, "east_hours": 0.5 }
+  ],
+  "horizon": [
+    { "azimuth_degrees": 0.0, "altitude_degrees": 10.0 },
+    { "azimuth_degrees": 120.0, "altitude_degrees": 25.0 },
+    { "azimuth_degrees": 240.0, "altitude_degrees": 5.0 }
+  ],
+  "tracking_grace": "60s"
+}
+```
 
 **What it does.** At every tick, client or none, on a controller that is
 initialized, not parked, tracking and not slewing (no goto of anyone's
 in flight, and no claim of the driver's on its slew slot: a slew from its
 acceptance, before the status shows it, through its settle, or a park), a
-reading inside the zone or below the floor makes the guard take the
-motion lock, read again (the status, the pointing and the altitude),
+reading inside the zone or below the horizon makes the guard take the
+motion lock, read again (the status, the pointing, the altitude and the
+azimuth),
 judge the fresh readings, end every pulse chain and send `:RT9#`. The next tick confirms tracking
 stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
-the reading and the value configured. `Tracking` then reads false. The
+the reading and the limit's value there: the single value, or the
+table's at the reading's declination or azimuth. `Tracking` then reads false. The
 guard parks nothing, flips nothing and slews nothing: what comes next is
 the operator's or the workflow's.
 
@@ -1503,10 +1577,12 @@ the operator's or the workflow's.
 **Its values.** `west_limit_hours` defaults to 0.5 h (7.5° of
 counterweight-up excursion), in [0, 6) h; `min_altitude_degrees` to 0°,
 the horizon, in [−90°, 90°]; `tracking_grace` to 60 s, in [5 s, 10
-min], long enough for a client's turn of tracking on and its slew. Each
-rig sets its own. The guard is the floor that holds
-whatever client runs, until stage A8 adds a horizon profile and a
-declination-dependent meridian table.
+min], long enough for a client's turn of tracking on and its slew. The
+tables have no default: a rig without one has the single values. Each
+rig sets its own. A rig moving from APCC writes its profile and table
+from APCC's, which it reads off APCC's settings before APCC stops;
+the driver reads no APCC file, so that its limits do not depend on a
+program it replaces.
 
 ## The servo's watchdog
 
@@ -2122,7 +2198,8 @@ margin); `INVALID_OPERATION` for the safety work stopped;
 `SlewToTarget`, `SyncToTarget` before both target properties are written);
 `INVALID_WHILE_PARKED`; `INVALID_OPERATION` for the state (slewing, not
 tracking, a park in flight, a pulse in flight); `INVALID_VALUE` for a
-limit (the floor). Each message names the gate, and for the
+limit (the horizon at the target); `INVALID_OPERATION` for a target the
+controller would take past a meridian limit under a meridian delay. Each message names the gate, and for the
 uninitialized controller the way back.
 
 ## Custom Actions
@@ -2256,8 +2333,10 @@ The serial variant of `transport`:
 | `mount.park.resume_after_power_cut` | The operator's standing word that the rig may cut the mount's power while it is parked, and that nothing moves it while unpowered ([§ The resume after a power cut](#the-resume-after-a-power-cut)) | `false` | |
 | `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
 | `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
-| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops | `0.5` | finite, [0, 6) |
-| `mount.guard.min_altitude_degrees` | The altitude floor | `0.0` | finite, [−90, 90]; a negative floor is logged at `info!` at start |
+| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, and past which a slew under a meridian delay is refused east of the meridian, at every declination | `0.5` | finite, [0, 6); unused beside `meridian_limits` |
+| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); `east_hours` at most `west_hours` in each row; takes `west_limit_hours`' place |
+| `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0` | finite, [−90, 90]; unused beside `horizon`; a negative floor is logged at `info!` at start |
+| `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; takes `min_altitude_degrees`' place; a negative point is logged at `info!` at start |
 | `mount.guard.tracking_grace` | How long `Tracking = true` past a limit holds for the slew that follows ([§ The guard](#the-guard)) | `60s` | [5 s, 10 min] |
 | `mount.watchdog.enabled` | Whether the driver feeds the servo's watchdog | `false` | refused while A0 has not captured the commands ([§ The servo's watchdog](#the-servos-watchdog)) |
 | `mount.watchdog.interval` | The countdown the reset sets | `5m` | [1 min, 1 h]; A0 records the controller's own range |
@@ -2338,8 +2417,9 @@ device and makes no connection to one
 controller's command port is the link a running service holds. Whether
 the controller answers is the running service's to report: its
 transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared yet:
-the controller's USB side has not been read from a bus, and stage A5
-reads it from rig2, read-only, and records it in `pkg/doctor.toml`.
+the controller's USB side has not been read from a bus, and stage A7
+reads it on the AP1100's rig over the controller's USB port (rig2's
+controller has no cable to its host), read-only, and records it in `pkg/doctor.toml`.
 
 ### Setup pages
 
@@ -2352,7 +2432,7 @@ TLS and Basic Auth, with the origin check on every `POST`
 | Path | Holds |
 |---|---|
 | `/setup` | The `transport` section: a selector of the two kinds, `tcp` and `serial`, and each kind's fields with the timings (the command timeout, the polling and slow-read intervals, the goto's silence and settle), each control named by its kind (`transport:tcp.host`, `transport:serial.baud_rate`), the unchosen kind's starting from its defaults; the `server` section, `server.tls` named as edited in the file; the Security section (`server.auth`); the device list |
-| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard with its grace, the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
+| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, each labelled as unused where a table is written, and its profile and table where configured, shown read-only with their rows and points and named as edited in the file (a save keeps the table as the file holds it); both need [rusty-photon-setup](../crates/rusty-photon-setup.md) to grow two things A8's code adds to it for every service, since a file-only field today shows only its name and its hints are the schema's static text: a file-only list of objects drawn read-only with its entries, and a field note that depends on what the file holds, the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
 | `/setup/v1/telescope/0/setup?controller` | The controller page, below |
 
 The shared pages draw no Timings disclosure: the timings sit among the
@@ -2467,7 +2547,7 @@ unauthenticated HTTP. Alpaca discovery answers only when
 
 | Level | Lines |
 |---|---|
-| `info!` | The service started and serves on its port; the controller and its firmware at each start; an initialization, a resume or a declaration completed, and one that wrote the clock as UTC because the host's offset lies beyond ±12 h; the operator armed or disarmed the watchdog; a negative altitude floor at start; N.I.N.A.'s park joined to or superseded by a park to the configured pose |
+| `info!` | The service started and serves on its port; the controller and its firmware at each start; an initialization, a resume or a declaration completed, and one that wrote the clock as UTC because the host's offset lies beyond ±12 h; the operator armed or disarmed the watchdog; a negative altitude floor, or a horizon profile with a point below 0°, at start; a single value a table leaves unused, at start; N.I.N.A.'s park joined to or superseded by a park to the configured pose |
 | `warn!` | A new uninitialized verdict, with the two ways back; a guard stop; a stop not confirmed; a park refused, failed or ended away from its pose; a park of an uninitialized, parked controller that the record does not place; a resume that found the mount away from the recorded pose; the safety work stopped; the controller's site more than 0.01° from the configured one; a meridian delay or a custom rate not zero at start; a fault the status reports, when it appears; a state record write that failed; a watchdog reset that failed |
 | `debug!` | Each command sequence and its outcome, each gate's refusal, each verdict, park and slew transition, the record's writes, the N.I.N.A. translation's steps, the poll's readings when they change |
 | `trace!` | Every frame, from the transport (`RUST_LOG=rusty_photon_shared_transport=trace`) |
@@ -2621,13 +2701,13 @@ while slewing answers are the model's, and say so.
 | Park poses, Park | `park.feature` | Each pose in both hemispheres; the pole margin; at the pose and away from it (Park 1 told from Park 5 by side); already parked at the pose; the re-park, returning with `AtPark` false while the status still shows the old park, and `AtPark` true only after `:KA#`; a refused park; a park ending away from its pose; an aborted park; the uninitialized cases; a link dropped mid-park, finishing with `:KA#` after the reconnect, failing away from the pose, after a power cut or at its deadline |
 | Unpark | `unpark.feature` | Parked to unparked and not tracking; not parked to nothing sent; the record voided first |
 | Request order | `request_order.feature` | Each row of the table; a late abort |
-| Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the floor at the target; `Slewing` across the lag and the settle |
+| Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the horizon at the target, a floor and a profile; `Slewing` across the lag and the settle |
 | Blocking slews | `blocking_slew.feature` | Returns once the goto has ended and `Slewing` reads false, the pointing then reading where the goto left the mount; each refusal as the asynchronous slew's; the deadline's error with the goto going on; an `AbortSlew` and a superseding `Park` during the wait; a client that hangs up leaves the slew running; a shutdown ends the wait; an `AbortSlew` taken while a call waits |
 | Abort | `abort.feature` | Parked, idle, slewing, moving; `Slewing` until still |
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
-| The guard | `guard.feature` | Each limit stops tracking and is confirmed; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
+| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the horizon at an azimuth between points and across north; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
@@ -2663,7 +2743,15 @@ by its class.
   the date `0/0/0`, each half alone;
 - the poses in both hemispheres, the pole margin, the tolerance, Park 1
   told from Park 5 by side;
-- the mechanical hour angle's fold and the guard's zone;
+- the mechanical hour angle's fold, the guard's zone (W, 12 − W) h, and a
+  target's east excursion against E under a meridian delay;
+- the tables' interpolation: between rows and points, beyond the first
+  and last row, across north, a single row or point, and the edges of
+  each range; a table taking its single value's place; a row with E
+  above W refused; a table out of
+  order, with a repeat, empty or over 360 entries;
+- a target's azimuth from its hour angle, declination and latitude, in
+  both hemispheres;
 - the pulse chain's segments: never 0, never above 999, summing to the
   duration;
 - the N.I.N.A. translation's sequences and its timeouts;
@@ -2716,7 +2804,9 @@ at A6.
   the initialization from the stored park and from a named pose.
 - The resume after a power cut, the park record and
   `ParkMatchesPowerUpPose`.
-- The guard; the watchdog's feed once A0 has captured its commands.
+- The guard, with its single values; the watchdog's feed once A0 has
+  captured its commands.
+- The guard's horizon profile and meridian table (stage A8).
 - PEM's state and its turning on at each initialization.
 - N.I.N.A.'s Astro-Physics park through `CommandString`.
 - The custom Actions, the setup pages and the controller page, TLS and
@@ -2729,7 +2819,6 @@ at A6.
 |---|---|
 | `MoveAxis` | Later, with a deadline the driver holds: a move runs until a quit, so a client that vanished would leave the mount moving |
 | `RightAscensionRate` and `DeclinationRate` writes | Stage A9, after the firmware that fixed their read-back |
-| A horizon profile and a declination-dependent meridian table | Stage A8 |
 | A pointing and tracking model | A provider of its own, stage A10, over A9's rates |
 | The PE curve, read and written | Stage A13 |
 | `SetPark` and user poses; firmware parks (`$Kn#`) on the GTOCP5 and GTOCP6 | Later, each in its own stage |
@@ -2812,7 +2901,8 @@ services/ap-mount/
     park.rs                  the poses, the pose check, what the park record
                              is kept against
     guard.rs                 the guard's limits: the mechanical hour angle,
-                             the zone and the floor, and its grace; its
+                             the zone, the horizon, the tables and their
+                             interpolation, and its grace; its
                              stop runs in manager.rs's safety work
     motion.rs                the slew slot (slews and parks) and a slew's watch,
                              the pulse chains' claims, the guard's grace,

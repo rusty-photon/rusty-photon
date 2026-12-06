@@ -38,7 +38,6 @@ pub mod doctor;
 pub mod equipment;
 pub mod error;
 pub mod events;
-pub mod guide_camera;
 pub mod guide_run_watch;
 pub mod guiding_watch;
 pub mod imaging;
@@ -51,6 +50,9 @@ pub mod safety;
 pub mod setup;
 pub mod temperature_delta;
 pub mod temperature_watch;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod test_guider;
 pub mod train_lease;
 
 use std::future::Future;
@@ -742,7 +744,7 @@ fn additional_allowed_hosts(
         hosts.push(host.to_string());
     }
     if let Some(url) = advertised {
-        hosts.push(advertised_authority(url.as_str()).to_string());
+        hosts.push(url.authority().to_string());
     }
     // A wildcard bind names no reachable address of its own; the
     // interface addresses below stand in for it.
@@ -754,17 +756,6 @@ fn additional_allowed_hosts(
     let mut seen = std::collections::HashSet::new();
     hosts.retain(|host| !host.is_empty() && seen.insert(host.clone()));
     hosts
-}
-
-/// The `host[:port]` authority of an advertised base URL — everything
-/// between `://` and the first path separator. [`AdvertisedUrl`] has
-/// already validated the scheme and a non-empty remainder at config load.
-fn advertised_authority(url: &str) -> &str {
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(after_scheme)
 }
 
 /// Every non-loopback address a local interface answers on, for a
@@ -983,25 +974,6 @@ mod tests {
         // only ever extends them.
         let hosts = additional_allowed_hosts(None, ip("0.0.0.0"), None, &[]);
         assert!(hosts.is_empty(), "{hosts:?}");
-    }
-
-    #[test]
-    fn advertised_authority_keeps_host_and_port_and_drops_scheme_and_path() {
-        assert_eq!(
-            advertised_authority("https://rig.example:11115"),
-            "rig.example:11115"
-        );
-        assert_eq!(advertised_authority("http://rig.example"), "rig.example");
-        assert_eq!(
-            advertised_authority("https://rig.example:11115/rp"),
-            "rig.example:11115"
-        );
-        // A bracketed IPv6 literal survives intact — rmcp trims the
-        // brackets on both the allowlist entry and the Host header.
-        assert_eq!(
-            advertised_authority("https://[2001:db8::1]:11115"),
-            "[2001:db8::1]:11115"
-        );
     }
 
     #[test]

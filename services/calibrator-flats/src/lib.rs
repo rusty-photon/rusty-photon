@@ -43,6 +43,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use rusty_photon_server_config::AdvertisedUrl;
 use tracing::{debug, info};
 
 use crate::config::Config;
@@ -92,6 +93,7 @@ impl ServerBuilder {
 
         let hostname = hostname::get().ok().and_then(|h| h.into_string().ok());
         let allowed_hosts = additional_allowed_hosts(
+            server.advertised_url.as_ref(),
             server.bind_address,
             hostname.as_deref(),
             &interface_addrs(server.bind_address),
@@ -185,20 +187,26 @@ impl BoundServer {
 
 /// The `Host` values `/mcp` accepts beyond rmcp's loopback defaults.
 ///
-/// The machine's hostname, the explicit bind address, and — for a
-/// wildcard bind, which names no reachable address of its own — every
-/// non-loopback interface address. The same derivation `rp` uses for its
-/// own `/mcp`, so `rp` can dial this provider by hostname or LAN address.
-/// Entries carry no port (matching the name on any port).
+/// The machine's hostname, the authority of `server.advertised_url` when
+/// it is set, the explicit bind address, and — for a wildcard bind, which
+/// names no reachable address of its own — every non-loopback interface
+/// address. The same derivation `rp` uses for its own `/mcp`, so `rp` can
+/// dial this provider by hostname, by LAN address or by the public name an
+/// ACME install gives it. Entries carry no port (matching the name on any
+/// port) except the advertised one, which keeps the port its URL names.
 #[must_use]
 pub fn additional_allowed_hosts(
+    advertised: Option<&AdvertisedUrl>,
     bind_ip: IpAddr,
     hostname: Option<&str>,
     interface_addrs: &[IpAddr],
 ) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     if let Some(host) = hostname {
-        hosts.push(host.to_string());
+        hosts.push(host.to_owned());
+    }
+    if let Some(url) = advertised {
+        hosts.push(url.authority().to_owned());
     }
     if !bind_ip.is_unspecified() {
         hosts.push(bind_ip.to_string());
@@ -241,13 +249,14 @@ mod tests {
 
     #[test]
     fn an_explicit_bind_adds_the_hostname_and_the_bind_address() {
-        let hosts = additional_allowed_hosts(ip("192.168.1.10"), Some("rig"), &[]);
+        let hosts = additional_allowed_hosts(None, ip("192.168.1.10"), Some("rig"), &[]);
         assert_eq!(hosts, ["rig", "192.168.1.10"]);
     }
 
     #[test]
     fn a_wildcard_bind_adds_the_interface_addresses_instead_deduplicated() {
         let hosts = additional_allowed_hosts(
+            None,
             ip("0.0.0.0"),
             Some("rig"),
             &[ip("192.168.1.10"), ip("10.0.0.5"), ip("192.168.1.10")],
@@ -256,8 +265,17 @@ mod tests {
     }
 
     #[test]
+    fn an_advertised_url_adds_its_authority_with_the_port_it_names() {
+        let advertised: AdvertisedUrl =
+            serde_json::from_value(serde_json::json!("https://provider.rig.example.org:11170"))
+                .unwrap();
+        let hosts = additional_allowed_hosts(Some(&advertised), ip("0.0.0.0"), Some("rig"), &[]);
+        assert_eq!(hosts, ["rig", "provider.rig.example.org:11170"]);
+    }
+
+    #[test]
     fn an_empty_hostname_is_dropped() {
-        let hosts = additional_allowed_hosts(ip("0.0.0.0"), Some(""), &[]);
+        let hosts = additional_allowed_hosts(None, ip("0.0.0.0"), Some(""), &[]);
         assert!(hosts.is_empty(), "{hosts:?}");
     }
 

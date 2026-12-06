@@ -16,11 +16,12 @@
 //! answer, and ends the run. The cleanup's `abort_slew`, a securing
 //! call, goes whether or not the lease is held.
 
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rp_mcp_client::lease::{Call, Carry, Met, RunLease};
+use rp_mcp_client::lease::{Call, Carry, Met, RunLease, RENEW_EVERY};
 use rp_mcp_client::{ClientAuthConfig, RpMcpClient};
 use serde::Deserialize;
 use serde_json::Value;
@@ -211,6 +212,15 @@ impl McpClient {
         };
         if let Err(e) = self.send::<Value>("renew_train_lease", args).await {
             debug!(error = %e, "a renewal of the train lease failed");
+        }
+    }
+
+    /// Renew the lease every [`RENEW_EVERY`], for as long as the future
+    /// is polled: it never ends.
+    pub async fn keep_lease_renewed(&self) -> Infallible {
+        loop {
+            tokio::time::sleep(RENEW_EVERY).await;
+            self.renew_lease().await;
         }
     }
 

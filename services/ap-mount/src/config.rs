@@ -1116,7 +1116,7 @@ mod doctor_toml_parity {
         assert_eq!(file.pointer(&serial.pointer).unwrap(), 23);
     }
 
-    /// No USB identity yet: none has been read from a bus, and stage A5
+    /// No USB identity yet: none has been read from a bus, and stage A7
     /// records it.
     #[test]
     fn test_doctor_toml_declares_no_usb_identity() {
