@@ -49,7 +49,7 @@ is replaced by `<worktree>`; nothing else in the scripts or logs is edited.
 
 ## What it measured
 
-| Phase | Sensor | `CoolerPower` / `CoolerOn` | Output current |
+| Phase | Sensor | `CoolerPower` / `CoolerOn` | Hub's output current (switch 18) |
 |---|---|---|---|
 | First open, 4 min after power-on (01:45:25) | **22.4 °C**, probe 22.2 °C | 0 % / false | — |
 | The 5 min after it | fell slowly, 22.4 → 20.5 °C | 0 % / false | — |
@@ -61,12 +61,16 @@ is replaced by `<worktree>`; nothing else in the scripts or logs is edited.
 - **The QHY178M's cooler does not run at power-on.** After four minutes
   powered and unopened, the sensor read the room's temperature at the first
   open.
-- **The connect does not start it.** The current with nothing commanded
-  equals the current with the manual PWM at 0, and both are far below a
-  driven TEC's. Switching off explicitly changed neither the current nor the
-  sensor's slow drift. A TEC moves the sensor within seconds. Driven, it
-  cooled the sensor 22 °C in about 25 s, and stopped, the sensor warmed 10 °C
-  in 32 s.
+- **The connect does not start it.** The hub's output current with
+  nothing commanded equals the current with the manual PWM at 0, and both
+  are far below a driven TEC's. That current is the hub's total, of which
+  DC3, feeding only the cooler and the wheel, drew about 0.03 A with the
+  cooler off (0.31 A before the restore's cut, 0.28 A after); no current
+  was read before the open, so the power-on half rests on the temperature.
+  Switching off explicitly changed neither the current nor the sensor's
+  slow drift. A TEC moves the sensor within seconds. Driven, it cooled the
+  sensor 20 °C in about 25 s, and stopped, the sensor warmed 10 °C in
+  32 s.
 - **The slow drift of about 2 °C below the room is the camera's fan.** It
   runs with the cooler off, and the drift began at the open.
 

@@ -2916,14 +2916,16 @@ and mode 5's size — but the Windows `qhyccd.dll` itself has not been read.
   the cooler nothing when it is `false` (§ What a readout-mode change is to
   the SDK). So the first open neither starts the camera's cooler nor stops it.
   `CoolerOn(false)` stops it, since K4's manual PWM of 0 takes the drive
-  away. `SetCCDTemperature` or `CoolerOn(true)` replaces it with the SDK's
+  away. After a commanded drive near full, the drive takes about 25 s to
+  fall once `CoolerOn(false)` is sent, and `CoolerPower` reads 0 from the
+  first moment. `SetCCDTemperature` or `CoolerOn(true)` replaces it with the SDK's
   regulation, as on any camera. The service leaves `disable_auto_cooler` at
   its default. Set, the key would also switch off a client's cooler at every
   connect, a reconnect's included (K4), and stopping the camera's own cooler
   at a connect is an actuation on connect (C5). The QHY178M runs no cooler of
   its own. Four minutes after power-on its sensor read the room's
-  temperature at its first open, and its 12 V drew what it draws with the
-  manual PWM at 0. Both are measured in the
+  temperature at its first open. With it open, the hub's output current
+  with nothing commanded equalled that with the manual PWM at 0. Both are measured in the
   [QHY600M record](../validation/2026-12-06-qhy-camera-qhy600m-cfw-windows-cooler-at-power-on/README.md)
   and the
   [QHY178M record](../validation/2026-12-06-qhy-camera-qhy178m-cfw-linux-cooler-at-power-on/README.md).

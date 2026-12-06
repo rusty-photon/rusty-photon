@@ -75,8 +75,7 @@ the air. On 2026-11-30 it read 8.3 °C while the FocusLynx's probe read 3.6 °C.
   2 s after the first open and four minutes after power-on, was already
   5.1 °C, and it stayed flat. A cooler started by the open would have shown a
   sensor near the room's temperature at that read, then falling over the next
-  minutes, as each run's first frames on the earlier nights show (below). The
-  sensor had cooled while nothing had the camera open, and it was at its
+  minutes. The sensor had cooled while nothing had the camera open, and it was at its
   steady state when the open came.
 - **The drive is small and the SDK does not report it.** `CoolerOn(false)`
   took about 0.14 A off the output. The commanded drive at full power added
