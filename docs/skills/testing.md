@@ -1843,6 +1843,36 @@ Doctor's suite is the exception: doctor's own probe dials its stubs by
 name on purpose, so those stubs own both families (§5.12), and the steps
 that check them over HTTPS dial `localhost` too.
 
+#### 5.16 A step that reads a file the service writes in the background waits for the service's word that it is written
+
+A service that writes a record from a thread or task of its own can
+answer the request that changed it before the file holds the change: the
+request waits for the write only up to a bound, and a loaded host's disk
+can take longer. A step that reads the file once, straight after the
+request, then reads the record as it was before.
+
+Polling the file until it holds the expected value trades that false
+failure for a vacuous pass. Where the expected value is one the file
+already held (a refusal that must leave the record as it was, a reload
+that must keep it, a value an earlier step wrote), the first read
+accepts the old file, and a wrong change still waiting for the writer
+never gets read.
+
+1. **Wait for the service to say the file holds what its memory holds,
+   then read the file once.** ap-mount's mock binary serves
+   `GET /debug/v1/mock-state-record`, `{"written": bool}`, answered at
+   once without waiting. `ApMountWorld::read_state_record` polls it as
+   [§5.9](#59-steps-that-poll-a-service-over-http-must-tolerate-a-failed-fetch)
+   says before it reads. Every change the earlier steps made to memory
+   is then in the file.
+2. **Polling for the value is enough only when no earlier record holds
+   it**, as in a transition where every intermediate state differs
+   from the expected one.
+3. **Prove it with a writer delayed past the service's own bound.** The
+   read-once step fails. The barrier passes. A product mutation that
+   leaves the wrong value in memory still fails, which shows the barrier
+   is not vacuous.
+
 ---
 
 ### 6. Unit Test Rules

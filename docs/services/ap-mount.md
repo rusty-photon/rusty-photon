@@ -2610,16 +2610,23 @@ own. It lives as long as the process, so a reload's new transport opens
 a new connection, short again until its `:U#`, to the same controller.
 
 A binary built with `mock` serves the simulator in place of its
-configured link, and mounts `/debug/v1/mock-state` and
-`/debug/v1/mock-commands` beside the Alpaca API, as the GTi's mock
-binary does. `GET /debug/v1/mock-state` reads the state;
+configured link, and mounts `/debug/v1/mock-state`,
+`/debug/v1/mock-commands` and `/debug/v1/mock-state-record` beside the
+Alpaca API, as the GTi's mock binary mounts its own.
+`GET /debug/v1/mock-state` reads the state;
 `PUT /debug/v1/mock-state` applies a patch, a JSON object naming only
 what it changes, in a fixed order whatever the JSON's (the controller's
 settings and knobs, then whether it is initialized and whether its date
 is set, then the mount's state, the pointing, another commander's acts,
 and last the power and the link); `GET /debug/v1/mock-commands` reads
 every frame received, with its time, its connection, the parsed
-command or the parser's refusal, the reply, and the reply's source. The
+command or the parser's refusal, the reply, and the reply's source.
+`GET /debug/v1/mock-state-record` reads whether the state record's file
+holds what the driver's memory holds, at once, with no wait: a request
+that changes the record waits for the writer only up to its bound
+([§ The state record](#the-state-record)), so a scenario that reads the
+file waits for this first, and reads every change the steps before it
+made, however late a loaded host's disk takes it. The
 binary takes the state to start in with `--simulator-state <file>`, a
 patch, so a scenario seeds what the start's handshake reads; the
 `mock` binary's other flags and its configuration are the driver's.
