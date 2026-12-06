@@ -55,7 +55,7 @@ graph LR
     rp[rp gateway] -->|"HTTP /api/v1/…"| guider[guider]
     guider -->|"Alpaca Camera<br/>exposures, frames"| cam[guide camera driver]
     guider -->|"Alpaca Telescope<br/>PulseGuide, state reads"| mount[mount driver]
-    rp -->|"Alpaca<br/>Connected, captures while the guider is idle"| cam
+    rp -->|"Alpaca<br/>Connected, captures"| cam
     rp -->|"Alpaca<br/>Connected, slews, park"| mount
     sentinel[sentinel] -.->|"GET /health"| guider
     darks[guide-darks] -->|"MCP<br/>close_cover, capture"| rp
@@ -69,17 +69,18 @@ to the guider ([Darks](#darks)).
 
 `rp` and the guider are both clients of the guide camera and of the
 mount. The division is fixed: `rp` connects and disconnects the
-devices, slews and parks the mount, and exposes on the guide camera
-only while the guider is `idle`. The guider exposes on the camera when
-a client has asked it to loop, calibrate or guide, has the camera to
-itself while it does, and sends guide pulses. Keeping `rp`'s captures
-and the guider's runs apart is the business of `rp` and its callers:
-the guider serves nothing for it, and refuses no request on its
-account. The [train lease](rp.md#train-lease) that holds the guiding
-train keeps them apart: `rp` refuses every other workflow's capture
-through the guide camera and start of guiding while it is held, and the
-workflow that holds it stops guiding before it captures through the
-guide camera
+devices, slews and parks the mount, and captures through the guide
+camera for its callers. The guider exposes on the camera when a client
+has asked it to loop, calibrate or guide, and sends guide pulses. A
+capture of `rp`'s and a run of the guider's must not expose on the
+camera at once, and keeping them apart is the business of `rp`'s
+callers: the guider serves nothing for it and refuses no request on its
+account, and `rp` refuses no capture or start of guiding for the
+camera's sake. The [train lease](rp.md#train-lease) that holds the
+guiding train keeps every other workflow's captures through the guide
+camera and starts of guiding off it, and the workflow that holds it
+stops guiding before it captures through the guide camera, so its
+captures there find the guider `idle`
 ([rp.md § The guide camera and the guider's run](rp.md#the-guide-camera-and-the-guiders-run)).
 
 ### Pieces
@@ -286,10 +287,9 @@ binning, the region (the full frame at that binning: `CameraXSize` and
 `CameraYSize` divided by the binning, rounded down) and, when
 `camera.gain` or `camera.offset` is set, the gain and the offset. An
 unset gain or offset leaves the camera's value as the last client left
-it. The settings are written again after every frame failure. `rp`
-writes the camera's settings only for captures it makes while the
-guider is `idle`, so settings written on leaving `idle` hold for as
-long as the guider exposes. The
+it. The settings are written again after every frame failure. They
+hold for as long as the guider exposes because `rp`'s callers capture
+through the guide camera only while the guider is `idle`: the
 [train lease](rp.md#train-lease) on the guiding train keeps other
 workflows' captures off the camera, and its holder stops guiding before
 it captures
@@ -332,9 +332,9 @@ aborts its own exposure if the camera reports `CanAbortExposure`, and
 waits for it to end otherwise: until `ImageReady` reads true, or
 `camera.frame_timeout` after the exposure should have ended. It never
 aborts an exposure it did not start: in `idle`, the one state in which
-`rp` exposes on the camera, it has none. The state stays what it was
-until the exposure has ended, so `idle` always means that the guider
-has no exposure on the camera.
+`rp`'s callers capture through the camera, it has none. The state stays
+what it was until the exposure has ended, so `idle` always means that
+the guider has no exposure on the camera.
 
 **One frame in memory.** The guider keeps the latest measured frame,
 for `GET /api/v1/frame/latest`, and writes no frame to disk.
