@@ -190,8 +190,8 @@ number, so its `by-id` name is shared with every other such CH340 and the
 driver's own `>H#` handshake is what tells the hub from them
 ([gemini-powerbox-adv3-driver.md](gemini-powerbox-adv3-driver.md#device-identity)).
 `ap-mount` does not yet declare a USB identity: its controller's USB side
-has not been read from a bus, and stage A5 reads it from rig2 and records
-it ([the plan](../plans/astro-physics-mount.md#staging)). Until then it
+has not been read from a bus, and stage A7 reads it on the AP1100's rig
+and records it ([the plan](../plans/astro-physics-mount.md#staging)). Until then it
 declares only the serial pointer, gated on `kind: "serial"`
 ([ap-mount.md § Command line](ap-mount.md#command-line)).
 

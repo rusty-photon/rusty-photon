@@ -21,8 +21,8 @@ state_file = "ap-mount.state.json"
 # first USB-serial adapter and COM port, as the other serial drivers
 # declare, and stand only for a file that names none, which the service
 # refuses to load. No usb_vendor: the controller's USB side has not been
-# read from a bus yet; stage A7 reads it from the AP1100's rig, whose
-# controller has a USB cable to its host, and records it here.
+# read from a bus yet; stage A7 reads it on the AP1100's rig, over the
+# controller's USB port, and records it here.
 serial_pointer = "/transport/port"
 serial_default_unix = "/dev/ttyUSB0"
 serial_default_windows = "COM3"

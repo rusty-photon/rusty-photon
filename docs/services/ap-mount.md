@@ -1439,7 +1439,10 @@ from the configuration in one of two shapes: a single value, which
 suits a rig with an open sky and a pier with room, or a table, which
 suits a rig with obstructions and a pier that is tighter on some
 declinations than others. A table, where one is configured, takes the
-single value's place, and the configuration refuses both together
+single value's place: the single value then holds nothing, so that a
+file the setup page saved, which writes every single value, takes a
+table added by hand without an edit beside it, and the start logs each
+single value a table leaves unused at `info!`
 ([§ Configuration](#configuration)).
 
 - **The meridian limits**, the counterweight-up excursion allowed on
@@ -2314,10 +2317,10 @@ The serial variant of `transport`:
 | `mount.park.resume_after_power_cut` | The operator's standing word that the rig may cut the mount's power while it is parked, and that nothing moves it while unpowered ([§ The resume after a power cut](#the-resume-after-a-power-cut)) | `false` | |
 | `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
 | `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
-| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, on either side, at every declination | `0.5`, where no table is written | finite, [0, 6); refused beside `meridian_limits` |
-| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); refused beside `west_limit_hours` |
-| `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0`, where no profile is written | finite, [−90, 90]; refused beside `horizon`; a negative floor is logged at `info!` at start |
-| `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; refused beside `min_altitude_degrees`; a negative point is logged at `info!` at start |
+| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, on either side, at every declination | `0.5` | finite, [0, 6); unused beside `meridian_limits` |
+| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); takes `west_limit_hours`' place |
+| `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0` | finite, [−90, 90]; unused beside `horizon`; a negative floor is logged at `info!` at start |
+| `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; takes `min_altitude_degrees`' place; a negative point is logged at `info!` at start |
 | `mount.guard.tracking_grace` | How long `Tracking = true` past a limit holds for the slew that follows ([§ The guard](#the-guard)) | `60s` | [5 s, 10 min] |
 | `mount.watchdog.enabled` | Whether the driver feeds the servo's watchdog | `false` | refused while A0 has not captured the commands ([§ The servo's watchdog](#the-servos-watchdog)) |
 | `mount.watchdog.interval` | The countdown the reset sets | `5m` | [1 min, 1 h]; A0 records the controller's own range |
@@ -2399,8 +2402,8 @@ controller's command port is the link a running service holds. Whether
 the controller answers is the running service's to report: its
 transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared yet:
 the controller's USB side has not been read from a bus, and stage A7
-reads it from the AP1100's rig, whose controller has a USB cable to its
-host (rig2's has none), read-only, and records it in `pkg/doctor.toml`.
+reads it on the AP1100's rig over the controller's USB port (rig2's
+controller has no cable to its host), read-only, and records it in `pkg/doctor.toml`.
 
 ### Setup pages
 
@@ -2413,7 +2416,7 @@ TLS and Basic Auth, with the origin check on every `POST`
 | Path | Holds |
 |---|---|
 | `/setup` | The `transport` section: a selector of the two kinds, `tcp` and `serial`, and each kind's fields with the timings (the command timeout, the polling and slow-read intervals, the goto's silence and settle), each control named by its kind (`transport:tcp.host`, `transport:serial.baud_rate`), the unchosen kind's starting from its defaults; the `server` section, `server.tls` named as edited in the file; the Security section (`server.auth`); the device list |
-| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, each an optional number drawn blank while the file holds none, and its profile and table where configured, shown read-only and named as edited in the file (a save keeps the table as the file holds it, and a single value left blank beside it persists `null`, which is no value), the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
+| `/setup/v1/telescope/0/setup` | The `mount` section, every field of it in the shared pages' order: name, description, `enabled`, the site, the settle, the pole margin, the start's stop wait, the safety work's stall, the slew's status lag and blocking deadline, the park pose (a dropdown of `park_1` to `park_5`), `resume_after_power_cut` with its meaning beside it, the park's stop wait and pose tolerance, the guard's grace and its single values, each labelled as unused where a table is written, and its profile and table where configured, shown read-only and named as edited in the file (a save keeps the table as the file holds it), the watchdog's `enabled` with why it stays off, its interval and reset cadence, N.I.N.A.'s park's timeout and match windows, the PEM step, and `unique_id` under a collapsed Identity disclosure; a Controller section linking to the controller page |
 | `/setup/v1/telescope/0/setup?controller` | The controller page, below |
 
 The shared pages draw no Timings disclosure: the timings sit among the
@@ -2504,16 +2507,7 @@ The typed load checks every range in the table above, and a save runs
 the same rules that span fields (`ConfigFile::check`), so a save cannot
 install what a start would refuse: `mount.safety_work_stall` at least
 three polling intervals, and `mount.watchdog.reset_every` at least the
-polling interval and at most a third of `mount.watchdog.interval`. A
-single value and its table written together (`west_limit_hours` with
-`meridian_limits`, `min_altitude_degrees` with `horizon`) are refused
-by the guard block's `try_from`, naming both, since either alone is
-the rig's limit and the pair does not say which one is meant. So the
-single values are optional in the file: absent or `null` is no value,
-and their defaults apply only where the file holds no table either. A
-file the page saved before a table was added holds the single values,
-and adding a table to it means removing the value it replaces, which
-the refusal names. The
+polling interval and at most a third of `mount.watchdog.interval`. The
 page adds the rules the start path or the form owns: `mount.unique_id`
 non-empty (a save must not blank it, though the start mints a missing
 one); a username needs a password, submitted or stored, and the repeat
@@ -2537,7 +2531,7 @@ unauthenticated HTTP. Alpaca discovery answers only when
 
 | Level | Lines |
 |---|---|
-| `info!` | The service started and serves on its port; the controller and its firmware at each start; an initialization, a resume or a declaration completed, and one that wrote the clock as UTC because the host's offset lies beyond ±12 h; the operator armed or disarmed the watchdog; a negative altitude floor, or a horizon profile with a point below 0°, at start; N.I.N.A.'s park joined to or superseded by a park to the configured pose |
+| `info!` | The service started and serves on its port; the controller and its firmware at each start; an initialization, a resume or a declaration completed, and one that wrote the clock as UTC because the host's offset lies beyond ±12 h; the operator armed or disarmed the watchdog; a negative altitude floor, or a horizon profile with a point below 0°, at start; a single value a table leaves unused, at start; N.I.N.A.'s park joined to or superseded by a park to the configured pose |
 | `warn!` | A new uninitialized verdict, with the two ways back; a guard stop; a stop not confirmed; a park refused, failed or ended away from its pose; a park of an uninitialized, parked controller that the record does not place; a resume that found the mount away from the recorded pose; the safety work stopped; the controller's site more than 0.01° from the configured one; a meridian delay or a custom rate not zero at start; a fault the status reports, when it appears; a state record write that failed; a watchdog reset that failed |
 | `debug!` | Each command sequence and its outcome, each gate's refusal, each verdict, park and slew transition, the record's writes, the N.I.N.A. translation's steps, the poll's readings when they change |
 | `trace!` | Every frame, from the transport (`RUST_LOG=rusty_photon_shared_transport=trace`) |
@@ -2737,8 +2731,8 @@ by its class.
   apart;
 - the tables' interpolation: between rows and points, beyond the first
   and last row, across north, a single row or point, and the edges of
-  each range; a table refused beside its single value, out of order, with
-  a repeat, empty or over 360 entries;
+  each range; a table taking its single value's place; a table out of
+  order, with a repeat, empty or over 360 entries;
 - a target's azimuth from its hour angle, declination and latitude, in
   both hemispheres;
 - the pulse chain's segments: never 0, never above 999, summing to the
