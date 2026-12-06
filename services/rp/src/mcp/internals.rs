@@ -1079,12 +1079,11 @@ pub(crate) fn frame_verdict(
     }
 }
 
-/// Download the finished frame and give up the camera: the guide camera
-/// guard when the capture holds it, and the capture slot (rp.md
-/// § Capture Tool Details, Concurrency). Nothing
+/// Download the finished frame and give up the camera's capture slot
+/// (rp.md § Capture Tool Details, Concurrency). Nothing
 /// a capture does after its download touches the camera, so the next
 /// queued capture can start its exposure while this frame is still
-/// being written (tenet 2 of rp.md § Tenets), and the guider can start.
+/// being written (tenet 2 of rp.md § Tenets).
 async fn download_frame(
     cam: &Arc<dyn Camera>,
     hold: &mut CameraHold,
@@ -1982,9 +1981,9 @@ impl McpHandler {
             .capture_holding(req, target, &mut hold, progress, cancel)
             .await;
         // A capture that ends before its download still holds its
-        // camera. It goes back before the call answers, so a start of
-        // guiding sent right after a failed capture is not refused over
-        // a guard nothing exposes under.
+        // camera's slot. It goes back before the call answers, so the
+        // next capture through the camera does not wait on a slot
+        // nothing exposes under.
         hold.release();
         drop(hold);
         outcome

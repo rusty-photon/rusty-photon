@@ -206,7 +206,7 @@ main and the guiding train and the mount, and calls `start_guiding`
 with it.
 
 The guide camera guard
-([rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard))
+(formerly in rp.md; [rp.md § The guide camera and the guider's run](../services/rp.md#the-guide-camera-and-the-guiders-run) states what holds in its place)
 retires. It exists so that a start of guiding cannot land in another
 workflow's use of the guide camera, and the lease now refuses that
 start (D6). Alpaca still gives a camera one exposure, one image slot and

@@ -179,7 +179,7 @@ pub struct GetGuidingStatsParams {}
 #[tool_router(router = tool_router_guider, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Start guiding via the guider service and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use. Settle overrides (settle_pixels, settle_time, settle_timeout) fall back to rp's guiding config, then to the guider's own defaults. Refused at once while a train lease other than the one it carries (lease_id) holds the guiding train, drains its camera or claims the mount, when the guider's camera or mount is not the one rp holds, and at once while a capture through the guide camera is under way. Returns the guider's state and the rolling RMS in guide-camera pixels and in arcseconds."
+        description = "Start guiding via the guider service and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use. Settle overrides (settle_pixels, settle_time, settle_timeout) fall back to rp's guiding config, then to the guider's own defaults. Refused at once while a train lease other than the one it carries (lease_id) holds the guiding train, drains its camera or claims the mount, and when the guider's camera or mount is not the one rp holds. A workflow that captures through the guide camera keeps those captures and its guiding apart itself: rp refuses no start for the camera's sake. Returns the guider's state and the rolling RMS in guide-camera pixels and in arcseconds."
     )]
     pub(crate) async fn start_guiding(
         &self,
@@ -620,7 +620,7 @@ impl McpHandler {
 
     /// The guider's camera is the guiding train's camera. On a rig
     /// with no guiding train it is none of the cameras rp holds a
-    /// session with, since rp guards no camera there.
+    /// session with, since no train lease holds a guide camera there.
     fn check_guider_camera(&self, camera: Option<&rp_guider::GuiderDevice>) -> Result<(), String> {
         let theirs = reported_id(camera);
         let Some(train) = self.trains.guiding_train() else {
@@ -638,7 +638,7 @@ impl McpHandler {
             });
             return held.map_or(Ok(()), |entry| {
                 Err(format!(
-                    "the guider's camera '{theirs}' is rp's camera '{}', which rp captures through unguarded: no guiding train holds it",
+                    "the guider's camera '{theirs}' is rp's camera '{}', which no guiding train holds, so no lease keeps rp's captures through it off the guider's run",
                     entry.id
                 ))
             });

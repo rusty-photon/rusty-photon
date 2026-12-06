@@ -4746,8 +4746,8 @@ other boxes.
 camera whose first exposure after a power cycle under a live SDK reads
 out for a minute or more and returns an all-zero frame
 ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
-decision 11). It takes the camera's capture slot and the guide camera
-guard as `capture` does, and keeps nothing: it writes no FITS file and
+decision 11). It takes the camera's capture slot as `capture` does,
+and keeps nothing: it writes no FITS file and
 no exposure document, and emits no exposure events, because a test
 frame is no data and would land among the night's darks.
 
@@ -9161,10 +9161,8 @@ Behavioral specifications for `rp`'s responsibilities:
   that guides on a camera other than the guiding train's;
   `get_guiding_stats`, pause and resume, a dither and a stop reach the
   guider's run; the watch reports the guider's own stop when the mount
-  slews and a loss when the stars leave the frame; the guide camera
-  guard refuses a capture through the guide camera while the guider
-  guides; a frame of another camera records the guide error over its
-  exposure; the safety stop ends the guider's run and parks the mount;
+  slews and a loss when the stars leave the frame; a frame of another
+  camera records the guide error over its exposure; the safety stop ends the guider's run and parks the mount;
   and a start the guider refuses reaches the caller with its code.
   These scenarios hold the guider's figures to how they relate, not to
   values. The stub stays for what the service cannot be made to give
