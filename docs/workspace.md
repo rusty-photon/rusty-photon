@@ -1076,9 +1076,11 @@ green-PR/red-nightly gap at no cost: `display` adds only
     client refuses one without them (``missing field `ErrorNumber` ``), so
     rp can neither connect nor read a device whose server leaves them out —
     as Starfront's site safety monitors and weather station do on every
-    reply. The fork reads a missing number as success and a missing message
-    as empty, as ASCOM's own clients do; a number given alone still reports
-    its error. Branch `fix/tolerate-missing-error-fields`, not offered
+    reply. The fork reads absent fields as a success and a message as an
+    error even without a number, as ASCOM's own client does (ASCOMLibrary
+    `RemoteDevice.cs`), since the Device API's `AlpacaResponse.ErrorMessage`
+    says "If an error message is returned, a non zero error number must also
+    be returned". Branch `fix/tolerate-missing-error-fields`, not offered
     upstream yet.
 
   The branch also carries a documentation correction to the crate's ConformU

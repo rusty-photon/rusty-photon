@@ -195,7 +195,7 @@ checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 [[package]]
 name = "ascom-alpaca"
 version = "1.0.0-beta.10"
-source = "git+https://github.com/rusty-photon/ascom-alpaca-rs.git?branch=integration#7b273fdeb103656c142e32f3b3aa2e8f9218442c"
+source = "git+https://github.com/rusty-photon/ascom-alpaca-rs.git?branch=integration#6653aae40dc3be150393605c15e6fda2351b0b2a"
 dependencies = [
  "async-fn-stream",
  "async-trait",
