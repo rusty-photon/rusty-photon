@@ -13,10 +13,10 @@
 > merged (the protocol crate, the simulator and the scenarios under
 > `@wip`), and so is A3, the driver: its scenarios green and ConformU
 > clean on the simulator in CI, with the servo watchdog's feed waiting
-> on A0's capture of its commands. A4 is in progress: the service's
+> on A0's capture of its commands. A4 is merged too: the service's
 > `doctor` subcommand, doctor's catalog entry and the packages on three
-> platforms are in, and the nightlies and an install's `doctor` remain; A0 is partly done, the rest deferred by
-> the owner. The owner
+> platforms, which the nightlies carry. A0 is partly done, the rest
+> deferred by the owner. The owner
 > settled decisions 1 to 20 (§ Decisions for the owner) on 2026-11-28
 > and 2026-11-29, the last seven in and after a review of every decision
 > and of the scope (§ Scope): the driver speaks to the GTO controller directly,
