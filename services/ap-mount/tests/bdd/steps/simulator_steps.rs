@@ -71,6 +71,7 @@ async fn controller_changes_to(world: &mut ApMountWorld, state: String) {
 }
 
 #[given("the command log is noted")]
+#[when("the command log is noted")]
 async fn command_log_noted(world: &mut ApMountWorld) {
     world.note().await;
 }

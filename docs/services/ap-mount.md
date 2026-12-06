@@ -1507,7 +1507,7 @@ single value a table leaves unused at `info!`
 A table holds no more than 360 rows or points, and a profile with a
 point above 90° or a table with a limit outside [0, 6) h is refused,
 as the single values' ranges are. A row whose `east_hours` exceeds the
-table's smallest `west_hours` is refused, naming the row: an east
+table's smallest `west_hours` is refused, naming the row by its declination: an east
 excursion is made only where `:pS#` reads `East`, where the guard's W
 is that smallest one, so a larger E would admit only slews the zone
 refusal then refuses, a limit with no effect that reads as one. Neither the profile nor the table
@@ -1540,7 +1540,8 @@ judge the fresh readings, end every pulse chain and send `:RT9#`. The next tick 
 stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
 the reading and the limit's value there: the single value, or the
-table's at the reading's declination or azimuth. `Tracking` then reads false. The
+table's at the reading's declination or azimuth, or its smallest W where
+`:pS#` reads `East`. `Tracking` then reads false. The
 guard parks nothing, flips nothing and slews nothing: what comes next is
 the operator's or the workflow's.
 

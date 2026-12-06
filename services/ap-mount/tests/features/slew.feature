@@ -127,6 +127,8 @@ Feature: Slews and a goto's reply
     Then Slewing reads "false"
 
   # Stage A8: a target judged against the horizon profile at its azimuth.
+  # The profile is in the file before a restart: a setup-page save never
+  # writes a file-only table.
 
   @wip
   Scenario: A target below the horizon profile at its azimuth is refused, naming both
@@ -139,10 +141,10 @@ Feature: Slews and a goto's reply
         { "azimuth_degrees": 180.0, "altitude_degrees": 0.0 }
       ]
       """
-    And a setup-page save reloads the service
+    When the service restarts
     And a client is connected
     And the command log is noted
-    When a client slews to a target at azimuth 90.0 degrees and altitude 30.0 degrees
+    And a client slews to a target at azimuth 90.0 degrees and altitude 30.0 degrees
     Then the request fails with INVALID_VALUE
     And the error names "horizon"
     And the error names "40"
@@ -159,16 +161,17 @@ Feature: Slews and a goto's reply
         { "azimuth_degrees": 180.0, "altitude_degrees": 0.0 }
       ]
       """
-    And a setup-page save reloads the service
+    When the service restarts
     And a client is connected
-    When a client slews to a target at azimuth 270.0 degrees and altitude 30.0 degrees
+    And a client slews to a target at azimuth 270.0 degrees and altitude 30.0 degrees
     Then the request succeeds
 
   # Stage A8, and A0's capture of the meridian delay's read: the driver
   # judges a slew under a meridian delay only once it can read one, so
   # these stay @wip until A0 records that read and the simulator and the
-  # driver speak it. The delay is in the controller before the reload, so
-  # the handshake reads it before the slew.
+  # driver speak it. The tables and the delay are in the file and the
+  # controller before a restart, since a setup-page save never writes a
+  # file-only table, and the handshake reads the delay before the slew.
 
   @wip
   Scenario: Under a meridian delay, a target the controller would take past the east limit is refused
@@ -180,22 +183,22 @@ Feature: Slews and a goto's reply
       """
       [ { "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.25 } ]
       """
-    And the controller changes with:
+    And the controller is seeded with:
       | field                | value |
       | meridian_delay_hours | -2.0  |
-    And a setup-page save reloads the service
+    When the service restarts
     And a client is connected
     And the command log is noted
-    When a client slews to hour angle -0.5 h and declination 20.0 degrees
+    And a client slews to hour angle -0.5 h and declination 20.0 degrees
     Then the request fails with INVALID_OPERATION
     And the controller received nothing but reads since the note
 
   @wip
   Scenario: Under a meridian delay, a target within the east limit is slewed to
-    Given the controller changes with:
+    Given the controller is seeded with:
       | field                | value |
       | meridian_delay_hours | -2.0  |
-    And a setup-page save reloads the service
+    When the service restarts
     And a client is connected
-    When a client slews to hour angle -0.3 h and declination 20.0 degrees
+    And a client slews to hour angle -0.3 h and declination 20.0 degrees
     Then the request succeeds

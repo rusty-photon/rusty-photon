@@ -229,6 +229,7 @@ async fn setup_page_save_reloads(world: &mut ApMountWorld) {
     reload(world).await;
 }
 
+#[given("the service restarts")]
 #[when("the service restarts")]
 async fn service_restarts(world: &mut ApMountWorld) {
     world.stop_service().await;

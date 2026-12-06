@@ -192,7 +192,7 @@ Feature: The guard
       """
     When the service starts and fails
     Then the start fails, naming "meridian_limits"
-    And the start fails, naming "30"
+    And the start fails, naming "declination 30"
 
   @wip
   Scenario: A table out of declination order refuses the start
@@ -248,9 +248,12 @@ Feature: The guard
   Scenario Outline: Where :pS# reads East the smallest west limit of the table holds
     The smallest W, 0.75 h at dec 20, differs from the first row's, the
     row at the mount's declination and the single value, unused beside
-    the table: only the smallest stops the East-side mount at 1.0 h.
+    the table: only the smallest stops the East-side mount at 1.0 h. The
+    East-side mount sits below the horizon, so the floor is lowered out
+    of the way.
 
     Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.min_altitude_degrees" to "-90.0"
     And the configuration sets "mount.guard.meridian_limits" to:
       """
       [
