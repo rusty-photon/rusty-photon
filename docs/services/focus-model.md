@@ -131,10 +131,20 @@ first-party client presents.
 Stateless streamable HTTP with JSON responses (`legacy_session_mode =
 false`, `json_response = true`), the stack `rp` itself serves. The
 `Host` allowlist is rmcp's loopback defaults plus the machine's
-hostname, the explicit bind address, and every non-loopback interface
-address on a wildcard bind — the same derivation `rp` uses, so `rp` can
-dial the provider by hostname or LAN address, not only through
-`localhost`.
+hostname, the authority of `server.advertised_url` when it is set (its
+port included when the URL names one), the explicit bind address, and
+every non-loopback interface address on a wildcard bind — the same
+derivation `rp` uses ([rp.md § MCP Server](rp.md#mcp-server)), so `rp`
+can dial the provider by hostname, by LAN address or by the public name
+an ACME install gives it, not only through `localhost`. A request
+addressed to any other authority is answered `403 Forbidden`.
+
+On an ACME install `rp` dials `https://focus-model.<domain>:11173/mcp`,
+the name the wildcard certificate covers, and doctor writes that URL
+into `server.advertised_url` ([doctor.md § ACME
+convergence](doctor.md#acme-convergence)). Without it the provider
+refuses `rp`'s requests, and `rp`, which dials every provider at
+startup, does not start.
 
 ## Tools
 
@@ -1673,7 +1683,7 @@ Linux, `%PROGRAMDATA%\rusty-photon\focus-model.json` on Windows) via
 
 ```json
 {
-  "server": { "port": 11173, "bind_address": "0.0.0.0", "tls": null, "auth": null },
+  "server": { "port": 11173, "bind_address": "0.0.0.0", "tls": null, "auth": null, "advertised_url": null },
   "mcp_server_url": "https://localhost:11115/mcp",
   "service_auth": { "username": "observatory", "password": "secret" },
   "ca_cert": "/etc/rusty-photon/pki/ca.pem",
@@ -1698,7 +1708,7 @@ Linux, `%PROGRAMDATA%\rusty-photon\focus-model.json` on Windows) via
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `server` | object | `{ "port": 11173 }` | The shared `ServerConfig` (`rusty-photon-server-config`): `port`, `bind_address`, optional `tls` / `auth`. Guards `/mcp` and `/health` alike |
+| `server` | object | `{ "port": 11173 }` | The shared `AdvertisingServerConfig` (`rusty-photon-server-config`): `port`, `bind_address`, optional `tls` / `auth` / `advertised_url`. `tls` and `auth` guard `/mcp` and `/health` alike; `advertised_url`, an `http://` or `https://` URL checked at load, admits its authority to the `/mcp` `Host` allowlist ([Transport](#transport)) |
 | `mcp_server_url` | string | required | `rp`'s MCP endpoint, dialed per tool call |
 | `service_auth` | object or null | null | HTTP Basic credential presented to `rp` — the observatory credential; sent only over verified HTTPS |
 | `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled `rp` |

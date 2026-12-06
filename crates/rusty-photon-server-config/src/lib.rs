@@ -2,12 +2,13 @@
 //!
 //! Three shapes, all `deny_unknown_fields`: [`ServerConfig`] for services
 //! that serve a plain HTTP API (ui-htmx, sentinel, plate-solver,
-//! session-runner, calibrator-flats, focus-model, guide-darks, polar-align,
-//! guider),
+//! session-runner, polar-align, guider),
 //! [`AlpacaServerConfig`] for Alpaca drivers, which adds the optional UDP
 //! discovery responder port, and [`AdvertisingServerConfig`] for services
-//! that advertise their own URL to another process, which adds
-//! `advertised_url` (rp). They are separate types so neither
+//! whose MCP endpoint another process dials by a name the service cannot
+//! derive, which adds `advertised_url` (rp, and the tool providers rp
+//! dials: calibrator-flats, focus-model, guide-darks). They are separate
+//! types so neither
 //! extra field can appear — accepted but silently inert — in a service
 //! that never reads it. The two extended shapes repeat
 //! the core fields instead of flattening them because serde's
@@ -169,11 +170,12 @@ impl AlpacaServerConfig {
     }
 }
 
-/// Server configuration for services that advertise their own URL to
-/// another process.
+/// Server configuration for services whose MCP endpoint another process
+/// dials by a name the service cannot derive from its listener.
 ///
-/// [`ServerConfig`]'s fields plus `advertised_url`, with which rp hands an
-/// orchestrator its MCP endpoint.
+/// [`ServerConfig`]'s fields plus `advertised_url`: rp's, which names the
+/// URL an orchestrator reaches rp's MCP endpoint at, and each tool
+/// provider's, which names the URL rp reaches the provider at.
 ///
 /// `deny_unknown_fields` so typoed or removed keys fail loudly at load
 /// instead of being silently ignored.
@@ -190,9 +192,11 @@ pub struct AdvertisingServerConfig {
     pub tls: Option<TlsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthConfig>,
-    /// Overrides the URL advertised to other processes — rp appends `/mcp`
-    /// (rp.md § MCP Server). Unset, the URL is derived from the listener;
-    /// a wildcard bind advertises the system hostname.
+    /// The URL other processes reach this service at, when it is not
+    /// derivable from the listener — NAT, a reverse proxy, an ACME DNS
+    /// name. Its [authority](AdvertisedUrl::authority) joins the MCP
+    /// endpoint's `Host` allowlist (rp.md § MCP Server). Unset, the
+    /// allowlist holds the listener-derived names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advertised_url: Option<AdvertisedUrl>,
 }
@@ -241,6 +245,25 @@ impl AdvertisedUrl {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The `host[:port]` authority — everything between `://` and the
+    /// first path, query or fragment separator. This is the entry the URL
+    /// adds to an MCP endpoint's `Host` allowlist: the port stays when the
+    /// URL names one, so that entry matches that port only, and a
+    /// bracketed IPv6 literal keeps its brackets (rmcp trims them on both
+    /// the entry and the `Host` header). The scheme and a non-empty
+    /// remainder were checked at load.
+    #[must_use]
+    pub fn authority(&self) -> &str {
+        let after_scheme = self
+            .0
+            .split_once("://")
+            .map_or(self.0.as_str(), |(_, rest)| rest);
+        after_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(after_scheme)
     }
 }
 
@@ -445,6 +468,31 @@ mod tests {
                 .socket_addr()
                 .to_string(),
             "0.0.0.0:11115"
+        );
+    }
+
+    fn advertised(url: &str) -> AdvertisedUrl {
+        serde_json::from_value(serde_json::Value::String(url.to_owned())).unwrap()
+    }
+
+    #[test]
+    fn advertised_authority_keeps_host_and_port_and_drops_scheme_and_path() {
+        assert_eq!(
+            advertised("https://rig.example:11115").authority(),
+            "rig.example:11115"
+        );
+        assert_eq!(advertised("http://rig.example").authority(), "rig.example");
+        assert_eq!(
+            advertised("https://rig.example:11115/rp").authority(),
+            "rig.example:11115"
+        );
+        assert_eq!(
+            advertised("https://rig.example?x=1").authority(),
+            "rig.example"
+        );
+        assert_eq!(
+            advertised("https://[2001:db8::1]:11115").authority(),
+            "[2001:db8::1]:11115"
         );
     }
 

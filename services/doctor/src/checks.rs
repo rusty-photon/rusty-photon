@@ -15,6 +15,7 @@ use crate::scan::{
     self, unknown_config_files, ClientAuthView, RpView, SentinelView, ServerBlock, ServiceScan,
     UiHtmxView,
 };
+use rusty_photon_server_config::doctor_toml::ServerClass;
 
 /// Everything the checks look at.
 pub struct Context {
@@ -400,7 +401,7 @@ fn config_parsing(ctx: &Context) -> Vec<Check> {
                          auth.absent, tls.paths, tls.expiry, tls.auth-without-tls, \
                          auth.mismatch, every client-target join that resolves \
                          here and (on an ACME install) tls.stale-selfsigned-pointer \
-                         and rp.advertised-url need a parsed server block",
+                         and server.advertised-url need a parsed server block",
                         scan.entry.name
                     ),
                     Some(
@@ -2461,7 +2462,7 @@ fn acme_convergence(ctx: &Context) -> Vec<Check> {
         checks.extend(stale_ca_pins(ctx, &acme));
     }
     checks.extend(sentinel_probe_domain(ctx, &acme));
-    checks.extend(rp_advertised_url(ctx, &acme));
+    checks.extend(advertised_urls(ctx, &acme));
     checks
 }
 
@@ -2745,25 +2746,30 @@ fn sentinel_probe_domain(ctx: &Context, acme: &AcmeConfig) -> Vec<Check> {
     }])]
 }
 
-/// `rp.advertised-url`: absent while the install is ACME — rp's MCP
-/// `Host` allowlist then holds only the bind-derived names, which the
-/// wildcard certificate can never match, so a client dialing the public
-/// name is answered 403. The fix writes rp's public
-/// name; with no `server` key at all the check still reports, and the
-/// `--fix` fixpoint loop converges it one round after `tls.absent`'s
-/// fix creates the block.
-fn rp_advertised_url(ctx: &Context, acme: &AcmeConfig) -> Vec<Check> {
-    let Some(scan) = ctx.scan("rp").filter(|s| ctx.participates(s)) else {
-        return Vec::new();
-    };
-    if scan.value().is_none() {
-        return Vec::new();
-    }
+/// `server.advertised-url`: an advertising-class service — rp, and the
+/// tool providers rp dials — has no `server.advertised_url` while the
+/// install is ACME. Its MCP `Host` allowlist then holds only the
+/// bind-derived names, which the wildcard certificate can never match, so
+/// a client dialing the public name is answered 403; for a provider that
+/// client is rp, which then does not start. The fix writes the service's
+/// public name; with no `server` key at all the check still reports, and
+/// the `--fix` fixpoint loop converges it one round after `tls.absent`'s
+/// fix creates the block. One row per service.
+fn advertised_urls(ctx: &Context, acme: &AcmeConfig) -> Vec<Check> {
+    ctx.scans
+        .iter()
+        .filter(|scan| scan.entry.class == ServerClass::Advertising && ctx.participates(scan))
+        .filter_map(|scan| advertised_url(ctx, acme, scan))
+        .collect()
+}
+
+fn advertised_url(ctx: &Context, acme: &AcmeConfig, scan: &ServiceScan) -> Option<Check> {
+    scan.value()?;
     let writable = match &scan.server {
         ServerBlock::Parsed { advertised_url, .. } => {
             if advertised_url.is_some() {
                 // Present is operator intent — nothing to converge.
-                return Vec::new();
+                return None;
             }
             true
         }
@@ -2773,31 +2779,37 @@ fn rp_advertised_url(ctx: &Context, acme: &AcmeConfig) -> Vec<Check> {
         // run's TLS fix creates, converging this one round later.
         ServerBlock::BlockAbsent => false,
         // config.server-shape / config.checks-skipped own these.
-        ServerBlock::Invalid(_) | ServerBlock::FileAbsent => return Vec::new(),
+        ServerBlock::Invalid(_) | ServerBlock::FileAbsent => return None,
     };
-    let url = format!("https://rp.{}:{}", acme.domain, scan.effective_port());
+    let name = scan.entry.name;
+    let url = format!("https://{name}.{}:{}", acme.domain, scan.effective_port());
+    let consequence = if name == "rp" {
+        "a client dialing the public name is refused"
+    } else {
+        "rp, which dials it by that name at startup, is refused and does not start"
+    };
     let mut detail = format!(
-        "rp has no server.advertised_url — its MCP Host allowlist then holds only \
+        "{name} has no server.advertised_url — its MCP Host allowlist then holds only \
          the bind-derived names, which the ACME wildcard certificate can never \
-         match, so a client dialing the public name is refused; this install's \
-         derivable value is {url}"
+         match, so {consequence}; this install's derivable value is {url}"
     );
     if staging_withheld(ctx, acme) {
         detail.push_str(STAGING_CLAUSE);
-        return vec![Check::warn(
-            "rp.advertised-url",
-            Some("rp".to_string()),
+        return Some(Check::warn(
+            "server.advertised-url",
+            Some(name.to_string()),
             detail,
             Some(STAGING_SUGGESTION.to_string()),
-        )];
+        ));
     }
     let (suggestion, fixes) = if writable {
         (
-            "run `doctor --fix` to write server.advertised_url (rp picks it up at \
-             next restart)"
-                .to_string(),
+            format!(
+                "run `doctor --fix` to write server.advertised_url ({name} picks it up \
+                 at next restart)"
+            ),
             vec![crate::report::FixOp::SetString {
-                service: "rp".to_string(),
+                service: name.to_string(),
                 pointer: "/server/advertised_url".to_string(),
                 value: url,
             }],
@@ -2810,13 +2822,15 @@ fn rp_advertised_url(ctx: &Context, acme: &AcmeConfig) -> Vec<Check> {
             Vec::new(),
         )
     };
-    vec![Check::warn(
-        "rp.advertised-url",
-        Some("rp".to_string()),
-        detail,
-        Some(suggestion),
+    Some(
+        Check::warn(
+            "server.advertised-url",
+            Some(name.to_string()),
+            detail,
+            Some(suggestion),
+        )
+        .with_fixes(fixes),
     )
-    .with_fixes(fixes)]
 }
 
 /// `dns.unresolvable`: every participating service's derived
@@ -6521,7 +6535,7 @@ mod tests {
         );
         let ctx = config_only_ctx(dir.path());
         let checks = acme_convergence(&ctx);
-        let rows = named(&checks, "rp.advertised-url");
+        let rows = named(&checks, "server.advertised-url");
         let check = rows.first().unwrap();
         assert_eq!(check.status, Status::Warn);
         match &check.fixes[..] {
@@ -6539,6 +6553,54 @@ mod tests {
     }
 
     #[test]
+    fn test_a_providers_missing_advertised_url_gets_its_public_name_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        write_json(
+            dir.path(),
+            "focus-model.json",
+            serde_json::json!({ "server": { "port": 11173 },
+                                 "mcp_server_url": "https://rp.pier1.example.com:11115/mcp" }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = acme_convergence(&ctx);
+        let rows = named(&checks, "server.advertised-url");
+        let check = rows
+            .iter()
+            .find(|c| c.service.as_deref() == Some("focus-model"))
+            .unwrap();
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("does not start"), "{}", check.detail);
+        match &check.fixes[..] {
+            [crate::report::FixOp::SetString {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "focus-model");
+                assert_eq!(pointer, "/server/advertised_url");
+                assert_eq!(value, "https://focus-model.pier1.example.com:11173");
+            }
+            other => unreachable!("expected one SetString fix, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_a_core_service_is_not_asked_for_an_advertised_url() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        write_json(
+            dir.path(),
+            "session-runner.json",
+            serde_json::json!({ "server": { "port": 11171 } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        assert!(named(&acme_convergence(&ctx), "server.advertised-url")
+            .iter()
+            .all(|c| c.service.as_deref() != Some("session-runner")));
+    }
+
+    #[test]
     fn test_a_present_advertised_url_is_silent() {
         let dir = tempfile::tempdir().unwrap();
         stage_acme(dir.path(), "pier1.example.com", false);
@@ -6549,7 +6611,7 @@ mod tests {
                 "advertised_url": "https://rp.pier1.example.com:11115" } }),
         );
         let ctx = config_only_ctx(dir.path());
-        assert!(named(&acme_convergence(&ctx), "rp.advertised-url").is_empty());
+        assert!(named(&acme_convergence(&ctx), "server.advertised-url").is_empty());
     }
 
     #[test]
@@ -6559,7 +6621,7 @@ mod tests {
         write_json(dir.path(), "rp.json", serde_json::json!({}));
         let ctx = config_only_ctx(dir.path());
         let checks = acme_convergence(&ctx);
-        let rows = named(&checks, "rp.advertised-url");
+        let rows = named(&checks, "server.advertised-url");
         let check = rows.first().unwrap();
         assert!(check.fixes.is_empty(), "{:?}", check.fixes);
         assert!(
@@ -6582,7 +6644,7 @@ mod tests {
         );
         let ctx = config_only_ctx(dir.path());
         let checks = acme_convergence(&ctx);
-        let rows = named(&checks, "rp.advertised-url");
+        let rows = named(&checks, "server.advertised-url");
         let check = rows.first().unwrap();
         assert!(check.fixes.is_empty(), "{:?}", check.fixes);
         assert!(check.detail.contains("staging"), "{}", check.detail);
@@ -6667,7 +6729,7 @@ mod tests {
         // Invalid JSON: nothing to write into.
         std::fs::write(dir.path().join("rp.json"), "{ not json").unwrap();
         let ctx = config_only_ctx(dir.path());
-        assert!(named(&acme_convergence(&ctx), "rp.advertised-url").is_empty());
+        assert!(named(&acme_convergence(&ctx), "server.advertised-url").is_empty());
         // An unparseable server block: config.server-shape and
         // config.checks-skipped own the diagnosis.
         write_json(
@@ -6676,7 +6738,7 @@ mod tests {
             serde_json::json!({ "server": { "port": 11115, "bogus_key": 1 } }),
         );
         let ctx = config_only_ctx(dir.path());
-        assert!(named(&acme_convergence(&ctx), "rp.advertised-url").is_empty());
+        assert!(named(&acme_convergence(&ctx), "server.advertised-url").is_empty());
     }
 
     #[test]

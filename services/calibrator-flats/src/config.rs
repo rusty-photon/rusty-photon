@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-pub use rusty_photon_server_config::ServerConfig;
+pub use rusty_photon_server_config::AdvertisingServerConfig;
 
 use crate::error::{CalibratorFlatsError, Result};
 
@@ -38,8 +38,10 @@ pub const RETIRED_KEYS: &[&str] = &[
 pub struct Config {
     /// The HTTP server for `/mcp` and `/health`. Files without a
     /// `server` block keep loading via the default.
+    /// `advertised_url`'s authority joins the `/mcp` `Host` allowlist,
+    /// which is how `rp` reaches the provider by its public ACME name.
     #[serde(default = "default_server")]
-    pub server: ServerConfig,
+    pub server: AdvertisingServerConfig,
     /// `rp`'s MCP endpoint, dialed per tool call. Required: it has no
     /// sensible default.
     pub mcp_server_url: String,
@@ -131,8 +133,8 @@ fn default_state_dir() -> Result<PathBuf> {
 
 /// calibrator-flats' default `server` block when the file omits it:
 /// port 11170 on all interfaces, plain HTTP.
-pub(crate) const fn default_server() -> ServerConfig {
-    ServerConfig::new(11170)
+pub(crate) const fn default_server() -> AdvertisingServerConfig {
+    AdvertisingServerConfig::new(11170)
 }
 
 /// CLI overrides layered over the file config after load: `--port` and
@@ -382,7 +384,7 @@ mod doctor_toml_parity {
     fn pkg_doctor_toml_matches_config_defaults() {
         let meta = parse(include_str!("../pkg/doctor.toml")).unwrap();
         assert_eq!(meta.port, default_server().port);
-        assert_eq!(meta.class, ServerClass::Core);
+        assert_eq!(meta.class, ServerClass::Advertising);
         assert!(
             meta.config_gated,
             "calibrator-flats has no sensible default config"

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use rusty_photon_server_config::ServerConfig;
+pub use rusty_photon_server_config::AdvertisingServerConfig;
 
 use crate::error::{FocusModelError, Result};
 
@@ -293,8 +293,10 @@ impl Default for TrainConfig {
 pub struct Config {
     /// The HTTP server for `/mcp` and `/health`. A file without a
     /// `server` block gets the default.
+    /// `advertised_url`'s authority joins the `/mcp` `Host` allowlist,
+    /// which is how `rp` reaches the provider by its public ACME name.
     #[serde(default = "default_server")]
-    pub server: ServerConfig,
+    pub server: AdvertisingServerConfig,
     /// `rp`'s MCP endpoint, dialed per tool call. Required: it has no
     /// sensible default.
     pub mcp_server_url: String,
@@ -388,8 +390,8 @@ fn default_state_dir() -> Result<PathBuf> {
 
 /// focus-model's default `server` block when the file omits it:
 /// port 11173 on all interfaces, plain HTTP.
-pub(crate) const fn default_server() -> ServerConfig {
-    ServerConfig::new(11173)
+pub(crate) const fn default_server() -> AdvertisingServerConfig {
+    AdvertisingServerConfig::new(11173)
 }
 
 /// CLI overrides layered over the file config after load: `--port` and
@@ -830,7 +832,7 @@ mod doctor_toml_parity {
     fn pkg_doctor_toml_matches_config_defaults() {
         let meta = parse(include_str!("../pkg/doctor.toml")).unwrap();
         assert_eq!(meta.port, default_server().port);
-        assert_eq!(meta.class, ServerClass::Core);
+        assert_eq!(meta.class, ServerClass::Advertising);
         assert!(
             meta.config_gated,
             "focus-model has no sensible default config"

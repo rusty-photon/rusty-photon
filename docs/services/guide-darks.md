@@ -115,9 +115,14 @@ first-party client presents.
 Stateless streamable HTTP with JSON responses (`legacy_session_mode =
 false`, `json_response = true`), the stack `rp` itself serves. The
 `Host` allowlist is the one `calibrator-flats` derives
-([calibrator-flats.md § Transport](calibrator-flats.md#transport)), so
-`rp` can dial the provider by hostname or LAN address, not only through
-`localhost`.
+([calibrator-flats.md § Transport](calibrator-flats.md#transport)), the
+authority of `server.advertised_url` included, so `rp` can dial the
+provider by hostname, by LAN address or by the public name an ACME
+install gives it, not only through `localhost`. On an ACME install `rp`
+dials `https://guide-darks.<domain>:11174/mcp`, and doctor writes that
+URL into `server.advertised_url` ([doctor.md § ACME
+convergence](doctor.md#acme-convergence)); without it the provider
+refuses `rp`'s requests, and `rp` does not start.
 
 ### The train lease
 
@@ -460,7 +465,7 @@ through `rusty-photon-config`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `server` | object | `{ "port": 11174 }` | The shared `ServerConfig` (`rusty-photon-server-config`): `port`, `bind_address`, optional `tls` / `auth`. Guards `/mcp` and `/health` alike |
+| `server` | object | `{ "port": 11174 }` | The shared `AdvertisingServerConfig` (`rusty-photon-server-config`): `port`, `bind_address`, optional `tls` / `auth` / `advertised_url`. `tls` and `auth` guard `/mcp` and `/health` alike; `advertised_url`, an `http://` or `https://` URL checked at load, admits its authority to the `/mcp` `Host` allowlist ([Transport](#transport)) |
 | `mcp_server_url` | string | required | `rp`'s MCP endpoint, dialed per tool call. `rp`'s image and equipment API is read on the same server |
 | `service_auth` | object or null | null | HTTP Basic credential presented to `rp`, the observatory credential; sent only over verified HTTPS |
 | `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled `rp` and guider |
