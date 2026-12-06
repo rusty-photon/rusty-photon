@@ -4,7 +4,7 @@
 //! platform facts — no network, no writes. Check names are the stable
 //! identifiers the report schema carries.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{self, CatalogEntry};
@@ -1826,6 +1826,12 @@ fn plan_address(
 /// `target`, so all grade `fail` (mirrors `tls.paths`: a definite break,
 /// not a hardware-style installed/enabled split).
 ///
+/// Where `tls.stale-ca-pin` removes pins ([`ca_pins_removed`]) the CA leg
+/// plans none: that check would remove it next round, and a pin would
+/// cut the client off from every service on the wildcard anyway. The
+/// break is the target's, so it is reported against the target's
+/// `server.tls`, with no fix.
+///
 /// `ca_cert` is the client schema's CA-trust field as
 /// `(pointer, already_present)`.
 fn transport_check(
@@ -1836,19 +1842,33 @@ fn transport_check(
     address: AddressDivergence,
     ca_cert: (String, bool),
 ) -> Option<Check> {
-    let target_tls_on = target.server().is_some_and(|s| s.tls.is_some());
+    let target_tls = target.server().and_then(|s| s.tls.as_ref());
     let AddressDivergence {
         mut problems,
         mut fixes,
     } = address;
 
     let (pointer, present) = ca_cert;
-    if target_tls_on && !target_uses_acme_cert(target) && !present {
+    let mut target_suggestion = None;
+    if let Some(tls) = target_tls.filter(|_| !target_uses_acme_cert(target) && !present) {
         let field_name = pointer.rsplit('/').next().unwrap_or(pointer.as_str());
-        let ca_path = rusty_photon_tls::config::ca_cert_path(&crate::provision::absolute_pki_dir(
-            &ctx.config_dir,
-        ));
-        if ca_path.is_file() {
+        let pki = crate::provision::absolute_pki_dir(&ctx.config_dir);
+        let ca_path = rusty_photon_tls::config::ca_cert_path(&pki);
+        if ca_pins_removed(ctx) {
+            let name = target.entry.name;
+            problems.push(format!(
+                "{name} serves {}, not the ACME wildcard pair — on an ACME install \
+                 {client_service} trusts the platform roots (a {field_name} pin would cut \
+                 it off from every service on the wildcard), so it cannot verify {name}",
+                tls.cert
+            ));
+            target_suggestion = Some(format!(
+                "point {name}'s server.tls at {} and {} — `doctor --fix` repoints \
+                 doctor's own per-service pair, other material is yours to repoint",
+                crate::provision::acme_config::acme_cert_path(&pki).display(),
+                crate::provision::acme_config::acme_key_path(&pki).display()
+            ));
+        } else if ca_path.is_file() {
             problems.push(format!(
                 "{} serves a self-signed certificate, but {client_field} has \
                  no {field_name} to trust it",
@@ -1872,10 +1892,17 @@ fn transport_check(
     if problems.is_empty() {
         return None;
     }
-    let suggestion = if fixes.is_empty() {
-        format!("fix {client_field} by hand — no machine-applicable fix exists for this yet")
-    } else {
-        "run `doctor --fix` to align the client with its target's TLS state".to_string()
+    let suggestion = match (target_suggestion, fixes.is_empty()) {
+        (Some(target), true) => target,
+        (Some(target), false) => {
+            format!("run `doctor --fix` to align {client_field}'s address, and {target}")
+        }
+        (None, true) => {
+            format!("fix {client_field} by hand — no machine-applicable fix exists for this yet")
+        }
+        (None, false) => {
+            "run `doctor --fix` to align the client with its target's TLS state".to_string()
+        }
     };
     Some(
         Check::fail(
@@ -2004,6 +2031,61 @@ pub fn rotation_credential_pointers(ctx: &Context) -> Vec<(String, String)> {
         })
         .filter_map(|t| t.auth.map(|auth| (t.client.to_string(), auth.pointer)))
         .collect()
+}
+
+/// A local service some client dials that still serves TLS from material
+/// other than the ACME wildcard pair, with the clients that dial it.
+#[derive(Debug)]
+pub struct UnflippedTarget {
+    pub service: &'static str,
+    /// The `server.tls` paths as the target's config spells them.
+    pub cert: String,
+    pub key: String,
+    pub clients: BTreeSet<&'static str>,
+}
+
+/// The targets `joins.client-transport`'s CA leg reports rather than
+/// pinning, where `tls.stale-ca-pin` removes pins ([`ca_pins_removed`]).
+///
+/// Every local service a registry entry resolves to whose `server.tls` is
+/// not the wildcard pair, judged by the same certificate classifier as
+/// that leg. No client-side value reaches one — a pin cuts the client off
+/// from the wildcard-served fleet, and without one the target does not
+/// verify — so `tls flip-to-acme` refuses while its staged end state
+/// holds one (docs/services/doctor.md §The flip orchestrator). Empty
+/// while a staging install's withholding stands: that plan converges
+/// nothing, so there is no flip to refuse.
+#[must_use]
+pub fn unflipped_targets(ctx: &Context) -> Vec<UnflippedTarget> {
+    if !ca_pins_removed(ctx) {
+        return Vec::new();
+    }
+    let mut by_name: BTreeMap<&'static str, UnflippedTarget> = BTreeMap::new();
+    for t in client_targets(ctx) {
+        let Some((_, host, port)) = target_address(&t) else {
+            continue;
+        };
+        let Some(target) = resolve_join_target(ctx, &host, port) else {
+            continue;
+        };
+        if target_uses_acme_cert(target) {
+            continue;
+        }
+        let Some(tls) = target.server().and_then(|s| s.tls.as_ref()) else {
+            continue;
+        };
+        by_name
+            .entry(target.entry.name)
+            .or_insert_with(|| UnflippedTarget {
+                service: target.entry.name,
+                cert: tls.cert.clone(),
+                key: tls.key.clone(),
+                clients: BTreeSet::new(),
+            })
+            .clients
+            .insert(t.client);
+    }
+    by_name.into_values().collect()
 }
 
 /// A registry entry's address as `(scheme, host, port)`; `None` for a
@@ -2436,6 +2518,28 @@ const fn staging_withheld(ctx: &Context, acme: &AcmeConfig) -> bool {
     acme.staging && !ctx.converge_staging
 }
 
+/// Whether the install has flipped far enough that self-signed material
+/// and the CA pins trusting it are stale: `acme.json` reads and the
+/// wildcard pair exists. `tls.stale-selfsigned-pointer` and
+/// `tls.stale-ca-pin` judge only then.
+fn stale_material_judged(ctx: &Context) -> bool {
+    crate::provision::active_acme_config(&ctx.config_dir).is_some()
+        && crate::provision::acme_tls_block_value(&ctx.config_dir).is_some()
+}
+
+/// Whether `tls.stale-ca-pin` removes doctor's pins: CA pins are stale
+/// ([`stale_material_judged`]) and no staging withholding stands.
+///
+/// `joins.client-transport`'s CA leg plans no pin exactly then — the two
+/// must share this gate, or one check's fix is the other's next
+/// divergence and every fix round undoes the last. While the withholding
+/// stands the fleet stays self-signed, and a pin is what its clients need.
+fn ca_pins_removed(ctx: &Context) -> bool {
+    stale_material_judged(ctx)
+        && !crate::provision::active_acme_config(&ctx.config_dir)
+            .is_some_and(|acme| staging_withheld(ctx, &acme))
+}
+
 /// The check families whose fixes constitute the flip orchestrator's op
 /// plan (docs/services/doctor.md §The flip orchestrator).
 ///
@@ -2457,7 +2561,7 @@ fn acme_convergence(ctx: &Context) -> Vec<Check> {
     // the fleet is in renewal-recovery territory (`tls.absent` points at
     // `doctor tls renew`), and the still-serving self-signed material —
     // CA pins included — is all that keeps the install talking.
-    if crate::provision::acme_tls_block_value(&ctx.config_dir).is_some() {
+    if stale_material_judged(ctx) {
         checks.extend(stale_selfsigned_pointers(ctx, &acme));
         checks.extend(stale_ca_pins(ctx, &acme));
     }
@@ -6442,6 +6546,161 @@ mod tests {
         assert_eq!(check.status, Status::Warn);
         assert!(check.fixes.is_empty(), "{:?}", check.fixes);
         assert!(check.detail.contains("staging"), "{}", check.detail);
+    }
+
+    /// rp dialing a plate-solver that serves a hand-placed pair over
+    /// loopback https, with doctor's CA on disk and no pin on rp.
+    fn stage_unpinned_rp_and_a_hand_placed_plate_solver(dir: &Path) {
+        stage_pki(dir, "s3cret-pw");
+        write_json(
+            dir,
+            "plate-solver.json",
+            serde_json::json!({ "server": { "port": 11131,
+                "tls": { "cert": "/operator/solver.pem", "key": "/operator/solver-key.pem" } } }),
+        );
+        write_json(
+            dir,
+            "rp.json",
+            serde_json::json!({ "server": { "port": 11115 },
+                "plate_solver": { "url": "https://localhost:11131" } }),
+        );
+    }
+
+    #[test]
+    fn test_once_ca_pins_are_stale_the_ca_leg_names_the_target_instead_of_pinning() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        stage_wildcard_pair(dir.path());
+        stage_unpinned_rp_and_a_hand_placed_plate_solver(dir.path());
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = named(&checks, "joins.client-transport");
+        let check = transport
+            .first()
+            .expect("the target's break must be reported");
+        assert_eq!(check.status, Status::Fail);
+        assert!(check.fixes.is_empty(), "{:?}", check.fixes);
+        assert!(
+            check.detail.contains("/operator/solver.pem"),
+            "{}",
+            check.detail
+        );
+        let suggestion = check.suggestion.as_deref().unwrap();
+        assert!(
+            suggestion.contains("plate-solver's server.tls"),
+            "{suggestion}"
+        );
+        assert!(suggestion.contains("acme-cert.pem"), "{suggestion}");
+    }
+
+    #[test]
+    fn test_a_scheme_fix_beside_a_target_break_names_both_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        stage_wildcard_pair(dir.path());
+        stage_unpinned_rp_and_a_hand_placed_plate_solver(dir.path());
+        write_json(
+            dir.path(),
+            "rp.json",
+            serde_json::json!({ "server": { "port": 11115 },
+                "plate_solver": { "url": "http://localhost:11131" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = named(&checks, "joins.client-transport");
+        let check = transport.first().unwrap();
+        match &check.fixes[..] {
+            [crate::report::FixOp::SetString { pointer, value, .. }] => {
+                assert_eq!(pointer, "/plate_solver/url");
+                assert_eq!(value, "https://localhost:11131");
+            }
+            other => unreachable!("expected the scheme rewrite alone, got {other:?}"),
+        }
+        let suggestion = check.suggestion.as_deref().unwrap();
+        assert!(
+            suggestion.starts_with("run `doctor --fix` to align plate_solver.url's address"),
+            "{suggestion}"
+        );
+        assert!(
+            suggestion.contains("point plate-solver's server.tls"),
+            "{suggestion}"
+        );
+    }
+
+    #[test]
+    fn test_under_the_staging_withholding_the_ca_leg_still_plans_the_pin() {
+        // tls.stale-ca-pin removes nothing there and the fleet stays
+        // self-signed, so the pin is what the client needs.
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", true);
+        stage_wildcard_pair(dir.path());
+        stage_unpinned_rp_and_a_hand_placed_plate_solver(dir.path());
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = named(&checks, "joins.client-transport");
+        let check = transport.first().unwrap();
+        match &check.fixes[..] {
+            [crate::report::FixOp::SetString { pointer, .. }] => {
+                assert_eq!(pointer, "/ca_cert");
+            }
+            other => unreachable!("expected the pin, got {other:?}"),
+        }
+        assert!(unflipped_targets(&ctx).is_empty());
+    }
+
+    #[test]
+    fn test_before_the_wildcard_pair_lands_the_ca_leg_still_plans_the_pin() {
+        // tls.stale-ca-pin waits for the pair too: until it lands, the pin
+        // is what keeps rp talking to the still-self-signed fleet.
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        stage_unpinned_rp_and_a_hand_placed_plate_solver(dir.path());
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = named(&checks, "joins.client-transport");
+        let check = transport.first().unwrap();
+        match &check.fixes[..] {
+            [crate::report::FixOp::SetString {
+                service, pointer, ..
+            }] => {
+                assert_eq!(service, "rp");
+                assert_eq!(pointer, "/ca_cert");
+            }
+            other => unreachable!("expected the pin, got {other:?}"),
+        }
+        assert!(unflipped_targets(&ctx).is_empty());
+    }
+
+    #[test]
+    fn test_unflipped_targets_names_each_dialed_target_with_its_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_acme(dir.path(), "pier1.example.com", false);
+        stage_wildcard_pair(dir.path());
+        stage_unpinned_rp_and_a_hand_placed_plate_solver(dir.path());
+        // rp itself is dialed too, but already serves the wildcard pair.
+        let wildcard = crate::provision::acme_tls_block_value(dir.path()).unwrap();
+        write_json(
+            dir.path(),
+            "rp.json",
+            serde_json::json!({ "server": { "port": 11115, "tls": wildcard },
+                "plate_solver": { "url": "https://localhost:11131" } }),
+        );
+        write_json(
+            dir.path(),
+            "ui-htmx.json",
+            serde_json::json!({ "server": { "port": 11120 },
+                "rp": { "base_url": "https://rp.pier1.example.com:11115" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        match &unflipped_targets(&ctx)[..] {
+            [target] => {
+                assert_eq!(target.service, "plate-solver");
+                assert_eq!(target.cert, "/operator/solver.pem");
+                assert_eq!(target.key, "/operator/solver-key.pem");
+                assert_eq!(target.clients.iter().copied().collect::<Vec<_>>(), ["rp"]);
+            }
+            other => unreachable!("expected plate-solver alone, got {other:?}"),
+        }
     }
 
     #[test]

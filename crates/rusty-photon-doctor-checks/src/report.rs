@@ -117,6 +117,23 @@ impl FixOp {
             }
         }
     }
+
+    /// The JSON pointer this op writes in its service's config (`None`
+    /// for provisioning actions and ops from a newer binary).
+    #[must_use]
+    pub fn pointer(&self) -> Option<&str> {
+        match self {
+            Self::SetNumber { pointer, .. }
+            | Self::SetString { pointer, .. }
+            | Self::SetObject { pointer, .. }
+            | Self::RemoveKey { pointer, .. } => Some(pointer),
+            Self::GenerateCa
+            | Self::GenerateCert { .. }
+            | Self::MintCredential
+            | Self::RenewAcme { .. }
+            | Self::Unknown => None,
+        }
+    }
 }
 
 impl std::fmt::Display for FixOp {
@@ -469,6 +486,7 @@ mod tests {
             "dsd-fp2.json: set /server/port to 11119"
         );
         assert_eq!(set_number.service(), Some("dsd-fp2"));
+        assert_eq!(set_number.pointer(), Some("/server/port"));
 
         let set_string = FixOp::SetString {
             service: "ui-htmx".to_string(),
@@ -480,6 +498,7 @@ mod tests {
             "ui-htmx.json: set /drivers/x/base_url to \"http://localhost:11113\""
         );
         assert_eq!(set_string.service(), Some("ui-htmx"));
+        assert_eq!(set_string.pointer(), Some("/drivers/x/base_url"));
 
         let remove = FixOp::RemoveKey {
             service: "sentinel".to_string(),
@@ -487,12 +506,14 @@ mod tests {
         };
         assert_eq!(remove.to_string(), "sentinel.json: remove /services");
         assert_eq!(remove.service(), Some("sentinel"));
+        assert_eq!(remove.pointer(), Some("/services"));
 
         assert_eq!(
             FixOp::Unknown.to_string(),
             "an operation this doctor build does not know"
         );
         assert_eq!(FixOp::Unknown.service(), None);
+        assert_eq!(FixOp::Unknown.pointer(), None);
     }
 
     #[test]
@@ -529,6 +550,10 @@ mod tests {
         assert_eq!(ops[2].service(), Some("dsd-fp2"));
         assert_eq!(ops[3].service(), None);
         assert_eq!(ops[4].service(), None);
+        assert_eq!(ops[0].pointer(), Some("/server/tls"));
+        for provisioning in &ops[1..] {
+            assert_eq!(provisioning.pointer(), None, "{provisioning}");
+        }
     }
 
     #[test]

@@ -10,9 +10,13 @@ Feature: The flip orchestrator — doctor tls flip-to-acme
   service needs a config file to flip, a staging install never converges
   without the explicit --allow-staging override, a --domain contradicting
   acme.json refuses rather than guessing, and a missing wildcard pair
-  under an existing acme.json is renewal's recovery territory. --dry-run
+  under an existing acme.json is renewal's recovery territory. Planning
+  refuses the same way when its staged end state leaves a service some
+  client dials on material other than the wildcard pair, naming the
+  service, its server.tls paths and its clients: no client-side value
+  reaches such a service once clients trust the platform roots. --dry-run
   prints the full cross-round op plan, carries it in the report's plan
-  field, and writes nothing.
+  field, and writes nothing; a planning refusal refuses it too.
 
   Scenario: A dry run prints the cross-round op plan and writes nothing
     Given a config file "rp.json" containing:
@@ -238,3 +242,46 @@ Feature: The flip orchestrator — doctor tls flip-to-acme
     Then doctor exits with code 0
     And the report contains a "warn" check named "tls.flip-issuance-pending"
     And the config root does not contain "acme.json"
+
+  Scenario: A dialed service serving hand-placed material refuses the flip by name
+    Given a config file "rp.json" containing:
+      """
+      { "server": { "port": 11115 },
+        "plugins": [ { "name": "focus-model", "type": "tool_provider",
+                       "mcp_server_url": "http://127.0.0.1:11173/mcp" } ] }
+      """
+    And a config file "focus-model.json" containing:
+      """
+      { "server": { "port": 11173,
+                    "tls": { "cert": "/operator/custom.pem", "key": "/operator/custom-key.pem" } },
+        "mcp_server_url": "http://127.0.0.1:11115/mcp" }
+      """
+    And doctor has already run with --fix
+    And an acme.json for the domain "pier1.example.com"
+    And an ACME wildcard certificate pair expiring in 60 days
+    When I run doctor tls flip-to-acme
+    Then doctor exits with code 2
+    And stderr contains "focus-model (server.tls cert /operator/custom.pem"
+    And stderr contains "dialed by rp"
+    And the config file "rp.json" has "/ca_cert" pointing at the pki file "ca.pem"
+    And the config file "rp.json" has "/server/tls/cert" pointing at the pki file "rp.pem"
+
+  Scenario: A dry run refuses a dialed service serving hand-placed material the same way
+    Given a config file "rp.json" containing:
+      """
+      { "server": { "port": 11115 },
+        "plugins": [ { "name": "focus-model", "type": "tool_provider",
+                       "mcp_server_url": "http://127.0.0.1:11173/mcp" } ] }
+      """
+    And a config file "focus-model.json" containing:
+      """
+      { "server": { "port": 11173,
+                    "tls": { "cert": "/operator/custom.pem", "key": "/operator/custom-key.pem" } },
+        "mcp_server_url": "http://127.0.0.1:11115/mcp" }
+      """
+    And doctor has already run with --fix
+    And an acme.json for the domain "pier1.example.com"
+    And an ACME wildcard certificate pair expiring in 60 days
+    When I run doctor tls flip-to-acme with --dry-run
+    Then doctor exits with code 2
+    And stderr contains "focus-model (server.tls cert /operator/custom.pem"
