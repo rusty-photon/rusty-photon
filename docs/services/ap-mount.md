@@ -33,8 +33,8 @@ cycle. So the driver is a translator with four pieces of its own:
 
 - **The park**, to one of Astro-Physics' Park 1 to 5 poses (Park 3 by
   default), slewed to by hour angle and declination and then parked.
-- **The guard**, which stops tracking past a counterweight-up limit
-  west of the meridian, a single value or a table by declination, or
+- **The guard**, which stops tracking past a counterweight-up limit,
+  a single value or a table by declination, or
   below the horizon, a floor or a profile by azimuth.
 - **The watchdog's feed**, which keeps the servo's countdown from
   parking the mount while the driver lives, so that it parks the mount
@@ -1460,11 +1460,14 @@ single value a table leaves unused at `info!`
   makes only under a meridian delay, which the driver never writes but
   another program may have left ([§ What APCC leaves in the servo](#what-apcc-leaves-in-the-servo)).
   With the west limit W and the east limit E at the mount's declination
-  (`:GD#`), the guard's zone is (W, 6] h: the west excursion past W,
-  which tracking deepens. The east limit is not a tracking limit:
+  (`:GD#`), the guard's zone is (W, 12 − W) h: the west excursion past
+  W, which tracking deepens, and the arc beyond straight up that a
+  mount tracking past 6 h enters, so that crossing 6 h never takes a
+  mount out of the zone. The east limit is not a tracking limit:
   tracking carries a mechanical hour angle in [6, 12) h toward 12, so it
-  shrinks an east excursion, and stopping it there would hold the mount
-  counterweight-up where tracking takes it out. E bounds the slews
+  shrinks an east excursion, and a mount there is judged against W
+  alone: an excursion deeper than W is stopped, and one within W tracks
+  on out of it. E bounds the slews
   instead, refusing under a meridian delay a target the controller would
   take counterweight-up east past it
   ([§ Slews, syncs and tracking](#slews-syncs-and-tracking)), the
@@ -2326,7 +2329,7 @@ The serial variant of `transport`:
 | `mount.park.resume_after_power_cut` | The operator's standing word that the rig may cut the mount's power while it is parked, and that nothing moves it while unpowered ([§ The resume after a power cut](#the-resume-after-a-power-cut)) | `false` | |
 | `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
 | `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
-| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops west of the meridian, and past which a slew under a meridian delay is refused east of it, at every declination | `0.5` | finite, [0, 6); unused beside `meridian_limits` |
+| `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, and past which a slew under a meridian delay is refused east of the meridian, at every declination | `0.5` | finite, [0, 6); unused beside `meridian_limits` |
 | `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); takes `west_limit_hours`' place |
 | `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0` | finite, [−90, 90]; unused beside `horizon`; a negative floor is logged at `info!` at start |
 | `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; takes `min_altitude_degrees`' place; a negative point is logged at `info!` at start |
@@ -2700,7 +2703,7 @@ while slewing answers are the model's, and say so.
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
-| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, an east excursion left tracking, the horizon at an azimuth between points and across north; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
+| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the horizon at an azimuth between points and across north; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
@@ -2736,7 +2739,7 @@ by its class.
   the date `0/0/0`, each half alone;
 - the poses in both hemispheres, the pole margin, the tolerance, Park 1
   told from Park 5 by side;
-- the mechanical hour angle's fold, the guard's zone (W, 6] h, and a
+- the mechanical hour angle's fold, the guard's zone (W, 12 − W) h, and a
   target's east excursion against E under a meridian delay;
 - the tables' interpolation: between rows and points, beyond the first
   and last row, across north, a single row or point, and the edges of
