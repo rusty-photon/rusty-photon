@@ -1062,9 +1062,10 @@ green-PR/red-nightly gap at no cost: `display` adds only
     serialization is unchanged. Not offered upstream yet.
   - **A duration in seconds serializes as the closest double.** Upstream
     writes a camera duration through `Duration::as_secs_f64()`, which rounds
-    twice, so a 0.3 s `LastExposureDuration` reaches clients as
-    `0.30000000000000004`. The fork parses the exact decimal
-    `"{secs}.{nanos:09}"` into the `f64`. Not offered upstream yet.
+    twice when the duration has whole seconds, so a 1.118 s
+    `LastExposureDuration` reaches clients as `1.1179999999999999`. The fork
+    parses the exact decimal `"{secs}.{nanos:09}"` into the `f64`. Not
+    offered upstream yet.
 
   The branch also carries a documentation correction to the crate's ConformU
   `settings_file` docs, offered upstream as
