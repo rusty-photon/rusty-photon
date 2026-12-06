@@ -1,0 +1,17 @@
+trains: guide (guiding), main (imaging)
+connected: rmcp 3.12.0, protocol 2025-03-26
+rp serves 93 tools; guide-darks': build_guide_darks=True, get_guide_darks=True
+[16:07:38.215Z] list_train_leases (before) (ok)
+  {"leases":[]}
+[16:07:38.234Z] acquire_train_lease all trains + mount (ok)
+  {"cameras":["qhy5iii678m","qhy600m"],"devices":["flat-panel","focuslynx","qhy5iii678m","qhy600m-cfw","qhy600m"],"handle":"lease-296b49ef","holder":"L7 day check (stand-in for a night)","idle":"5m","lease_id":"f24e8cf5-17ff-4462-b579-fab806859650","mount":true,"trains":["guide","main"]}
+[16:07:38.234Z] renew_train_lease (the stand-in holds right before the build) (ok)
+  {"idle":"5m","lease_id":"f24e8cf5-17ff-4462-b579-fab806859650"}
+[16:07:38.301Z] build_guide_darks 'guide' with no lease_id (expect refused at its acquire) (TOOL ERROR)
+  acquire_train_lease: acquire_train_lease: cover calibrator 'flat-panel' in train 'guide' is held by lease lease-296b49ef (L7 day check (stand-in for a night))
+[16:07:38.303Z] list_train_leases (after the refusal) (ok)
+  {"leases":[{"granted_at":"2026-12-06T16:07:38Z","handle":"lease-296b49ef","holder":"L7 day check (stand-in for a night)","in_flight":false,"last_call_at":null,"mount":true,"trains":["guide","main"]}]}
+[16:07:38.310Z] release_train_lease (stand-in) (ok)
+  {"released":true}
+[16:07:38.320Z] list_train_leases (after release) (ok)
+  {"leases":[]}
