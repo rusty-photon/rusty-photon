@@ -412,7 +412,7 @@ impl Carried {
     pub fn state_record(&self, path: &Path) -> Arc<StateRecord> {
         let mut record = lock(&self.record);
         if let Some(open) = record.as_ref().filter(|r| r.path() == path) {
-            debug!(path = %path.display(), "the reload keeps the state record held in memory");
+            debug!(path = %path.display(), "the state record already open is kept, with what memory holds");
             return Arc::clone(open);
         }
         let opened = Arc::new(StateRecord::open(PathBuf::from(path)).0);
