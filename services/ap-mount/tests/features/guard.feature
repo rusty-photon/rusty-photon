@@ -145,7 +145,8 @@ Feature: The guard
 
   @wip
   Scenario: Beyond the last row the last row's west limit holds, not one extrapolated past it
-    Given the configuration sets "mount.guard.meridian_limits" to:
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
       """
       [
         { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },
@@ -181,10 +182,13 @@ Feature: The guard
     And the service log holds an info line naming "west_limit_hours"
 
   @wip
-  Scenario: A row whose east limit exceeds its west limit refuses the start, naming the row
+  Scenario: A row whose east limit exceeds the table's smallest west limit refuses the start, naming the row
     Given the configuration sets "mount.guard.meridian_limits" to:
       """
-      [ { "declination_degrees": 30.0, "west_hours": 0.5, "east_hours": 1.0 } ]
+      [
+        { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.25 },
+        { "declination_degrees": 30.0, "west_hours": 2.0, "east_hours": 1.0 }
+      ]
       """
     When the service starts and fails
     Then the start fails, naming "meridian_limits"
@@ -242,11 +246,17 @@ Feature: The guard
 
   @wip
   Scenario Outline: Where :pS# reads East the smallest west limit of the table holds
-    Given the configuration sets "mount.guard.meridian_limits" to:
+    The smallest W, 0.75 h at dec 20, differs from the first row's, the
+    row at the mount's declination and the single value, unused beside
+    the table: only the smallest stops the East-side mount at 1.0 h.
+
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
       """
       [
-        { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },
-        { "declination_degrees": 40.0, "west_hours": 2.0, "east_hours": 0.5 }
+        { "declination_degrees": 0.0, "west_hours": 1.5, "east_hours": 0.25 },
+        { "declination_degrees": 20.0, "west_hours": 0.75, "east_hours": 0.25 },
+        { "declination_degrees": 40.0, "west_hours": 2.0, "east_hours": 0.25 }
       ]
       """
     And the controller is seeded with:
@@ -263,6 +273,27 @@ Feature: The guard
       | side | hour_angle | outcome         |
       | west | 1.0        | did not receive |
       | east | -11.0      | received        |
+
+  @wip
+  Scenario: An east excursion is judged against W, not E
+    The excursion of 0.5 h is past the row's E of 0.25 h and within its
+    W of 1.0 h: the guard leaves it tracking.
+
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [ { "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.25 } ]
+      """
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -0.5     |
+      | declination_degrees | 20.0     |
+      | pier_side           | east     |
+    When the service starts
+    And 2 polling intervals pass
+    Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
 
   @wip
   Scenario: Below the horizon profile between two points, tracking is stopped

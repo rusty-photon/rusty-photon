@@ -1506,11 +1506,11 @@ single value a table leaves unused at `info!`
 
 A table holds no more than 360 rows or points, and a profile with a
 point above 90° or a table with a limit outside [0, 6) h is refused,
-as the single values' ranges are. A row whose `east_hours` exceeds its
-`west_hours` is refused, naming the row: the guard judges an east
-excursion against W, never more than the row's, so an E above W admits
-only slews the zone refusal then refuses, a limit with no effect that
-reads as one. Neither the profile nor the table
+as the single values' ranges are. A row whose `east_hours` exceeds the
+table's smallest `west_hours` is refused, naming the row: an east
+excursion is made only where `:pS#` reads `East`, where the guard's W
+is that smallest one, so a larger E would admit only slews the zone
+refusal then refuses, a limit with no effect that reads as one. Neither the profile nor the table
 moves with the controller's site: each describes the rig's sky and its
 pier, and a rig moved to another site writes its own.
 
@@ -1518,7 +1518,7 @@ pier, and a rig moved to another site writes its own.
 "guard": {
   "meridian_limits": [
     { "declination_degrees": -30.0, "west_hours": 0.25, "east_hours": 0.0 },
-    { "declination_degrees": 40.0, "west_hours": 1.0, "east_hours": 0.5 }
+    { "declination_degrees": 40.0, "west_hours": 1.0, "east_hours": 0.25 }
   ],
   "horizon": [
     { "azimuth_degrees": 0.0, "altitude_degrees": 10.0 },
@@ -2343,7 +2343,7 @@ The serial variant of `transport`:
 | `mount.park.stop_wait` | How long a park waits under the lock for a goto or a move it stopped to read still | `5s` | [1 s, 30 s] |
 | `mount.park.pose_tolerance.declination_degrees`, `.hour_angle_minutes` | How close a reading must be to a pose to be at it ([§ At the pose](#at-the-pose)) | `0.25`, `1.0` | finite, [0.01, 2] and [1/60, 10] |
 | `mount.guard.west_limit_hours` | The counterweight-up excursion at which tracking stops, and past which a slew under a meridian delay is refused east of the meridian, at every declination | `0.5` | finite, [0, 6); unused beside `meridian_limits` |
-| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); `east_hours` at most `west_hours` in each row; takes `west_limit_hours`' place |
+| `mount.guard.meridian_limits` | The meridian limits by declination ([§ The guard](#the-guard)): rows of `declination_degrees`, `west_hours`, `east_hours` | none | 1 to 360 rows; declinations finite, in [−90, 90], strictly increasing; each limit finite, in [0, 6); each row's `east_hours` at most the table's smallest `west_hours`; takes `west_limit_hours`' place |
 | `mount.guard.min_altitude_degrees` | The altitude floor at every azimuth | `0.0` | finite, [−90, 90]; unused beside `horizon`; a negative floor is logged at `info!` at start |
 | `mount.guard.horizon` | The horizon profile ([§ The guard](#the-guard)): points of `azimuth_degrees`, `altitude_degrees` | none | 1 to 360 points; azimuths finite, in [0, 360), strictly increasing; altitudes finite, in [−90, 90]; takes `min_altitude_degrees`' place; a negative point is logged at `info!` at start |
 | `mount.guard.tracking_grace` | How long `Tracking = true` past a limit holds for the slew that follows ([§ The guard](#the-guard)) | `60s` | [5 s, 10 min] |
@@ -2710,7 +2710,7 @@ while slewing answers are the model's, and say so.
 | Park poses, Park | `park.feature` | Each pose in both hemispheres; the pole margin; at the pose and away from it (Park 1 told from Park 5 by side); already parked at the pose; the re-park, returning with `AtPark` false while the status still shows the old park, and `AtPark` true only after `:KA#`; a refused park; a park ending away from its pose; an aborted park; the uninitialized cases; a link dropped mid-park, finishing with `:KA#` after the reconnect, failing away from the pose, after a power cut or at its deadline |
 | Unpark | `unpark.feature` | Parked to unparked and not tracking; not parked to nothing sent; the record voided first |
 | Request order | `request_order.feature` | Each row of the table; a late abort |
-| Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the horizon at the target, a floor and a profile; under a meridian delay, a target past E or landing in the guard's zone, which wait for the delay's read (§ Pending stage A0); `Slewing` across the lag and the settle |
+| Slews, a goto's reply | `slew.feature` | Accepted, refused with a reason, silent and confirmed, silent and found slewing, a late `0`; tracking off refused; a second slew refused; the horizon at the target, a floor and a profile; under a meridian delay, a target past E and one within it, which wait for the delay's read (§ Pending stage A0); `Slewing` across the lag and the settle |
 | Blocking slews | `blocking_slew.feature` | Returns once the goto has ended and `Slewing` reads false, the pointing then reading where the goto left the mount; each refusal as the asynchronous slew's; the deadline's error with the goto going on; an `AbortSlew` and a superseding `Park` during the wait; a client that hangs up leaves the slew running; a shutdown ends the wait; an `AbortSlew` taken while a call waits |
 | Abort | `abort.feature` | Parked, idle, slewing, moving; `Slewing` until still |
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
@@ -2758,7 +2758,7 @@ by its class.
 - the tables' interpolation: between rows and points, beyond the first
   and last row, across north, a single row or point, and the edges of
   each range; a table taking its single value's place; a row with E
-  above W refused; a table out of
+  above the table's smallest W refused; a table out of
   order, with a repeat, empty or over 360 entries;
 - a target's azimuth from its hour angle, declination and latitude, in
   both hemispheres;
@@ -2846,7 +2846,7 @@ Facts the design states a behaviour for without having them on record:
 |---|---|---|
 | The TCP command port on wired Ethernet, and whether a new TCP connection answers short | `transport.port`'s default; the handshake's `:U#` | A0 (`:ITP#`) |
 | The watchdog's commands: the reset, the arm, the disarm, the action, a read | [§ The servo's watchdog](#the-servos-watchdog) | A0, from APCC's log |
-| The reply format of `:Rr#` and `:Rd#`; the meridian delay's read (`:GM#` likely) | The rate properties, the controller page, `DestinationSideOfPier` | A0 |
+| The reply format of `:Rr#` and `:Rd#`; the meridian delay's read (`:GM#` likely) | The rate properties, the controller page, `DestinationSideOfPier`, the slews refused under a meridian delay | A0 |
 | Whether APCC leaves the horizon check on, a meridian delay or a custom rate (rig2's Auto-Park reads on, [§ What APCC leaves in the servo](#what-apcc-leaves-in-the-servo)) | Parks 1, 2, 4 and 5; the procedures | A0, from APCC's settings |
 | `:pS#` at known hour angles on both sides | `SideOfPier`, the pose check, the guard | A0 on a night, A6 |
 | The reply latency over each path | `goto_silence`, `goto_settle` | A0 |
