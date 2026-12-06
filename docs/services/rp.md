@@ -5591,8 +5591,12 @@ Keeping them apart is the holder's
 A [train lease](#train-lease) on the guiding train keeps every other
 workflow's captures and starts of guiding off it, and a workflow that
 captures through the guide camera while it guides stops guiding first,
-as a focus provider's sweep through the guide camera and the guide
-camera's dark build do. `rp` reads the guider's state before no
+as a focus provider's sweep through the guide camera does. The guide
+camera's dark build stops no guiding: it refuses to start unless the
+guider reads `idle`, so a caller that guides under the lease it passes
+stops guiding before it calls
+([guide-darks.md § The train lease](guide-darks.md#the-train-lease)).
+`rp` reads the guider's state before no
 capture, and refuses no capture or start of guiding for the camera's
 sake. A workflow that captures while its own guiding runs, an operator
 who captures through the guide camera on a train no lease holds while
