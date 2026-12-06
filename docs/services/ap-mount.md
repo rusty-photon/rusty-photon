@@ -1508,9 +1508,9 @@ A table holds no more than 360 rows or points, and a profile with a
 point above 90° or a table with a limit outside [0, 6) h is refused,
 as the single values' ranges are. A row whose `east_hours` exceeds its
 `west_hours` is refused, naming the row: the guard judges an east
-excursion against W, so an E above W would let a slew under a meridian
-delay land where the next tick stops its tracking, and an E at most W
-only narrows the slews W allows. Neither the profile nor the table
+excursion against W, never more than the row's, so an E above W admits
+only slews the zone refusal then refuses, a limit with no effect that
+reads as one. Neither the profile nor the table
 moves with the controller's site: each describes the rig's sky and its
 pier, and a rig moved to another site writes its own.
 
@@ -2207,7 +2207,8 @@ margin); `INVALID_OPERATION` for the safety work stopped;
 `INVALID_WHILE_PARKED`; `INVALID_OPERATION` for the state (slewing, not
 tracking, a park in flight, a pulse in flight); `INVALID_VALUE` for a
 limit (the horizon at the target); `INVALID_OPERATION` for a target the
-controller would take past a meridian limit under a meridian delay. Each message names the gate, and for the
+controller would take past a meridian limit, or into the guard's zone,
+under a meridian delay. Each message names the gate, and for the
 uninitialized controller the way back.
 
 ## Custom Actions
@@ -2752,7 +2753,8 @@ by its class.
 - the poses in both hemispheres, the pole margin, the tolerance, Park 1
   told from Park 5 by side;
 - the mechanical hour angle's fold, the guard's zone (W, 12 − W) h, and a
-  target's east excursion against E under a meridian delay;
+  target's east excursion against E under a meridian delay, and its
+  landing in the zone; the table's smallest W where `:pS#` reads `East`;
 - the tables' interpolation: between rows and points, beyond the first
   and last row, across north, a single row or point, and the edges of
   each range; a table taking its single value's place; a row with E

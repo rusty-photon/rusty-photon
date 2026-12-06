@@ -131,10 +131,11 @@ Feature: The guard
       | hour_angle_hours    | 0.9      |
       | declination_degrees | 20.0     |
       | pier_side           | west     |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
+    When the service starts
+    And 2 polling intervals pass
     Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
+    Given the command log is noted
     When the controller changes with:
       | field            | value |
       | hour_angle_hours | 1.1   |
@@ -143,7 +144,7 @@ Feature: The guard
     And the service log holds a warn line naming "meridian_limits"
 
   @wip
-  Scenario: Beyond the last row the last row's west limit holds
+  Scenario: Beyond the last row the last row's west limit holds, not one extrapolated past it
     Given the configuration sets "mount.guard.meridian_limits" to:
       """
       [
@@ -154,13 +155,12 @@ Feature: The guard
     And the controller is seeded with:
       | field               | value    |
       | mount               | tracking |
-      | hour_angle_hours    | 1.4      |
+      | hour_angle_hours    | 1.7      |
       | declination_degrees | 60.0     |
       | pier_side           | west     |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
-    Then the controller did not receive ":RT9#" since the note
+    When the service starts
+    And 2 polling intervals pass
+    Then the controller received ":RT9#" since the note
 
   @wip
   Scenario: A single value beside its table goes unused, and the start says so
@@ -174,10 +174,10 @@ Feature: The guard
       | hour_angle_hours    | 1.0      |
       | declination_degrees | 20.0     |
       | pier_side           | west     |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
+    When the service starts
+    And 2 polling intervals pass
     Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
     And the service log holds an info line naming "west_limit_hours"
 
   @wip
@@ -188,6 +188,7 @@ Feature: The guard
       """
     When the service starts and fails
     Then the start fails, naming "meridian_limits"
+    And the start fails, naming "30"
 
   @wip
   Scenario: A table out of declination order refuses the start
@@ -210,9 +211,8 @@ Feature: The guard
       | hour_angle_hours    | 6.2      |
       | declination_degrees | 20.0     |
       | pier_side           | west     |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
+    When the service starts
+    And 2 polling intervals pass
     Then the controller received ":RT9#" since the note
 
   @wip
@@ -223,10 +223,10 @@ Feature: The guard
       | hour_angle_hours    | -0.3     |
       | declination_degrees | 20.0     |
       | pier_side           | east     |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
+    When the service starts
+    And 2 polling intervals pass
     Then the controller did not receive ":RT9#" since the note
+    And the controller is now "unparked and tracking"
 
   @wip
   Scenario: An east excursion deeper than the west limit has its tracking stopped
@@ -236,9 +236,8 @@ Feature: The guard
       | hour_angle_hours    | -1.0     |
       | declination_degrees | 20.0     |
       | pier_side           | east     |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
+    When the service starts
+    And 2 polling intervals pass
     Then the controller received ":RT9#" since the note
 
   @wip
@@ -256,9 +255,8 @@ Feature: The guard
       | hour_angle_hours    | <hour_angle> |
       | declination_degrees | 40.0         |
       | pier_side           | <side>       |
-    And a running ap-mount service
-    And the command log is noted
-    When 2 polling intervals pass
+    When the service starts
+    And 2 polling intervals pass
     Then the controller <outcome> ":RT9#" since the note
 
     Examples:

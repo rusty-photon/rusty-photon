@@ -144,6 +144,7 @@ Feature: Slews and a goto's reply
     When a client slews to a target at azimuth 90.0 degrees and altitude 30.0 degrees
     Then the request fails with INVALID_VALUE
     And the error names "horizon"
+    And the error names "40"
     And the controller received nothing but reads since the note
 
   @wip
@@ -163,7 +164,7 @@ Feature: Slews and a goto's reply
 
   # Stage A8, and A0's capture of the meridian delay's read: the driver
   # judges a slew under a meridian delay only once it can read one, so
-  # these stay @wip until the simulator answers that read.
+  # these stay @wip until A0 records that read and the simulator and the driver speak it.
 
   @wip
   Scenario: Under a meridian delay, a target the controller would take past the east limit is refused
@@ -185,7 +186,12 @@ Feature: Slews and a goto's reply
 
   @wip
   Scenario: Under a meridian delay, a target that would land in the guard's zone where :pS# reads East is refused
-    Given the configuration sets "mount.guard.meridian_limits" to:
+    The target's east excursion of 1 h is within the row's E of 2 h, and
+    the single value of 3 h, unused beside the table, would admit it; only
+    the table's smallest W of 0.5 h, where :pS# reads East, refuses it.
+
+    Given the configuration sets "mount.guard.west_limit_hours" to "3.0"
+    And the configuration sets "mount.guard.meridian_limits" to:
       """
       [
         { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },

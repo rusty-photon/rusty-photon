@@ -75,4 +75,4 @@ Feature: Setup pages
     And the bound port is pinned in the configuration file so a reload keeps the address
     When I submit the setup page of device "telescope" 0 setting "mount.settle_after_slew" to "2s"
     Then the page reports the configuration was saved and the service is reloading
-    And the configuration file holds "mount.guard.meridian_limits"
+    And the configuration file holds [{"declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.5}] at "/mount/guard/meridian_limits"

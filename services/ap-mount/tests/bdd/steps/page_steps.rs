@@ -126,16 +126,3 @@ fn page_shows_file_only_list(world: &mut ApMountWorld, name: String, text: Strin
         "the page draws no file-only list {name:?} showing {text:?}"
     );
 }
-
-/// The service's configuration file holds the dotted `path`.
-#[then(expr = "the configuration file holds {string}")]
-fn configuration_file_holds(world: &mut ApMountWorld, path: String) {
-    let file = bdd_infra::setup_pages::config_on_disk(&world.setup_pages);
-    let found = path
-        .split('.')
-        .fold(&file, |node, part| node.get(part).unwrap_or(&Value::Null));
-    assert!(
-        !found.is_null(),
-        "the configuration file holds no {path}: {file:#}"
-    );
-}
