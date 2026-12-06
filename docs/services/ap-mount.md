@@ -1534,14 +1534,19 @@ initialized, not parked, tracking and not slewing (no goto of anyone's
 in flight, and no claim of the driver's on its slew slot: a slew from its
 acceptance, before the status shows it, through its settle, or a park), a
 reading inside the zone or below the horizon makes the guard take the
-motion lock, read again (the status, the pointing, the altitude and the
-azimuth),
+motion lock, read again (the status, the pointing, the altitude and,
+under a horizon profile, the azimuth, a failing read of which keeps the
+last good azimuth as the tick does),
 judge the fresh readings, end every pulse chain and send `:RT9#`. The next tick confirms tracking
 stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
 the reading and the limit's value there: the single value, or the
 table's at the reading's declination or azimuth, or its smallest W where
-`:pS#` reads `East`. `Tracking` then reads false. The
+`:pS#` reads `East`. The stop names the reading and the limit to six places,
+and a slew's refusal below the horizon the target's altitude and the
+horizon to four, so that a value interpolated from a table does not print
+its binary residue and a reading caught on the tick it crosses a limit
+still reads apart from it. `Tracking` then reads false. The
 guard parks nothing, flips nothing and slews nothing: what comes next is
 the operator's or the workflow's.
 
