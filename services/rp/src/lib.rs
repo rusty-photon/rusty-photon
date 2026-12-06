@@ -38,7 +38,6 @@ pub mod doctor;
 pub mod equipment;
 pub mod error;
 pub mod events;
-pub mod guide_camera;
 pub mod guide_run_watch;
 pub mod guiding_watch;
 pub mod imaging;
@@ -51,6 +50,9 @@ pub mod safety;
 pub mod setup;
 pub mod temperature_delta;
 pub mod temperature_watch;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod test_guider;
 pub mod train_lease;
 
 use std::future::Future;

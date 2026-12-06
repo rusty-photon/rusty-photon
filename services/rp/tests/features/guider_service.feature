@@ -1,8 +1,7 @@
 @serial
 Feature: rp against the guider service
   rp's guiding tools, its check of the guider's devices, its watch over
-  a run, the guide camera guard, a frame's guiding block and the
-  safety stop run here against the guider service itself: the guider
+  a run, a frame's guiding block and the safety stop run here against the guider service itself: the guider
   binary, guiding guide-simulator-alpaca's camera and mount
   (docs/services/rp.md § Guider Service, docs/services/guider.md
   § Testing). The other guiding features run against bdd-infra's stub
@@ -130,16 +129,6 @@ Feature: rp against the guider service
     When the simulated field jumps 100″ west
     Then the guider service's stats should report the state "guiding"
     And the test webhook receiver should not have received a "guide_stopped" event
-
-  Scenario: A capture through the guide camera is refused while the guider guides, naming the state
-    Given a guider service on the simulated camera and mount
-    And rp is running with the simulated mount and the simulated camera in a guiding train
-    And an MCP client connected to rp
-    And rp has started guiding
-    When the MCP client calls "capture" with camera "guide-cam" for 200 ms
-    Then the tool call should return an error
-    And the error message should contain "the guider is guiding; rp uses the guide camera 'guide-cam' only while the guider is idle"
-    And the guider service's stats should report the state "guiding"
 
   Scenario: A frame taken while the guider guides records the guide error over its exposure
     Given a running Alpaca simulator

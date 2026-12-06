@@ -139,7 +139,7 @@ fn misplaced_light_source(
 #[tool_router(router = tool_router_camera, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Test a camera for a wedge: take one dark exposure (duration, default 1s) through the camera's capture slot and the guide camera guard, keep nothing (no FITS file, no exposure document, no exposure events), and say whether the camera is wedged. Returns camera_id, verdict (ok | wedged | unavailable), elapsed_s (from the camera accepting the exposure to the frame ready; null when it never started) and, for unavailable, error. wedged: the frame was ready later than duration + the camera's readout_time_estimate + 30 s, was not ready by duration + 120 s (the exposure is then aborted), or reads all zero"
+        description = "Test a camera for a wedge: take one dark exposure (duration, default 1s) through the camera's capture slot, keep nothing (no FITS file, no exposure document, no exposure events), and say whether the camera is wedged. Returns camera_id, verdict (ok | wedged | unavailable), elapsed_s (from the camera accepting the exposure to the frame ready; null when it never started) and, for unavailable, error. wedged: the frame was ready later than duration + the camera's readout_time_estimate + 30 s, was not ready by duration + 120 s (the exposure is then aborted), or reads all zero"
     )]
     pub(crate) async fn check_camera(
         &self,

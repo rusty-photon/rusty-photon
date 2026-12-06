@@ -75,14 +75,12 @@ a client has asked it to loop, calibrate or guide, has the camera to
 itself while it does, and sends guide pulses. Keeping `rp`'s captures
 and the guider's runs apart is the business of `rp` and its callers:
 the guider serves nothing for it, and refuses no request on its
-account. `rp` keeps them apart with its guide camera guard
-([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)) until
-stage L6 of [docs/plans/train-leases.md](../plans/train-leases.md)
-retires the guard. Then the [train lease](rp.md#train-lease) that
-holds the guiding train keeps them apart: `rp` refuses every other
-workflow's capture through the guide camera and start of guiding while
-it is held, and the workflow that holds it stops guiding before it
-captures through the guide camera.
+account. The [train lease](rp.md#train-lease) that holds the guiding
+train keeps them apart: `rp` refuses every other workflow's capture
+through the guide camera and start of guiding while it is held, and the
+workflow that holds it stops guiding before it captures through the
+guide camera
+([rp.md § The guide camera and the guider's run](rp.md#the-guide-camera-and-the-guiders-run)).
 
 ### Pieces
 
@@ -291,13 +289,11 @@ unset gain or offset leaves the camera's value as the last client left
 it. The settings are written again after every frame failure. `rp`
 writes the camera's settings only for captures it makes while the
 guider is `idle`, so settings written on leaving `idle` hold for as
-long as the guider exposes. Until stage L6 of
-[docs/plans/train-leases.md](../plans/train-leases.md) its guide camera
-guard refuses any other capture
-([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)); from
-then on the [train lease](rp.md#train-lease) on the guiding train keeps
-other workflows' captures off the camera, and its holder stops guiding
-before it captures. A client outside `rp` that commands the camera, and
+long as the guider exposes. The
+[train lease](rp.md#train-lease) on the guiding train keeps other
+workflows' captures off the camera, and its holder stops guiding before
+it captures
+([rp.md § The guide camera and the guider's run](rp.md#the-guide-camera-and-the-guiders-run)). A client outside `rp` that commands the camera, and
 a capture through a guiding train no lease holds while the guider runs,
 are outside that rule.
 
@@ -2174,8 +2170,8 @@ verifiers take that `503` as proof that the service serves
   this binary against the same devices, with `rp` as their client: it
   connects them, and its mount and guiding train's camera are the
   simulated ones. `rp`'s tools, its check of the devices, its watch,
-  the guide camera guard, a frame's guiding block and the safety stop
-  meet a run of the service's own
+  a frame's guiding block and the safety stop meet a run of the
+  service's own
   ([rp.md § BDD Tests](rp.md#bdd-tests-cucumber)). `rp`'s other guiding
   features run against `bdd-infra`'s double of the API.
 - **The darks.** `darks.feature` sends the service masters made in the
@@ -2278,7 +2274,7 @@ service's records:
   and how.
 - [rp.md § Component Categories](rp.md#component-categories),
   [§ Guider Service](rp.md#guider-service),
-  [§ The guide camera guard](rp.md#the-guide-camera-guard),
+  [§ The guide camera and the guider's run](rp.md#the-guide-camera-and-the-guiders-run),
   [§ Mount Motion Gate](rp.md#mount-motion-gate),
   [§ Train Lease](rp.md#train-lease) — where `rp` places the guider,
   what it expects of one and how it keeps its own captures through the
@@ -2286,8 +2282,8 @@ service's records:
 - [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
   and [`docs/plans/train-leases.md`](../plans/train-leases.md) — the
   train lease as a workflow's claim on the guiding train, under which
-  guiding runs, and the retirement of the guide camera guard at stage
-  L6.
+  guiding runs, in place of a guard of `rp`'s between its captures and
+  the guider's runs.
 - [star-adventurer-gti.md § PulseGuide lifecycle](star-adventurer-gti.md#pulseguide-lifecycle)
   — what a guide pulse is on the pier1 mount.
 - [sentinel.md § Service health supervision](sentinel.md#service-health-supervision).

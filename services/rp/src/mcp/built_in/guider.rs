@@ -17,9 +17,7 @@
 //! `pause_guiding` are securing calls and pass every lease (rp.md
 //! § Train Lease). Before a start, `rp` checks that the guider's
 //! devices are its own ([`McpHandler::check_guider_devices`], rp.md
-//! § Guider Service), and then takes the guide camera guard, which
-//! refuses the start at once while a capture through the guide camera
-//! holds it (rp.md § The guide camera guard).
+//! § Guider Service).
 //!
 //! The settle-blocking operations emit operation-event triples that
 //! terminate in `*_settled` rather than `*_complete`:
@@ -475,18 +473,14 @@ impl McpHandler {
 
 impl McpHandler {
     /// Start a guiding run and wait for it to settle: the devices
-    /// check, the guide camera guard, then the `guide` event triple
-    /// around the guider's start. The `start_guiding` tool and the
-    /// rotate-while-guiding ladder both start a run here, so both emit
-    /// the same events.
+    /// check, then the `guide` event triple around the guider's start.
+    /// The `start_guiding` tool and the rotate-while-guiding ladder both
+    /// start a run here, so both emit the same events.
     ///
-    /// `what` leads the error text and names the start in a refusal the
-    /// guard gives a capture or a lease. A refusal of the devices check
-    /// or of the guard is an error with no event: nothing has been asked
-    /// of the guider. The guard is held until the call ends, the stop
-    /// that undoes a cancelled start included (rp.md § The guide camera
-    /// guard). A cancellation after `guide_started` stops the guider
-    /// (rp.md § In-Flight Tool Calls) and reports `guide_failed`.
+    /// `what` leads the error text. A refusal of the devices check is an
+    /// error with no event: nothing has been asked of the guider. A
+    /// cancellation after `guide_started` stops the guider (rp.md
+    /// § In-Flight Tool Calls) and reports `guide_failed`.
     pub(crate) async fn start_guiding_run(
         &self,
         what: &'static str,
@@ -500,11 +494,6 @@ impl McpHandler {
             checked = self.check_guider_devices(client) => checked,
         };
         checked.map_err(|e| format!("{what}: {e}"))?;
-        let _guard = self
-            .guarded_guide_camera()
-            .map(|camera_id| self.guide_camera.take_for_start(camera_id, what))
-            .transpose()
-            .map_err(|e| format!("{what}: {e}"))?;
 
         let operation_id = uuid::Uuid::new_v4().to_string();
         let started_at = chrono::Utc::now();

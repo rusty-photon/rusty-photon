@@ -30,7 +30,6 @@ use crate::equipment::camera::{optional_read, CameraInvariants};
 use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
-use crate::guide_camera::GuardHold;
 use crate::imaging::tools::center_on_target::SolveFailure;
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
 use crate::persistence::fits_header;
@@ -780,20 +779,17 @@ struct CameraClaim {
 
 /// What a capture holds of its camera: the capture slot (rp.md
 /// § Capture Tool Details, Concurrency; under a train lease,
-/// the lease's slot for the camera) and, through the guide camera, the
-/// guide camera guard (§ The guide camera guard).
+/// the lease's slot for the camera).
 ///
-/// It is filled as the capture takes each, and [`Self::release`] gives
-/// back whatever it holds by then, the guard with the slot.
+/// It is filled as the capture takes it, and [`Self::release`] gives
+/// back whatever it holds by then.
 #[derive(Default)]
 struct CameraHold {
     slot: Option<SlotGuard>,
-    guard: Option<GuardHold>,
 }
 
 impl CameraHold {
     fn release(&mut self) {
-        drop(self.guard.take());
         drop(self.slot.take());
     }
 
@@ -819,9 +815,8 @@ type Abandoned = (
 /// the camera's slot until the camera stops exposing, and at most until
 /// its readout backstop (`duration` plus the grace from `started`). A
 /// driver that ignores the abort goes on exposing to the frame's end,
-/// and the next capture through the camera must not start into it, nor
-/// a start of guiding: the guide camera guard is kept as long as the
-/// slot. `Idle` and `Error` both mean the camera is not exposing.
+/// and the next capture through the camera must not start into it.
+/// `Idle` and `Error` both mean the camera is not exposing.
 /// Under a train lease the call under it is kept too, so the lease
 /// keeps the camera, and lives, until then.
 fn wind_down(
@@ -1997,8 +1992,8 @@ impl McpHandler {
 
     /// The body of `check_camera` (rp.md § Checking a camera for a
     /// wedge): one dark exposure of `duration` at full frame, through
-    /// the camera's capture slot and the guide camera guard as a capture
-    /// takes them, keeping nothing: no file, no exposure document, no
+    /// the camera's capture slot as a capture takes it, keeping
+    /// nothing: no file, no exposure document, no
     /// exposure events. At the readout backstop the exposure is aborted
     /// and the slot given back.
     pub(crate) async fn do_check_camera(
@@ -2756,10 +2751,8 @@ impl McpHandler {
     /// a lease holds or drains is refused, naming the lease. Either way
     /// it takes the motion-gate permit as any capture does.
     ///
-    /// The slot goes into `hold` as soon as the capture has it, and so
-    /// does the guide camera guard, which a capture through the guide
-    /// camera takes after the slot, its own or its lease's, and before
-    /// the gate (see [`Self::take_guide_camera_guard`]).
+    /// The slot goes into `hold` as soon as the capture has it, its own
+    /// or its lease's, before the gate.
     ///
     /// A frame that does not `need_the_sky` (a dark, a bias, a panel
     /// flat) then takes the camera's indoor slot and holds it until the
@@ -2824,7 +2817,6 @@ impl McpHandler {
                 slot = cam_entry.capture_slot() => slot,
             }
         });
-        hold.guard = self.take_guide_camera_guard(camera_id, cancel).await?;
         let motion_permit = self.train_permit(camera_id, cancel).await?;
         let indoor_slot = if needs_the_sky {
             None
@@ -2847,56 +2839,6 @@ impl McpHandler {
             lease_call,
             indoor_slot,
         })
-    }
-
-    /// The guide camera guard for a capture through `camera_id`, under a
-    /// train lease or not (rp.md § The guide camera guard): taken, then
-    /// kept only once the guider's state reads `idle`, the read bounded
-    /// by the guiding config's `timeout`. `None` for a camera the guard
-    /// does not cover. A start of guiding that holds the guard, a guider
-    /// that is not idle and a read that fails each fail the capture,
-    /// before anything is written to the camera.
-    async fn take_guide_camera_guard(
-        &self,
-        camera_id: &str,
-        cancel: &Cancel,
-    ) -> std::result::Result<Option<GuardHold>, String> {
-        let Some(guider) = self.guide_camera_guider(camera_id) else {
-            return Ok(None);
-        };
-        debug!(%camera_id, "a capture through the guide camera takes the guide camera guard");
-        let taken = self.guide_camera.take_for_use(
-            camera_id,
-            guider.as_ref(),
-            self.guider_defaults.timeout,
-        );
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => Err(cancel.error()),
-            taken = taken => taken.map(Some),
-        }
-    }
-
-    /// The guider, when `camera_id` is the camera the guide camera guard
-    /// covers: a guider is configured and `camera_id` is the guiding
-    /// train's camera (rp.md § The guide camera guard).
-    pub(crate) fn guide_camera_guider(
-        &self,
-        camera_id: &str,
-    ) -> Option<&Arc<dyn rp_guider::GuiderClient>> {
-        (self.guarded_guide_camera() == Some(camera_id))
-            .then_some(self.guider.as_ref())
-            .flatten()
-    }
-
-    /// The camera the guide camera guard covers: the guiding train's
-    /// camera, while a guider is configured. `None` with no guider or no
-    /// guiding train, when there is no guard.
-    pub(crate) fn guarded_guide_camera(&self) -> Option<&str> {
-        self.guider.as_ref()?;
-        self.trains
-            .guiding_train()
-            .and_then(|train| train.camera_id())
     }
 
     /// Decide an actuating call that reaches `reach` (rp.md § Train
