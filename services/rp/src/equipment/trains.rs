@@ -70,11 +70,6 @@ pub struct Train {
     /// resolves (rp.md § Target Store → Position angle).
     pub default_position_angle_degrees: Option<f64>,
     pub devices: Vec<TrainDevice>,
-    /// The guiding train's metric-sweep parameters
-    /// (`optical_trains[].auto_focus`), carried through for the
-    /// `auto_focus` fallback. `None` on every imaging train, which
-    /// validation refuses a block on.
-    pub auto_focus: Option<crate::config::TrainAutoFocusConfig>,
 }
 
 impl Train {
@@ -153,9 +148,8 @@ impl Train {
 /// One step of a dependency-ordered auto-focus sequence (rp.md
 /// § Optical Trains, derivation rules).
 ///
-/// Runs `focuser_id`'s AF in the context of `train_id` — capturing (or,
-/// for the guiding train, reading the guider's metrics) through that train's
-/// camera.
+/// Runs `focuser_id`'s AF in the context of `train_id` — capturing
+/// through that train's camera.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AfStep {
     pub focuser_id: String,
@@ -247,39 +241,20 @@ fn validate_purpose(
     }
 }
 
-/// The `auto_focus` block rules (rp.md § Optical Trains): only the
-/// guiding train carries one, holding the metric sweep's fields. An
-/// imaging train's block is refused whole, naming the train and
-/// `focus-model.json`, where its sweep settings belong; a guiding
-/// train's is refused field by field for anything the metric sweep does
-/// not take.
+/// No train carries an `auto_focus` block (rp.md § Optical Trains): the
+/// focus-model provider focuses every train, from `trains.<id>` in its
+/// own `focus-model.json`. Refused naming the train and that file.
 fn validate_auto_focus(train: &OpticalTrainConfig, i: usize, errors: &mut Vec<FieldError>) {
-    let Some(block) = &train.auto_focus else {
-        return;
-    };
-    match train.purpose {
-        TrainPurpose::Imaging => errors.push(FieldError {
+    if train.auto_focus.is_some() {
+        errors.push(FieldError {
             path: train_path(i, ".auto_focus"),
             msg: format!(
-                "imaging train '{id}' carries an auto_focus block, which only the guiding \
-                 train may have: the focus-model provider focuses an imaging train, from \
-                 trains.{id} in focus-model.json; remove the block",
+                "train '{id}' carries an auto_focus block: the focus-model provider \
+                 focuses every train, from trains.{id} in focus-model.json; move its \
+                 sweep settings there and remove the block",
                 id = train.id
             ),
-        }),
-        TrainPurpose::Guiding => {
-            for field in block.other_fields.keys() {
-                errors.push(FieldError {
-                    path: train_path(i, &format!(".auto_focus.{field}")),
-                    msg: format!(
-                        "auto_focus.{field} does not apply to the guiding train's metric \
-                         sweep, whose block takes step_size, half_width, frames_per_step, \
-                         min_fit_points and confirmation_tolerance (train '{}')",
-                        train.id
-                    ),
-                });
-            }
-        }
+        });
     }
 }
 
@@ -465,8 +440,7 @@ impl TrainModel {
     /// paths (`equipment.optical_trains.0.devices.2`), in train order,
     /// for `validate_config` to surface: duplicate train ids, the
     /// purpose rules (one guiding train, and only with a guider
-    /// configured), an `auto_focus` block on an imaging train or a
-    /// field the guiding train's block does not take, an empty device
+    /// configured), an `auto_focus` block on any train, an empty device
     /// list, a device that repeats or is not a train-eligible roster
     /// entry, a camera anywhere but last or a non-camera last, a camera
     /// terminating two trains, a cover calibrator anywhere but first or
@@ -553,7 +527,6 @@ impl TrainModel {
                         .default_position_angle_degrees
                         .map(super::super::config::optical_train::PositionAngleDegrees::value),
                     devices,
-                    auto_focus: train.auto_focus.clone(),
                 });
             }
         }
@@ -679,7 +652,7 @@ impl TrainModel {
     /// The imaging train that focuses `focuser_id` through its camera:
     /// the first that holds it, where it is the only focuser and so the
     /// terminal one. `None` when no imaging train holds it — the guiding
-    /// train's own focuser, which the guide-train metric sweep moves.
+    /// train's own focuser, swept through the guide camera.
     #[must_use]
     pub fn imaging_train_focusing(&self, focuser_id: &str) -> Option<&Train> {
         self.imaging_trains()
@@ -694,40 +667,31 @@ impl TrainModel {
 
     /// The AF sequence as a plan a focus provider walks (rp.md §
     /// `get_refocus_plan` Contract): each step with the camera it is
-    /// measured through and whether it is the guiding train's metric
-    /// sweep, plus whether a capture step moves a focuser the guiding
-    /// train shares. `None` for an unknown train; empty `steps` for a
-    /// train without focusers.
+    /// captured through, plus whether a step run in an imaging train
+    /// moves a focuser the guiding train shares. `None` for an unknown
+    /// train; empty `steps` for a train without focusers.
     #[must_use]
     pub fn refocus_plan(&self, train_id: &str) -> Option<RefocusPlan> {
         let sequence = self.af_sequence(train_id)?;
         let guiding_members: HashSet<&str> = self
             .guiding_train()
             .map_or_default(|t| t.devices.iter().map(|d| d.id.as_str()).collect());
+        let mut guide_coupled = false;
         let steps: Vec<PlanStep> = sequence
             .into_iter()
             .map(|step| {
                 let run_train = self.train(&step.train_id);
-                let guide = run_train.is_some_and(|t| t.purpose == TrainPurpose::Guiding);
+                let in_imaging_train =
+                    run_train.is_some_and(|t| t.purpose == TrainPurpose::Imaging);
+                guide_coupled |=
+                    in_imaging_train && guiding_members.contains(step.focuser_id.as_str());
                 PlanStep {
-                    camera_id: if guide {
-                        None
-                    } else {
-                        run_train.and_then(Train::camera_id).map(str::to_string)
-                    },
-                    metric: if guide {
-                        StepMetric::Guide
-                    } else {
-                        StepMetric::Capture
-                    },
+                    camera_id: run_train.and_then(Train::camera_id).map(str::to_string),
                     focuser_id: step.focuser_id,
                     run_train_id: step.train_id,
                 }
             })
             .collect();
-        let guide_coupled = steps.iter().any(|step| {
-            step.metric == StepMetric::Capture && guiding_members.contains(step.focuser_id.as_str())
-        });
         Some(RefocusPlan {
             train_id: train_id.to_string(),
             guide_coupled,
@@ -736,36 +700,25 @@ impl TrainModel {
     }
 }
 
-/// How one refocus-plan step measures focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum StepMetric {
-    /// A frame through the run train's camera, measured with
-    /// `measure_stars`.
-    Capture,
-    /// The guiding train's sweep over the guider's metrics; nothing is
-    /// captured.
-    Guide,
-}
-
 /// One step of a [`RefocusPlan`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PlanStep {
     pub focuser_id: String,
     /// The train the step runs in — where the focuser is terminal.
     pub run_train_id: String,
-    /// The run train's terminal camera for a capture step; `None` for
-    /// a guide step.
+    /// The run train's terminal camera, the step's focuser measured
+    /// through it: the guide camera for a step run in the guiding
+    /// train. Always set for a validated train, which ends in a camera.
     pub camera_id: Option<String>,
-    pub metric: StepMetric,
 }
 
 /// The dependency-ordered refocus sequence of a train, as a read.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RefocusPlan {
     pub train_id: String,
-    /// Whether a capture step moves a focuser that is a member of the
-    /// guiding train, so a walker pauses guide corrections around it.
+    /// Whether a step run in an imaging train moves a focuser that is a
+    /// member of the guiding train, so a walker pauses guide corrections
+    /// around it.
     pub guide_coupled: bool,
     pub steps: Vec<PlanStep>,
 }
@@ -870,101 +823,45 @@ mod tests {
         errors.iter().map(|e| e.path.as_str()).collect()
     }
 
-    /// A full capture-sweep block on an imaging train is refused whole,
-    /// at the block, naming the train and where its settings belong.
+    /// A block is refused on any train, imaging or guiding, whatever it
+    /// holds, at the block, naming the train and where its settings
+    /// belong.
     #[test]
-    fn an_imaging_block_is_refused_naming_the_train_and_focus_model_json() {
-        let mut config = reference_rig();
-        config.optical_trains[0].auto_focus = serde_json::from_value(serde_json::json!({
-            "duration": "4s", "step_size": 100, "half_width": 1000,
-            "min_area": 6, "max_area": 5000, "threshold_sigma": 8.0
-        }))
-        .unwrap();
-        let errors = TrainModel::try_from_equipment(&config).unwrap_err();
-        assert_eq!(
-            paths(&errors),
-            vec!["equipment.optical_trains.0.auto_focus"]
-        );
-        assert!(
-            errors[0]
-                .msg
-                .contains("imaging train 'main' carries an auto_focus block"),
-            "{}",
-            errors[0].msg
-        );
-        assert!(
-            errors[0].msg.contains("trains.main in focus-model.json"),
-            "{}",
-            errors[0].msg
-        );
-    }
-
-    /// An imaging block holding only the metric fields is refused all
-    /// the same: the train, not the fields, is what it cannot have.
-    #[test]
-    fn an_imaging_block_of_metric_fields_is_refused_too() {
-        let mut config = reference_rig();
-        config.optical_trains[0].auto_focus = serde_json::from_value(serde_json::json!({
-            "step_size": 10, "half_width": 50, "frames_per_step": 3
-        }))
-        .unwrap();
-        let errors = TrainModel::try_from_equipment(&config).unwrap_err();
-        assert_eq!(
-            paths(&errors),
-            vec!["equipment.optical_trains.0.auto_focus"]
-        );
-    }
-
-    #[test]
-    fn a_guiding_block_refuses_every_field_the_metric_sweep_does_not_take() {
-        let mut config = reference_rig();
-        config.optical_trains[1].auto_focus = serde_json::from_value(serde_json::json!({
-            "duration": "100ms", "step_size": 10, "half_width": 50,
-            "min_area": 4, "max_area": 500, "binning": "2x2",
-            "threshold_sigma": 4.0,
-            "min_star_fraction": 0.2, "max_attempts": 2
-        }))
-        .unwrap();
-        let errors = TrainModel::try_from_equipment(&config).unwrap_err();
-        assert_eq!(
-            paths(&errors),
-            vec![
-                "equipment.optical_trains.1.auto_focus.binning",
-                "equipment.optical_trains.1.auto_focus.duration",
-                "equipment.optical_trains.1.auto_focus.max_area",
-                "equipment.optical_trains.1.auto_focus.max_attempts",
-                "equipment.optical_trains.1.auto_focus.min_area",
-                "equipment.optical_trains.1.auto_focus.min_star_fraction",
-                "equipment.optical_trains.1.auto_focus.threshold_sigma",
-            ]
-        );
-        assert!(
-            errors[0]
-                .msg
-                .contains("auto_focus.binning does not apply to the guiding train's metric sweep"),
-            "{}",
-            errors[0].msg
-        );
-        assert!(
-            errors[0].msg.contains("(train 'guide')"),
-            "{}",
-            errors[0].msg
-        );
-    }
-
-    #[test]
-    fn a_guiding_block_of_metric_fields_passes_and_is_carried_onto_the_train() {
-        let mut config = reference_rig();
-        config.optical_trains[1].auto_focus = serde_json::from_value(serde_json::json!({
-            "step_size": 10, "half_width": 50, "frames_per_step": 2,
-            "min_fit_points": 4, "confirmation_tolerance": 0.3
-        }))
-        .unwrap();
-        let model = TrainModel::try_from_equipment(&config).unwrap();
-        let block = model.train("guide").unwrap().auto_focus.as_ref().unwrap();
-        assert_eq!(block.step_size.value(), 10);
-        assert_eq!(block.half_width.value(), 50);
-        assert!(model.train("main").unwrap().auto_focus.is_none());
+    fn an_auto_focus_block_is_refused_on_any_train_naming_focus_model_json() {
+        for (index, id, block) in [
+            (
+                0,
+                "main",
+                serde_json::json!({"duration": "4s", "step_size": 100, "half_width": 1000}),
+            ),
+            (
+                1,
+                "guide",
+                serde_json::json!({"step_size": 10, "half_width": 50, "frames_per_step": 3}),
+            ),
+        ] {
+            let mut config = reference_rig();
+            config.optical_trains[index].auto_focus = Some(block);
+            let errors = TrainModel::try_from_equipment(&config).unwrap_err();
+            assert_eq!(
+                paths(&errors),
+                vec![format!("equipment.optical_trains.{index}.auto_focus")]
+            );
+            assert!(
+                errors[0]
+                    .msg
+                    .contains(&format!("train '{id}' carries an auto_focus block")),
+                "{}",
+                errors[0].msg
+            );
+            assert!(
+                errors[0]
+                    .msg
+                    .contains(&format!("trains.{id} in focus-model.json")),
+                "{}",
+                errors[0].msg
+            );
+        }
     }
 
     /// The topology no camera can focus: `helical` moves the main
@@ -1110,11 +1007,10 @@ mod tests {
         assert!(model.af_sequence("nope").is_none());
     }
 
-    /// The plan is the sequence with each step's measurement: a
-    /// capture step through its run train's camera, the guiding
-    /// train's step as the metric sweep with no camera, and the
-    /// coupling flag set because `eaf` — swept in `main` — is a member
-    /// of the guiding train.
+    /// The plan is the sequence with each step's camera: the run
+    /// train's, the guide camera for the guiding train's own step, and
+    /// the coupling flag set because `eaf` — swept in `main` — is a
+    /// member of the guiding train.
     #[test]
     fn refocus_plan_measures_each_step_and_marks_guide_coupling() {
         let model = TrainModel::try_from_equipment(&reference_rig()).unwrap();
@@ -1129,13 +1025,11 @@ mod tests {
                     focuser_id: "eaf".to_string(),
                     run_train_id: "main".to_string(),
                     camera_id: Some("main-cam".to_string()),
-                    metric: StepMetric::Capture,
                 },
                 PlanStep {
                     focuser_id: "scops-focuser".to_string(),
                     run_train_id: "guide".to_string(),
-                    camera_id: None,
-                    metric: StepMetric::Guide,
+                    camera_id: Some("guide-cam".to_string()),
                 },
             ]
         );
@@ -1143,7 +1037,6 @@ mod tests {
         let plan = model.refocus_plan("main").unwrap();
         assert!(plan.guide_coupled);
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].metric, StepMetric::Capture);
         assert_eq!(plan.steps[0].camera_id.as_deref(), Some("main-cam"));
 
         assert!(model.refocus_plan("nope").is_none());
@@ -1175,7 +1068,7 @@ mod tests {
             serde_json::to_value(&plan.steps[0]).unwrap(),
             serde_json::json!({
                 "focuser_id": "eaf", "run_train_id": "main",
-                "camera_id": "main-cam", "metric": "capture"
+                "camera_id": "main-cam"
             })
         );
     }
@@ -1689,7 +1582,6 @@ mod tests {
                 focuser_id: "eaf".to_string(),
                 run_train_id: "main".to_string(),
                 camera_id: Some("main-cam".to_string()),
-                metric: StepMetric::Capture,
             }]
         );
         assert_eq!(

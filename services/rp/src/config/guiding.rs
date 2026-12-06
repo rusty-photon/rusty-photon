@@ -86,9 +86,10 @@ pub struct GuidingConfig {
 }
 
 /// The `focus_watch` sub-block: thresholds turning a degrading HFD
-/// trend into `guide_focus_degraded` / `guide_focus_escalation`
-/// events. Every field is optional; the block's presence enables the
-/// watch.
+/// trend into the `guide_focus_degraded` event.
+///
+/// Every field is optional; the block's presence enables the watch,
+/// and any other field is refused by name.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FocusWatchConfig {
@@ -104,12 +105,6 @@ pub struct FocusWatchConfig {
     #[serde(default = "default_watch_cooldown", with = "humantime_serde")]
     #[schemars(with = "String")]
     pub cooldown: Duration,
-    /// How long a degradation episode may persist after the degraded
-    /// event before `guide_focus_escalation` fires. Default
-    /// 10 minutes.
-    #[serde(default = "default_watch_escalation", with = "humantime_serde")]
-    #[schemars(with = "String")]
-    pub escalation_deadline: Duration,
     /// Metrics poll cadence while guiding is active. Default 5 s.
     #[serde(default = "default_watch_poll", with = "humantime_serde")]
     #[schemars(with = "String")]
@@ -122,17 +117,12 @@ impl Default for FocusWatchConfig {
             window: WatchWindow::default(),
             degrade_ratio: DegradeRatio::default(),
             cooldown: default_watch_cooldown(),
-            escalation_deadline: default_watch_escalation(),
             poll_interval: default_watch_poll(),
         }
     }
 }
 
 const fn default_watch_cooldown() -> Duration {
-    Duration::from_mins(10)
-}
-
-const fn default_watch_escalation() -> Duration {
     Duration::from_mins(10)
 }
 
@@ -517,17 +507,24 @@ mod tests {
         assert_eq!(watch.window.value(), 10);
         assert_eq!(watch.degrade_ratio.value(), 1.25);
         assert_eq!(watch.cooldown, Duration::from_mins(10));
-        assert_eq!(watch.escalation_deadline, Duration::from_mins(10));
         assert_eq!(watch.poll_interval, Duration::from_secs(5));
 
         let parsed: FocusWatchConfig = serde_json::from_value(serde_json::json!({
             "window": 3, "degrade_ratio": 1.5, "cooldown": "1m",
-            "escalation_deadline": "2m", "poll_interval": "250ms"
+            "poll_interval": "250ms"
         }))
         .unwrap();
         assert_eq!(parsed.window.value(), 3);
         assert_eq!(parsed.degrade_ratio.value(), 1.5);
         assert_eq!(parsed.poll_interval, Duration::from_millis(250));
+
+        // A field the watch does not take is refused by name.
+        let err = serde_json::from_value::<FocusWatchConfig>(
+            serde_json::json!({ "escalation_deadline": "2m" }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("escalation_deadline"), "{err}");
 
         // The upper bound is the guider's metrics window: a window past it
         // could never be filled, so the watch would never fire.

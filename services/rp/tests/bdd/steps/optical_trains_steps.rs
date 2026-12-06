@@ -89,9 +89,7 @@ fn reference_equipment() -> Value {
             { "id": "main", "purpose": "imaging", "focal_length_mm": 1000.0,
               "devices": ["main-focuser", "main-fw", "falcon", "main-cam"] },
             { "id": "guide", "purpose": "guiding", "focal_length_mm": 200.0,
-              "devices": ["main-focuser", "guide-focuser", "guide-cam"],
-              "auto_focus": { "step_size": 50, "half_width": 500,
-                              "frames_per_step": 3 } }
+              "devices": ["main-focuser", "guide-focuser", "guide-cam"] }
         ]
     })
 }
@@ -111,7 +109,6 @@ async fn rp_with_camera_in_train(world: &mut RpWorld, focal_length_mm: f64) {
         focal_length_mm: Some(focal_length_mm),
         default_position_angle_degrees: None,
         devices: vec!["main-cam".to_string()],
-        auto_focus: None,
     });
     start_rp(world).await;
 }
@@ -130,7 +127,6 @@ async fn rp_with_camera_and_wheel_in_train(world: &mut RpWorld) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-fw".to_string(), "main-cam".to_string()],
-        auto_focus: None,
     });
     start_rp(world).await;
 }
@@ -158,7 +154,6 @@ async fn rp_with_calibrator_wheel_and_camera_in_train(world: &mut RpWorld) {
             "main-fw".to_string(),
             "main-cam".to_string(),
         ],
-        auto_focus: None,
     });
     start_rp(world).await;
 }
@@ -216,7 +211,6 @@ async fn rp_with_optics_train(
             "main-fw".to_string(),
             "main-cam".to_string(),
         ],
-        auto_focus: None,
     });
     start_rp(world).await;
 }
@@ -247,7 +241,6 @@ async fn push_camera_and_focuser_train(world: &mut RpWorld, train_id: String) {
         focal_length_mm: Some(1000.0),
         default_position_angle_degrees: None,
         devices: vec!["main-focuser".to_string(), "main-cam".to_string()],
-        auto_focus: None,
     });
 }
 
@@ -280,7 +273,6 @@ async fn rp_with_stub_focuser_train(world: &mut RpWorld, train_id: String) {
         focal_length_mm: Some(1000.0),
         default_position_angle_degrees: None,
         devices: vec![focuser_id, "main-cam".to_string()],
-        auto_focus: None,
     });
     start_rp(world).await;
 }

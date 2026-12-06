@@ -7,8 +7,7 @@
 //! on them between two of the workflow's calls.
 //!
 //! [`TrainLeases`] is the book: the ids rp has seen, the reservation
-//! table that leases and rp's own `auto_focus` sweeps share, and every
-//! live [`Lease`]. The acquire's slot waits run in the tool body
+//! table the leases share, and every live [`Lease`]. The acquire's slot waits run in the tool body
 //! (`mcp::built_in::train_lease`), which pushes each slot into the lease
 //! as it takes it. [`TrainLeases::admit`] decides every actuating call:
 //! under the lease it carries, free, or refused at once. Each lease has

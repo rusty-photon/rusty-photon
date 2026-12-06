@@ -274,6 +274,5 @@ fn imaging_train(id: &str, devices: Vec<String>) -> OpticalTrainConfig {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     }
 }

@@ -41,7 +41,6 @@ async fn rp_with_train_and_workflow(
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-cam".to_string()],
-        auto_focus: None,
     });
     let params = if workflow == "lease_named" {
         json!({ "train_id": train_id })

@@ -270,7 +270,6 @@ impl UiWorld {
             focal_length_mm: None,
             default_position_angle_degrees: Some(default_angle),
             devices: vec!["main-cam".to_string()],
-            auto_focus: None,
         });
         self.start_rp(&builder).await;
     }

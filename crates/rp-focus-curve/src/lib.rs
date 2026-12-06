@@ -39,9 +39,8 @@
 //! `(position, value, weight)` samples: the defocus curve of a star, a
 //! cone of half-flux radius growing by `a/b` a step either side of focus,
 //! rounded off at `a` near it. The focus-model provider's capture sweep
-//! and `rp`'s guide-train sweep both fit it here; what each does around
-//! the fit — the gate, the bound on the centre, a threshold on the R² —
-//! stays with the caller.
+//! fits it here; what it does around the fit — the gate, the bound on the
+//! centre, a threshold on the R² — stays with the caller.
 
 use thiserror::Error;
 

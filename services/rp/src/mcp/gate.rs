@@ -106,8 +106,6 @@ pub const UNGATED: &[&str] = &[
     "park",
     "get_park_state",
     "abort_slew",
-    // auto-focus
-    "auto_focus",
     // rotator
     "move_rotator",
     "get_rotator_position",
@@ -666,15 +664,15 @@ mod tests {
 
     #[test]
     fn an_override_moves_a_tool_across_the_gate_in_both_directions() {
-        let table = ClassTable::with_overrides(&overrides(&["auto_focus"], &["open_cover"]))
+        let table = ClassTable::with_overrides(&overrides(&["move_focuser"], &["open_cover"]))
             .expect("valid overrides");
-        assert_eq!(table.class_of("auto_focus"), Some(ToolClass::Gated));
+        assert_eq!(table.class_of("move_focuser"), Some(ToolClass::Gated));
         assert_eq!(table.class_of("open_cover"), Some(ToolClass::Ungated));
         // Everything else is untouched.
         assert_eq!(table.class_of("slew"), Some(ToolClass::Gated));
         assert_eq!(table.class_of("capture"), Some(ToolClass::Ungated));
         let gated = table.gated();
-        assert!(gated.contains(&"auto_focus"), "got: {gated:?}");
+        assert!(gated.contains(&"move_focuser"), "got: {gated:?}");
         assert!(!gated.contains(&"open_cover"), "got: {gated:?}");
         assert!(
             gated.windows(2).all(|pair| pair[0] < pair[1]),

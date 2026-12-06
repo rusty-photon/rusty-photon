@@ -4543,7 +4543,6 @@ dependencies = [
  "rp-catalog",
  "rp-ephemeris",
  "rp-fits",
- "rp-focus-curve",
  "rp-guider",
  "rp-image-analysis",
  "rp-mcp-client",
@@ -4724,6 +4723,7 @@ dependencies = [
  "async-trait",
  "derive_more",
  "humantime-serde",
+ "proptest",
  "redb",
  "rp-vocabulary",
  "serde",
@@ -4742,6 +4742,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]

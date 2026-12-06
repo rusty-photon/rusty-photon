@@ -150,7 +150,6 @@ impl PolarAlignWorld {
                 focal_length_mm: None,
                 default_position_angle_degrees: None,
                 devices: vec![camera.id.clone()],
-                auto_focus: None,
             });
         }
         if let Some(plate_solver) = &self.plate_solver {

@@ -282,7 +282,6 @@ fn push_guiding_train(world: &mut RpWorld, camera_id: &str) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec![camera_id.to_string()],
-        auto_focus: None,
     });
 }
 

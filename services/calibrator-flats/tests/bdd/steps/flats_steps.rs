@@ -502,7 +502,6 @@ async fn configure_rig(world: &mut CalibratorFlatsWorld, wheel: bool) {
         focal_length_mm: Some(500.0),
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
 }
 

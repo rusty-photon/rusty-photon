@@ -217,7 +217,6 @@ fn guiding_rig(world: &mut FocusModelWorld, wheel: bool) {
         focal_length_mm: Some(FOCAL_LENGTH_MM),
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
     world.mount = Some(MountConfig {
         alpaca_url,
