@@ -200,6 +200,7 @@ impl McpHandler {
             + Self::tool_router_targets()
             + Self::tool_router_plan_schema()
             + Self::tool_router_safety()
+            + Self::tool_router_observing_conditions()
             + Self::tool_router_cooling()
             + Self::tool_router_trains()
             + Self::tool_router_train_lease()

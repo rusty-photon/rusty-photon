@@ -265,7 +265,7 @@ fn reading<T>(device_id: &str, what: &str, read: Result<T, String>) -> Option<T>
                 device_id,
                 reading = what,
                 %error,
-                "rig-state read failed; the frame omits it"
+                "rig-state read failed; the reading is left out"
             );
             None
         }
@@ -274,7 +274,7 @@ fn reading<T>(device_id: &str, what: &str, read: Result<T, String>) -> Option<T>
 
 /// A rig-state reading that is also finite; a non-finite one is
 /// dropped and logged.
-fn finite(device_id: &str, what: &str, read: Result<f64, String>) -> Option<f64> {
+pub(super) fn finite(device_id: &str, what: &str, read: Result<f64, String>) -> Option<f64> {
     let value = reading(device_id, what, read)?;
     if value.is_finite() {
         Some(value)
@@ -283,7 +283,7 @@ fn finite(device_id: &str, what: &str, read: Result<f64, String>) -> Option<f64>
             device_id,
             reading = what,
             value,
-            "rig-state reading is not finite; the frame omits it"
+            "rig-state reading is not finite; it is left out"
         );
         None
     }
@@ -352,11 +352,44 @@ async fn read_rotator(
     })
 }
 
+/// A frame's reading of one observing-conditions device: its sensors
+/// ([`read_sensors`]), or `None` when it answered none of them.
 async fn read_observing_conditions(
     id: String,
     device: Arc<dyn ObservingConditions>,
     deadline: Instant,
 ) -> Option<ExposureObservingConditions> {
+    let entry = read_sensors(id, device, deadline).await;
+    let has_reading = [
+        entry.temperature_c,
+        entry.humidity_pct,
+        entry.dew_point_c,
+        entry.pressure_hpa,
+        entry.cloud_cover_pct,
+        entry.rain_rate_mm_per_hour,
+        entry.sky_brightness_lux,
+        entry.sky_quality_mag_per_arcsec2,
+        entry.sky_temperature_c,
+        entry.star_fwhm_arcsec,
+        entry.wind_direction_degrees,
+        entry.wind_speed_m_per_s,
+        entry.wind_gust_m_per_s,
+    ]
+    .iter()
+    .any(Option::is_some);
+    has_reading.then_some(entry)
+}
+
+/// Every sensor of one observing-conditions device, all read at once,
+/// each bounded by `deadline` (rp.md § Rig state). A sensor the driver
+/// does not implement, a read that fails or times out, and a value that
+/// is not finite are left `None`. `get_observing_conditions` reads
+/// through this too, so the tool and the frame share one vocabulary.
+pub(super) async fn read_sensors(
+    id: String,
+    device: Arc<dyn ObservingConditions>,
+    deadline: Instant,
+) -> ExposureObservingConditions {
     let (
         temperature,
         humidity,
@@ -386,7 +419,7 @@ async fn read_observing_conditions(
         bounded_read(deadline, device.wind_speed()),
         bounded_read(deadline, device.wind_gust()),
     );
-    let entry = ExposureObservingConditions {
+    ExposureObservingConditions {
         temperature_c: finite(&id, "temperature", temperature),
         humidity_pct: finite(&id, "humidity", humidity),
         dew_point_c: finite(&id, "dew point", dew_point),
@@ -401,25 +434,7 @@ async fn read_observing_conditions(
         wind_speed_m_per_s: finite(&id, "wind speed", wind_speed),
         wind_gust_m_per_s: finite(&id, "wind gust", wind_gust),
         id,
-    };
-    let has_reading = [
-        entry.temperature_c,
-        entry.humidity_pct,
-        entry.dew_point_c,
-        entry.pressure_hpa,
-        entry.cloud_cover_pct,
-        entry.rain_rate_mm_per_hour,
-        entry.sky_brightness_lux,
-        entry.sky_quality_mag_per_arcsec2,
-        entry.sky_temperature_c,
-        entry.star_fwhm_arcsec,
-        entry.wind_direction_degrees,
-        entry.wind_speed_m_per_s,
-        entry.wind_gust_m_per_s,
-    ]
-    .iter()
-    .any(Option::is_some);
-    has_reading.then_some(entry)
+    }
 }
 
 async fn read_safety_monitor(

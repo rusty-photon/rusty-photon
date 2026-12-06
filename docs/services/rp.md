@@ -1604,6 +1604,12 @@ block is absent.
 |--------|-------|-----------|---------|-------------|
 | `get_safety_status` | Ungated | — | overall, since, monitors: \[{id, state, since}\], gated | The safety state the gate acts on, for a client that does not consume SSE: `overall` (`safe` \| `unsafe`) with the time it last changed, every configured monitor's last reading (`safe` \| `unsafe` — a failed read counts as unsafe) with the time *it* last changed, and the effective gated tool list after `safety.gate` overrides. See § Safety → [In-Flight Tool Calls](#in-flight-tool-calls); `safety_changed` stays the push signal |
 
+**Observing conditions**
+
+| Action | Class | Parameters | Returns | Description |
+|--------|-------|-----------|---------|-------------|
+| `get_observing_conditions` | Ungated | — | observing_conditions: \[{id, connected, seconds_since_update, temperature_c, humidity_pct, dew_point_c, pressure_hpa, cloud_cover_pct, rain_rate_mm_per_hour, sky_brightness_lux, sky_quality_mag_per_arcsec2, sky_temperature_c, star_fwhm_arcsec, wind_direction_degrees, wind_speed_m_per_s, wind_gust_m_per_s}\] | Read every configured observing-conditions device now, in config order, with every sensor it reports, in the names and units of the frame's [rig state](#rig-state). A reading only: no safety role, no threshold. See [Observing Conditions Tool Details](#observing-conditions-tool-details) |
+
 **Power** (see [Power Switching](#power-switching))
 
 | Action | Class | Parameters | Returns | Description |
@@ -2510,6 +2516,69 @@ then arrive from the same side, and the sweep's own steps never
 trigger the overshoot. Enable a focuser hub's firmware
 compensation *or* this block, not both — stacked overshoots double
 the travel for no gain.
+
+#### Observing Conditions Tool Details
+
+`get_observing_conditions` gives a workflow the weather now, without a
+frame to read it from. It reads every configured
+`equipment.observing_conditions` device, all at once, and answers:
+
+```json
+{
+  "observing_conditions": [
+    {
+      "id": "sfro-weather",
+      "connected": true,
+      "seconds_since_update": 4.0,
+      "temperature_c": 18.7,
+      "humidity_pct": 88.2,
+      "dew_point_c": 16.7,
+      "pressure_hpa": 956.0,
+      "rain_rate_mm_per_hour": 0.0,
+      "sky_brightness_lux": 0.0,
+      "sky_temperature_c": -7.4,
+      "wind_direction_degrees": 298.0,
+      "wind_speed_m_per_s": 0.0,
+      "wind_gust_m_per_s": 1.2
+    },
+    { "id": "roof-cloud-sensor", "connected": false }
+  ]
+}
+```
+
+- **One entry per configured device, in config order, always.** A
+  device whose session is down, or that `disconnect_device` holds out,
+  keeps its entry, with `connected: false` and nothing else. A
+  document can then index the list by config position
+  (`result.observing_conditions[0]`), and a device going down never
+  moves another device's entry. With no device configured the list is
+  empty.
+- **The sensors are the rig state's.** `temperature_c` through
+  `wind_gust_m_per_s` are the fields a frame's
+  [rig state](#rig-state) records, with the same ASCOM properties
+  behind them and in the same units, so a document and a sidecar
+  reader see one vocabulary.
+- **`seconds_since_update`** is the device's ASCOM
+  `TimeSinceLastUpdate` for the empty sensor name: the seconds since
+  any of its sensors last updated. It is what tells a feed that stopped
+  updating from a steady one.
+- **Absent means no reading.** A sensor the driver answers
+  `NOT_IMPLEMENTED` for, a read that fails or does not answer within
+  3 s, and a value that is not finite are all left out, as a frame's
+  rig state leaves them out. A connected device that answers nothing
+  is `{id, connected: true}`. The tool tells "no reading" apart from
+  "not connected", and no further: it is not a safety input, so no
+  reading stops a run, and a document guards a threshold with `has()`.
+- **Never a tool error.** Each read is bounded at 3 s, the bound a
+  frame's rig-state reads share, and they all run at once, so the call
+  answers within that bound whatever the devices do. It moves nothing,
+  takes no lease, and answers whatever the safety state.
+
+Weather does not reach the safety gate this way. The gate reads safety
+monitors only (§ [Safety](#safety)), and a site that wants weather to
+stop imaging serves it as a SafetyMonitor, as Starfront's roofs do.
+Thresholds, and what a run does about the weather, are the workflow
+document's.
 
 #### Image Statistics Tool Details
 
@@ -4006,7 +4075,7 @@ Supported ASCOM device types:
 | CoverCalibrator | Dust cover control (open, close) and flat panel control (on, off, brightness); train-addressable as the first device of an optical train |
 | Switch | Power-box outputs, read and switched through the power map (`get_switch`, `set_switch`; § [Power Switching](#power-switching)) |
 | Rotator | Absolute sky-angle move + position readback (`move_rotator`, `get_rotator_position`); train-addressable |
-| ObservingConditions | Every sensor it reports, read by each capture into the frame's [rig state](#rig-state); no MCP tool |
+| ObservingConditions | Every sensor it reports, read by each capture into the frame's [rig state](#rig-state), and on demand by `get_observing_conditions` ([Observing Conditions Tool Details](#observing-conditions-tool-details)) |
 | Dome | Roster membership and connectivity status only; no MCP tool |
 
 **Mount site properties.** On telescope connect, `rp` reads
@@ -8989,6 +9058,9 @@ services/rp/src/
                           Cooling); the bodies are cooling.rs's.
       safety.rs         get_safety_status: the state the safety gate
                           acts on.
+      observing_conditions.rs get_observing_conditions: every
+                          configured observing-conditions device read
+                          now, through rig_state.rs's sensor reads.
       plate_solve.rs    PointingHint, PlateSolveParams + plate_solve
                           tool.
       guider.rs         6 guider param structs + the 6 guiding tools

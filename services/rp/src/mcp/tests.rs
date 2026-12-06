@@ -14875,6 +14875,87 @@ async fn a_conditions_device_with_no_reading_is_left_out() {
     );
 }
 
+// -----------------------------------------------------------------------
+// get_observing_conditions (rp.md § Observing Conditions Tool Details)
+// -----------------------------------------------------------------------
+
+/// An observing-conditions device whose every read panics: a driver
+/// bug, which must cost the call its readings and nothing else.
+struct PanickingConditions;
+
+impl_mock_device!(PanickingConditions);
+
+#[async_trait::async_trait]
+impl ascom_alpaca::api::ObservingConditions for PanickingConditions {
+    async fn average_period(&self) -> ascom_alpaca::ASCOMResult<f64> {
+        Ok(0.0)
+    }
+
+    async fn temperature(&self) -> ascom_alpaca::ASCOMResult<f64> {
+        panic!("the mock thermometer panics")
+    }
+}
+
+fn disconnected_conditions(id: &str) -> crate::equipment::ObservingConditionsEntry {
+    crate::equipment::ObservingConditionsEntry {
+        id: id.to_string(),
+        config: rig_config(id),
+        session: crate::equipment::DeviceSession::disconnected(),
+    }
+}
+
+#[tokio::test]
+async fn get_observing_conditions_answers_every_device_in_config_order() {
+    let registry = crate::equipment::EquipmentRegistry {
+        observing_conditions: vec![
+            rig_conditions(
+                "weather",
+                MockConditions {
+                    temperature: Some(4.1),
+                    humidity: Some(f64::NAN),
+                },
+            ),
+            disconnected_conditions("cloud"),
+            rig_conditions(
+                "silent",
+                MockConditions {
+                    temperature: None,
+                    humidity: None,
+                },
+            ),
+        ],
+        ..Default::default()
+    };
+    let result = ok_json(test_handler(registry).get_observing_conditions().await);
+    assert_eq!(
+        result,
+        serde_json::json!({"observing_conditions": [
+            {"id": "weather", "connected": true, "temperature_c": 4.1},
+            {"id": "cloud", "connected": false},
+            {"id": "silent", "connected": true},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn get_observing_conditions_keeps_the_entry_of_a_device_whose_read_panics() {
+    let registry = crate::equipment::EquipmentRegistry {
+        observing_conditions: vec![crate::equipment::ObservingConditionsEntry {
+            id: "broken".to_string(),
+            config: rig_config("broken"),
+            session: crate::equipment::DeviceSession::connected(
+                Arc::new(PanickingConditions) as Arc<dyn ascom_alpaca::api::ObservingConditions>
+            ),
+        }],
+        ..Default::default()
+    };
+    let result = ok_json(test_handler(registry).get_observing_conditions().await);
+    assert_eq!(
+        result,
+        serde_json::json!({"observing_conditions": [{"id": "broken", "connected": true}]})
+    );
+}
+
 #[tokio::test]
 async fn each_safety_monitor_records_its_reading_and_a_failed_read_is_left_out() {
     let registry = crate::equipment::EquipmentRegistry {
