@@ -208,16 +208,22 @@ fn document_at_holds_entries(world: &mut RpWorld, pointer: String, count: usize)
     );
 }
 
-/// Each row's `field` of the object at the pointer is the row's `json`,
-/// or any number where the cell says `a number` (a reading the
-/// simulator lets drift), and the object has no field the table does
-/// not name.
+/// The object at the pointer in the document carries the table's
+/// fields and no other ([`assert_carries_fields`]); a cell reading
+/// `a number` stands for a reading the simulator lets drift.
 #[then(expr = "the document at {string} should carry these fields:")]
 fn document_at_carries_fields(world: &mut RpWorld, pointer: String, step: &Step) {
     let body = document_body(world);
     let object = document_value(body, &pointer)
         .as_object()
         .unwrap_or_else(|| panic!("expected an object at {pointer} in the document: {body}"));
+    assert_carries_fields(&pointer, object, step);
+}
+
+/// The object at `pointer` carries each `field | json` row of the
+/// step's table — any number where the cell says `a number` — and no
+/// field the table does not name.
+pub fn assert_carries_fields(pointer: &str, object: &serde_json::Map<String, Value>, step: &Step) {
     let table = step.table.as_ref().expect("the step needs a data table");
     let mut named = Vec::new();
     for row in table.rows.iter().skip(1) {

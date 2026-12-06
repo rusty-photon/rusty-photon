@@ -16,6 +16,7 @@ pub mod focuser;
 pub mod guider;
 pub mod imaging;
 pub mod mount;
+pub mod observing_conditions;
 pub mod plan_schema;
 pub mod plan_validation;
 pub mod planner;

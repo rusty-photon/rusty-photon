@@ -17,6 +17,14 @@
 //! fault — and every reading it serves is counted, so a scenario can
 //! wait on "the watch has polled again" instead of sleeping.
 //!
+//! The observing-conditions variant exists for rp's
+//! `get_observing_conditions` scenarios (rp.md § Observing Conditions
+//! Tool Details): each ASCOM property answers what the scenario scripts
+//! for it ([`SensorAnswer`]), and one it scripts nothing for answers
+//! `NOT_IMPLEMENTED`, as a driver without that sensor does.
+//! `TimeSinceLastUpdate` is scripted for the empty sensor name only,
+//! the name rp asks with; any other name answers `INVALID_VALUE`.
+//!
 //! The hosted device's `UniqueID` is part of the incarnation too: a
 //! restart can bring a *different* device back behind number 0
 //! ([`AlpacaDeviceStub::restart_as`]), which is what a driver that
@@ -28,10 +36,13 @@
 //! The listening socket is bound once and held for the stub's whole
 //! life, through every stop and restart (`held_port` says why).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use axum::extract::{Path, RawQuery};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
@@ -44,6 +55,10 @@ const NOT_CONNECTED_ERROR_NUMBER: u32 = 0x407;
 /// ASCOM `NOT_IMPLEMENTED` error number (0x400), answered by the
 /// focuser's `Temperature` read when its probe is scripted absent.
 const NOT_IMPLEMENTED_ERROR_NUMBER: u32 = 0x400;
+/// ASCOM `INVALID_VALUE` error number (0x401), answered by the
+/// observing-conditions variant's `TimeSinceLastUpdate` for a sensor
+/// name other than the empty one.
+const INVALID_VALUE_ERROR_NUMBER: u32 = 0x401;
 /// ASCOM `UNSPECIFIED_ERROR` error number (0x500), answered by the
 /// focuser's `Temperature` read when its probe is scripted faulty.
 const UNSPECIFIED_ERROR_NUMBER: u32 = 0x500;
@@ -68,6 +83,7 @@ pub enum StubDevice {
     SafetyMonitor,
     Camera,
     Focuser,
+    ObservingConditions,
 }
 
 impl StubDevice {
@@ -76,6 +92,7 @@ impl StubDevice {
             Self::SafetyMonitor => "SafetyMonitor",
             Self::Camera => "Camera",
             Self::Focuser => "Focuser",
+            Self::ObservingConditions => "ObservingConditions",
         }
     }
 
@@ -84,6 +101,7 @@ impl StubDevice {
             Self::SafetyMonitor => "safetymonitor",
             Self::Camera => "camera",
             Self::Focuser => "focuser",
+            Self::ObservingConditions => "observingconditions",
         }
     }
 }
@@ -103,6 +121,25 @@ pub enum FocuserProbe {
     Fault,
 }
 
+/// What one ASCOM property of the observing-conditions variant answers
+/// while connected. Models the sensor, not the process: the answers
+/// carry over a [`AlpacaDeviceStub::restart`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SensorAnswer {
+    /// A reading, in the property's ASCOM unit.
+    Value(f64),
+    /// No such sensor: ASCOM `NOT_IMPLEMENTED` (0x400). What a property
+    /// the scenario scripts nothing for answers.
+    NotImplemented,
+    /// A sensor whose read fails: ASCOM `UNSPECIFIED_ERROR` (0x500).
+    Fault,
+    /// A bare HTTP 500 with a plain-text body and no Alpaca envelope.
+    HttpError,
+    /// No answer at all: the request is held open until the client
+    /// gives up on it.
+    NoAnswer,
+}
+
 /// Server-side state of one stub incarnation. A [`AlpacaDeviceStub::restart`]
 /// replaces it wholesale, which is the point: the fresh incarnation has
 /// `connected = false`, like a freshly restarted device service.
@@ -113,6 +150,9 @@ struct StubState {
     probe: RwLock<FocuserProbe>,
     /// What `StepSize` answers: microns, or `NOT_IMPLEMENTED` when `None`.
     step_size_um: RwLock<Option<f64>>,
+    /// The observing-conditions variant's scripted answers, keyed by the
+    /// ASCOM property's lower-case path name.
+    sensors: RwLock<BTreeMap<String, SensorAnswer>>,
     /// `Temperature` reads served while connected by this incarnation.
     temperature_reads: AtomicU32,
     /// The `UniqueID` this incarnation lists for its device.
@@ -175,7 +215,12 @@ impl AlpacaDeviceStub {
         let mut stub = Self {
             port,
             device,
-            state: fresh_state(true, FocuserProbe::NotImplemented, unique_id),
+            state: fresh_state(
+                true,
+                FocuserProbe::NotImplemented,
+                BTreeMap::new(),
+                unique_id,
+            ),
             listener: Arc::new(listener),
             shutdown_tx: None,
             task: None,
@@ -215,9 +260,10 @@ impl AlpacaDeviceStub {
 
     /// Bring the service back on the same port with fresh server-side
     /// state — `Connected` is false again, exactly like a restarted
-    /// device service. The configured `is_safe` reading and the
-    /// focuser probe carry over (they model the weather and the
-    /// sensor, not the process); the read counter starts from zero.
+    /// device service. The configured `is_safe` reading, the focuser
+    /// probe and the observing-conditions answers carry over (they model
+    /// the weather and the sensors, not the process); the read counter
+    /// starts from zero.
     pub async fn restart(&mut self) {
         let unique_id = self.state.unique_id.clone();
         self.restart_as(&unique_id).await;
@@ -244,6 +290,7 @@ impl AlpacaDeviceStub {
         self.state = fresh_state(
             self.state.is_safe.load(Ordering::SeqCst),
             self.focuser_probe(),
+            self.sensor_answers(),
             unique_id,
         );
         self.state.connected.store(connected, Ordering::SeqCst);
@@ -340,6 +387,31 @@ impl AlpacaDeviceStub {
         self.state.temperature_reads.load(Ordering::SeqCst)
     }
 
+    /// Script what the observing-conditions variant answers for the
+    /// ASCOM property `property` (any case, e.g. `"Temperature"`, or
+    /// `"TimeSinceLastUpdate"` for the empty sensor name) from now on.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sensors lock was poisoned by a panicking request
+    /// handler — a stub bug, not a scenario condition.
+    pub fn set_sensor(&self, property: &str, answer: SensorAnswer) {
+        self.state
+            .sensors
+            .write()
+            .expect("stub sensors lock poisoned")
+            .insert(property.to_ascii_lowercase(), answer);
+    }
+
+    /// The observing-conditions variant's scripted answers.
+    fn sensor_answers(&self) -> BTreeMap<String, SensorAnswer> {
+        self.state
+            .sensors
+            .read()
+            .expect("stub sensors lock poisoned")
+            .clone()
+    }
+
     /// End whichever task holds the port (server or refuser) and wait
     /// for it, so the next task is the socket's only user.
     async fn halt(&mut self) {
@@ -384,12 +456,18 @@ impl Drop for AlpacaDeviceStub {
     }
 }
 
-fn fresh_state(is_safe: bool, probe: FocuserProbe, unique_id: &str) -> Arc<StubState> {
+fn fresh_state(
+    is_safe: bool,
+    probe: FocuserProbe,
+    sensors: BTreeMap<String, SensorAnswer>,
+    unique_id: &str,
+) -> Arc<StubState> {
     Arc::new(StubState {
         connected: AtomicBool::new(false),
         is_safe: AtomicBool::new(is_safe),
         probe: RwLock::new(probe),
         step_size_um: RwLock::new(None),
+        sensors: RwLock::new(sensors),
         temperature_reads: AtomicU32::new(0),
         unique_id: unique_id.to_string(),
         device_list_reads: AtomicU32::new(0),
@@ -472,6 +550,7 @@ fn router(device: StubDevice, state: Arc<StubState>) -> Router {
         StubDevice::SafetyMonitor => safety_monitor_routes(app, state),
         StubDevice::Camera => camera_routes(app, &state),
         StubDevice::Focuser => focuser_routes(app, state),
+        StubDevice::ObservingConditions => observing_conditions_routes(app, state),
     }
 }
 
@@ -615,6 +694,73 @@ fn focuser_routes(app: Router, state: Arc<StubState>) -> Router {
             }
         }),
     )
+}
+
+/// Every observing-conditions property, gated on `Connected`, answering
+/// its scripted [`SensorAnswer`]; `TimeSinceLastUpdate` answers its
+/// script for the empty sensor name only.
+fn observing_conditions_routes(app: Router, state: Arc<StubState>) -> Router {
+    app.route(
+        "/api/v1/observingconditions/0/{property}",
+        get(
+            move |Path(property): Path<String>, RawQuery(query): RawQuery| {
+                let state = state.clone();
+                async move {
+                    if !state.connected.load(Ordering::SeqCst) {
+                        return not_connected_response().into_response();
+                    }
+                    let property = property.to_ascii_lowercase();
+                    if property == "timesincelastupdate" && !names_no_sensor(query.as_deref()) {
+                        return error_response(
+                            INVALID_VALUE_ERROR_NUMBER,
+                            "INVALID_VALUE: the stub scripts TimeSinceLastUpdate for the empty sensor name only",
+                        )
+                        .into_response();
+                    }
+                    let answer = state
+                        .sensors
+                        .read()
+                        .expect("stub sensors lock poisoned")
+                        .get(&property)
+                        .copied()
+                        .unwrap_or(SensorAnswer::NotImplemented);
+                    sensor_response(&property, answer).await
+                }
+            },
+        ),
+    )
+}
+
+/// Whether a request's query names the empty sensor: its `SensorName`
+/// parameter (any case, as Alpaca parameter names are) is absent or
+/// empty.
+fn names_no_sensor(query: Option<&str>) -> bool {
+    query.unwrap_or_default().split('&').all(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        !key.eq_ignore_ascii_case("SensorName") || value.is_empty()
+    })
+}
+
+async fn sensor_response(property: &str, answer: SensorAnswer) -> Response {
+    match answer {
+        SensorAnswer::Value(value) => value_response(&json!(value)).into_response(),
+        SensorAnswer::NotImplemented => error_response(
+            NOT_IMPLEMENTED_ERROR_NUMBER,
+            &format!("NOT_IMPLEMENTED: {property} is not implemented"),
+        )
+        .into_response(),
+        SensorAnswer::Fault => error_response(
+            UNSPECIFIED_ERROR_NUMBER,
+            &format!("UNSPECIFIED_ERROR: the {property} sensor did not answer"),
+        )
+        .into_response(),
+        SensorAnswer::HttpError => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal Server Error",
+        )
+            .into_response(),
+        SensorAnswer::NoAnswer => std::future::pending().await,
+    }
 }
 
 fn value_response(value: &serde_json::Value) -> Json<serde_json::Value> {
@@ -836,6 +982,60 @@ mod tests {
         assert_eq!(fault["ErrorNumber"], UNSPECIFIED_ERROR_NUMBER);
 
         assert_eq!(stub.focuser_probe_reads(), 3);
+    }
+
+    /// A disconnected device answers `NOT_CONNECTED`; connected, each
+    /// property answers its script, one with none answers
+    /// `NOT_IMPLEMENTED`, and `TimeSinceLastUpdate` answers its script
+    /// for the empty sensor name only.
+    #[tokio::test]
+    async fn observing_conditions_answer_each_property_as_scripted() {
+        let stub = AlpacaDeviceStub::start(StubDevice::ObservingConditions);
+        let base = stub.url();
+        let property = |name: &str| format!("{base}/api/v1/observingconditions/0/{name}");
+
+        let devices = get_json(&format!("{base}/management/v1/configureddevices")).await;
+        assert_eq!(devices["Value"][0]["DeviceType"], "ObservingConditions");
+
+        stub.set_sensor("Temperature", SensorAnswer::Value(18.7));
+        stub.set_sensor("Humidity", SensorAnswer::Fault);
+        stub.set_sensor("TimeSinceLastUpdate", SensorAnswer::Value(4.0));
+        let before = get_json(&property("temperature")).await;
+        assert_eq!(before["ErrorNumber"], NOT_CONNECTED_ERROR_NUMBER);
+
+        put_connected(&base, "/api/v1/observingconditions/0/connected", true).await;
+        assert_eq!(get_json(&property("temperature")).await["Value"], 18.7);
+        assert_eq!(
+            get_json(&property("humidity")).await["ErrorNumber"],
+            UNSPECIFIED_ERROR_NUMBER
+        );
+        assert_eq!(
+            get_json(&property("cloudcover")).await["ErrorNumber"],
+            NOT_IMPLEMENTED_ERROR_NUMBER
+        );
+        let since_any = get_json(&property("timesincelastupdate?SensorName=&ClientID=1")).await;
+        assert_eq!(since_any["Value"], 4.0);
+        let since_one = get_json(&property(
+            "timesincelastupdate?sensorname=Temperature&ClientID=1",
+        ))
+        .await;
+        assert_eq!(since_one["ErrorNumber"], INVALID_VALUE_ERROR_NUMBER);
+
+        stub.set_sensor("Pressure", SensorAnswer::HttpError);
+        let bare = reqwest::get(property("pressure")).await.unwrap();
+        assert_eq!(bare.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(bare.text().await.unwrap(), "Internal Server Error");
+
+        stub.set_sensor("WindGust", SensorAnswer::NoAnswer);
+        let held = reqwest::Client::new()
+            .get(property("windgust"))
+            .timeout(Duration::from_millis(200))
+            .send()
+            .await;
+        assert!(
+            held.unwrap_err().is_timeout(),
+            "a property scripted to give no answer must hold the request open"
+        );
     }
 
     /// The probe models the sensor, so it survives a restart; the read
