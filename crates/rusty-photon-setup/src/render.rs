@@ -192,9 +192,57 @@ fn scalar_field(
                 }
             }
             @if let Some(hint) = spec.hint() { div.hint { (hint) } }
+            (unused_note(spec, config))
             @if let Some(e) = error { div.error { (e) } }
             @if pinned {
                 div.hint { "Pinned by a command-line override; change the service's launch flags to edit it." }
+            }
+        }
+    }
+}
+
+/// The note that a field is unused, while the file holds a value at its
+/// `x-setup-unused-while-set` pointer.
+fn unused_note(spec: &FieldSpec, config: &Value) -> Markup {
+    let holder = spec
+        .unused_while_set()
+        .filter(|pointer| config.pointer(pointer).is_some_and(|v| !v.is_null()));
+    html! {
+        @if let Some(pointer) = holder {
+            div.hint.unused {
+                "This field is unused: the configuration file sets "
+                code { (pointer.trim_start_matches('/').replace('/', ".")) }
+                ", which takes its place."
+            }
+        }
+    }
+}
+
+/// The entries of a file-only list of objects, drawn read-only: one row
+/// for each entry, one column for each key of the first entry, sorted, so
+/// that the columns do not hang on whether `serde_json` keeps a map's
+/// insertion order in the build.
+fn entries_table(value: Option<&Value>) -> Markup {
+    let Some(entries) = value.and_then(Value::as_array) else {
+        return html! {};
+    };
+    let Some(keys) = entries.first().and_then(Value::as_object).map(|first| {
+        let mut keys: Vec<String> = first.keys().cloned().collect();
+        keys.sort();
+        keys
+    }) else {
+        return html! {};
+    };
+    if !entries.iter().all(Value::is_object) {
+        return html! {};
+    }
+    html! {
+        table.entries {
+            thead { tr { @for key in &keys { th { (key) } } } }
+            tbody {
+                @for entry in entries {
+                    tr { @for key in &keys { td { (entry.get(key).map_or_else(String::new, text_of)) } } }
+                }
             }
         }
     }
@@ -212,7 +260,9 @@ fn file_only(spec: &FieldSpec, pointer: &str, config: &Value, state: FieldState<
             code { (spec.name()) }
             " is edited in the configuration file; it is "
             @if set { "set." } @else { "not set." }
+            (entries_table(config.pointer(pointer)))
             @if let Some(hint) = spec.hint() { div.hint { (hint) } }
+            (unused_note(spec, config))
             @if let Some(e) = error { div.error { (e) } }
         }
     }
@@ -706,6 +756,87 @@ mod tests {
             rejected.contains(r#"<div class="error">the certificate file does not exist</div>"#),
             "{rejected}"
         );
+    }
+
+    fn guard_model() -> FieldModel {
+        FieldModel::from_schema(&json!({
+            "type": "object",
+            "properties": {
+                "guard": { "type": "object", "properties": {
+                    "floor": { "type": "number", "x-setup-unused-while-set": "/guard/horizon" },
+                    "horizon": { "anyOf": [
+                        { "type": "array", "items": { "type": "object", "properties": {
+                            "azimuth": { "type": "number" }, "altitude": { "type": "number" },
+                        } } },
+                        { "type": "null" },
+                    ] },
+                } },
+            },
+        }))
+    }
+
+    #[test]
+    fn a_file_only_list_of_objects_is_drawn_with_its_entries() {
+        let config = json!({ "guard": { "horizon": [
+            { "azimuth": 0.0, "altitude": 10.0 },
+            { "azimuth": 120.0, "altitude": 25.0 },
+        ] } });
+        let markup = field(
+            guard_model().field("guard.horizon").unwrap(),
+            &config,
+            FieldState::default(),
+        )
+        .into_string();
+        assert!(markup.contains("it is set."), "{markup}");
+        assert!(
+            markup.contains("<th>altitude</th><th>azimuth</th>"),
+            "{markup}"
+        );
+        assert!(markup.contains("<td>25.0</td><td>120.0</td>"), "{markup}");
+    }
+
+    #[test]
+    fn an_unset_file_only_list_draws_no_entries() {
+        let markup = field(
+            guard_model().field("guard.horizon").unwrap(),
+            &json!({ "guard": {} }),
+            FieldState::default(),
+        )
+        .into_string();
+        assert!(markup.contains("it is not set."), "{markup}");
+        assert!(!markup.contains("<table"), "{markup}");
+    }
+
+    #[test]
+    fn a_field_is_noted_unused_only_while_the_file_sets_its_replacement() {
+        let floor = guard_model();
+        let floor = floor.field("guard.floor").unwrap();
+        let with = field(
+            floor,
+            &json!({ "guard": { "floor": 5.0, "horizon": [{ "azimuth": 0.0, "altitude": 10.0 }] } }),
+            FieldState::default(),
+        )
+        .into_string();
+        assert!(
+            with.contains(
+                "This field is unused: the configuration file sets <code>guard.horizon</code>"
+            ),
+            "{with}"
+        );
+        let without = field(
+            floor,
+            &json!({ "guard": { "floor": 5.0 } }),
+            FieldState::default(),
+        )
+        .into_string();
+        assert!(!without.contains("unused"), "{without}");
+        let null = field(
+            floor,
+            &json!({ "guard": { "floor": 5.0, "horizon": null } }),
+            FieldState::default(),
+        )
+        .into_string();
+        assert!(!null.contains("unused"), "{null}");
     }
 
     #[test]

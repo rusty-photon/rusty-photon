@@ -521,16 +521,32 @@ impl Default for PoseTolerance {
     }
 }
 
-/// `mount.guard`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+/// `mount.guard`. Each limit is a single value or a table, and a table,
+/// where one is written, takes its single value's place
+/// (`docs/services/ap-mount.md` § The guard).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuardConfig {
     #[serde(default = "d_west_limit", deserialize_with = "west_limit")]
     #[schemars(with = "f64")]
+    #[schemars(extend("x-setup-unused-while-set" = "/mount/guard/meridian_limits"))]
     pub west_limit_hours: f64,
+    #[serde(
+        default,
+        deserialize_with = "meridian_limits",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub meridian_limits: Option<Vec<MeridianRow>>,
     #[serde(default, deserialize_with = "min_altitude")]
     #[schemars(with = "f64")]
+    #[schemars(extend("x-setup-unused-while-set" = "/mount/guard/horizon"))]
     pub min_altitude_degrees: f64,
+    #[serde(
+        default,
+        deserialize_with = "horizon",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub horizon: Option<Vec<HorizonPoint>>,
     #[serde(
         default = "d_tracking_grace",
         deserialize_with = "tracking_grace",
@@ -544,10 +560,151 @@ impl Default for GuardConfig {
     fn default() -> Self {
         Self {
             west_limit_hours: d_west_limit(),
+            meridian_limits: None,
             min_altitude_degrees: 0.0,
+            horizon: None,
             tracking_grace: d_tracking_grace(),
         }
     }
+}
+
+/// A row of `mount.guard.meridian_limits`: the counterweight-up excursion
+/// allowed west and east of the meridian at a declination.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeridianRow {
+    pub declination_degrees: f64,
+    pub west_hours: f64,
+    pub east_hours: f64,
+}
+
+/// A point of `mount.guard.horizon`: the altitude below which tracking
+/// stops at an azimuth, from north through east.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HorizonPoint {
+    pub azimuth_degrees: f64,
+    pub altitude_degrees: f64,
+}
+
+/// The most rows or points a guard table holds.
+const TABLE_MAX: usize = 360;
+
+fn table_len(field: &str, len: usize) -> Result<(), String> {
+    if (1..=TABLE_MAX).contains(&len) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{field}: holds {len} entries; it holds 1 to {TABLE_MAX}"
+        ))
+    }
+}
+
+/// Checks `mount.guard.meridian_limits`: each value in range, the
+/// declinations strictly increasing, and each row's east limit at most the
+/// table's smallest west limit, the W the guard judges an east excursion
+/// against (`docs/services/ap-mount.md` § The guard).
+fn check_meridian_limits(rows: &[MeridianRow]) -> Result<(), String> {
+    const FIELD: &str = "mount.guard.meridian_limits";
+    table_len(FIELD, rows.len())?;
+    for row in rows {
+        let at = |what: &str| {
+            format!(
+                "{FIELD}: the row at declination {}°, {what}",
+                row.declination_degrees
+            )
+        };
+        float_in(
+            &at("declination_degrees"),
+            row.declination_degrees,
+            -90.0,
+            90.0,
+            true,
+        )?;
+        float_in(&at("west_hours"), row.west_hours, 0.0, 6.0, false)?;
+        float_in(&at("east_hours"), row.east_hours, 0.0, 6.0, false)?;
+    }
+    if let Some((before, after)) = rows
+        .iter()
+        .zip(rows.iter().skip(1))
+        .find(|(before, after)| after.declination_degrees <= before.declination_degrees)
+    {
+        return Err(format!(
+            "{FIELD}: the row at declination {}° follows the row at declination {}°; the \
+             declinations must be strictly increasing",
+            after.declination_degrees, before.declination_degrees
+        ));
+    }
+    let smallest_west = rows
+        .iter()
+        .map(|r| r.west_hours)
+        .fold(f64::INFINITY, f64::min);
+    if let Some(row) = rows.iter().find(|r| r.east_hours > smallest_west) {
+        return Err(format!(
+            "{FIELD}: the row at declination {}° has east_hours {} above the table's smallest \
+             west_hours {smallest_west}; an east excursion is judged against that smallest W, so \
+             a larger east limit has no effect",
+            row.declination_degrees, row.east_hours
+        ));
+    }
+    Ok(())
+}
+
+/// Checks `mount.guard.horizon`: each value in range and the azimuths
+/// strictly increasing.
+fn check_horizon(points: &[HorizonPoint]) -> Result<(), String> {
+    const FIELD: &str = "mount.guard.horizon";
+    table_len(FIELD, points.len())?;
+    for point in points {
+        let at = |what: &str| {
+            format!(
+                "{FIELD}: the point at azimuth {}°, {what}",
+                point.azimuth_degrees
+            )
+        };
+        float_in(
+            &at("azimuth_degrees"),
+            point.azimuth_degrees,
+            0.0,
+            360.0,
+            false,
+        )?;
+        float_in(
+            &at("altitude_degrees"),
+            point.altitude_degrees,
+            -90.0,
+            90.0,
+            true,
+        )?;
+    }
+    if let Some((before, after)) = points
+        .iter()
+        .zip(points.iter().skip(1))
+        .find(|(before, after)| after.azimuth_degrees <= before.azimuth_degrees)
+    {
+        return Err(format!(
+            "{FIELD}: the point at azimuth {}° follows the point at azimuth {}°; the azimuths \
+             must be strictly increasing",
+            after.azimuth_degrees, before.azimuth_degrees
+        ));
+    }
+    Ok(())
+}
+
+fn meridian_limits<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<MeridianRow>>, D::Error> {
+    let rows = Option::<Vec<MeridianRow>>::deserialize(d)?;
+    if let Some(rows) = &rows {
+        check_meridian_limits(rows).map_err(D::Error::custom)?;
+    }
+    Ok(rows)
+}
+
+fn horizon<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<HorizonPoint>>, D::Error> {
+    let points = Option::<Vec<HorizonPoint>>::deserialize(d)?;
+    if let Some(points) = &points {
+        check_horizon(points).map_err(D::Error::custom)?;
+    }
+    Ok(points)
 }
 
 /// `mount.watchdog`. The feed cannot be enabled while its commands are not
@@ -994,6 +1151,112 @@ mod tests {
     fn test_config_west_limit_of_six_hours_is_refused() {
         let err = parse(with(&["mount", "guard", "west_limit_hours"], json!(6.0))).unwrap_err();
         assert!(err.contains("mount.guard.west_limit_hours"), "{err}");
+    }
+
+    fn meridian(rows: Value) -> Result<Config, String> {
+        parse(with(&["mount", "guard", "meridian_limits"], rows))
+    }
+
+    fn horizon(points: Value) -> Result<Config, String> {
+        parse(with(&["mount", "guard", "horizon"], points))
+    }
+
+    #[test]
+    fn test_config_meridian_table_beside_its_single_value_is_taken() {
+        let mut v = with(
+            &["mount", "guard", "meridian_limits"],
+            json!([{ "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.25 }]),
+        );
+        v["mount"]["guard"]["west_limit_hours"] = json!(0.5);
+        let config = parse(v).unwrap();
+        assert_eq!(config.mount.guard.meridian_limits.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_config_meridian_row_east_above_the_smallest_west_is_refused_naming_it() {
+        let err = meridian(json!([
+            { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.25 },
+            { "declination_degrees": 30.0, "west_hours": 2.0, "east_hours": 1.0 },
+        ]))
+        .unwrap_err();
+        assert!(err.contains("mount.guard.meridian_limits"), "{err}");
+        assert!(err.contains("declination 30"), "{err}");
+    }
+
+    #[test]
+    fn test_config_meridian_row_east_equal_to_the_smallest_west_is_taken() {
+        meridian(json!([
+            { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },
+            { "declination_degrees": 30.0, "west_hours": 2.0, "east_hours": 0.5 },
+        ]))
+        .unwrap();
+    }
+
+    #[test]
+    fn test_config_meridian_rows_out_of_order_or_repeated_are_refused() {
+        for rows in [
+            json!([
+                { "declination_degrees": 40.0, "west_hours": 1.0, "east_hours": 0.5 },
+                { "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.5 },
+            ]),
+            json!([
+                { "declination_degrees": 10.0, "west_hours": 1.0, "east_hours": 0.5 },
+                { "declination_degrees": 10.0, "west_hours": 1.0, "east_hours": 0.5 },
+            ]),
+        ] {
+            let err = meridian(rows).unwrap_err();
+            assert!(err.contains("strictly increasing"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_config_meridian_table_empty_or_over_360_rows_is_refused() {
+        assert!(meridian(json!([])).unwrap_err().contains("1 to 360"));
+        let rows: Vec<Value> = (0..361)
+            .map(|i| json!({ "declination_degrees": -90.0 + f64::from(i) * 0.5, "west_hours": 1.0, "east_hours": 0.5 }))
+            .collect();
+        assert!(meridian(Value::Array(rows))
+            .unwrap_err()
+            .contains("1 to 360"));
+    }
+
+    #[test]
+    fn test_config_meridian_limit_of_six_hours_is_refused() {
+        let err =
+            meridian(json!([{ "declination_degrees": 0.0, "west_hours": 6.0, "east_hours": 0.5 }]))
+                .unwrap_err();
+        assert!(err.contains("west_hours"), "{err}");
+    }
+
+    #[test]
+    fn test_config_horizon_point_outside_its_ranges_is_refused() {
+        let err =
+            horizon(json!([{ "azimuth_degrees": 360.0, "altitude_degrees": 0.0 }])).unwrap_err();
+        assert!(err.contains("azimuth_degrees"), "{err}");
+        let err =
+            horizon(json!([{ "azimuth_degrees": 0.0, "altitude_degrees": -91.0 }])).unwrap_err();
+        assert!(err.contains("altitude_degrees"), "{err}");
+    }
+
+    #[test]
+    fn test_config_horizon_azimuths_out_of_order_are_refused() {
+        let err = horizon(json!([
+            { "azimuth_degrees": 120.0, "altitude_degrees": 10.0 },
+            { "azimuth_degrees": 60.0, "altitude_degrees": 10.0 },
+        ]))
+        .unwrap_err();
+        assert!(err.contains("strictly increasing"), "{err}");
+    }
+
+    #[test]
+    fn test_config_without_tables_serializes_none() {
+        let config = parse(minimal()).unwrap();
+        let out = serde_json::to_value(&config).unwrap();
+        assert!(
+            out["mount"]["guard"].get("meridian_limits").is_none(),
+            "{out}"
+        );
+        assert!(out["mount"]["guard"].get("horizon").is_none(), "{out}");
     }
 
     #[test]

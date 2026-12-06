@@ -86,10 +86,15 @@ pub struct FieldSpec {
     kind: FieldKind,
     default: Option<Value>,
     hint: Option<String>,
+    unused_while_set: Option<String>,
 }
 
 /// The schema keyword a field's hint is written in.
 const HINT: &str = "x-setup-hint";
+
+/// The schema keyword naming, as an RFC-6901 pointer into the config, the
+/// field whose presence in the file leaves this one unused.
+const UNUSED_WHILE_SET: &str = "x-setup-unused-while-set";
 
 impl FieldSpec {
     /// The schema's `default` for the field, if it states one: what an input
@@ -131,6 +136,15 @@ impl FieldSpec {
     #[must_use]
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_deref()
+    }
+
+    /// The pointer of the field whose presence in the file leaves this one
+    /// unused: the schema's `x-setup-unused-while-set`, if the field or its
+    /// type carries one. The page notes the field as unused while the file
+    /// holds a value there.
+    #[must_use]
+    pub fn unused_while_set(&self) -> Option<&str> {
+        self.unused_while_set.as_deref()
     }
 
     /// How the field renders and coerces.
@@ -625,6 +639,7 @@ fn walk_schema(node: &Value, root: &Value, prefix: &str, out: &mut Vec<FieldSpec
             let mut spec = make_field(prefix, &base, nullable, resolved);
             spec.default = default_of(node, resolved);
             spec.hint = hint_of(node, resolved);
+            spec.unused_while_set = unused_while_set_of(node, resolved);
             out.push(spec);
         }
         Shape::IntEnumArray { options } => {
@@ -634,6 +649,7 @@ fn walk_schema(node: &Value, root: &Value, prefix: &str, out: &mut Vec<FieldSpec
             let mut spec = field_spec(prefix, FieldKind::IntSet { options });
             spec.default = default_of(node, resolved);
             spec.hint = hint_of(node, resolved);
+            spec.unused_while_set = unused_while_set_of(node, resolved);
             out.push(spec);
         }
         Shape::StringEnum { options } => {
@@ -643,6 +659,7 @@ fn walk_schema(node: &Value, root: &Value, prefix: &str, out: &mut Vec<FieldSpec
             let mut spec = field_spec(prefix, FieldKind::Choice { options });
             spec.default = default_of(node, resolved);
             spec.hint = hint_of(node, resolved);
+            spec.unused_while_set = unused_while_set_of(node, resolved);
             out.push(spec);
         }
         Shape::Tagged { tag, branches } => {
@@ -655,6 +672,7 @@ fn walk_schema(node: &Value, root: &Value, prefix: &str, out: &mut Vec<FieldSpec
                 .collect();
             let mut spec = field_spec(prefix, FieldKind::Variants { tag, variants });
             spec.hint = hint_of(node, resolved);
+            spec.unused_while_set = unused_while_set_of(node, resolved);
             out.push(spec);
         }
         Shape::FileOnly => {
@@ -663,6 +681,7 @@ fn walk_schema(node: &Value, root: &Value, prefix: &str, out: &mut Vec<FieldSpec
             }
             let mut spec = field_spec(prefix, FieldKind::FileOnly);
             spec.hint = hint_of(node, resolved);
+            spec.unused_while_set = unused_while_set_of(node, resolved);
             out.push(spec);
         }
     }
@@ -714,6 +733,14 @@ fn hint_of(node: &Value, resolved: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A leaf's `x-setup-unused-while-set` pointer, read as its hint is.
+fn unused_while_set_of(node: &Value, resolved: &Value) -> Option<String> {
+    node.get(UNUSED_WHILE_SET)
+        .or_else(|| resolved.get(UNUSED_WHILE_SET))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 fn make_field(name: &str, base: &str, nullable: bool, node: &Value) -> FieldSpec {
     let kind = match base {
         "boolean" => FieldKind::Bool,
@@ -746,6 +773,7 @@ fn field_spec(name: &str, kind: FieldKind) -> FieldSpec {
         kind,
         default: None,
         hint: None,
+        unused_while_set: None,
     }
 }
 

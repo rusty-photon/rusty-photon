@@ -109,7 +109,11 @@ key order so the rendered order is the same on every host:
 
 **File-only** is never silent: the page names the field, says it is edited
 in the configuration file, and the save leaves it as the file has it. A
-rule a rejected save attaches to such a field is shown in its note.
+rule a rejected save attaches to such a field is shown in its note. A
+file-only list of objects the file sets is drawn read-only under its note,
+a table with a row for each entry and a column for each key of the first
+entry, the keys sorted, so that a table edited in the file, such as a mount's horizon
+profile, is seen on the page that cannot edit it.
 `server.tls` (certificate and key paths) is file-only on every driver;
 doctor writes it. A service also names the fields it writes itself at
 runtime (`file_only_pointers`: a mount's park position, captured by
@@ -125,7 +129,14 @@ A field may carry a **hint**, a short explanation the page shows under its
 control: the schema keyword `x-setup-hint`, a string, on the field's
 property (`#[schemars(extend("x-setup-hint" = "…"))]` on the field) or on
 its type's definition, the property's own first. A tagged enum's hint sits
-under its variants, and a file-only field's under its note. Nothing else of
+under its variants, and a file-only field's under its note.
+
+A field may also name the field that takes its place: the schema keyword
+`x-setup-unused-while-set`, an RFC-6901 pointer into the config, read as
+the hint is. While the file holds a value there that is not `null`, the
+page notes under the field that it is unused and names the field that
+takes its place, so that a single value a table replaces is seen as
+holding nothing; the save writes it as it writes any field. Nothing else of
 a field's schema reaches the page as prose: the `description` that
 `schemars` makes of a doc comment is written for the code's readers.
 

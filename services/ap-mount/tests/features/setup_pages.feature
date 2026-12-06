@@ -47,10 +47,9 @@ Feature: Setup pages
     When I open the setup page of device "telescope" 0
     Then the page shows an input named "mount.unique_id" with value "5f0a3b8e-6c1d-4e2f-9a7b-1c2d3e4f5a6b"
 
-  # Stage A8: the guard's tables are file-only, drawn with their entries,
+  # The guard's tables are file-only, drawn with their entries,
   # and a single value a table replaces is labelled unused.
 
-  @wip
   Scenario: The mount's page shows the horizon profile read-only with its points
     Given the configuration sets "mount.guard.horizon" to:
       """
@@ -65,7 +64,6 @@ Feature: Setup pages
     And the page shows the file-only list "mount.guard.horizon" with an entry showing "120"
     And the field "mount.guard.min_altitude_degrees" has the hint "unused"
 
-  @wip
   Scenario: A save keeps a table added to the file by hand
     Given the configuration sets "mount.guard.meridian_limits" to:
       """

@@ -126,11 +126,10 @@ Feature: Slews and a goto's reply
     When 4 seconds pass
     Then Slewing reads "false"
 
-  # Stage A8: a target judged against the horizon profile at its azimuth.
+  # A target judged against the horizon profile at its azimuth.
   # The profile is in the file before a restart: a setup-page save never
   # writes a file-only table.
 
-  @wip
   Scenario: A target below the horizon profile at its azimuth is refused, naming both
     Given the configuration sets "mount.guard.horizon" to:
       """
@@ -150,7 +149,6 @@ Feature: Slews and a goto's reply
     And the error names "40"
     And the controller received nothing but reads since the note
 
-  @wip
   Scenario: A target above the horizon profile at its azimuth is slewed to
     Given the configuration sets "mount.guard.horizon" to:
       """
@@ -166,7 +164,7 @@ Feature: Slews and a goto's reply
     And a client slews to a target at azimuth 270.0 degrees and altitude 30.0 degrees
     Then the request succeeds
 
-  # Stage A8, and A0's capture of the meridian delay's read: the driver
+  # A0's capture of the meridian delay's read: the driver
   # judges a slew under a meridian delay only once it can read one, so
   # these stay @wip until A0 records that read and the simulator and the
   # driver speak it. The tables and the delay are in the file and the

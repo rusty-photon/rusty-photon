@@ -117,6 +117,24 @@ fn altitude_of(ha_hours: f64, dec_degrees: f64, lat_degrees: f64) -> f64 {
         .to_degrees()
 }
 
+/// The azimuth, in degrees from north through east, of a target at hour
+/// angle `ha_hours` and declination `dec_degrees` from latitude
+/// `lat_degrees`.
+fn azimuth_of(ha_hours: f64, dec_degrees: f64, lat_degrees: f64) -> f64 {
+    let (ha, dec, lat) = (
+        (ha_hours * 15.0).to_radians(),
+        dec_degrees.to_radians(),
+        lat_degrees.to_radians(),
+    );
+    (-dec.cos() * ha.sin())
+        .atan2(
+            dec.sin()
+                .mul_add(lat.cos(), -(dec.cos() * lat.sin() * ha.cos())),
+        )
+        .to_degrees()
+        .rem_euclid(360.0)
+}
+
 /// A position read for a silent goto's confirmation: the status, the right
 /// ascension in hours and the declination in degrees, and when it was read.
 #[derive(Debug)]
@@ -248,7 +266,7 @@ impl MountDevice {
                 "a slew is in progress: AbortSlew first".to_owned(),
             ));
         }
-        self.check_floor(ra, dec)?;
+        self.check_horizon(ra, dec)?;
         let (ra_cmd, dec_cmd) = target_commands(ra, dec)?;
         let claim = self.motion.slot.try_claim().ok_or_else(|| {
             ApMountError::Refused("the service is stopping: no slew is taken".to_owned())
@@ -349,8 +367,8 @@ impl MountDevice {
         )
     }
 
-    /// The target's altitude against the guard's floor.
-    fn check_floor(&self, ra: f64, dec: f64) -> Result<(), ApMountError> {
+    /// The target's altitude against the guard's horizon at its azimuth.
+    fn check_horizon(&self, ra: f64, dec: f64) -> Result<(), ApMountError> {
         let (lst, lat) = {
             let c = self.manager.controller().lock();
             (
@@ -367,15 +385,16 @@ impl MountDevice {
             )
         };
         let altitude = altitude_of(lst - ra, dec, lat);
-        let floor = self.config.guard.min_altitude_degrees;
-        if altitude < floor {
+        let azimuth = azimuth_of(lst - ra, dec, lat);
+        let (horizon, field) = self.manager.guard().horizon_at(azimuth);
+        if altitude < horizon {
             debug!(
                 altitude,
-                floor, "slew refused: the target is below the floor"
+                azimuth, horizon, "slew refused: the target is below the guard's horizon"
             );
             return Err(ApMountError::InvalidValue(format!(
-                "the target's altitude {altitude:.2}° is below the altitude floor {floor}° \
-                 (mount.guard.min_altitude_degrees)"
+                "the target's altitude {altitude:.2}° at azimuth {azimuth:.1}° is below the \
+                 guard's horizon {horizon}° there ({field})"
             )));
         }
         Ok(())
@@ -925,6 +944,21 @@ mod served {
             .asin()
             .to_degrees();
         ((lst + 6.0).rem_euclid(24.0), dec)
+    }
+
+    #[test]
+    fn test_azimuth_of_reads_east_before_the_meridian_and_north_at_the_pole_side() {
+        assert!((azimuth_of(-6.0, 0.0, 30.0) - 90.0).abs() < 1e-9);
+        assert!((azimuth_of(6.0, 0.0, 30.0) - 270.0).abs() < 1e-9);
+        assert!((azimuth_of(0.0, 0.0, 30.0) - 180.0).abs() < 1e-9);
+        let north = azimuth_of(12.0, 60.0, 30.0);
+        assert!(north.min(360.0 - north) < 1e-9, "{north}");
+    }
+
+    #[test]
+    fn test_azimuth_of_in_the_southern_hemisphere_faces_north_at_the_meridian() {
+        let north = azimuth_of(0.0, 0.0, -30.0);
+        assert!(north.min(360.0 - north) < 1e-9, "{north}");
     }
 
     fn sent(sim: &Simulator, prefix: &str) -> bool {
