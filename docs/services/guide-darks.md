@@ -82,13 +82,12 @@ equipment API and of the guider's API.
 
 The darks are ordinary captures of `rp`'s. Each is a FITS file and an
 exposure document filed as a dark, so the frames a master was made from
-stay on record. Until stage L6 of
-[docs/plans/train-leases.md](../plans/train-leases.md) retires it,
-`rp`'s [guide camera guard](rp.md#the-guide-camera-guard) also keeps
-its captures and the guider's exposures apart, as for every other
-capture through the guide camera: each dark is taken only with the
-guider read `idle`, and `rp` refuses to start guiding while one is in
-flight.
+stay on record. The build reads the guider `idle` before it takes its
+first dark (step 1), and its [train lease](#the-train-lease) keeps
+every other workflow's start of guiding off the train while it runs:
+`rp` keeps no guard of its own between its captures and the guider's
+exposures
+([rp.md § The guide camera and the guider's run](rp.md#the-guide-camera-and-the-guiders-run)).
 
 A build holds the guiding train under a
 [train lease](#the-train-lease), its caller's or its own, from its

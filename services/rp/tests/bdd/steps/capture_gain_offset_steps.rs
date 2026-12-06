@@ -2,7 +2,7 @@
 //! (`capture_gain_offset.feature`, rp.md § Capture Tool Details, "Gain
 //! and offset"). The camera that keeps a gain and an offset is
 //! `guide-simulator-alpaca`'s, in rp's roster as a plain camera: no
-//! guiding train, so no guide camera guard and no guider.
+//! guiding train and no guider.
 
 use bdd_infra::rp_harness::CameraConfig;
 use cucumber::{given, then, when};

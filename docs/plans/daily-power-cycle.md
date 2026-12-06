@@ -413,10 +413,12 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
     moved the mount since its power-up. A second
     wedge gives the camera up
     for the night, with a log line that says so. The guide camera takes
-    its test frame as any roster camera does: `check_camera` holds the
-    guide camera guard for the frame as `capture` does and goes ahead with the guider
-    idle, as a guider is at dusk (rp.md § The guide camera guard), and
-    its retry restarts its service like any other camera's. The restart
+    its test frame as any roster camera does: `check_camera` takes the
+    camera's capture slot for the frame as `capture` does, under the
+    night's lease, and the night starts no guiding before its runs, so
+    the frame meets no guide run of the night's (rp.md § The guide camera
+    and the guider's run), and its retry restarts its service like any
+    other camera's. The restart
     makes a wedge rare without ruling one out (decision 5), a wedge that
     slips through costs the camera its night, and the test frame costs
     seconds.

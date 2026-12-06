@@ -21,8 +21,8 @@ Feature: Train lease
   <why>". list_train_leases names every live lease by its handle.
   The power tools count as actuating on every device they reach, in
   power_switching.feature, and start_cooldown on every camera with a
-  ladder. A capture under a lease through the guide camera still reads
-  the guider, in guide_camera_guard.feature.
+  ladder. A capture through the guide camera goes ahead whatever the
+  guider does, in guide_camera.feature.
 
   Scenario: A granted lease names its handle, its trains, devices and cameras, and the default idle window and holder
     Given rp is running with imaging train "main" of a focuser, a filter wheel and a camera on the simulator

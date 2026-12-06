@@ -108,4 +108,4 @@ most one workflow holds a train at a time.**
   decisions in full, the lease's tools, and the stages.
 - [rp.md § Train Lease](../services/rp.md#train-lease): the lease as
   built.
-- [rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard).
+- [rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard).

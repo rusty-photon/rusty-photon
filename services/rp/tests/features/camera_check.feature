@@ -1,7 +1,7 @@
 @serial
 Feature: Checking a camera for a wedge
   check_camera takes one dark exposure (1 s unless the call names a
-  duration) through the camera's capture slot and the guide camera guard,
+  duration) through the camera's capture slot,
   keeps nothing (no FITS file, no exposure document, no exposure events),
   and says whether the camera is wedged. A camera whose first exposure
   after a power cycle under a live SDK wedges reads out for a minute or

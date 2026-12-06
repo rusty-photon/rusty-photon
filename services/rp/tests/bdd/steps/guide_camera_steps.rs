@@ -1,7 +1,7 @@
-//! BDD step definitions for the guide camera guard
-//! (`guide_camera_guard.feature`): another client of the guider's
-//! starting it, a start of guiding in flight on a second MCP session,
-//! and what a refusal sent the stub guider.
+//! BDD step definitions for the guide camera and the guider's run
+//! (`guide_camera.feature`): another client of the guider's starting
+//! it, a start of guiding in flight on a second MCP session, and what
+//! rp asked of the stub guider.
 //!
 //! Shared steps live elsewhere: the stub guider's Givens, `the stub
 //! guider stops answering` and the request assertions in
@@ -19,8 +19,8 @@ use crate::steps::guider_steps::guider_stub;
 use crate::steps::motion_gate_steps::spawn_background_call;
 use crate::world::RpWorld;
 
-/// A client of the guider's other than rp starts it guiding: the guard
-/// binds rp's own calls only.
+/// A client of the guider's other than rp starts it guiding, as a
+/// person's `curl` would.
 #[when("another client starts the stub guider guiding")]
 fn another_client_starts_guiding(world: &mut RpWorld) {
     guider_stub(world).set_state("guiding");

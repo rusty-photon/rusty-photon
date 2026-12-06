@@ -119,7 +119,7 @@ and a restart of `rp` forgets what it held.
      `rp`'s is checked before every start, so a run `rp` started is on
      the guide camera. A capture and a train lease check no devices.
 
-   [rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard)
+   [rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard)
    specifies it, with the train lease's step that takes it.
 
 3. **A train lease's step 2 is the guard.** A guiding train's lease
@@ -162,7 +162,7 @@ and a restart of `rp` forgets what it held.
 
 - [ADR-024](024-native-guider-as-a-standalone-alpaca-client-service.md)
   — the native guider, of which this replaces decision 6.
-- [rp.md § The guide camera guard](../services/rp.md#the-guide-camera-guard),
+- [rp.md § The guide camera guard](https://github.com/rusty-photon/rusty-photon/blob/7812a32fa5a847557eba541b1add49cbd6df78d7/docs/services/rp.md#the-guide-camera-guard),
   [§ Train Lease](../services/rp.md#train-lease) — the guard and the
   train lease's step that takes it.
 - [guider.md § Architecture](../services/guider.md#architecture) — the
