@@ -1020,16 +1020,22 @@ green-PR/red-nightly gap at no cost: `display` adds only
 ## Build Notes
 
 - The `ascom-alpaca` crate is a git dependency on
-  `rusty-photon/ascom-alpaca-rs.git` (branch
-  `fix/device-type-case-insensitive`, `default-features = false`) — an org
-  fork of `RReverser/ascom-alpaca-rs` carrying **three** fixes, stacked on
-  one branch (two server-side, one client-side):
+  `rusty-photon/ascom-alpaca-rs.git` (branch `integration`,
+  `default-features = false`) — an org fork of `RReverser/ascom-alpaca-rs`
+  whose `integration` branch is upstream `main` with every change of ours
+  upstream does not have yet, so the pin follows one branch. Each change also
+  lives on a branch of its own in the fork:
   - **`Connecting` counts operations.** Upstream tracks in-flight Platform 7
     `Connect` / `Disconnect` operations in a set keyed by device, so several
     outstanding at once collapse to one entry and the first to finish reports
-    `Connecting == false` on behalf of the rest. The fork counts them instead.
-    Offered upstream as
+    `Connecting == false` on behalf of the rest. The fork counts them instead,
+    and exposes Platform 7 `Connect` and `Disconnect` on the `Device` trait,
+    with defaults that keep every implementor working. Offered upstream as
     [ascom-alpaca-rs pull request 23](https://github.com/RReverser/ascom-alpaca-rs/pull/23).
+  - **Non-finite float parameters are refused.** A `NaN` or infinite value
+    in a float parameter is answered `INVALID_VALUE` rather than passed to
+    the device. Offered upstream as
+    [ascom-alpaca-rs pull request 25](https://github.com/RReverser/ascom-alpaca-rs/pull/25).
   - **The setup pages where the specification puts them.** Upstream serves the
     device setup page at `/api/v1/{type}/{n}/setup`, a path no specification
     defines, answers 404 on the Management API's
@@ -1047,16 +1053,26 @@ green-PR/red-nightly gap at no cost: `display` adds only
   - **The client matches a listed `DeviceType` without regard to case.**
     Upstream's client accepts only the PascalCase variant names in
     `configureddevices`, so a third-party server that lists the lower-case
-    path spelling (`"rotator"`, as the Pegasus Astro Falcon Rotator 2 does)
-    is skipped as an unsupported type, and rp finds no device on it. The
+    path spelling (`"rotator"`, as the Pegasus Astro Falcon Rotator 2 does,
+    and `"safetymonitor"`, as Starfront's site safety monitors do) is
+    skipped as an unsupported type, and rp finds no device on it. The
     Management API describes the field only by example ("such as Telescope,
     Camera, Focuser"); its lower-case rule is for the URL path. The fork
     compares each listed name with the kind's path name ignoring ASCII case;
-    serialization is unchanged.
+    serialization is unchanged. Not offered upstream yet.
+  - **A duration in seconds serializes as the closest double.** Upstream
+    writes a camera duration through `Duration::as_secs_f64()`, which rounds
+    twice, so a 0.3 s `LastExposureDuration` reaches clients as
+    `0.30000000000000004`. The fork parses the exact decimal
+    `"{secs}.{nanos:09}"` into the `f64`. Not offered upstream yet.
 
-  **When all three merge upstream, point the pin back at upstream `main`.**
-  Once upstream publishes a crates.io release containing all three, switch
-  to a versioned dependency. The pin's own comment in the workspace
+  The branch also carries a documentation correction to the crate's ConformU
+  `settings_file` docs, offered upstream as
+  [ascom-alpaca-rs pull request 26](https://github.com/RReverser/ascom-alpaca-rs/pull/26).
+
+  **When every change merges upstream, point the pin back at upstream
+  `main`.** Once upstream publishes a crates.io release containing them,
+  switch to a versioned dependency. The pin's own comment in the workspace
   `Cargo.toml` says the same; keep the two in step.
 - `.cargo/config.toml` sets `AWS_LC_SYS_USE_SYSTEM=0` for every Cargo build.
   Left unset, `aws-lc-sys`'s build script probes `OPENSSL_DIR` and then

@@ -200,12 +200,14 @@ rand = "0.10.1"
 # `libqhyccd-sys` links the proprietary static `qhyccd` lib and `libusb-1.0`:
 # docs/services/qhy-camera.md "Native dependency & build gating".
 qhyccd-rs = { path = "crates/qhyccd-rs" }
-# Our fork of RReverser/ascom-alpaca-rs, with two server-side fixes and one
-# client fix: `Connecting` counts in-flight operations, the setup pages sit on
-# the specification's paths, and the client matches a listed `DeviceType`
-# without regard to case. Drop the fork for upstream once all three are merged
-# there (docs/workspace.md "Build Notes").
-ascom-alpaca = { git = "https://github.com/rusty-photon/ascom-alpaca-rs.git", branch = "fix/device-type-case-insensitive", default-features = false }
+# Our fork of RReverser/ascom-alpaca-rs, on its `integration` branch: upstream
+# `main` with every change of ours that upstream does not have yet —
+# `Connecting` counts in-flight operations, non-finite float parameters are
+# refused, the setup pages sit on the specification's paths, the client matches
+# a listed `DeviceType` without regard to case, and a duration in seconds
+# serializes as the closest double. Drop the fork for upstream once all of them
+# are merged there (docs/workspace.md "Build Notes").
+ascom-alpaca = { git = "https://github.com/rusty-photon/ascom-alpaca-rs.git", branch = "integration", default-features = false }
 # default-features = false: the device SDKs link per feature, and each service
 # enables only its own device (`camera` / `focuser`) so its binary links — and
 # its package ships — only the SDK blob it talks to.
