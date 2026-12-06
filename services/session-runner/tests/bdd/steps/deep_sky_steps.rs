@@ -258,7 +258,6 @@ async fn guiding_train_on_simulator_focuser(world: &mut SessionRunnerWorld, trai
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["guide-focuser".to_string(), GUIDE_CAMERA_ID.to_string()],
-        auto_focus: None,
     });
 }
 
@@ -279,7 +278,6 @@ async fn guiding_train_sharing_imaging_focuser(world: &mut SessionRunnerWorld, t
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-focuser".to_string(), GUIDE_CAMERA_ID.to_string()],
-        auto_focus: None,
     });
 }
 
@@ -562,7 +560,6 @@ async fn configure_deep_sky_equipment(
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
 }
 

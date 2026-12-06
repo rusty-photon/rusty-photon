@@ -38,7 +38,6 @@ async fn rp_running_with_capture_rig(world: &mut RpWorld) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-fw".to_string(), "main-cam".to_string()],
-        auto_focus: None,
     });
     configure_naming_templates(world);
     crate::steps::tool_steps::start_rp(world).await;
@@ -66,7 +65,6 @@ pub async fn capture_rig_without_templates(world: &mut RpWorld) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["main-fw".to_string(), "main-cam".to_string()],
-        auto_focus: None,
     });
     world.site = Some((47.6062, -122.3321));
     // `RpConfigBuilder::build` bakes in the documented default pattern

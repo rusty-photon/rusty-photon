@@ -54,8 +54,7 @@ pub use config::{
     build_calibrator_flats_config, BacklashConfig, CameraConfig, CoolingOverrides,
     CoverCalibratorConfig, DomeConfig, FilterWheelConfig, FocuserConfig, GuiderConfig, MountConfig,
     ObservingConditionsConfig, OpticalTrainConfig, PlateSolverConfig, RotatorConfig,
-    RpConfigBuilder, SafetyMonitorConfig, SwitchConfig, TrainAutoFocusConfig,
-    STARLESS_THRESHOLD_SIGMA,
+    RpConfigBuilder, SafetyMonitorConfig, SwitchConfig, STARLESS_THRESHOLD_SIGMA,
 };
 pub use focus_model_provider::{
     starless_focus_train, FocusModelProvider, FOCUS_MODEL_GATED_TOOLS, FOCUS_MODEL_PROVIDER_NAME,

@@ -3451,9 +3451,7 @@ impl McpHandler {
     /// [`Self::plan_focuser_move`]), and return the focuser's reported
     /// `position` after settling plus whether the move was compensated.
     ///
-    /// This is the shared body of the `move_focuser` MCP tool and the
-    /// guide-train `auto_focus` sweep's per-step focuser drive — both
-    /// want the same bounds-check + blocking-poll semantics.
+    /// This is the body of the `move_focuser` MCP tool.
     ///
     /// When `progress` is `Some`, the `is_moving` poll loop emits
     /// `notifications/progress` every [`PROGRESS_INTERVAL`] so a

@@ -242,10 +242,6 @@ pub struct OpticalTrainConfig {
     /// angle). `None` ⇒ omit the field.
     pub default_position_angle_degrees: Option<f64>,
     pub devices: Vec<String>,
-    /// The guiding train's metric-sweep parameters
-    /// (`optical_trains[].auto_focus`). `None` ⇒ omit the block, which
-    /// every imaging train does: rp refuses a block on one.
-    pub auto_focus: Option<TrainAutoFocusConfig>,
 }
 
 /// A star-detection threshold no `OmniSim` frame can clear, in sigma
@@ -263,20 +259,6 @@ pub struct OpticalTrainConfig {
 /// fits. Pinning the threshold takes the timing out of it: every
 /// frame reads as starless on every platform.
 pub const STARLESS_THRESHOLD_SIGMA: f64 = 1000.0;
-
-/// The guiding train's `optical_trains[].auto_focus` block (rp.md
-/// § Optical Trains).
-///
-/// Its metric sweep's geometry, and the fresh guide frames per position
-/// (`None` is omitted, leaving rp's default of 3). The optional
-/// `min_fit_points` and `confirmation_tolerance` are omitted —
-/// scenarios that need them can grow this struct.
-#[derive(Debug, Clone)]
-pub struct TrainAutoFocusConfig {
-    pub step_size: i64,
-    pub half_width: i64,
-    pub frames_per_step: Option<i64>,
-}
 
 /// Overrides for rp's top-level `cooling` block (rp.md § Camera
 /// Cooling → Tuning).
@@ -879,16 +861,6 @@ impl RpConfigBuilder {
                         serde_json::json!(a),
                     );
                 }
-                if let Some(af) = &t.auto_focus {
-                    let mut block = serde_json::json!({
-                        "step_size": af.step_size,
-                        "half_width": af.half_width,
-                    });
-                    if let Some(v) = af.frames_per_step {
-                        set_key(&mut block, "frames_per_step", serde_json::json!(v));
-                    }
-                    set_key(&mut obj, "auto_focus", block);
-                }
                 obj
             })
             .collect()
@@ -1146,7 +1118,6 @@ mod tests {
             focal_length_mm: Some(1000.0),
             default_position_angle_degrees: None,
             devices: vec!["main-focuser".to_string(), "main-cam".to_string()],
-            auto_focus: None,
         });
         let cfg = b.build();
         assert_eq!(cfg["equipment"]["focusers"][0]["microns_per_step"], 2.5);
@@ -1176,7 +1147,6 @@ mod tests {
             focal_length_mm: Some(1000.0),
             default_position_angle_degrees: None,
             devices: vec!["main-focuser".to_string(), "main-cam".to_string()],
-            auto_focus: None,
         });
         b.add_optical_train(OpticalTrainConfig {
             telescope: None,
@@ -1187,11 +1157,6 @@ mod tests {
             focal_length_mm: None,
             default_position_angle_degrees: None,
             devices: vec!["guide-cam".to_string()],
-            auto_focus: Some(TrainAutoFocusConfig {
-                step_size: 50,
-                half_width: 100,
-                frames_per_step: Some(2),
-            }),
         });
         let cfg = b.build();
         let trains = cfg["equipment"]["optical_trains"].as_array().unwrap();
@@ -1202,14 +1167,6 @@ mod tests {
         assert_eq!(
             trains[0]["devices"],
             serde_json::json!(["main-focuser", "main-cam"])
-        );
-        assert!(
-            trains[0].get("auto_focus").is_none(),
-            "a None auto_focus must omit the block"
-        );
-        assert_eq!(
-            trains[1]["auto_focus"],
-            serde_json::json!({ "step_size": 50, "half_width": 100, "frames_per_step": 2 })
         );
         assert!(
             trains[1].get("purpose").is_none(),
@@ -1505,13 +1462,13 @@ mod tests {
     fn safety_gate_override_is_emitted_as_both_lists() {
         let mut b = RpConfigBuilder::new();
         b.with_safety_gate(
-            vec!["auto_focus".to_string()],
+            vec!["move_focuser".to_string()],
             vec!["open_cover".to_string()],
         );
         let cfg = b.build();
         assert_eq!(
             cfg["safety"]["gate"],
-            serde_json::json!({ "gated": ["auto_focus"], "ungated": ["open_cover"] })
+            serde_json::json!({ "gated": ["move_focuser"], "ungated": ["open_cover"] })
         );
     }
 

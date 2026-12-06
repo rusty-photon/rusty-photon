@@ -45,12 +45,11 @@ Feature: Optical trains configuration
   it; only the guiding train may hold more. A focuser an imaging train
   holds is focused through the imaging camera alone, the guide camera
   taken as parfocal with it: it runs in that imaging train, so a guide
-  step appears only for a focuser the guiding train alone holds. An
-  imaging train carries no auto_focus block — the focus-model provider
-  focuses it, from its own focus-model.json — so a block on one is
-  rejected naming the train and that file; the guiding train's block
-  holds its metric sweep's fields. Device-id addressing stays
-  first-class.
+  step appears only for a focuser the guiding train alone holds, and it
+  is captured through the guide camera. No train carries an auto_focus
+  block — the focus-model provider focuses every train, from its own
+  focus-model.json — so a block on any train is rejected naming the
+  train and that file. Device-id addressing stays first-class.
 
   Scenario: Configured optical trains are drawn as edited in the configuration file
     Given a temp rp config with the reference optical trains
@@ -184,13 +183,18 @@ Feature: Optical trains configuration
     Then the save is refused
     And the refusal at "equipment.optical_trains.0.devices" says "imaging train 'main' holds focusers 'main-focuser' and 'main-helical'; an imaging train holds at most one"
 
-  Scenario: An imaging train's auto_focus block is rejected, naming the train and focus-model.json
+  Scenario Outline: The <purpose> train's auto_focus block is rejected, naming the train and focus-model.json
     Given a temp rp config with the reference optical trains
     And rp is started with that config file
-    When I save rp's setup page after setting the file's "/equipment/optical_trains/0/auto_focus" to the JSON {"duration": "3s", "step_size": 100, "half_width": 1000, "min_area": 4, "max_area": 500}
+    When I save rp's setup page after setting the file's "/equipment/optical_trains/<index>/auto_focus" to the JSON {"step_size": 100, "half_width": 1000}
     Then the save is refused
-    And the refusal at "equipment.optical_trains.0.auto_focus" says "imaging train 'main' carries an auto_focus block"
-    And the refusal at "equipment.optical_trains.0.auto_focus" says "trains.main in focus-model.json"
+    And the refusal at "equipment.optical_trains.<index>.auto_focus" says "train '<train>' carries an auto_focus block"
+    And the refusal at "equipment.optical_trains.<index>.auto_focus" says "trains.<train> in focus-model.json"
+
+    Examples:
+      | purpose | index | train |
+      | imaging | 0     | main  |
+      | guiding | 1     | guide |
 
   Scenario: A config whose imaging train carries an auto_focus block fails to load
     Given a temp rp config with the reference roster and the optical trains:
@@ -225,18 +229,6 @@ Feature: Optical trains configuration
     When I save rp's setup page after setting the file's "/equipment/optical_trains/0/purpose" to "solar"
     Then the save is refused
     And the page says "unknown variant `solar`"
-
-  Scenario Outline: A train auto_focus block with a non-positive sweep field is rejected at parse
-    Given a temp rp config with the reference optical trains
-    And rp is started with that config file
-    When I save rp's setup page after setting the file's "/equipment/optical_trains/1/auto_focus/<field>" to "<value>"
-    Then the save is refused
-    And the page says "<named>"
-
-    Examples:
-      | field      | value | named                                          |
-      | step_size  | 0     | auto_focus.step_size must be a positive integer  |
-      | half_width | -5    | auto_focus.half_width must be a positive integer |
 
   Scenario Outline: Retired pre-train config keys are rejected as unknown fields
     Given a temp rp config with the reference optical trains
@@ -275,11 +267,7 @@ Feature: Optical trains configuration
     And the document at "/optics" should be the JSON {"pixel_size_x_um": 5.6, "pixel_size_y_um": 5.6, "sensor_width_px": 800, "sensor_height_px": 600}
     And the document body should not contain "train_devices"
 
-  # A field whose shape is wrong (missing, out of range) fails at parse
-  # with 400; a well-formed field that the train's purpose rejects fails
-  # the cross-field validation pass, which answers 200 + status "invalid"
-  # and the dotted path of the offending field.
-  Scenario Outline: An auto_focus block field that does not fit the train's purpose is rejected
+  Scenario Outline: A focus_watch field out of range is rejected, naming it
     Given a temp rp config with the reference optical trains
     And rp is started with that config file
     When I save rp's setup page after setting the file's "<pointer>" to the JSON <value>
@@ -287,14 +275,9 @@ Feature: Optical trains configuration
     And the page says "<named>"
 
     Examples:
-      | pointer                                  | value                                                                                     | named                          |
-      | /equipment/optical_trains/1/auto_focus   | {"step_size": 50, "half_width": 500, "duration": "3s"}                                    | auto_focus.duration            |
-      | /equipment/optical_trains/1/auto_focus   | {"half_width": 500}                                                                       | step_size                      |
-      | /equipment/optical_trains/1/auto_focus   | {"step_size": 50, "half_width": 500, "min_star_fraction": 0.2}                            | auto_focus.min_star_fraction   |
-      | /equipment/optical_trains/1/auto_focus   | {"step_size": 50, "half_width": 500, "confirmation_tolerance": -1.0}                      | confirmation_tolerance         |
-      | /equipment/optical_trains/1/auto_focus   | {"step_size": 50, "half_width": 500, "max_attempts": 2}                                   | auto_focus.max_attempts        |
-      | /equipment/mount/guiding/focus_watch/window        | 2   | focus_watch.window        |
-      | /equipment/mount/guiding/focus_watch/degrade_ratio | 1.0 | focus_watch.degrade_ratio |
+      | pointer                                            | value | named                     |
+      | /equipment/mount/guiding/focus_watch/window        | 2     | focus_watch.window        |
+      | /equipment/mount/guiding/focus_watch/degrade_ratio | 1.0   | focus_watch.degrade_ratio |
 
   Scenario: Capture addresses the train's terminal camera
     Given a running Alpaca simulator
@@ -595,7 +578,7 @@ Feature: Optical trains configuration
     When the MCP client calls "get_refocus_plan" with train "guide"
     Then the tool result at "/train_id" should be the JSON "guide"
     And the tool result at "/guide_coupled" should be the JSON true
-    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "metric": "capture"}, {"focuser_id": "guide-focuser", "run_train_id": "guide", "camera_id": null, "metric": "guide"}]
+    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam"}, {"focuser_id": "guide-focuser", "run_train_id": "guide", "camera_id": "guide-cam"}]
 
   Scenario: get_refocus_plan on the imaging train is its own focuser, guide-coupled through the shared one
     Given a temp rp config with the reference optical trains
@@ -603,11 +586,11 @@ Feature: Optical trains configuration
     And an MCP client connected to rp
     When the MCP client calls "get_refocus_plan" with train "main"
     Then the tool result at "/guide_coupled" should be the JSON true
-    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "metric": "capture"}]
+    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam"}]
 
   # An unmotorised OAG behind the imaging focuser: focusing the imaging
   # train focuses the guide path, so there is no guide step.
-  Scenario: get_refocus_plan on a guiding train with no focuser of its own is the imaging train's capture step
+  Scenario: get_refocus_plan on a guiding train with no focuser of its own is the imaging train's step
     Given a temp rp config with the reference roster and the optical trains:
       """
       [ { "id": "main",  "devices": ["main-focuser", "main-fw", "falcon", "main-cam"] },
@@ -617,7 +600,7 @@ Feature: Optical trains configuration
     And an MCP client connected to rp
     When the MCP client calls "get_refocus_plan" with train "guide"
     Then the tool result at "/guide_coupled" should be the JSON true
-    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "metric": "capture"}]
+    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam"}]
 
   Scenario: get_refocus_plan on an unknown train is an error naming it
     Given a temp rp config with the reference optical trains

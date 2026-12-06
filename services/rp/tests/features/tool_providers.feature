@@ -21,11 +21,12 @@ Feature: Tool-provider aggregation
   A registration may also declare focus_tools: which of the provider's
   tools are focus operations, with the argument that carries the train.
   rp brackets such a call with the focus_started / focus_complete /
-  focus_failed triple its own sweeps emit — the train's terminal camera
+  focus_failed triple — the train the call names, its terminal camera
   plus focuser, the focuser's position with its temperature read before
   the call, then the result's top-level position, hfr, best_position,
   best_hfr, confirmed, fit_r_squared, samples_used (a missing field is
-  null) plus steps only when the result carries it, or the tool error.
+  null) plus steps only when the result carries it, or the error and
+  whether the call was cancelled.
   A call whose argument resolves to no known train is forwarded without
   the bracket; a focus_tools key naming a tool the provider does not
   offer fails startup.
@@ -116,11 +117,13 @@ Feature: Tool-provider aggregation
     When the MCP client calls the provider tool "focus_train" with {"train_id": "main", "position": 5120, "hfr": 2.4, "best_position": 5100, "best_hfr": 2.3, "confirmed": true, "fit_r_squared": 0.98, "samples_used": 9}
     Then the provider tool result field "train_id" should be "main"
     And the test webhook receiver should receive a "focus_started" event
+    And the "focus_started" event payload field "train_id" should be "main"
     And the "focus_started" event payload field "camera_id" should be "main-cam"
     And the "focus_started" event payload field "focuser_id" should be "main-focuser"
     And the "focus_started" event payload should contain a "position"
     And the "focus_started" event payload should contain a "temperature"
     And the test webhook receiver should receive a "focus_complete" event
+    And the "focus_complete" event payload field "train_id" should be "main"
     And the "focus_complete" event payload field "camera_id" should be "main-cam"
     And the "focus_complete" event payload field "focuser_id" should be "main-focuser"
     And the "focus_complete" event payload field "position" should be the JSON 5120
@@ -141,12 +144,12 @@ Feature: Tool-provider aggregation
     And a test webhook receiver subscribed to "focus_complete"
     And rp is running with the tool provider registered
     And an MCP client connected to rp
-    When the MCP client calls the provider tool "focus_train" with {"train_id": "main", "position": 5120, "steps": [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "metric": "capture", "position": 5120}]}
+    When the MCP client calls the provider tool "focus_train" with {"train_id": "main", "position": 5120, "steps": [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "position": 5120}]}
     Then the test webhook receiver should receive a "focus_complete" event
     And the "focus_complete" event payload field "position" should be the JSON 5120
     And the "focus_complete" event payload field "hfr" should be the JSON null
     And the "focus_complete" event payload field "confirmed" should be the JSON null
-    And the "focus_complete" event payload field "steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "metric": "capture", "position": 5120}]
+    And the "focus_complete" event payload field "steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam", "position": 5120}]
 
   Scenario: A focus tool call whose train cannot be resolved is forwarded without the bracket
     Given a running Alpaca simulator
@@ -176,6 +179,24 @@ Feature: Tool-provider aggregation
     And the test webhook receiver should receive a "focus_started" event
     And the test webhook receiver should receive a "focus_failed" event
     And the "focus_failed" event payload field "error" should contain "tool provider `stub-provider` is unreachable"
+    And the "focus_failed" event payload field "train_id" should be "main"
+    And the "focus_failed" event payload field "cancelled" should be the JSON false
+
+  Scenario: A cancelled focus tool call fails with a focus_failed that says so
+    Given a running Alpaca simulator
+    And a safety monitor on the simulator
+    And a stub tool provider offering "echo" and "slow_echo"
+    And the tool provider registration declares "slow_echo" as a focus tool taking its train from "train_id"
+    And a camera and a focuser on the simulator in train "main"
+    And a test webhook receiver subscribed to "focus_started" and "focus_failed"
+    And rp is running with the tool provider registered
+    When a second MCP client starts the provider tool "slow_echo" on train "main" in the background
+    And the tool provider has received a call to "slow_echo"
+    And the safety monitor reports unsafe
+    Then the background "slow_echo" call should fail with "cancelled: safety" within 2 seconds
+    And the test webhook receiver should receive a "focus_failed" event
+    And the "focus_failed" event payload field "train_id" should be "main"
+    And the "focus_failed" event payload field "cancelled" should be the JSON true
 
   Scenario: A focus_tools key naming a tool the provider does not offer fails startup
     Given a stub tool provider offering "echo" and "slow_echo"

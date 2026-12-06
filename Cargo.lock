@@ -4543,7 +4543,6 @@ dependencies = [
  "rp-catalog",
  "rp-ephemeris",
  "rp-fits",
- "rp-focus-curve",
  "rp-guider",
  "rp-image-analysis",
  "rp-mcp-client",

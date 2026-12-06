@@ -295,11 +295,17 @@ impl Provider {
                 let error = cancel.error();
                 (
                     Ok(CallToolResult::error(vec![ContentBlock::text(error.clone())]).into()),
-                    BracketEnd::Failed(error),
+                    BracketEnd::Failed {
+                        error,
+                        cancelled: true,
+                    },
                 )
             }
             Err(ProxyCallError::Protocol(data)) => {
-                let end = BracketEnd::Failed(data.message.to_string());
+                let end = BracketEnd::Failed {
+                    error: data.message.to_string(),
+                    cancelled: false,
+                };
                 (Err(data), end)
             }
             Err(ProxyCallError::Request(message)) => {
@@ -307,7 +313,10 @@ impl Provider {
                     warn!(provider = %self.name, %tool, error = %message, "tool provider unreachable; its tools answer an error until it is back");
                     self.emit_changed(false);
                 }
-                let end = BracketEnd::Failed(self.unreachable_message(Some(&message)));
+                let end = BracketEnd::Failed {
+                    error: self.unreachable_message(Some(&message)),
+                    cancelled: false,
+                };
                 (Ok(self.unreachable_error(Some(&message))), end)
             }
         };
@@ -351,6 +360,7 @@ const FOCUS_OPTIONAL_FIELDS: [&str; 2] = ["attempts", "steps"];
 /// the train's resolved devices and the focuser's readings, closed
 /// with the result or the error.
 struct FocusBracket {
+    train_id: String,
     camera_id: String,
     focuser_id: String,
     operation_id: String,
@@ -364,14 +374,17 @@ enum BracketEnd {
     /// the focus fields from.
     Complete(serde_json::Value),
     /// The tool error, cancellation reason or unreachable-provider
-    /// error the caller received.
-    Failed(String),
+    /// error the caller received, and whether the call was cancelled.
+    Failed { error: String, cancelled: bool },
 }
 
 impl BracketEnd {
     fn from_result(result: &CallToolResult) -> Self {
         if result.is_error == Some(true) {
-            Self::Failed(result_text(result))
+            Self::Failed {
+                error: result_text(result),
+                cancelled: false,
+            }
         } else {
             Self::Complete(result_value(result))
         }
@@ -432,6 +445,7 @@ impl FocusBracket {
             &operation_id,
             started_at,
             serde_json::json!({
+                "train_id": train_id,
                 "camera_id": camera_id,
                 "focuser_id": focuser_id,
                 "position": position,
@@ -443,6 +457,7 @@ impl FocusBracket {
             tool, train_id, camera_id, focuser_id, "focus bracket opened around the forwarded call"
         );
         Some(Self {
+            train_id: train_id.to_string(),
             camera_id: camera_id.to_string(),
             focuser_id: focuser_id.to_string(),
             operation_id,
@@ -452,34 +467,45 @@ impl FocusBracket {
     }
 
     /// Emit `focus_complete` from the result, or `focus_failed` with
-    /// the error.
+    /// the error and whether the call was cancelled. Both carry
+    /// `focus_started`'s train, camera and focuser.
     fn close(self, end: BracketEnd) {
         match end {
             BracketEnd::Complete(value) => self.event_bus.emit_operation(EventEnvelope::complete(
                 "focus",
                 &self.operation_id,
                 self.started_at,
-                focus_complete_payload(&self.camera_id, &self.focuser_id, &value),
+                focus_complete_payload(&self.train_id, &self.camera_id, &self.focuser_id, &value),
             )),
-            BracketEnd::Failed(error) => self.event_bus.emit_operation(EventEnvelope::failed(
-                "focus",
-                &self.operation_id,
-                self.started_at,
-                &error,
-            )),
+            BracketEnd::Failed { error, cancelled } => {
+                self.event_bus.emit_operation(EventEnvelope::failed_with(
+                    "focus",
+                    &self.operation_id,
+                    self.started_at,
+                    serde_json::json!({
+                        "train_id": self.train_id,
+                        "camera_id": self.camera_id,
+                        "focuser_id": self.focuser_id,
+                        "error": error,
+                        "cancelled": cancelled,
+                    }),
+                ));
+            }
         }
     }
 }
 
-/// The `focus_complete` payload from a provider result: the seven
-/// focus fields by name (`null` when absent), `attempts` and `steps`
-/// only when present.
+/// The `focus_complete` payload from a provider result: the train,
+/// camera and focuser of `focus_started`, the seven focus fields by
+/// name (`null` when absent), `attempts` and `steps` only when present.
 fn focus_complete_payload(
+    train_id: &str,
     camera_id: &str,
     focuser_id: &str,
     result: &serde_json::Value,
 ) -> serde_json::Value {
     let mut payload = serde_json::Map::new();
+    payload.insert("train_id".to_owned(), serde_json::json!(train_id));
     payload.insert("camera_id".to_owned(), serde_json::json!(camera_id));
     payload.insert("focuser_id".to_owned(), serde_json::json!(focuser_id));
     for field in FOCUS_RESULT_FIELDS {
@@ -915,6 +941,7 @@ mod tests {
     #[test]
     fn focus_complete_payload_reads_the_named_fields_and_nulls_the_rest() {
         let payload = focus_complete_payload(
+            "main",
             "cam",
             "foc",
             &serde_json::json!({
@@ -925,13 +952,13 @@ mod tests {
         assert_eq!(
             payload,
             serde_json::json!({
-                "camera_id": "cam", "focuser_id": "foc",
+                "train_id": "main", "camera_id": "cam", "focuser_id": "foc",
                 "position": 5120, "hfr": 2.4, "best_position": null, "best_hfr": null,
                 "confirmed": true, "fit_r_squared": null, "samples_used": null,
                 "steps": [{"focuser_id": "foc"}]
             })
         );
-        let bare = focus_complete_payload("cam", "foc", &serde_json::Value::Null);
+        let bare = focus_complete_payload("main", "cam", "foc", &serde_json::Value::Null);
         assert!(bare["position"].is_null());
         assert!(bare.get("attempts").is_none());
         assert!(bare.get("steps").is_none());
@@ -953,12 +980,15 @@ mod tests {
             ContentBlock::text("no stars"),
             ContentBlock::text("curve_points: []"),
         ])) {
-            BracketEnd::Failed(error) => assert_eq!(error, "no stars; curve_points: []"),
+            BracketEnd::Failed { error, cancelled } => {
+                assert_eq!(error, "no stars; curve_points: []");
+                assert!(!cancelled, "a tool error is not a cancellation");
+            }
             BracketEnd::Complete(_) => panic!("an error result must fail the bracket"),
         }
         match BracketEnd::from_result(&text) {
             BracketEnd::Complete(value) => assert_eq!(value["position"], 7),
-            BracketEnd::Failed(error) => {
+            BracketEnd::Failed { error, .. } => {
                 panic!("a success result must complete the bracket: {error}")
             }
         }

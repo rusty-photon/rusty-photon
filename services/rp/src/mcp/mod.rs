@@ -6,7 +6,7 @@
 //! observer site, planner targets, plate-solver client, guider
 //! client, target store, train leases) and exposes its built-in tools
 //! by category: camera, imaging, filter wheel, cover/calibrator, focuser,
-//! mount, rotator, `auto_focus`, `plate_solve`,
+//! mount, rotator, `plate_solve`,
 //! guider, `center_on_target`, planner, targets, `plan_schema`, safety,
 //! cooling, optical trains, train lease, power — plus
 //! every tool a registered tool provider offers, proxied through
