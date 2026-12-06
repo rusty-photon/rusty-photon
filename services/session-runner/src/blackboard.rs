@@ -359,8 +359,8 @@ fn document_key(segments: &[String]) -> String {
 
 /// The workspace atomic-write pattern, as in `rp`'s
 /// `persistence::document::write_sidecar_sync`. Shared with the run
-/// manifest (`crate::runs`), which must survive the same crashes the
-/// blackboard does.
+/// manifest (`crate::runs`) and the night's state (`crate::night::state`),
+/// which must survive the same crashes the blackboard does.
 pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), BlackboardError> {
     let write_err = |message: String| BlackboardError::Write {
         path: final_path.to_path_buf(),
@@ -374,8 +374,7 @@ pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), Blackbo
 
     // `NamedTempFile::new_in(parent)` gives an OS-generated unique name (so
     // concurrent writers cannot collide on the staging path) and a `Drop`
-    // guard that removes the staging file on early return; `persist`
-    // disarms the guard on success.
+    // guard that removes the staging file on early return.
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| write_err(e.to_string()))?;
     tmp.write_all(body).map_err(|e| write_err(e.to_string()))?;
     // fsync the file data so a crash after rename cannot surface a
@@ -383,8 +382,10 @@ pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), Blackbo
     tmp.as_file()
         .sync_all()
         .map_err(|e| write_err(e.to_string()))?;
-    tmp.persist(final_path)
-        .map_err(|e| write_err(e.error.to_string()))?;
+    // Replaces the file even while a reader of the blackboard holds it
+    // open, which `tempfile`'s own `persist` cannot on Windows.
+    rusty_photon_config::persist_replacing(tmp, final_path)
+        .map_err(|e| write_err(e.to_string()))?;
     // fsync the parent directory so the rename itself is durable. Windows
     // cannot open a directory as a regular file handle, so unix-only.
     #[cfg(unix)]
@@ -544,6 +545,45 @@ mod tests {
         let bb = Blackboard::new_empty(path);
         let err = bb.persist().await.unwrap_err();
         assert!(matches!(err, BlackboardError::Write { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_persist_failure_leaves_no_staging_files_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::create_dir(&path).unwrap();
+        let bb = Blackboard::new_empty(path);
+        bb.persist().await.unwrap_err();
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("s.json")]);
+    }
+
+    #[tokio::test]
+    async fn test_persist_replaces_a_blackboard_a_reader_holds_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        let mut bb = Blackboard::new_empty(path.clone());
+        bb.set_path(&segs(&["frames"]), json!(1.0)).unwrap();
+        bb.persist().await.unwrap();
+
+        // A reader (the BDD poll, an indexer, a virus scan) holds the
+        // file open across the next write.
+        let mut reader = std::fs::File::open(&path).unwrap();
+        bb.set_path(&segs(&["frames"]), json!(2.0)).unwrap();
+        bb.persist().await.unwrap();
+
+        let reloaded = Blackboard::load(path).await.unwrap();
+        assert_eq!(*reloaded.value(), json!({"frames": 2.0}));
+        let mut held = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut held).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&held).unwrap(),
+            json!({"frames": 1.0}),
+            "the reader keeps the whole document it opened"
+        );
     }
 
     #[tokio::test]

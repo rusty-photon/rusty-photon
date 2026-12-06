@@ -48,3 +48,15 @@ arithmetic-side-effects-allowed-binary = [
     ["units::SkyDegrees", "units::SyncOffset"],
     ["units::SkyDegrees", "units::MechanicalDegrees"],
 ]
+
+# On Windows `tempfile`'s `persist` is a bare `MoveFileExW`, which is refused
+# with ERROR_ACCESS_DENIED while any other handle holds the destination open
+# (a reader of the file, a test polling it, an indexer).
+# `rusty_photon_config::persist_replacing` renames a staged `NamedTempFile`
+# into place with `std::fs::rename`, which retries that refusal with a
+# POSIX-semantics rename.
+# `persist_noclobber` never replaces a file, so it stays allowed.
+disallowed-methods = [
+    { path = "tempfile::NamedTempFile::persist", reason = "use rusty_photon_config::persist_replacing: on Windows `persist` cannot replace a file another handle holds open" },
+    { path = "tempfile::TempPath::persist", reason = "use rusty_photon_config::persist_replacing: on Windows `persist` cannot replace a file another handle holds open" },
+]

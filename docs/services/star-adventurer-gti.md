@@ -1381,12 +1381,14 @@ rests. Concretely:
    CLI overrides (`--port`, `--baud`, `--server-port`, `--transport`)
    back into the file and is structurally avoided here.
 5. **Atomic rename via `tempfile::NamedTempFile`.** The temp file is
-   created in the **same directory** as the destination (required for
-   `persist` to use POSIX `rename` rather than copy-and-delete),
-   `sync_all`'d (fsync the file data) so a crash after rename can't
-   surface a renamed-but-zero-length file, `persist`'d on success,
-   then on unix the parent directory is fsync'd so the rename itself
-   is durable. Same pattern as
+   created in the **same directory** as the destination (so the rename
+   stays on one filesystem, where it is atomic), `sync_all`'d (fsync
+   the file data) so a crash after rename can't surface a
+   renamed-but-zero-length file, renamed into place with
+   `rusty_photon_config::persist_replacing` — which replaces the file
+   even while another process holds it open for reading, on Windows
+   too — then on unix the parent directory is fsync'd so the rename
+   itself is durable. Same pattern as
    [`services/rp/src/persistence/document.rs::write_sidecar_sync`](../../services/rp/src/persistence/document.rs).
    On any error path the temp file auto-deletes via `Drop`, so a
    panic mid-write doesn't leave a `*.tmp` artifact behind.

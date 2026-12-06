@@ -225,21 +225,20 @@ pub async fn try_cache_load(cache_dir: PathBuf, key: String) -> Option<Vec<u8>> 
 pub async fn try_cache_store(cache_dir: PathBuf, key: String, bytes: Vec<u8>) {
     let _ = tokio::task::spawn_blocking(move || {
         let target = cache_dir.join(format!("{key}.fits"));
-        let staging = match tempfile::NamedTempFile::new_in(&cache_dir) {
+        let mut staging = match tempfile::NamedTempFile::new_in(&cache_dir) {
             Ok(t) => t,
             Err(e) => {
                 warn!(?cache_dir, error = %e, "cache staging file create failed");
                 return;
             }
         };
-        let staging_path = staging.into_temp_path();
-        if let Err(e) = std::fs::write(&staging_path, &bytes) {
-            warn!(path = ?staging_path, error = %e, "cache staging write failed");
-            // staging_path Drop guard cleans up the partial.
+        if let Err(e) = std::io::Write::write_all(&mut staging, &bytes) {
+            warn!(path = ?staging.path(), error = %e, "cache staging write failed");
+            // staging's Drop guard cleans up the partial.
             return;
         }
-        if let Err(e) = staging_path.persist(&target) {
-            warn!(?target, error = %e.error, "cache rename failed");
+        if let Err(e) = rusty_photon_config::persist_replacing(staging, &target) {
+            warn!(?target, error = %e, "cache rename failed");
         }
     })
     .await;

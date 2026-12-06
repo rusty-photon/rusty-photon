@@ -5,10 +5,10 @@
 //! 1. Data is fsynced *before* the rename — a crash after rename
 //!    cannot surface a renamed-but-zero-length file.
 //! 2. The rename is atomic on POSIX (`rename(2)`) and on Windows
-//!    (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, which Rust's
-//!    `std::fs::rename` and `tempfile::NamedTempFile::persist` both
-//!    use). Readers either see the old file or the new one, never
-//!    a partial mix.
+//!    (`std::fs::rename`, through
+//!    `rusty_photon_config::persist_replacing`, which also replaces a
+//!    file another process holds open for reading). Readers either see
+//!    the old file or the new one, never a partial mix.
 //! 3. The parent directory entry is fsynced *after* the rename
 //!    (POSIX only) so the rename itself survives a crash.
 //! 4. If anything before the rename fails, the staging file is
@@ -75,11 +75,8 @@ where
     staged.as_file_mut().flush()?;
     staged.as_file().sync_all()?;
 
-    // Atomic rename. `persist` consumes the NamedTempFile and disarms
-    // the Drop guard on success; on failure it returns a
-    // `PersistError` carrying the original NamedTempFile so the guard
-    // still cleans up the staging file.
-    staged.persist(path).map_err(|e| FitsError::Io(e.error))?;
+    // Atomic rename, which removes the staging file if it fails.
+    rusty_photon_config::persist_replacing(staged, path).map_err(FitsError::Io)?;
 
     // fsync the parent directory entry. Windows can't open a directory
     // as a regular file handle, so unix-only.
@@ -141,7 +138,7 @@ mod tests {
 
     #[test]
     fn failed_persist_cleans_up_staging_file() {
-        // Force `persist` to fail by parking a directory at the target
+        // Force the rename to fail by parking a directory at the target
         // path — `rename(file, dir)` is rejected on both POSIX and
         // Windows.
         let dir = tempfile::tempdir().unwrap();

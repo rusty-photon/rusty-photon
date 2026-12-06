@@ -228,7 +228,7 @@ pub fn read_fits_doc_id<P: AsRef<Path>>(path: P) -> Result<Option<String>> {
 fn translate_write_err(err: &FitsError) -> RpError {
     // `rp_fits::atomic` surfaces every step's failure as
     // `FitsError::Io`. We can't distinguish a `create_dir_all` failure
-    // from an fsync failure from a `persist` (rename) collision via
+    // from an fsync failure from a rename collision via
     // the variant alone, so route everything through a single
     // "failed to write FITS file" prefix.
     RpError::Imaging(format!("failed to write FITS file: {err}"))
