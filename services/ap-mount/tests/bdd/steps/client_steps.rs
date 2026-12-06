@@ -323,6 +323,7 @@ async fn right_ascension_reads_the_controllers(world: &mut ApMountWorld) {
 /// Two of the poll's status reads land after this step begins, counted in
 /// the command log: the poll has read what changed before it.
 #[given("the poll has read the controller twice")]
+#[when("the poll has read the controller twice")]
 async fn poll_read_twice(world: &mut ApMountWorld) {
     let from = world.log_len().await;
     world.wait_for_ticks_after(from, 2).await;

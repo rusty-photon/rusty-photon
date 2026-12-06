@@ -57,8 +57,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | west     |
     When the service starts
-    And 2 polling intervals pass
-    Then the controller received ":RT9#" since the note
+    Then ":RT9#" reaches the controller after the note
 
   Scenario: Tracking true past a limit opens a grace for the slew that follows
     Given the configuration sets "mount.guard.tracking_grace" to "5s"
@@ -132,7 +131,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | west     |
     When the service starts
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
     And the controller is now "unparked and tracking"
     Given the command log is noted
@@ -160,8 +159,7 @@ Feature: The guard
       | declination_degrees | 60.0     |
       | pier_side           | west     |
     When the service starts
-    And 2 polling intervals pass
-    Then the controller received ":RT9#" since the note
+    Then ":RT9#" reaches the controller after the note
 
   @wip
   Scenario: A single value beside its table goes unused, and the start says so
@@ -176,7 +174,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | west     |
     When the service starts
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
     And the controller is now "unparked and tracking"
     And the service log holds an info line naming "west_limit_hours"
@@ -216,8 +214,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | west     |
     When the service starts
-    And 2 polling intervals pass
-    Then the controller received ":RT9#" since the note
+    Then ":RT9#" reaches the controller after the note
 
   @wip
   Scenario: An east excursion within the west limit is left tracking
@@ -228,7 +225,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | east     |
     When the service starts
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
     And the controller is now "unparked and tracking"
 
@@ -241,8 +238,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | east     |
     When the service starts
-    And 2 polling intervals pass
-    Then the controller received ":RT9#" since the note
+    Then ":RT9#" reaches the controller after the note
 
   @wip
   Scenario Outline: Where :pS# reads East the smallest west limit of the table holds
@@ -269,7 +265,7 @@ Feature: The guard
       | declination_degrees | 40.0         |
       | pier_side           | <side>       |
     When the service starts
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller <outcome> ":RT9#" since the note
 
     Examples:
@@ -294,7 +290,7 @@ Feature: The guard
       | declination_degrees | 20.0     |
       | pier_side           | east     |
     When the service starts
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
     And the controller is now "unparked and tracking"
 
@@ -325,7 +321,7 @@ Feature: The guard
     And a running ap-mount service
     And the command log is noted
     When the controller changes to tracking at azimuth 90.0 degrees and altitude 25.0 degrees
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
 
   @wip
@@ -352,6 +348,6 @@ Feature: The guard
     And a running ap-mount service
     And the command log is noted
     When the controller changes to tracking at azimuth 90.0 degrees and altitude 20.0 degrees
-    And 2 polling intervals pass
+    And the poll has read the controller twice
     Then the controller did not receive ":RT9#" since the note
     And the service log holds an info line naming "min_altitude_degrees"
