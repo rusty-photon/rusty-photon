@@ -193,15 +193,49 @@ pub struct GradingThresholds {
 It has **two constructors and exactly one derivation**:
 
 - `TargetSlug::from_display_name(&str)` is the only way a human-readable
-  name becomes a slug. Whitespace runs collapse to a single `-`, the
-  result is lower-cased, and anything outside `[a-z0-9-]` is rejected:
-  `"NGC 7000"` → `ngc-7000`, `"Comet Test"` → `comet-test`. It is
-  idempotent, since a valid slug contains no whitespace to collapse.
+  name becomes a slug:
+  1. The name folds to ASCII by `rp_vocabulary::fold_to_ascii`
+     ([rp-vocabulary.md § The ASCII form of a name](rp-vocabulary.md#the-ascii-form-of-a-name)),
+     the fold rp writes FITS cards with. Accented letters lose their
+     accents (`é` → `e`, `ñ` → `n`), typographic dashes and quotes become
+     `-` and `'`, and invisible copy-paste characters drop. So an
+     editor's en dash or a pasted zero-width space derives what the
+     plain spelling does.
+  2. Apostrophes are dropped, so a possessive stays one word.
+  3. A `+` directly before a digit, a declination's sign as in
+     `"J2059+4432"` or `"BD+60 2522"`, becomes `p`. A minus cannot do
+     the same, because `-` is the slug's own separator, kept as written.
+  4. Every run of whitespace or of any other character outside
+     `[A-Za-z0-9-]` is a word break, and that includes a letter that has
+     no ASCII decomposition, such as `ß`, `ø` or a non-Latin letter.
+  5. The words are lower-cased and joined with a single `-`.
+
+  | Name | Slug |
+  |---|---|
+  | `"NGC 7000"` | `ngc-7000` |
+  | `"Comet Test"` | `comet-test` |
+  | `"Pleiades (M45)"` | `pleiades-m45` |
+  | `"Barnard's Loop"` | `barnards-loop` |
+  | `"NGC 2264 / Cone"` | `ngc-2264-cone` |
+  | `"Sh2-155 (Cave)"` | `sh2-155-cave` |
+  | `"Hélix"` | `helix` |
+  | `"J2059+4432"` | `j2059p4432` |
+  | `"J0530-0045"` | `j0530-0045` |
+
+  It is idempotent: a valid slug is a single word of `[a-z0-9-]`, so
+  re-deriving one is a no-op. That is also why a hyphen in the name is
+  kept as written, never collapsed or trimmed. A name that leaves
+  nothing to join, with no ASCII letter, digit or hyphen after folding,
+  such as `"(?)"` or a name written wholly in a non-Latin script, has no
+  slug to derive and is refused. `TargetSlugError::NothingToDerive`
+  names the name. The display name itself keeps every character. Only
+  the slug is derived from it.
 - `TargetSlug::new(&str)` parses an already-canonical token. It
-  lower-cases and validates, but **rejects whitespace** rather than
-  normalizing it — the error names the slug `from_display_name` would
-  have produced, so a caller who passed a display name to a `slug`
-  parameter is told what to use instead.
+  lower-cases and validates, but **rejects whitespace and every other
+  character outside `[a-z0-9-]`** rather than normalizing it. The error
+  names the slug `from_display_name` derives from the same input, so a
+  caller who passed a display name to a `slug` parameter, such as
+  `"Pleiades (M45)"`, is told to use `pleiades-m45`.
 
 Splitting them this way is deliberate. Two constructors that each
 accepted a name and answered *differently* — one stripping whitespace,
@@ -755,7 +789,9 @@ Happy path:
 Errors:
 
 - **Invalid slug** — `TargetSlug::new` rejects empty, whitespace, or
-  out-of-charset input (caller-side, before `upsert`).
+  out-of-charset input, naming the slug `from_display_name` derives
+  from it; `from_display_name` refuses a name that leaves nothing to
+  derive a slug from (both caller-side, before `upsert`).
 - **Newer on-disk schema** — `UnsupportedSchemaVersion` rather than
   lossy load.
 - **Encode/storage faults** — surfaced as the corresponding
@@ -797,7 +833,8 @@ Crate-root attributes match the sibling crates:
 ## Testing
 
 - **Unit (in-crate):** `Target`/`AcquisitionGoal` serde round-trip;
-  `TargetSlug` normalization + rejection; `upsert` overwrites rather than
+  `TargetSlug` derivation, normalization and rejection, with property
+  tests of the derivation; `upsert` overwrites rather than
   duplicates; `delete` of present vs absent; `set_goals` replaces;
   reopening preserves data; the schema-version check passes the current
   and an older version and refuses a newer one, and `open` refuses a
@@ -817,7 +854,7 @@ Crate-root attributes match the sibling crates:
 | Crate | Purpose |
 |---|---|
 | `redb` | embedded ACID key-value store (the file format) |
-| `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`; `schema` feature off, so the store stays schemars-free |
+| `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`, and `fold_to_ascii`, the fold a slug is derived from; `schema` feature off, so the store stays schemars-free |
 | `serde` / `serde_json` | value encoding inside `redb` |
 | `humantime-serde` | `exposure_duration` (`Duration`) config/value encoding |
 | `derive_more` | `Display` derive for `TargetSlug` |

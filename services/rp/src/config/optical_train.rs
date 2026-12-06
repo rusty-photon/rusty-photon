@@ -141,9 +141,11 @@ impl TryFrom<f64> for ObstructionMm {
 /// rp.md § Optical Trains), e.g. `Takahashi FSQ-106EDX4` — the FITS
 /// header's `TELESCOP`.
 ///
-/// Validated at load to what one FITS string card can carry once its
-/// typographic dashes, quotes and spaces fold to ASCII, as every
-/// free-text card's do: 1 to 68 printable ASCII characters, an
+/// Validated at load to what one FITS string card can carry once it
+/// folds to ASCII by `rp_vocabulary::fold_to_ascii`, as every free-text
+/// card does (typographic dashes, quotes and spaces become their ASCII
+/// look-alikes, accents drop, invisible characters go): 1 to 68
+/// printable ASCII characters, an
 /// apostrophe counting twice because FITS doubles it. A name the card
 /// could not hold is a load error rather than a header card silently
 /// dropped at capture time. The name itself is kept as written; the
@@ -169,7 +171,7 @@ impl TelescopeName {
         // failure — so config and header cannot drift apart.
         rp_fits::writer::Keyword::new(
             "TELESCOP",
-            rp_fits::writer::KeywordValue::Str(rp_fits::writer::fold_to_ascii(&value)),
+            rp_fits::writer::KeywordValue::Str(rp_vocabulary::fold_to_ascii(&value)),
         )
         .map_err(|e| {
             // The refusal is about the value, not the keyword: drop the
@@ -461,6 +463,9 @@ mod tests {
         // An editor's en dash folds on the card; the name keeps it.
         let name = TelescopeName::try_new("Celestron C11 \u{2013} EdgeHD".to_string()).unwrap();
         assert_eq!(name.as_str(), "Celestron C11 \u{2013} EdgeHD");
+        // So does an accent.
+        let name = TelescopeName::try_new("T\u{e9}lescope \u{c9}lite".to_string()).unwrap();
+        assert_eq!(name.as_str(), "T\u{e9}lescope \u{c9}lite");
         TelescopeName::try_new("x".repeat(68)).unwrap();
         // 66 characters plus an apostrophe is exactly 68 on the card.
         TelescopeName::try_new(format!("{}'", "x".repeat(66))).unwrap();

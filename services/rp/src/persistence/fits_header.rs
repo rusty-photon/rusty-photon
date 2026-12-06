@@ -8,14 +8,15 @@
 //! pixel array, not the exposure. The sidecar is the record, and `rp`
 //! never reads a fact back from the header (rp.md §"Ground rules").
 //! A card whose source is absent is left out, never written as a
-//! placeholder. Free text has its typographic punctuation folded to
-//! ASCII; a value `rp-fits` still refuses (`Hα`, one longer than a
-//! card) drops only that card — no header problem fails a capture. `DOC_ID` is not built here: [`super::fits`] stamps
+//! placeholder. Free text has its typographic punctuation and its
+//! accents folded to ASCII by `rp_vocabulary::fold_to_ascii`, the fold a
+//! target's slug is derived from; a value `rp-fits` still refuses (`Hα`,
+//! one longer than a card) drops only that card — no header problem fails a capture. `DOC_ID` is not built here: [`super::fits`] stamps
 //! it on every write.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use rp_fits::writer::{fold_to_ascii, real_as_written, Keyword, KeywordValue};
-use rp_vocabulary::FrameType;
+use rp_fits::writer::{real_as_written, Keyword, KeywordValue};
+use rp_vocabulary::{fold_to_ascii, FrameType};
 use tracing::debug;
 
 use super::document::{
@@ -1165,6 +1166,19 @@ mod tests {
         assert_eq!(
             value_of(&cards, "OBJECT"),
             Some(KeywordValue::Str("Pleiades - M45".into()))
+        );
+    }
+
+    /// `add_target` accepts an accented display name; its frames still
+    /// carry `OBJECT`, folded as the slug is.
+    #[test]
+    fn an_accented_target_name_keeps_its_object_card() {
+        let mut doc = full_document();
+        doc.target.as_mut().unwrap().display_name = Some("H\u{e9}lix".to_string());
+        let cards = cards(&doc);
+        assert_eq!(
+            value_of(&cards, "OBJECT"),
+            Some(KeywordValue::Str("Helix".into()))
         );
     }
 

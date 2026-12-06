@@ -6,7 +6,8 @@ Feature: Deep-sky workflow document
   already holds), then a dispatch loop that asks
   get_next_target after every frame — on a target change it slews,
   optionally plate-solve-centers and auto-focuses, optionally starts
-  guiding, then captures one frame per pass, records it via
+  guiding; on a filter change that keeps the target it focuses through
+  the new filter; then it captures one frame per pass, records it via
   record_exposure, and dithers on the dither_every cadence — ending at
   the max_frames budget, at dawn, or when every target's integration
   goal is met, stopping guiding, optionally parking, and warming the
@@ -155,6 +156,30 @@ Feature: Deep-sky workflow document
     # simulator's starless frames (the document try-wraps focus_train
     # and continues on a failed sweep).
     And the SSE stream should show exactly 2 "focus_started" events
+
+  Scenario: A filter change within a target's plan refocuses the imaging train
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target whose integration goals are 2 "Red" then 2 "Green" 1-second frames
+    And the simulated mount matches the site and points at the first target
+    And rp is running with a camera, a mount, a focuser, a filter wheel, and session-runner running the "deep_sky" workflow with parameters:
+      | max_frames                | 0     |
+      | focus                     | true  |
+      | refocus_every             | 0     |
+      | refocus_hfr_factor        | 0     |
+      | refocus_temperature_delta | 0     |
+      | centering                 | false |
+      | park_on_finish            | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # The session ends through rp's derived progress once both goals
+    # are met. The first filter change comes with the target's
+    # acquisition, whose focus is the only one it gets; the second,
+    # Red to Green on the same target, is followed by a focus of its
+    # own. The refocus rules are off, so nothing else focuses.
+    Then the run ends within 240 seconds
+    And the SSE stream should show exactly 2 "filter_switch" events
+    And the SSE stream should show exactly 2 "focus_started" events
+    And at least 1 "focus_started" event should follow the second "filter_switch" on the stream
 
   Scenario: A due meridian flip re-slews to the target between exposures, never during one
     Given a running Alpaca simulator
