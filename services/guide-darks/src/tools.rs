@@ -25,7 +25,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use rp_mcp_client::lease::{RunLease, RENEW_EVERY};
+use rp_mcp_client::lease::RunLease;
 
 use crate::config::Config;
 use crate::error::Result as DarksResult;
@@ -196,15 +196,9 @@ async fn build(
             cleanup: &cleanup,
         };
         let body = workflow::build_guide_darks(rig, &guider, &config, &params, progress.as_ref());
-        let renewals = async {
-            loop {
-                tokio::time::sleep(RENEW_EVERY).await;
-                cleanup.renew_lease().await;
-            }
-        };
         tokio::select! {
             outcome = body => outcome,
-            () = renewals => unreachable!("the renewals never end"),
+            never = cleanup.keep_lease_renewed() => match never {},
         }
     }
     .await;

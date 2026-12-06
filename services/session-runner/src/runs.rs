@@ -1160,7 +1160,7 @@ impl Pass<'_> {
                 // Renewed while no call is in flight, as through a `wait`.
                 tokio::select! {
                     outcome = run => outcome,
-                    () = held.keep_renewed(self.mcp) => unreachable!("the renewals never end"),
+                    never = held.keep_renewed(self.mcp) => match never {},
                 }
             }
             None => {

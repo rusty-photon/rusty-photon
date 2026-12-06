@@ -19,12 +19,13 @@
 //! an operator's release the run puts nothing back, and only its securing
 //! calls, the cover closed and the panel off, still go.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rp_mcp_client::lease::{Call, Carry, Met, RunLease};
+use rp_mcp_client::lease::{Call, Carry, Met, RunLease, RENEW_EVERY};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
 use rp_vocabulary::Binning;
 use serde::Deserialize;
@@ -146,6 +147,15 @@ impl McpClient {
         };
         if let Err(e) = self.send::<Value>("renew_train_lease", args).await {
             debug!(error = %e, "a renewal of the train lease failed");
+        }
+    }
+
+    /// Renew the lease every [`RENEW_EVERY`], for as long as the future
+    /// is polled: it never ends.
+    pub async fn keep_lease_renewed(&self) -> Infallible {
+        loop {
+            tokio::time::sleep(RENEW_EVERY).await;
+            self.renew_lease().await;
         }
     }
 
