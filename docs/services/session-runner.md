@@ -1212,8 +1212,11 @@ with no civil darkness that night) is skipped with a `warn!`.
    `cooler_warmup_complete`, for at most `warmup_timeout`. A power-up
    restarts and reconnects a service whose output was already on, and a
    `zwo-camera` connect runs `ASIInitCamera`, which stops a running TEC
-   abruptly ([zwo-camera.md](zwo-camera.md), C5). No cooler runs again
-   before the cooldown, so a wedge retry finds none running. Then `power_up {settle}` switches every daily output on,
+   abruptly ([zwo-camera.md](zwo-camera.md), C5). No cooler `rp` commands
+   runs again before the cooldown, so a wedge retry finds none reading
+   running. A QHY600M runs its own from power-on, at a low drive no driver
+   reports ([qhy-camera.md](qhy-camera.md#cooling), K5), so a wedge retry
+   cuts that one running, as every cut of its power does. Then `power_up {settle}` switches every daily output on,
    restarts each service with a device on them and connects every
    device. A device that fails to connect is logged at `warn!` and the
    night goes on without it, while `rp`'s reconnect supervisor goes on
@@ -1408,7 +1411,12 @@ retry, the schedule takes off its list:
   `cooler_running` reads the TEC's drive as well as `CoolerOn`, which a
   driver can hold in its process alone: `qhy-camera` reads `CoolerOn`
   false in a process started after the cooler was engaged, while its TEC
-  regulates on. `null`, a camera with no cooler, cuts;
+  regulates on. A cooler the camera runs on its own, which no driver
+  reports, reads `false`: a QHY600M runs one from power-on at a low drive
+  ([qhy-camera.md](qhy-camera.md#cooling), K5), so an output that feeds
+  one `rp` did not cool is cut with it running, about 12 °C below the
+  focuser's probe, and on one `rp` did cool the warm-up's closing `CoolerOn(false)`
+  has stopped it. `null`, a camera with no cooler, cuts;
 - every output that feeds a camera the schedule cannot read: one `rp`
   holds no session with, after a `connect_device` for it has failed, or
   one whose `get_camera_info` fails. It stays on until `warmup_timeout`

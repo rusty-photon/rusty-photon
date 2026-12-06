@@ -1,0 +1,26 @@
+01:51:01 untouched ccd=20.4 pwr=0.0 on=false I=0.32A P=3.9W amb=22.22
+01:51:11 untouched ccd=20.3 pwr=0.0 on=false I=0.28A P=3.4W amb=22.2
+01:51:22 untouched ccd=20.3 pwr=0.0 on=false I=0.3A P=3.68W amb=22.2
+01:51:32 untouched ccd=20.3 pwr=0.0 on=false I=0.3A P=3.68W amb=22.21
+01:51:42 untouched ccd=20.3 pwr=0.0 on=false I=0.29A P=3.54W amb=22.19
+01:51:52 untouched ccd=20.2 pwr=0.0 on=false I=0.3A P=3.68W amb=22.21
+01:52:02 CoolerOn(false): {"E":0,"M":""}
+01:52:02 after-off ccd=20.2 pwr=0.0 on=false I=0.33A P=4.04W amb=22.2
+01:52:12 after-off ccd=20.2 pwr=0.0 on=false I=0.32A P=3.9W amb=22.22
+01:52:22 after-off ccd=20.2 pwr=0.0 on=false I=0.31A P=3.76W amb=22.22
+01:52:32 after-off ccd=20.1 pwr=0.0 on=false I=0.3A P=3.68W amb=22.21
+01:52:42 after-off ccd=20.1 pwr=0.0 on=false I=0.31A P=3.76W amb=22.23
+01:52:52 after-off ccd=20.1 pwr=0.0 on=false I=0.33A P=4.04W amb=22.23
+01:53:02 after-off ccd=20.1 pwr=0.0 on=false I=0.32A P=3.9W amb=22.2
+01:53:12 after-off ccd=20.1 pwr=0.0 on=false I=0.34A P=4.16W amb=22.22
+01:53:22 after-off ccd=20.0 pwr=0.0 on=false I=0.32A P=3.9W amb=22.22
+01:53:32 after-off ccd=20.0 pwr=0.0 on=false I=0.3A P=3.68W amb=22.21
+01:53:42 after-off ccd=20.0 pwr=0.0 on=false I=0.29A P=3.54W amb=22.22
+01:53:52 after-off ccd=20.0 pwr=0.0 on=false I=0.32A P=3.9W amb=22.21
+01:54:02 after-off ccd=20.0 pwr=0.0 on=false I=0.32A P=3.9W amb=22.22
+01:54:12 after-off ccd=19.9 pwr=0.0 on=false I=0.29A P=3.54W amb=22.22
+01:54:22 after-off ccd=19.9 pwr=0.0 on=false I=0.32A P=3.68W amb=22.21
+01:54:32 after-off ccd=19.9 pwr=0.0 on=false I=0.31A P=3.76W amb=22.21
+01:54:42 after-off ccd=19.9 pwr=0.0 on=false I=0.3A P=3.68W amb=22.22
+01:54:52 after-off ccd=19.9 pwr=0.0 on=false I=0.31A P=3.76W amb=22.21
+01:55:02 phase B done

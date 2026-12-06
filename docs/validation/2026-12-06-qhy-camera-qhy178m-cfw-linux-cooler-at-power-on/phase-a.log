@@ -1,0 +1,162 @@
+01:38:07.816 amb=22.16 cut USB A (DC3 already off): {"E":0,"M":""}
+01:41:07.954 amb=22.17 DC3 on: {"E":0,"M":""}
+01:41:10.092 amb=22.17 USB A on (T0): {"E":0,"M":""}
+01:41:40.231 amb=22.19 waiting unopened; qhy on bus: 1
+01:42:10.260 amb=22.16 waiting unopened; qhy on bus: 1
+01:42:40.294 amb=22.18 waiting unopened; qhy on bus: 1
+01:43:10.324 amb=22.16 waiting unopened; qhy on bus: 1
+01:43:40.370 amb=22.16 waiting unopened; qhy on bus: 1
+01:44:10.399 amb=22.17 waiting unopened; qhy on bus: 1
+01:44:40.425 amb=22.17 waiting unopened; qhy on bus: 1
+01:45:10.452 amb=22.19 waiting unopened; qhy on bus: 1
+01:45:25.588 qhy-camera serving; connecting camera 0
+01:45:25.589 connect: {"E":0,"M":""} (T1)
+01:45:25.902 ccd=22.4 pwr=0.0 on=false amb=22.19
+01:45:27.923 ccd=22.4 pwr=0.0 on=false
+01:45:29.946 ccd=22.4 pwr=0.0 on=false
+01:45:31.967 ccd=22.3 pwr=0.0 on=false
+01:45:33.989 ccd=22.3 pwr=0.0 on=false
+01:45:36.020 ccd=22.3 pwr=0.0 on=false amb=22.19
+01:45:38.042 ccd=22.3 pwr=0.0 on=false
+01:45:40.064 ccd=22.2 pwr=0.0 on=false
+01:45:42.085 ccd=22.2 pwr=0.0 on=false
+01:45:44.106 ccd=22.2 pwr=0.0 on=false
+01:45:46.133 ccd=22.2 pwr=0.0 on=false amb=22.19
+01:45:48.154 ccd=22.1 pwr=0.0 on=false
+01:45:50.176 ccd=22.1 pwr=0.0 on=false
+01:45:52.199 ccd=22.1 pwr=0.0 on=false
+01:45:54.221 ccd=22.0 pwr=0.0 on=false
+01:45:56.251 ccd=22.0 pwr=0.0 on=false amb=22.17
+01:45:58.270 ccd=22.0 pwr=0.0 on=false
+01:46:00.290 ccd=21.9 pwr=0.0 on=false
+01:46:02.311 ccd=21.9 pwr=0.0 on=false
+01:46:04.334 ccd=21.9 pwr=0.0 on=false
+01:46:06.362 ccd=21.9 pwr=0.0 on=false amb=22.19
+01:46:08.382 ccd=21.8 pwr=0.0 on=false
+01:46:10.402 ccd=21.8 pwr=0.0 on=false
+01:46:12.422 ccd=21.8 pwr=0.0 on=false
+01:46:14.443 ccd=21.8 pwr=0.0 on=false
+01:46:16.471 ccd=21.8 pwr=0.0 on=false amb=22.21
+01:46:18.492 ccd=21.8 pwr=0.0 on=false
+01:46:20.515 ccd=21.7 pwr=0.0 on=false
+01:46:22.537 ccd=21.7 pwr=0.0 on=false
+01:46:24.561 ccd=21.7 pwr=0.0 on=false
+01:46:26.616 ccd=21.7 pwr=0.0 on=false amb=22.19
+01:46:28.681 ccd=21.6 pwr=0.0 on=false
+01:46:30.737 ccd=21.6 pwr=0.0 on=false
+01:46:32.772 ccd=21.6 pwr=0.0 on=false
+01:46:34.809 ccd=21.6 pwr=0.0 on=false
+01:46:36.851 ccd=21.6 pwr=0.0 on=false amb=22.2
+01:46:38.883 ccd=21.6 pwr=0.0 on=false
+01:46:40.932 ccd=21.5 pwr=0.0 on=false
+01:46:42.962 ccd=21.5 pwr=0.0 on=false
+01:46:44.984 ccd=21.5 pwr=0.0 on=false
+01:46:47.013 ccd=21.5 pwr=0.0 on=false amb=22.19
+01:46:49.032 ccd=21.5 pwr=0.0 on=false
+01:46:51.055 ccd=21.4 pwr=0.0 on=false
+01:46:53.077 ccd=21.4 pwr=0.0 on=false
+01:46:55.098 ccd=21.4 pwr=0.0 on=false
+01:46:57.126 ccd=21.4 pwr=0.0 on=false amb=22.21
+01:46:59.147 ccd=21.4 pwr=0.0 on=false
+01:47:01.170 ccd=21.4 pwr=0.0 on=false
+01:47:03.195 ccd=21.4 pwr=0.0 on=false
+01:47:05.215 ccd=21.3 pwr=0.0 on=false
+01:47:07.242 ccd=21.3 pwr=0.0 on=false amb=22.21
+01:47:09.263 ccd=21.3 pwr=0.0 on=false
+01:47:11.282 ccd=21.3 pwr=0.0 on=false
+01:47:13.303 ccd=21.3 pwr=0.0 on=false
+01:47:15.324 ccd=21.3 pwr=0.0 on=false
+01:47:17.352 ccd=21.3 pwr=0.0 on=false amb=22.19
+01:47:19.374 ccd=21.2 pwr=0.0 on=false
+01:47:21.396 ccd=21.2 pwr=0.0 on=false
+01:47:23.421 ccd=21.2 pwr=0.0 on=false
+01:47:25.445 ccd=21.2 pwr=0.0 on=false
+01:47:27.475 ccd=21.2 pwr=0.0 on=false amb=22.21
+01:47:29.502 ccd=21.2 pwr=0.0 on=false
+01:47:31.566 ccd=21.2 pwr=0.0 on=false
+01:47:33.600 ccd=21.2 pwr=0.0 on=false
+01:47:35.620 ccd=21.1 pwr=0.0 on=false
+01:47:37.649 ccd=21.1 pwr=0.0 on=false amb=22.2
+01:47:39.670 ccd=21.1 pwr=0.0 on=false
+01:47:41.706 ccd=21.1 pwr=0.0 on=false
+01:47:43.727 ccd=21.1 pwr=0.0 on=false
+01:47:45.750 ccd=21.1 pwr=0.0 on=false
+01:47:47.791 ccd=21.1 pwr=0.0 on=false amb=22.21
+01:47:49.822 ccd=21.1 pwr=0.0 on=false
+01:47:51.845 ccd=21.1 pwr=0.0 on=false
+01:47:53.866 ccd=21.0 pwr=0.0 on=false
+01:47:55.885 ccd=21.0 pwr=0.0 on=false
+01:47:57.914 ccd=21.0 pwr=0.0 on=false amb=22.21
+01:47:59.933 ccd=21.0 pwr=0.0 on=false
+01:48:01.956 ccd=21.0 pwr=0.0 on=false
+01:48:03.976 ccd=21.0 pwr=0.0 on=false
+01:48:05.999 ccd=21.0 pwr=0.0 on=false
+01:48:08.029 ccd=21.0 pwr=0.0 on=false amb=22.21
+01:48:10.050 ccd=21.0 pwr=0.0 on=false
+01:48:12.070 ccd=21.0 pwr=0.0 on=false
+01:48:14.092 ccd=20.9 pwr=0.0 on=false
+01:48:16.114 ccd=20.9 pwr=0.0 on=false
+01:48:18.142 ccd=20.9 pwr=0.0 on=false amb=22.19
+01:48:20.163 ccd=20.9 pwr=0.0 on=false
+01:48:22.183 ccd=20.9 pwr=0.0 on=false
+01:48:24.206 ccd=20.9 pwr=0.0 on=false
+01:48:26.231 ccd=20.9 pwr=0.0 on=false
+01:48:28.260 ccd=20.9 pwr=0.0 on=false amb=22.2
+01:48:30.283 ccd=20.9 pwr=0.0 on=false
+01:48:32.305 ccd=20.9 pwr=0.0 on=false
+01:48:34.327 ccd=20.9 pwr=0.0 on=false
+01:48:36.354 ccd=20.8 pwr=0.0 on=false
+01:48:38.382 ccd=20.8 pwr=0.0 on=false amb=22.2
+01:48:40.404 ccd=20.8 pwr=0.0 on=false
+01:48:42.435 ccd=20.8 pwr=0.0 on=false
+01:48:44.458 ccd=20.8 pwr=0.0 on=false
+01:48:46.480 ccd=20.8 pwr=0.0 on=false
+01:48:48.508 ccd=20.8 pwr=0.0 on=false amb=22.2
+01:48:50.530 ccd=20.8 pwr=0.0 on=false
+01:48:52.561 ccd=20.8 pwr=0.0 on=false
+01:48:54.584 ccd=20.8 pwr=0.0 on=false
+01:48:56.607 ccd=20.8 pwr=0.0 on=false
+01:48:58.637 ccd=20.8 pwr=0.0 on=false amb=22.19
+01:49:00.661 ccd=20.8 pwr=0.0 on=false
+01:49:02.687 ccd=20.8 pwr=0.0 on=false
+01:49:04.708 ccd=20.8 pwr=0.0 on=false
+01:49:06.734 ccd=20.8 pwr=0.0 on=false
+01:49:08.769 ccd=20.7 pwr=0.0 on=false amb=22.21
+01:49:10.802 ccd=20.7 pwr=0.0 on=false
+01:49:12.826 ccd=20.7 pwr=0.0 on=false
+01:49:14.846 ccd=20.7 pwr=0.0 on=false
+01:49:16.868 ccd=20.7 pwr=0.0 on=false
+01:49:18.896 ccd=20.7 pwr=0.0 on=false amb=22.2
+01:49:20.918 ccd=20.7 pwr=0.0 on=false
+01:49:22.940 ccd=20.7 pwr=0.0 on=false
+01:49:24.969 ccd=20.7 pwr=0.0 on=false
+01:49:26.989 ccd=20.7 pwr=0.0 on=false
+01:49:29.018 ccd=20.7 pwr=0.0 on=false amb=22.2
+01:49:31.038 ccd=20.7 pwr=0.0 on=false
+01:49:33.062 ccd=20.7 pwr=0.0 on=false
+01:49:35.084 ccd=20.6 pwr=0.0 on=false
+01:49:37.106 ccd=20.6 pwr=0.0 on=false
+01:49:39.139 ccd=20.6 pwr=0.0 on=false amb=22.21
+01:49:41.164 ccd=20.6 pwr=0.0 on=false
+01:49:43.190 ccd=20.6 pwr=0.0 on=false
+01:49:45.214 ccd=20.6 pwr=0.0 on=false
+01:49:47.236 ccd=20.6 pwr=0.0 on=false
+01:49:49.270 ccd=20.6 pwr=0.0 on=false amb=22.19
+01:49:51.292 ccd=20.6 pwr=0.0 on=false
+01:49:53.322 ccd=20.6 pwr=0.0 on=false
+01:49:55.366 ccd=20.6 pwr=0.0 on=false
+01:49:57.399 ccd=20.6 pwr=0.0 on=false
+01:49:59.426 ccd=20.6 pwr=0.0 on=false amb=22.21
+01:50:01.448 ccd=20.6 pwr=0.0 on=false
+01:50:03.472 ccd=20.5 pwr=0.0 on=false
+01:50:05.506 ccd=20.5 pwr=0.0 on=false
+01:50:07.528 ccd=20.5 pwr=0.0 on=false
+01:50:09.561 ccd=20.5 pwr=0.0 on=false amb=22.2
+01:50:11.590 ccd=20.5 pwr=0.0 on=false
+01:50:13.613 ccd=20.5 pwr=0.0 on=false
+01:50:15.652 ccd=20.5 pwr=0.0 on=false
+01:50:17.673 ccd=20.5 pwr=0.0 on=false
+01:50:19.703 ccd=20.5 pwr=0.0 on=false amb=22.22
+01:50:21.724 ccd=20.5 pwr=0.0 on=false
+01:50:23.747 ccd=20.5 pwr=0.0 on=false
+01:50:25.768 phase A done
