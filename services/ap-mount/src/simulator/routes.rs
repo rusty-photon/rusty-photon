@@ -6,13 +6,30 @@
 //!   applied.
 //! - `GET /debug/v1/mock-commands`: every frame received, in order, each a
 //!   [`LoggedFrame`].
+//! - `GET /debug/v1/mock-state-record`: whether the state record's file
+//!   holds what the driver's memory holds, a [`RecordView`]. The driver
+//!   writes the file on a thread of its own, after a request that changed
+//!   the record may have answered, so a test reads the file once this says
+//!   it is written.
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
 
 use super::state::{LoggedFrame, StatePatch, StateView};
 use super::Simulator;
+use crate::state_record::StateRecord;
+
+/// What `GET /debug/v1/mock-state-record` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordView {
+    /// Whether the file holds what memory holds.
+    pub written: bool,
+}
 
 /// The routes, over `simulator`.
 pub fn routes(simulator: Simulator) -> Router {
@@ -36,6 +53,19 @@ async fn apply(
 
 async fn commands(State(simulator): State<Simulator>) -> Json<Vec<LoggedFrame>> {
     Json(simulator.commands())
+}
+
+/// The state record's route, over the `record` the driver holds.
+pub fn state_record_routes(record: Arc<StateRecord>) -> Router {
+    Router::new()
+        .route("/debug/v1/mock-state-record", get(record_view))
+        .with_state(record)
+}
+
+async fn record_view(State(record): State<Arc<StateRecord>>) -> Json<RecordView> {
+    // No wait: the caller polls, so a stalled disk never holds a request.
+    let written = record.written_within(Duration::ZERO).await;
+    Json(RecordView { written })
 }
 
 #[cfg(test)]
@@ -100,6 +130,45 @@ mod tests {
         .await;
         assert!(status.is_client_error());
         assert!(sim.view().parked);
+    }
+
+    #[tokio::test]
+    async fn test_get_state_record_reads_written_once_the_file_holds_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (record, _) = StateRecord::open(dir.path().join("r.json"));
+        let record = Arc::new(record);
+        record.set_verdict(crate::state_record::Verdict::Uninitialized);
+        assert!(record.written_within(Duration::from_secs(5)).await);
+        let (status, body) = call(
+            state_record_routes(record),
+            "GET",
+            "/debug/v1/mock-state-record",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let view: RecordView = serde_json::from_slice(&body).unwrap();
+        assert_eq!(view, RecordView { written: true });
+    }
+
+    #[tokio::test]
+    async fn test_get_state_record_reads_unwritten_while_the_disk_refuses_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("sub");
+        std::fs::write(&blocker, "a file where a directory must be").unwrap();
+        let (record, _) = StateRecord::open(blocker.join("r.json"));
+        let record = Arc::new(record);
+        record.set_verdict(crate::state_record::Verdict::Uninitialized);
+        let (status, body) = call(
+            state_record_routes(record),
+            "GET",
+            "/debug/v1/mock-state-record",
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let view: RecordView = serde_json::from_slice(&body).unwrap();
+        assert_eq!(view, RecordView { written: false });
     }
 
     #[tokio::test]

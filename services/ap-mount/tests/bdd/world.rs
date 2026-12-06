@@ -6,9 +6,11 @@
 //! (`--simulator-state <file>`, a JSON patch of the simulator's state), and
 //! mounts `/debug/v1/mock-state` and `/debug/v1/mock-commands`, through
 //! which the steps change the controller while the service runs and read
-//! every frame it received. The steps judge frames with `ap-gto-protocol`'s
-//! own parser and classification, so a command the driver gains is held to
-//! the contract by its class.
+//! every frame it received, and `/debug/v1/mock-state-record`, which says
+//! when the state record's file holds what the driver's memory holds. The
+//! steps judge frames with `ap-gto-protocol`'s own parser and
+//! classification, so a command the driver gains is held to the contract by
+//! its class.
 //!
 //! A scenario or feature is `@wip` until the part of the driver it covers
 //! lands, and the runner skips it.
@@ -48,6 +50,12 @@ const DEBUG_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Whole-request budget for one call to a `/debug/v1/*` route.
 const DEBUG_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a step waits for the driver's writer thread to put what memory
+/// holds into the state record's file, on a runner whose disk may be
+/// loaded: the request that changed the record waits for the write only
+/// up to the service's own bound.
+const RECORD_WRITE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The ASCOM error codes the feature files name.
 pub const ERROR_CODES: [(&str, u16); 7] = [
@@ -644,7 +652,49 @@ impl ApMountWorld {
         self.page = Some((status, response.text().await.unwrap_or_default()));
     }
 
-    pub fn read_state_record(&mut self) -> Value {
+    /// Whether the state record's file holds what the driver's memory
+    /// holds, or why the fetch failed: a reload retires the server it is
+    /// fetched from, and the new one serves once it has announced its port.
+    async fn try_state_record_written(&self) -> Result<bool, String> {
+        let response = debug_client()
+            .get(format!("{}/debug/v1/mock-state-record", self.base_url()))
+            .send()
+            .await
+            .map_err(|e| format!("GET /debug/v1/mock-state-record: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "GET /debug/v1/mock-state-record: {}",
+                response.status()
+            ));
+        }
+        let view: Value = response
+            .json()
+            .await
+            .map_err(|e| format!("the state record's view does not parse: {e}"))?;
+        view["written"]
+            .as_bool()
+            .ok_or_else(|| format!("the state record's view holds no `written`: {view}"))
+    }
+
+    /// The state record's file, once it holds what the driver's memory
+    /// holds: every change the steps before made, the writer thread having
+    /// caught up with them.
+    pub async fn read_state_record(&mut self) -> Value {
+        let until = tokio::time::Instant::now() + RECORD_WRITE_DEADLINE;
+        loop {
+            let last_error = match self.try_state_record_written().await {
+                Ok(true) => break,
+                Ok(false) => None,
+                Err(e) => Some(e),
+            };
+            assert!(
+                tokio::time::Instant::now() < until,
+                "the state record's file did not hold what memory holds within \
+                 {RECORD_WRITE_DEADLINE:?}{}",
+                last_error.map_or_else(String::new, |e| format!("; the last fetch failed: {e}"))
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
         let path = self.state_record_path();
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));

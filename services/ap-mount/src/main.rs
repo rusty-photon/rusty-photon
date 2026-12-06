@@ -146,7 +146,13 @@ fn main() -> ServiceResult {
                         simulator.clone(),
                         timeout,
                     )))
-                    .with_routes(ap_mount::simulator::routes::routes(simulator.clone()));
+                    .with_routes(
+                        ap_mount::simulator::routes::routes(simulator.clone()).merge(
+                            ap_mount::simulator::routes::state_record_routes(
+                                carried.state_record(&state_record_path),
+                            ),
+                        ),
+                    );
                 let bound = builder.build().await?;
                 let reloaded = Arc::new(AtomicBool::new(false));
                 let stop = {

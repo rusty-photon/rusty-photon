@@ -87,10 +87,11 @@ fn page_shows(world: &mut ApMountWorld, text: String) {
     assert!(body.contains(&text), "the page does not show {text:?}");
 }
 
-/// The dotted `path` in the state record holds `value`.
+/// The dotted `path` in the state record holds `value`, read once the file
+/// holds what the driver's memory holds.
 #[then(expr = "the state record holds {string} as {string}")]
-fn state_record_holds_as(world: &mut ApMountWorld, path: String, value: String) {
-    let record = world.read_state_record();
+async fn state_record_holds_as(world: &mut ApMountWorld, path: String, value: String) {
+    let record = world.read_state_record().await;
     let found = path
         .split('.')
         .fold(&record, |node, part| node.get(part).unwrap_or(&Value::Null));
