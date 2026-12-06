@@ -50,6 +50,17 @@ pub fn mechanical_hour_angle(hour_angle_hours: f64, side: PierSide) -> f64 {
     }
 }
 
+/// `value` rounded to `decimals` places for a message.
+///
+/// An interpolated limit would otherwise print its binary residue
+/// (`11.666666666666666`), while a value written with no more than
+/// `decimals` places prints as written. A negative zero prints as `0`.
+#[must_use]
+pub fn shown(value: f64, decimals: i32) -> f64 {
+    let scale = 10_f64.powi(decimals);
+    (value * scale).round() / scale + 0.0
+}
+
 /// `y` at `x` on the line through `(x0, y0)` and `(x1, y1)`.
 fn interpolate(x: f64, (x0, y0): (f64, f64), (x1, y1): (f64, f64)) -> f64 {
     (x - x0).mul_add((y1 - y0) / (x1 - x0), y0)
@@ -148,8 +159,9 @@ impl std::fmt::Display for Breach {
                 field,
             } => write!(
                 f,
-                "the mechanical hour angle {mechanical_hours:+.4} h is past the west limit \
-                 {limit_hours} h of {field} into the counterweight-up zone"
+                "the mechanical hour angle {mechanical_hours:+.6} h is past the west limit \
+                 {} h of {field} into the counterweight-up zone",
+                shown(*limit_hours, 6)
             ),
             Self::Floor {
                 altitude_degrees,
@@ -157,8 +169,8 @@ impl std::fmt::Display for Breach {
                 field,
             } => write!(
                 f,
-                "the altitude {altitude_degrees:+.4}° is below the horizon {floor_degrees}° of \
-                 {field}"
+                "the altitude {altitude_degrees:+.6}° is below the horizon {}° of {field}",
+                shown(*floor_degrees, 6)
             ),
         }
     }
@@ -244,6 +256,13 @@ impl GuardLimits {
             HorizonLimit::Floor(floor) => (*floor, MIN_ALTITUDE),
             HorizonLimit::Profile(points) => (profile_altitude(points, azimuth), HORIZON),
         }
+    }
+
+    /// Whether the horizon is judged at an azimuth: a profile's is, a
+    /// floor's is not.
+    #[must_use]
+    pub const fn judges_azimuth(&self) -> bool {
+        matches!(self.horizon, HorizonLimit::Profile(_))
     }
 
     /// The single values a table leaves unused, by their fields.
@@ -588,6 +607,12 @@ mod tests {
     }
 
     #[test]
+    fn test_only_a_profile_judges_the_azimuth() {
+        assert!(!limits().judges_azimuth());
+        assert!(with_profile(vec![point(0.0, 10.0)]).judges_azimuth());
+    }
+
+    #[test]
     fn test_unused_single_values_are_the_ones_a_table_replaces() {
         assert_eq!(limits().unused_single_values(), Vec::<&str>::new());
         let both = GuardLimits::from(GuardConfig {
@@ -609,6 +634,31 @@ mod tests {
         assert!(close(limits().lowest_horizon(), 0.0));
         let l = with_profile(vec![point(0.0, 10.0), point(90.0, -3.0)]);
         assert!(close(l.lowest_horizon(), -3.0));
+    }
+
+    #[test]
+    fn test_shown_rounds_an_interpolated_value_and_keeps_a_written_one() {
+        assert_eq!(shown(35.0 / 3.0, 2).to_string(), "11.67");
+        assert_eq!(shown(0.5, 4).to_string(), "0.5");
+        assert_eq!(shown(-0.0001, 2).to_string(), "0");
+    }
+
+    #[test]
+    fn test_breach_names_an_interpolated_limit_rounded() {
+        let l = with_profile(vec![point(0.0, 10.0), point(90.0, 15.0)]);
+        let breach = l.breach(None, Some(5.0), Some(30.0)).unwrap();
+        assert!(
+            breach.to_string().contains("horizon 11.666667° of"),
+            "{breach}"
+        );
+        let t = with_table(vec![row(0.0, 0.5, 0.25), row(30.0, 1.5, 0.25)]);
+        let breach = t
+            .breach(Some(&reading(1.5, PierSide::West)), Some(40.0), None)
+            .unwrap();
+        assert!(
+            breach.to_string().contains("west limit 1.166667 h of"),
+            "{breach}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
