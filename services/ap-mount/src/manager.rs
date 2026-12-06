@@ -801,9 +801,11 @@ async fn run_guard(
 }
 
 /// The guard's read again under the motion lock: the status, the pointing,
-/// the altitude and the azimuth, each stored, and the limit they are past.
-/// The azimuth is read with the altitude, so that a horizon profile judges
-/// the altitude at the azimuth it was read at.
+/// the altitude and, under a horizon profile, the azimuth, each stored, and
+/// the limit they are past. The azimuth is read with the altitude so that a
+/// profile judges the altitude at the azimuth it was read at; under a floor
+/// it is not read, so that a failing `:GZ#` holds back no stop it has no
+/// part in.
 async fn guard_fresh_read(
     context: &Context,
     wire: Wire<'_>,
@@ -815,9 +817,11 @@ async fn guard_fresh_read(
             return None;
         }
     };
+    let azimuth = context.guard.judges_azimuth().then_some(Read::Azimuth);
     for read in POSE_READS
         .into_iter()
-        .chain([Read::Altitude, Read::Azimuth])
+        .chain(std::iter::once(Read::Altitude))
+        .chain(azimuth)
     {
         if let Err(e) = context.read(wire, read).await {
             debug!("the guard's fresh read failed: {e}");

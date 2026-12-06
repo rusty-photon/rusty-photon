@@ -53,8 +53,8 @@ pub fn mechanical_hour_angle(hour_angle_hours: f64, side: PierSide) -> f64 {
 /// `value` rounded to `decimals` places for a message.
 ///
 /// An interpolated limit would otherwise print its binary residue
-/// (`11.666666666666666`), while a value the operator wrote prints as
-/// written. A negative zero prints as `0`.
+/// (`11.666666666666666`), while a value written with no more than
+/// `decimals` places prints as written. A negative zero prints as `0`.
 #[must_use]
 pub fn shown(value: f64, decimals: i32) -> f64 {
     let scale = 10_f64.powi(decimals);
@@ -170,7 +170,7 @@ impl std::fmt::Display for Breach {
             } => write!(
                 f,
                 "the altitude {altitude_degrees:+.4}° is below the horizon {}° of {field}",
-                shown(*floor_degrees, 2)
+                shown(*floor_degrees, 4)
             ),
         }
     }
@@ -256,6 +256,13 @@ impl GuardLimits {
             HorizonLimit::Floor(floor) => (*floor, MIN_ALTITUDE),
             HorizonLimit::Profile(points) => (profile_altitude(points, azimuth), HORIZON),
         }
+    }
+
+    /// Whether the horizon is judged at an azimuth: a profile's is, a
+    /// floor's is not.
+    #[must_use]
+    pub const fn judges_azimuth(&self) -> bool {
+        matches!(self.horizon, HorizonLimit::Profile(_))
     }
 
     /// The single values a table leaves unused, by their fields.
@@ -600,6 +607,12 @@ mod tests {
     }
 
     #[test]
+    fn test_only_a_profile_judges_the_azimuth() {
+        assert!(!limits().judges_azimuth());
+        assert!(with_profile(vec![point(0.0, 10.0)]).judges_azimuth());
+    }
+
+    #[test]
     fn test_unused_single_values_are_the_ones_a_table_replaces() {
         assert_eq!(limits().unused_single_values(), Vec::<&str>::new());
         let both = GuardLimits::from(GuardConfig {
@@ -634,7 +647,10 @@ mod tests {
     fn test_breach_names_an_interpolated_limit_rounded() {
         let l = with_profile(vec![point(0.0, 10.0), point(90.0, 15.0)]);
         let breach = l.breach(None, Some(5.0), Some(30.0)).unwrap();
-        assert!(breach.to_string().contains("horizon 11.67° of"), "{breach}");
+        assert!(
+            breach.to_string().contains("horizon 11.6667° of"),
+            "{breach}"
+        );
         let t = with_table(vec![row(0.0, 0.5, 0.25), row(30.0, 1.5, 0.25)]);
         let breach = t
             .breach(Some(&reading(1.5, PierSide::West)), Some(40.0), None)
