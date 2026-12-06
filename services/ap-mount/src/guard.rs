@@ -159,9 +159,9 @@ impl std::fmt::Display for Breach {
                 field,
             } => write!(
                 f,
-                "the mechanical hour angle {mechanical_hours:+.4} h is past the west limit \
+                "the mechanical hour angle {mechanical_hours:+.6} h is past the west limit \
                  {} h of {field} into the counterweight-up zone",
-                shown(*limit_hours, 4)
+                shown(*limit_hours, 6)
             ),
             Self::Floor {
                 altitude_degrees,
@@ -169,8 +169,8 @@ impl std::fmt::Display for Breach {
                 field,
             } => write!(
                 f,
-                "the altitude {altitude_degrees:+.4}° is below the horizon {}° of {field}",
-                shown(*floor_degrees, 4)
+                "the altitude {altitude_degrees:+.6}° is below the horizon {}° of {field}",
+                shown(*floor_degrees, 6)
             ),
         }
     }
@@ -648,7 +648,7 @@ mod tests {
         let l = with_profile(vec![point(0.0, 10.0), point(90.0, 15.0)]);
         let breach = l.breach(None, Some(5.0), Some(30.0)).unwrap();
         assert!(
-            breach.to_string().contains("horizon 11.6667° of"),
+            breach.to_string().contains("horizon 11.666667° of"),
             "{breach}"
         );
         let t = with_table(vec![row(0.0, 0.5, 0.25), row(30.0, 1.5, 0.25)]);
@@ -656,7 +656,7 @@ mod tests {
             .breach(Some(&reading(1.5, PierSide::West)), Some(40.0), None)
             .unwrap();
         assert!(
-            breach.to_string().contains("west limit 1.1667 h of"),
+            breach.to_string().contains("west limit 1.166667 h of"),
             "{breach}"
         );
     }
