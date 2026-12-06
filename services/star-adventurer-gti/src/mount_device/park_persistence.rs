@@ -319,10 +319,10 @@ pub fn write_atomically(path: &Path, contents: &str) -> crate::error::Result<()>
     use std::io::Write;
 
     // Temp file must live in the **same directory** as the destination
-    // so `persist` can use POSIX `rename` (atomic on the same
-    // filesystem) rather than copy-and-delete. Fall back to the
-    // current dir if the path has no parent (e.g. a bare filename),
-    // which is what Path::parent returns Some("") for — coerce to ".".
+    // so the rename stays on one filesystem, where it is atomic. Fall
+    // back to the current dir if the path has no parent (e.g. a bare
+    // filename), which is what Path::parent returns Some("") for —
+    // coerce to ".".
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -337,7 +337,9 @@ pub fn write_atomically(path: &Path, contents: &str) -> crate::error::Result<()>
     tmp.as_file()
         .sync_all()
         .map_err(|e| StarAdvError::Config(format!("fsync temp file: {e}")))?;
-    tmp.persist(path)
+    // Replaces the file even while another process holds it open for
+    // reading, which `tempfile`'s own `persist` cannot on Windows.
+    rusty_photon_config::persist_replacing(tmp.into_temp_path(), path)
         .map_err(|e| StarAdvError::Config(format!("atomic rename to {}: {e}", path.display())))?;
     // fsync the parent directory so the rename itself is durable.
     // Windows can't open a directory as a regular file handle, so this

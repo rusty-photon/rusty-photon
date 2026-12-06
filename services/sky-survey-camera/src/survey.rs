@@ -238,8 +238,8 @@ pub async fn try_cache_store(cache_dir: PathBuf, key: String, bytes: Vec<u8>) {
             // staging_path Drop guard cleans up the partial.
             return;
         }
-        if let Err(e) = staging_path.persist(&target) {
-            warn!(?target, error = %e.error, "cache rename failed");
+        if let Err(e) = rusty_photon_config::persist_replacing(staging_path, &target) {
+            warn!(?target, error = %e, "cache rename failed");
         }
     })
     .await;

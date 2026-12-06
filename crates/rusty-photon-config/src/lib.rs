@@ -442,8 +442,41 @@ const fn preserve_owner_and_mode(
 pub fn save(path: &Path, value: &Value) -> std::io::Result<()> {
     let (tmp, parent) = stage_pretty_json(path, value)?;
     preserve_owner_and_mode(path, &tmp)?;
-    tmp.persist(path).map_err(|e| e.error)?;
+    persist_replacing(tmp.into_temp_path(), path)?;
     sync_dir(parent)
+}
+
+/// Rename the staged file onto `path`, replacing the file there — even one another process holds
+/// open for reading.
+///
+/// Every atomic write in the workspace commits through this; `clippy.toml` disallows
+/// `tempfile`'s `persist` in its favour.
+///
+/// On Windows `persist` is a bare `MoveFileExW`, which is refused with `ERROR_ACCESS_DENIED` while
+/// any other handle holds the destination open (a reader of the file, a test polling it, an
+/// indexer). [`std::fs::rename`] retries that refusal with a POSIX-semantics rename, which
+/// replaces the file the way `rename(2)` does: the reader keeps the contents it opened. A reader
+/// that opened the file without delete sharing still refuses the replace.
+///
+/// The caller stages and fsyncs the file in `path`'s directory, and fsyncs the directory after
+/// the rename where it wants the rename durable.
+///
+/// # Errors
+///
+/// Returns the error from clearing the staged file's temporary attribute (Windows) or from the
+/// rename. The staged file is removed either way, best effort after a failed rename.
+pub fn persist_replacing(staged: tempfile::TempPath, path: &Path) -> std::io::Result<()> {
+    // `keep` disarms the drop guard and, on Windows, clears the temporary-file attribute
+    // `tempfile` creates the file with; when it fails, the `TempPath` it hands back drops and
+    // removes the file.
+    let staged = staged.keep().map_err(|e| e.error)?;
+    if let Err(e) = std::fs::rename(&staged, path) {
+        // The staged file holds nothing the destination needs; a failed removal only leaves an
+        // orphan beside it.
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Persist `default` at `path` if no config file exists there yet, so a
@@ -1232,6 +1265,46 @@ mod tests {
             .filter(|e| e.file_name() != "s.json")
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files present");
+    }
+
+    /// A staged file in `dir` holding `body`.
+    fn staged(dir: &Path, body: &[u8]) -> tempfile::TempPath {
+        use std::io::Write as _;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).unwrap();
+        tmp.write_all(body).unwrap();
+        tmp.into_temp_path()
+    }
+
+    #[test]
+    fn persist_replacing_replaces_a_file_a_reader_holds_open() {
+        use std::io::Read as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(&path, "old").unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+
+        persist_replacing(staged(dir.path(), b"new"), &path).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mut held = String::new();
+        reader.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "old", "the reader keeps the file it opened");
+    }
+
+    #[test]
+    fn persist_replacing_failure_removes_the_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at the destination refuses the rename on every platform.
+        let path = dir.path().join("s.json");
+        std::fs::create_dir(&path).unwrap();
+
+        persist_replacing(staged(dir.path(), b"new"), &path).unwrap_err();
+
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("s.json")]);
     }
 
     #[test]

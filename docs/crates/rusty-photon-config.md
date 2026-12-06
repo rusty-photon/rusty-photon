@@ -23,6 +23,12 @@ and this document does not.
 - Load the file as the service's configuration type (`load_file`), with errors
   that say what is actually wrong.
 - Save atomically, keeping the replaced file's owner and mode (`save`).
+- Rename a staged file into place, replacing the file there even while
+  another process holds it open for reading (`persist_replacing`). Every
+  atomic write in the workspace commits through it, and `clippy.toml`
+  disallows `tempfile`'s `persist`: on Windows that is a bare `MoveFileExW`,
+  refused with `ERROR_ACCESS_DENIED` while any other handle holds the
+  destination open.
 
 ## `ConfigFile`: what a config file must hold
 

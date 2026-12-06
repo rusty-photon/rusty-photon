@@ -358,11 +358,9 @@ fn document_key(segments: &[String]) -> String {
 }
 
 /// The workspace atomic-write pattern, as in `rp`'s
-/// `persistence::document::write_sidecar_sync`, with a rename that also
-/// replaces a file another process holds open for reading. Shared with
-/// the run manifest (`crate::runs`) and the night's state
-/// (`crate::night::state`), which must survive the same crashes the
-/// blackboard does.
+/// `persistence::document::write_sidecar_sync`. Shared with the run
+/// manifest (`crate::runs`) and the night's state (`crate::night::state`),
+/// which must survive the same crashes the blackboard does.
 pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), BlackboardError> {
     let write_err = |message: String| BlackboardError::Write {
         path: final_path.to_path_buf(),
@@ -384,24 +382,10 @@ pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), Blackbo
     tmp.as_file()
         .sync_all()
         .map_err(|e| write_err(e.to_string()))?;
-    // `keep` disarms the guard and, on Windows, clears the temporary-file
-    // attribute `tempfile` creates the staging file with, as `persist`
-    // would. The rename is `std::fs::rename` rather than `persist`: on
-    // Windows `persist` is a bare `MoveFileExW`, which is refused with
-    // `ERROR_ACCESS_DENIED` while any other handle holds the destination
-    // open (a reader of the blackboard, an indexer, a virus scan), where
-    // `std::fs::rename` falls back to a POSIX-semantics rename that
-    // replaces the file as `rename(2)` does — the reader keeps the old
-    // contents. A reader that opened the file without delete sharing
-    // still refuses the replace; that refusal is the reader's.
-    let (staged_file, staged) = tmp.keep().map_err(|e| write_err(e.error.to_string()))?;
-    drop(staged_file);
-    if let Err(e) = std::fs::rename(&staged, final_path) {
-        // The staging file holds nothing the destination needs; a failed
-        // removal only leaves an orphan beside it.
-        let _ = std::fs::remove_file(&staged);
-        return Err(write_err(e.to_string()));
-    }
+    // Replaces the file even while a reader of the blackboard holds it
+    // open, which `tempfile`'s own `persist` cannot on Windows.
+    rusty_photon_config::persist_replacing(tmp.into_temp_path(), final_path)
+        .map_err(|e| write_err(e.to_string()))?;
     // fsync the parent directory so the rename itself is durable. Windows
     // cannot open a directory as a regular file handle, so unix-only.
     #[cfg(unix)]

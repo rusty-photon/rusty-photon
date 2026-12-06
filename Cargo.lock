@@ -4623,6 +4623,7 @@ name = "rp-fits"
 version = "0.1.0"
 dependencies = [
  "fitsrs",
+ "rusty-photon-config",
  "tempfile",
  "thiserror 2.0.21",
 ]

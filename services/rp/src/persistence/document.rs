@@ -810,13 +810,15 @@ fn write_sidecar_sync(final_path: &Path, body: &[u8]) -> Result<()> {
     // `NamedTempFile::new_in(parent)` gives us an OS-generated unique name
     // (so two concurrent writers can't collide on the staging path) and a
     // `Drop` guard that removes the staging file on panic or early return.
-    // `persist` disarms the guard on success.
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(body)?;
     // fsync the file data so a crash after rename cannot surface a renamed-
     // but-zero-length sidecar.
     tmp.as_file().sync_all()?;
-    tmp.persist(final_path).map_err(|e| RpError::Io(e.error))?;
+    // Replaces the sidecar even while another process holds it open for
+    // reading, which `tempfile`'s own `persist` cannot on Windows.
+    rusty_photon_config::persist_replacing(tmp.into_temp_path(), final_path)
+        .map_err(RpError::Io)?;
     // fsync the parent directory so the rename itself is durable. Windows
     // can't open a directory as a regular file handle, so this is unix-only.
     #[cfg(unix)]
