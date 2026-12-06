@@ -46,8 +46,8 @@ pub mod train_leases;
 mod webhook;
 
 pub use alpaca_stub::{
-    AlpacaDeviceStub, FocuserProbe, StubDevice, STUB_CAMERA_HEIGHT_PX, STUB_CAMERA_MAX_ADU,
-    STUB_CAMERA_PIXEL_SIZE_UM, STUB_CAMERA_WIDTH_PX,
+    AlpacaDeviceStub, FocuserProbe, SensorAnswer, StubDevice, STUB_CAMERA_HEIGHT_PX,
+    STUB_CAMERA_MAX_ADU, STUB_CAMERA_PIXEL_SIZE_UM, STUB_CAMERA_WIDTH_PX,
 };
 pub use computed_sky::ComputedSky;
 pub use config::{

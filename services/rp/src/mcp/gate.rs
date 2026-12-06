@@ -117,6 +117,8 @@ pub const UNGATED: &[&str] = &[
     "get_guiding_stats",
     // safety
     "get_safety_status",
+    // observing conditions
+    "get_observing_conditions",
     // cooling
     "start_cooldown",
     "start_warmup",
