@@ -394,7 +394,8 @@ impl MountDevice {
             );
             return Err(ApMountError::InvalidValue(format!(
                 "the target's altitude {altitude:.2}° at azimuth {azimuth:.1}° is below the \
-                 guard's horizon {horizon}° there ({field})"
+                 guard's horizon {}° there ({field})",
+                crate::guard::shown(horizon, 2)
             )));
         }
         Ok(())

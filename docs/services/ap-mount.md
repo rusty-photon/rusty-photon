@@ -1541,7 +1541,9 @@ stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
 the reading and the limit's value there: the single value, or the
 table's at the reading's declination or azimuth, or its smallest W where
-`:pS#` reads `East`. `Tracking` then reads false. The
+`:pS#` reads `East`. The stop, and a slew's refusal below the horizon, name
+the limit rounded to 0.0001 h or 0.01°, so that a value interpolated from
+a table does not print its binary residue. `Tracking` then reads false. The
 guard parks nothing, flips nothing and slews nothing: what comes next is
 the operator's or the workflow's.
 
