@@ -2791,7 +2791,8 @@ and RM4:
   (8 in live mode), re-sends the SDK's stored gain, offset and USB traffic,
   and forces DDR on; it starts one more sensor-status thread per call (the
   SDK's own, until the handle closes). When `qhyccd.ini` sets
-  `disable_auto_cooler=true` it sets the cooler PWM to 0 on every call. Its
+  `disable_auto_cooler=true` it sets the cooler PWM to 0 on every call; with
+  the key `false`, the default, it sends the cooler nothing (K5). Its
   single-frame path on the QHY600 sleeps 0.4 s.
 - The QHY600 class reports **11** modes, all 9600x6422 except mode 5
   (`Bin3*3Mode (hardware)`, 3200x2144), and four of them named
@@ -2901,6 +2902,31 @@ and mode 5's size — but the Windows `qhyccd.dll` itself has not been read.
   without one the CFW probe opens and closes each camera without `InitQHYCCD`
   (C0). So a client's connect is the only init a running TEC
   meets.
+- **K5.** **A QHY600M runs its own cooler from power-on, and the SDK does not
+  report it.** With its 12 V on, the camera drives its TEC before anything
+  opens it, at a low, fixed drive. On rig2 that is about 0.14 A of the 12 V
+  output's current, where the SDK's regulation at full drive adds about
+  1.2 A. It holds the sensor about 12 °C below the focuser's temperature
+  probe, and follows the probe through the night. While it runs,
+  `CoolerPower` (the SDK's `CurPWM`) reads 0 and `CoolerOn` reads false, so
+  only the sensor's temperature shows it, and `rp`'s `cooler_running` reads
+  false ([rp.md](rp.md#warm-up-start_warmup)). This is the *auto cooler*
+  that `qhyccd.ini`'s `disable_auto_cooler` turns off. `InitQHYCCD` acts on
+  that key only when it is `true`, by setting the drive to zero, and sends
+  the cooler nothing when it is `false` (§ What a readout-mode change is to
+  the SDK). So the first open neither starts the camera's cooler nor stops it.
+  `CoolerOn(false)` stops it, since K4's manual PWM of 0 takes the drive
+  away. `SetCCDTemperature` or `CoolerOn(true)` replaces it with the SDK's
+  regulation, as on any camera. The service leaves `disable_auto_cooler` at
+  its default. Set, the key would also switch off a client's cooler at every
+  connect, a reconnect's included (K4), and stopping the camera's own cooler
+  at a connect is an actuation on connect (C5). The QHY178M runs no cooler of
+  its own. Four minutes after power-on its sensor read the room's
+  temperature at its first open, and its 12 V drew what it draws with the
+  manual PWM at 0. Both are measured in the
+  [QHY600M record](../validation/2026-12-06-qhy-camera-qhy600m-cfw-windows-cooler-at-power-on/README.md)
+  and the
+  [QHY178M record](../validation/2026-12-06-qhy-camera-qhy178m-cfw-linux-cooler-at-power-on/README.md).
 
 ### Sensor type
 

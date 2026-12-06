@@ -1,0 +1,135 @@
+02:04:48 found: QHY600 off, USB1=1.0, I600=0.0A amb=24.3 night-lines=10
+02:04:48 QHY600 12V on (T0): E=0 
+02:04:59 unopened I600=1.0979166666666667A amb=24.3
+02:05:09 unopened I600=0.9645833333333333A amb=24.3
+02:05:19 unopened I600=0.9645833333333333A amb=24.3 c601=1
+02:05:29 unopened I600=0.9520833333333333A amb=24.3
+02:05:39 unopened I600=0.9270833333333334A amb=24.3
+02:05:49 unopened I600=0.9645833333333333A amb=24.3 c601=1
+02:05:59 unopened I600=0.9270833333333334A amb=24.3
+02:06:09 unopened I600=0.9520833333333333A amb=24.3
+02:06:19 unopened I600=0.9520833333333333A amb=24.3 c601=1
+02:06:29 unopened I600=0.9395833333333333A amb=24.3
+02:06:39 unopened I600=0.9145833333333333A amb=24.3
+02:06:50 unopened I600=0.9270833333333334A amb=24.3 c601=1
+02:07:00 unopened I600=0.9395833333333333A amb=24.2
+02:07:10 unopened I600=0.9270833333333334A amb=24.3
+02:07:20 unopened I600=0.9520833333333333A amb=24.2 c601=1
+02:07:30 unopened I600=0.9395833333333333A amb=24.2
+02:07:40 unopened I600=0.9520833333333333A amb=24.2
+02:07:50 unopened I600=0.9270833333333334A amb=24.2 c601=1
+02:08:00 unopened I600=0.9145833333333333A amb=24.3
+02:08:10 unopened I600=0.8916666666666667A amb=24.2
+02:08:20 unopened I600=0.9395833333333333A amb=24.2 c601=1
+02:08:30 unopened I600=0.9395833333333333A amb=24.3
+02:08:40 unopened I600=0.9520833333333333A amb=24.3
+02:08:50 unopened I600=0.9520833333333333A amb=24.3 c601=1
+02:08:50 restarting qhy-camera
+02:08:55 connect (T1): E=0 
+02:08:57 opened ccd=5.1 pwr=0.0 on=False I600=0.9520833333333333A amb=24.3
+02:08:59 opened ccd=5.1 pwr=0.0 on=False I600=0.9520833333333333A amb=24.3
+02:09:01 opened ccd=5.1 pwr=0.0 on=False I600=0.9895833333333334A amb=24.3
+02:09:03 opened ccd=5.1 pwr=0.0 on=False I600=0.9895833333333334A amb=24.3
+02:09:05 opened ccd=5.1 pwr=0.0 on=False I600=0.9895833333333334A amb=24.3
+02:09:07 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:09 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:11 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:13 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:15 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:17 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:19 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:21 opened ccd=5.0 pwr=0.0 on=False I600=1.025A amb=24.3
+02:09:23 opened ccd=5.0 pwr=0.0 on=False I600=1.025A amb=24.3
+02:09:25 opened ccd=5.0 pwr=0.0 on=False I600=1.025A amb=24.3
+02:09:27 opened ccd=5.0 pwr=0.0 on=False I600=1.0375A amb=24.2
+02:09:29 opened ccd=5.0 pwr=0.0 on=False I600=1.0375A amb=24.2
+02:09:31 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.2
+02:09:33 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.2
+02:09:35 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.2
+02:09:37 opened ccd=5.0 pwr=0.0 on=False I600=1.05A amb=24.3
+02:09:39 opened ccd=5.0 pwr=0.0 on=False I600=1.05A amb=24.3
+02:09:41 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:43 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:45 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:47 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:49 opened ccd=5.0 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:09:51 opened ccd=5.0 pwr=0.0 on=False I600=1.0A amb=24.3
+02:09:53 opened ccd=5.0 pwr=0.0 on=False I600=1.0A amb=24.3
+02:09:55 opened ccd=5.0 pwr=0.0 on=False I600=1.025A amb=24.3
+02:09:57 opened ccd=5.0 pwr=0.0 on=False I600=1.025A amb=24.3
+02:09:59 opened ccd=5.1 pwr=0.0 on=False I600=1.025A amb=24.3
+02:10:01 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:03 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:05 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:07 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:09 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:11 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:13 opened ccd=5.1 pwr=0.0 on=False I600=1.0125A amb=24.3
+02:10:15 opened ccd=5.1 pwr=0.0 on=False I600=1.0375A amb=24.3
+02:10:18 opened ccd=5.1 pwr=0.0 on=False I600=1.0375A amb=24.3
+02:10:20 opened ccd=5.1 pwr=0.0 on=False I600=1.0375A amb=24.3
+02:10:22 opened ccd=5.1 pwr=0.0 on=False I600=0.9895833333333334A amb=24.3
+02:10:24 opened ccd=5.1 pwr=0.0 on=False I600=0.9895833333333334A amb=24.3
+02:10:26 opened ccd=5.1 pwr=0.0 on=False I600=1.025A amb=24.2
+02:10:28 opened ccd=5.1 pwr=0.0 on=False I600=1.025A amb=24.2
+02:10:30 opened ccd=5.1 pwr=0.0 on=False I600=1.025A amb=24.2
+02:10:32 opened ccd=5.1 pwr=0.0 on=False I600=1.0A amb=24.2
+02:10:34 opened ccd=5.1 pwr=0.0 on=False I600=1.0A amb=24.2
+02:10:36 opened ccd=5.1 pwr=0.0 on=False I600=1.0A amb=24.3
+02:10:38 CoolerOn(false): E=0 
+02:10:38 off ccd=5.1 pwr=0.0 on=False I600=1.0A amb=24.3
+02:10:40 off ccd=5.2 pwr=0.0 on=False I600=1.0A amb=24.3
+02:10:42 off ccd=5.5 pwr=0.0 on=False I600=0.8666666666666667A amb=24.3
+02:10:44 off ccd=5.8 pwr=0.0 on=False I600=0.8666666666666667A amb=24.3
+02:10:46 off ccd=6.0 pwr=0.0 on=False I600=0.8916666666666667A amb=24.3
+02:10:48 off ccd=6.3 pwr=0.0 on=False I600=0.8916666666666667A amb=24.3
+02:10:50 off ccd=6.5 pwr=0.0 on=False I600=0.8916666666666667A amb=24.3
+02:10:52 off ccd=6.7 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:10:54 off ccd=6.9 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:10:56 off ccd=7.1 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:10:58 off ccd=7.3 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:00 off ccd=7.5 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:02 off ccd=7.8 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:04 off ccd=7.9 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:06 off ccd=8.1 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:08 off ccd=8.3 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:10 off ccd=8.4 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:12 off ccd=8.6 pwr=0.0 on=False I600=0.8666666666666667A amb=24.3
+02:11:14 off ccd=8.7 pwr=0.0 on=False I600=0.8666666666666667A amb=24.3
+02:11:16 off ccd=8.9 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:18 off ccd=9.0 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:20 off ccd=9.2 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:22 off ccd=9.3 pwr=0.0 on=False I600=0.8541666666666666A amb=24.3
+02:11:24 off ccd=9.4 pwr=0.0 on=False I600=0.8541666666666666A amb=24.3
+02:11:26 off ccd=9.6 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:28 off ccd=9.7 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:30 off ccd=9.8 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:32 off ccd=10.0 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:34 off ccd=10.1 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:36 off ccd=10.2 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:38 off ccd=10.3 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:40 off ccd=10.4 pwr=0.0 on=False I600=0.8541666666666666A amb=24.3
+02:11:42 off ccd=10.5 pwr=0.0 on=False I600=0.8541666666666666A amb=24.3
+02:11:44 off ccd=10.6 pwr=0.0 on=False I600=0.8541666666666666A amb=24.3
+02:11:46 off ccd=10.7 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:11:48 control: SetCCDTemperature(1): E=0  CoolerOn(true): E=0 
+02:11:52 driven ccd=10.9 pwr=100.0 on=True I600=0.8666666666666667A amb=24.3
+02:11:56 driven ccd=9.8 pwr=100.0 on=True I600=2.0875A amb=24.3
+02:12:00 driven ccd=8.5 pwr=88.23529411764706 on=True I600=2.027083333333333A amb=24.3
+02:12:04 driven ccd=7.3 pwr=74.11764705882354 on=True I600=2.027083333333333A amb=24.3
+02:12:08 driven ccd=5.7 pwr=83.52941176470588 on=True I600=2.064583333333333A amb=24.3
+02:12:12 driven ccd=4.8 pwr=90.19607843137256 on=True I600=2.0395833333333333A amb=24.3
+02:12:16 driven ccd=3.9 pwr=94.11764705882352 on=True I600=2.0520833333333335A amb=24.3
+02:12:20 driven ccd=3.1 pwr=96.07843137254902 on=True I600=2.0395833333333333A amb=24.3
+02:12:20 CoolerOn(false): E=0 
+02:12:24 off2 ccd=2.5 pwr=0.0 on=False I600=2.0395833333333333A amb=24.3
+02:12:28 off2 ccd=2.3 pwr=0.0 on=False I600=1.4520833333333334A amb=24.3
+02:12:32 off2 ccd=1.9 pwr=0.0 on=False I600=1.4416666666666667A amb=24.3
+02:12:37 off2 ccd=1.9 pwr=0.0 on=False I600=1.0375A amb=24.3
+02:12:41 off2 ccd=2.3 pwr=0.0 on=False I600=1.0375A amb=24.3
+02:12:45 off2 ccd=2.5 pwr=0.0 on=False I600=1.0375A amb=24.3
+02:12:49 off2 ccd=3.3 pwr=0.0 on=False I600=0.8541666666666666A amb=24.3
+02:12:53 off2 ccd=4.0 pwr=0.0 on=False I600=0.8791666666666667A amb=24.3
+02:12:53 restore QHY600 12V off: E=0 
+02:13:02 qhy-camera restarted
+02:13:02 final: QHY600=0.0 USB1=1.0 I600=0.0A camera0 connected=False night-lines=10

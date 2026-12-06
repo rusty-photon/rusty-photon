@@ -1,0 +1,13 @@
+01:55:21 SetCCDTemperature(0): {"E":0,"M":""} CoolerOn(true): {"E":0,"M":""}
+01:55:30 driven ccd=17.4 pwr=100.0 on=true I=0.31A amb=22.22
+01:55:38 driven ccd=6.1 pwr=86.66666666666667 on=true I=2.5A amb=22.21
+01:55:46 driven ccd=0.3 pwr=26.27450980392157 on=true I=1.01A amb=22.22
+01:55:54 driven ccd=1.4 pwr=40.3921568627451 on=true I=0.63A amb=22.22
+01:56:02 driven ccd=-0.0 pwr=34.90196078431372 on=true I=0.93A amb=22.21
+01:56:02 CoolerOn(false): {"E":0,"M":""}
+01:56:10 off ccd=4.2 pwr=0.0 on=false I=0.3A amb=22.22
+01:56:18 off ccd=8.6 pwr=0.0 on=false I=0.3A amb=22.22
+01:56:26 off ccd=11.6 pwr=0.0 on=false I=0.29A amb=22.22
+01:56:34 off ccd=13.5 pwr=0.0 on=false I=0.31A amb=22.2
+01:56:42 off ccd=14.8 pwr=0.0 on=false I=0.31A amb=22.2
+01:56:42 phase C done
