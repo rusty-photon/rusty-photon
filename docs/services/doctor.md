@@ -827,7 +827,7 @@ reaches the join exactly as the config spells it.
 
 | Check | Status | Trigger |
 |---|---|---|
-| `joins.client-transport` | fail | Any of: the client's scheme doesn't match the target's `server.tls` state (`http` against a TLS-on target, or `https` against a plain-HTTP one) — the connection fails outright; the target's certificate **is** the ACME wildcard while the client's host is loopback — the wildcard's only SAN is `*.<domain>`, so hostname verification fails no matter the scheme; or the scheme matches, the target's certificate is doctor's self-signed CA (not the publicly-trusted ACME wildcard — judged the way `tls.expiry` distinguishes them, by the resolved cert file's name), and the client has no CA-trust field pointed at it (ui-htmx's per-target `ca_cert_path`; the single top-level `ca_cert` of rp, the guider and sentinel; each MCP client's `ca_cert` beside its `service_auth` pair) — the TLS handshake fails validation. All grade `fail`, mirroring `tls.paths`: a definite break, not a hardware-style installed/enabled split. |
+| `joins.client-transport` | fail | Any of: the client's scheme doesn't match the target's `server.tls` state (`http` against a TLS-on target, or `https` against a plain-HTTP one) — the connection fails outright; the target's certificate **is** the ACME wildcard while the client's host is loopback — the wildcard's only SAN is `*.<domain>`, so hostname verification fails no matter the scheme; or the scheme matches, the target's certificate is doctor's self-signed CA (not the publicly-trusted ACME wildcard — judged the way `tls.expiry` distinguishes them, by the resolved cert file's name), and the client has no CA-trust field pointed at it (ui-htmx's per-target `ca_cert_path`; the single top-level `ca_cert` of rp, the guider and sentinel; each MCP client's `ca_cert` beside its `service_auth` pair) — the TLS handshake fails validation. Wherever `tls.stale-ca-pin` removes doctor's pins — `acme.json` reads, the wildcard pair exists, and no staging withholding stands — that last leg plans no pin: the client trusts the platform roots there, a pin would cut it off from every service on the wildcard, and `tls.stale-ca-pin` would remove it the next round. (While the withholding stands the fleet stays self-signed, and the pin is what its clients need.) The break is the target's, so it is reported naming the target's `server.tls` cert, with the wildcard pair as the suggestion and no fix. All grade `fail`, mirroring `tls.paths`: a definite break, not a hardware-style installed/enabled split. |
 | `joins.client-auth` | warn | The target has `server.auth` set and the client's credential is absent or does not verify (Argon2id) against it — every request 401s. Mirrors `auth.mismatch`'s severity and its asymmetry: an **absent** credential is fix-eligible (the correct value is derivable), a **present but wrong** one is suggestion-only (hand-set credentials are operator intent, so doctor points at `doctor auth rotate`). sentinel's own `service_auth`/`operation_watchdog.rp_url` pair is `auth.mismatch`'s territory already, not this check's, and no check judges an MCP client's `service_auth` pair against rp's `server.auth` — only targets with their own credential field (ui-htmx's `rp` block, each Alpaca monitor's `auth`, rp's `plate_solver.auth` / `equipment.mount.guiding.auth`, every `equipment.<kind>[].auth` / `equipment.mount.auth`, each `plugins[].auth`, and the guider's `devices.camera.auth` / `devices.mount.auth`) are judged here. |
 
 **What `--fix` can and cannot rewrite.** ui-htmx's `rp` block carries
@@ -892,8 +892,9 @@ device the guider does not name yet has no `alpaca_url` and joins
 nothing. A CA-trust gap is
 always reported once a target's certificate is self-signed and the
 client's CA field is absent, regardless of whether doctor's own
-`pki/ca.pem` exists locally yet — only the *fix* is gated on that file's
-presence, so a from-scratch config dir (TLS provisioned before the CA leg
+`pki/ca.pem` exists locally yet — only the *fix* is gated, on that
+file's presence and on `tls.stale-ca-pin` not removing pins (the table
+above), so a from-scratch config dir (TLS provisioned before the CA leg
 ever ran) still surfaces the gap instead of silently skipping it.
 
 The MCP clients carry their URL of rp beside the shared
@@ -977,7 +978,7 @@ nothing reachable from a plain run or `--fix` ever does.
 | Check | Status | Trigger |
 |---|---|---|
 | `tls.stale-selfsigned-pointer` | fail / warn | A `server.tls` block points at material other than the pki tree's wildcard pair while that pair exists on disk (without the pair the fleet is in renewal-recovery territory — `tls.absent`'s suggestion path — and the still-serving self-signed material is all there is, so the check waits). Converged is a **path** judgment against `pki/acme-cert.pem`/`acme-key.pem`, not the file-name convention the trust-model classifiers use: a same-named copy elsewhere is one renewal never rewrites, so it quietly ages out and is reported like any other hand-placed path. The doctor-issued per-service pair — matched by the exact `pki/<svc>.pem` / `pki/<svc>-key.pem` path strings doctor itself writes — fails with a fix rewriting the block's `cert` and `key` onto the wildcard pair: the one flip case where overwriting a present value is exactly intended, expressed as plain string sets so the create-if-absent contract is untouched. A hand-placed foreign path warns, suggestion-only: doctor cannot know the material is not valid for the public name clients dial, so it reports the divergence and the derivable wildcard paths, and the operator decides. |
-| `tls.stale-ca-pin` | fail / warn | A client CA-trust field is set on an ACME install (`warn` only under the staging downgrade, like the whole family). The pin replaces the platform trust roots (`tls_certs_only`), so the client rejects the publicly-trusted wildcard outright — a definite break whatever the pin points at. Judged over exactly the fields doctor itself wires: each `CLIENT_WIRING` service's `ca_cert` (sentinel, session-runner, calibrator-flats, focus-model, polar-align, planetarium-bridge's nested `rp.ca_cert`, rp) plus ui-htmx's per-target `ca_cert_path` — one source of truth with the writer, so the two can never drift. Only the doctor-written `pki/ca.pem` path is fix-eligible (a `remove-key` op); a foreign pin is reported suggestion-only — it may be a deliberate private-CA trust. Like the stale-pointer check, it waits for the wildcard pair: before the pair lands, the pin is what keeps the client connected to the still-self-signed fleet. |
+| `tls.stale-ca-pin` | fail / warn | A client CA-trust field is set on an ACME install (`warn` only under the staging downgrade, like the whole family). The pin replaces the platform trust roots (`tls_certs_only`), so the client rejects the publicly-trusted wildcard outright — a definite break whatever the pin points at. Judged over exactly the fields doctor itself wires: each `CLIENT_WIRING` service's `ca_cert` (sentinel, session-runner, calibrator-flats, focus-model, polar-align, planetarium-bridge's nested `rp.ca_cert`, rp) plus ui-htmx's per-target `ca_cert_path` — one source of truth with the writer, so the two can never drift. Only the doctor-written `pki/ca.pem` path is fix-eligible (a `remove-key` op); a foreign pin is reported suggestion-only — it may be a deliberate private-CA trust. Like the stale-pointer check, it waits for the wildcard pair: before the pair lands, the pin is what keeps the client connected to the still-self-signed fleet. `joins.client-transport`'s CA leg plans no pin wherever this check removes one (§Client-target joins), so neither check's fix is the other's next divergence, and a client dialing a service still on other material is that service's break to repoint. |
 | `sentinel.probe-domain` | warn | sentinel's config has no `probe_domain` while the install is ACME: its supervision probes then dial bind-derived hosts, which the wildcard's only SAN `*.<domain>` can never match, so probes against TLS-serving services fail hostname verification. The fix writes `acme.json`'s `domain` — the identical value the aggregation probes already derive. A present value is operator intent and is left alone. |
 | `server.advertised-url` | warn | An advertising-class service — rp and the tool providers rp dials (calibrator-flats, focus-model, guide-darks) — has no `server.advertised_url` while the install is ACME: its MCP endpoint's `Host` allowlist then holds only the bind-derived names, which the wildcard certificate can never match, so a client dialing the public `<svc>.<domain>` name is answered 403. For a provider that client is rp, which dials every provider at startup and does not start without them. One row per service. The fix writes `https://<svc>.<domain>:<port>` (the service's own effective port), planned only while a parsed `server` block exists to write into — with no `server` key at all the check still reports, and the `--fix` fixpoint loop converges it one round after `tls.absent`'s fix creates the block. A present value is operator intent and is left alone. |
 | `dns.unresolvable` | fail / warn | A derived `<svc>.<domain>` name for a participating service does not resolve on this host (`warn` only under the staging downgrade) — every client and probe dialing it fails before TLS even starts. Report-only (`/etc/hosts` is outside doctor's write surface); the suggestion carries the exact loopback hosts line to paste — loopback, because public DNS alone would make on-box traffic depend on the WAN link and the DHCP lease, against tenets 1 and 2. Like the aggregation probes, this check runs only on the **final** report, never inside the `--fix` fixpoint rounds: it plans no fixes, and a slow or misconfigured resolver must not multiply its timeouts across rounds. A real run resolves through the system resolver (`/etc/hosts` first, DNS behind it — the same path every client dial takes), all names concurrently under one shared deadline with names unanswered in time judged unresolvable — a black-holed resolver costs one deadline in total, not one per service, because a hung diagnosis is the failure mode the aggregation probes' bounds exist to prevent; a staged facts file supplies a `dns` object instead, and one without a `dns` object skips the check entirely, the same whole-truth rule the hardware family follows. All names resolving is reported `ok`, so a clean row is distinguishable from a skipped one. |
@@ -1638,6 +1639,27 @@ stages:
    planning failure therefore costs zero **config** writes (ACME
    material an issuance leg already wrote — `acme.json`, the wildcard
    pair — is on disk and stays valid, renewal's territory as ever).
+   Planning refuses that way, exit 2, in two more cases:
+   - **An op writes a pointer back to a value it already held** in this
+     plan — a removed pin set again, `A → B → A`. That is two checks
+     disagreeing: re-planning would cycle until the round cap and the
+     last round's op would win, so the refusal names the pointer and
+     both checks' ops as a doctor defect. A forward chain such as a
+     scheme rewrite followed by the host rewrite on the same URL is not
+     a cycle.
+   - **The staged end state leaves a service some client dials** (any
+     target of the client-target registry) **on TLS material other than
+     the wildcard pair**, judged by `joins.client-transport`'s
+     certificate classifier. On the flipped install a client trusts the
+     platform roots, and a CA pin would cut it off from every service on
+     the wildcard, so no client-side value reaches such a service. The
+     flip repoints only doctor's own per-service pair
+     (`tls.stale-selfsigned-pointer`); hand-placed material — a copy of
+     another service's pair included — is the operator's, so the refusal
+     names each such service, its `server.tls` cert and key, and the
+     clients that dial it, and the operator repoints it before
+     re-running.
+
    Only then are the
    changed files written, one `rusty_photon_config::save` each (owner
    and mode preserved, as every fix write). POSIX offers no multi-file
@@ -1660,7 +1682,9 @@ stages:
 cross-round op plan is printed (and carried in the report's `plan`
 field under `--json`), the verification reports the *current* state,
 and the exit code grades that state like any other run — a converged
-install plans zero ops and exits 0, which is the on-rig validation. An
+install plans zero ops and exits 0, which is the on-rig validation. A
+planning refusal (stage 3) refuses a dry run the same way, exit 2, so
+the validation names what the real run would refuse. An
 install that still needs issuance reports that the ACME order would run
 first and plans nothing (the plan is derived from the issued state, and
 a dry run never orders — nor writes `acme.json`); under `--json` that
@@ -2014,15 +2038,19 @@ unattended — not configuration of doctor's own behavior.)
   fixpoint loop (repointed `server.tls`, removed pins, written
   `probe_domain`/`advertised_url`, rewritten client URLs), a second
   `--fix` applies nothing, a staging `acme.json` downgrades to
-  suggestion-only, hand-set material stays untouched, and staged `dns`
-  facts drive the hosts-line report. For the flip orchestrator:
+  suggestion-only, hand-set material stays untouched, a removed pin
+  stays removed while a dialed service serves hand-placed material
+  (reported as that service's break), and staged `dns` facts drive the
+  hosts-line report. For the flip orchestrator:
   `--dry-run` prints the cross-round op plan (host rewrites
   included) and writes nothing; each precondition refuses with its named
   reason (missing config file, staging without the override, `--domain`
   contradicting `acme.json`, missing pair pointing at `doctor tls
   renew`, absent `acme.json` without the issuance flags); a full flip
   against a staged self-signed tree converges to the same file end
-  state `--fix` reaches; a re-run applies nothing;
+  state `--fix` reaches; a re-run applies nothing; a plan leaving a
+  dialed service on hand-placed material refuses by name, dry run
+  included, with nothing written;
   `--allow-staging` converges a staging tree; and staged `dns` facts
   drive the final hosts-line verification and the exit code. For aggregation: staged unit facts point the shell-out at
   stub binaries (canned report, canned garbage, canned clap error for the

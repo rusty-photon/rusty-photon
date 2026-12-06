@@ -9,7 +9,11 @@ Feature: ACME convergence
   and the reported hosts entries. A staging acme.json downgrades the
   whole family to suggestion-only warnings: doctor never converges a
   fleet onto a publicly-untrusted certificate. Hand-placed material is
-  reported with the derivable value and left for the operator.
+  reported with the derivable value and left for the operator. Wherever
+  --fix removes stale CA pins it never writes one: a client dialing a
+  service still on other material is reported as that service's break,
+  naming its server.tls, because a pin would cut the client off from the
+  rest of the fleet.
 
   Scenario: A doctor-issued server pointer is repointed at the wildcard pair
     Given a config file "ppba-driver.json" containing:
@@ -212,3 +216,47 @@ Feature: ACME convergence
     And doctor has already run with --fix
     When I run doctor with --fix and --json
     Then the report records no applied fixes
+
+  Scenario: A removed CA pin stays removed while a dialed service serves hand-placed material
+    Given a config file "rp.json" containing:
+      """
+      { "server": { "port": 11115 },
+        "plugins": [ { "name": "focus-model", "type": "tool_provider",
+                       "mcp_server_url": "http://127.0.0.1:11173/mcp" } ] }
+      """
+    And a config file "focus-model.json" containing:
+      """
+      { "server": { "port": 11173,
+                    "tls": { "cert": "/operator/custom.pem", "key": "/operator/custom-key.pem" } },
+        "mcp_server_url": "http://127.0.0.1:11115/mcp" }
+      """
+    And doctor has already run with --fix
+    And an acme.json for the domain "pier1.example.com"
+    And an ACME wildcard certificate pair expiring in 60 days
+    When I run doctor with --fix and --json
+    Then the report records an applied fix for check "tls.stale-ca-pin" on service "rp"
+    And the config file "rp.json" has no value at "/ca_cert"
+    And the report contains a "fail" check named "joins.client-transport" for service "rp"
+    And that check's detail mentions "/operator/custom.pem"
+    And that check's suggestion mentions "focus-model's server.tls"
+
+  Scenario: A second --fix does not re-pin a client to a service serving hand-placed material
+    Given a config file "rp.json" containing:
+      """
+      { "server": { "port": 11115 },
+        "plugins": [ { "name": "focus-model", "type": "tool_provider",
+                       "mcp_server_url": "http://127.0.0.1:11173/mcp" } ] }
+      """
+    And a config file "focus-model.json" containing:
+      """
+      { "server": { "port": 11173,
+                    "tls": { "cert": "/operator/custom.pem", "key": "/operator/custom-key.pem" } },
+        "mcp_server_url": "http://127.0.0.1:11115/mcp" }
+      """
+    And doctor has already run with --fix
+    And an acme.json for the domain "pier1.example.com"
+    And an ACME wildcard certificate pair expiring in 60 days
+    And doctor has already run with --fix
+    When I run doctor with --fix and --json
+    Then the report records no applied fixes
+    And the config file "rp.json" has no value at "/ca_cert"
