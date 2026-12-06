@@ -1037,6 +1037,55 @@ mod tests {
         assert_eq!(connects.load(Ordering::SeqCst), 1);
     }
 
+    /// A third-party server may leave `ErrorNumber` and `ErrorMessage` out
+    /// of its responses (Starfront's site devices do, and list their kind
+    /// in lower case besides); a response without them is a success, so
+    /// the entry binds.
+    #[tokio::test]
+    async fn a_camera_whose_server_omits_the_error_fields_binds() {
+        let connects = Arc::new(AtomicU32::new(0));
+        let connect0 = Arc::clone(&connects);
+        let app = Router::new()
+            .route(
+                "/management/v1/configureddevices",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "Value": [
+                            {"DeviceName": "Building", "DeviceType": "camera",
+                             "DeviceNumber": 1, "UniqueID": "no-error-fields"}
+                        ],
+                        "ClientTransactionID": 1,
+                        "ServerTransactionID": 1
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/camera/1/connected",
+                put(move || {
+                    let connects = Arc::clone(&connect0);
+                    async move {
+                        connects.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({
+                            "ClientTransactionID": 2,
+                            "ServerTransactionID": 2
+                        }))
+                    }
+                }),
+            );
+        let stub = spawn_stub(app).await;
+        let config = camera_config("qhy600m", &stub.url(), 0, Some("no-error-fields"));
+
+        let camera = establish_listed(&config, None, ConnectBudget::Full)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            ListedIdentity::of(camera.as_ref()).unique_id,
+            "no-error-fields"
+        );
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+    }
+
     /// The equipment status names the device each live entry is bound
     /// to, and nothing for an entry that is not — here one refused by
     /// its pin.
