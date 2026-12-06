@@ -10,7 +10,6 @@ readme = "README.md"
 # crates.io from crates/svbony-rs (release runbook: RELEASING.md).
 repository = "https://github.com/rusty-photon/rusty-photon"
 documentation = "https://docs.rs/svbony-rs"
-homepage = "https://github.com/rusty-photon/rusty-photon"
 description = "Safe Rust bindings for the SVBony camera SDK"
 keywords = ["svbony", "astronomy", "camera"]
 categories = ["api-bindings", "hardware-support"]

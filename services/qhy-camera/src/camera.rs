@@ -3652,6 +3652,27 @@ mod tests {
         (device, handle)
     }
 
+    /// Like [`connected_device_with_handle`], with a [`SMALL_FRAME`]-square
+    /// sub-frame set. Unpacking the full 3072x2048 frame costs about 0.1 s of
+    /// CPU in a debug build, and the binary's CPU is what a loaded runner
+    /// divides between its tests, so a test whose subject is not the frame's
+    /// geometry reads out a small one.
+    async fn connected_with_small_frame(
+        handle: MockCameraHandle,
+    ) -> (QhyCameraDevice, Arc<MockCameraHandle>) {
+        let (device, handle) = connected_device_with_handle(handle).await;
+        set_small_frame(&device).await;
+        (device, handle)
+    }
+
+    /// The side of the sub-frame [`set_small_frame`] sets.
+    const SMALL_FRAME: u32 = 64;
+
+    async fn set_small_frame(device: &QhyCameraDevice) {
+        device.set_num_x(SMALL_FRAME).await.unwrap();
+        device.set_num_y(SMALL_FRAME).await.unwrap();
+    }
+
     /// Blocks until the mock is actually executing its readout.
     ///
     /// Sleeping a fixed budget instead does not establish this: CI overcommits
@@ -4682,6 +4703,7 @@ mod tests {
         let handle = Arc::new(two_mode_mock());
         let device = QhyCameraDevice::new(Arc::<MockCameraHandle>::clone(&handle), None);
         device.connect().await.unwrap();
+        set_small_frame(&device).await;
 
         // A frame the client has been told is ready.
         device
@@ -5982,7 +6004,7 @@ mod tests {
     async fn a_gain_the_camera_will_not_report_does_not_fail_the_connect() {
         let handle = MockCameraHandle::default();
         handle.fail_reads_of(ControlType::Gain);
-        let (device, mock) = connected_device_with_handle(handle).await;
+        let (device, mock) = connected_with_small_frame(handle).await;
 
         assert_eq!(device.offset().await.unwrap(), 10);
         assert_not_armed_until_set(&device, &mock, ControlType::Gain).await;
@@ -5993,7 +6015,7 @@ mod tests {
     /// armed, it would be sent on every exposure.
     #[tokio::test]
     async fn a_gain_the_camera_reports_beyond_i32_is_not_armed() {
-        let (device, mock) = connected_device_with_handle(
+        let (device, mock) = connected_with_small_frame(
             MockCameraHandle::default().with_param(ControlType::Gain, f64::from(i32::MAX) + 1.0),
         )
         .await;
@@ -6006,7 +6028,7 @@ mod tests {
     /// `StartExposure` of a client that never touched the gain.
     #[tokio::test]
     async fn a_gain_the_camera_reports_outside_its_range_is_not_armed() {
-        let (device, mock) = connected_device_with_handle(
+        let (device, mock) = connected_with_small_frame(
             MockCameraHandle::default().with_param(ControlType::Gain, 150.0),
         )
         .await;
@@ -6034,7 +6056,7 @@ mod tests {
     /// it.
     #[tokio::test]
     async fn an_offset_the_camera_reports_beyond_i32_is_not_armed() {
-        let (device, mock) = connected_device_with_handle(
+        let (device, mock) = connected_with_small_frame(
             MockCameraHandle::default().with_param(ControlType::Offset, 3e9),
         )
         .await;
@@ -6061,7 +6083,7 @@ mod tests {
     /// without one takes its frames without being asked for it.
     #[tokio::test]
     async fn an_exposure_sends_no_gain_or_offset_to_a_camera_without_them() {
-        let (device, mock) = connected_device_with_handle(
+        let (device, mock) = connected_with_small_frame(
             MockCameraHandle::default()
                 .without_control(ControlType::Gain)
                 .without_control(ControlType::Offset),
@@ -6086,7 +6108,7 @@ mod tests {
     /// time.
     #[tokio::test]
     async fn an_exposure_arms_its_gain_and_offset_after_its_region_and_before_its_exposure_time() {
-        let (device, mock) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
         device.set_gain(33).await.unwrap();
         device.set_offset(44).await.unwrap();
         mock.clear_calls();
@@ -6121,7 +6143,7 @@ mod tests {
     /// there.
     #[tokio::test]
     async fn an_exposure_sends_its_gain_and_offset_even_when_the_client_left_them_alone() {
-        let (device, mock) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
         // Seeded at 10 by the connect and armed by one frame, with the camera
         // since moved behind the driver.
         take_a_frame(&device).await;
@@ -6148,7 +6170,7 @@ mod tests {
     /// vendor's account, is when the camera applies them.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_gain_and_offset_set_during_an_exposure_are_taken_for_the_next_one() {
-        let (device, mock) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
         mock.hold_readout();
         device
             .start_exposure(Duration::from_millis(10), true)
@@ -6202,7 +6224,7 @@ mod tests {
     /// `StartExposure` accepted is the frame that is armed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_gain_and_offset_set_while_an_exposure_arms_are_taken_for_the_next_one() {
-        let (device, mock) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
         mock.hold_set_roi();
         let exposing = {
             let device = device.clone();
@@ -6242,7 +6264,7 @@ mod tests {
     /// exposure arms it once the camera takes it.
     #[tokio::test]
     async fn a_gain_the_sdk_refuses_fails_the_exposure_and_hands_the_device_back() {
-        let (device, mock) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
         device.set_gain(33).await.unwrap();
         mock.fail_writes_of(ControlType::Gain);
         mock.clear_calls();
@@ -6271,7 +6293,7 @@ mod tests {
     /// arms, it fails the `StartExposure` and hands the device back.
     #[tokio::test]
     async fn an_offset_the_sdk_refuses_fails_the_exposure_and_hands_the_device_back() {
-        let (device, mock) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
         device.set_offset(44).await.unwrap();
         mock.fail_writes_of(ControlType::Offset);
         mock.clear_calls();
@@ -6360,7 +6382,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_config_actions_are_gone() {
+    async fn no_action_is_offered_and_config_get_is_not_implemented() {
         let device = connected_device(MockCameraHandle::default()).await;
         assert_eq!(
             device.supported_actions().await.unwrap(),
@@ -6403,19 +6425,20 @@ mod tests {
     /// other task run either way and the test would pass without testing
     /// anything.
     ///
-    /// The mock's read delay is what makes the offloaded case park rather than
-    /// finish on the first poll. A slower machine only makes that more certain,
-    /// so the test cannot weaken under load.
+    /// The mock holds the read inside the SDK until the other task has run and
+    /// released it, so the offloaded case parks rather than finishing on the
+    /// first poll however the two threads are scheduled. Made inline, the read
+    /// can be released by nobody: it sits out the mock's backstop, and returns
+    /// with the flag unset.
     #[tokio::test(flavor = "current_thread")]
     async fn a_property_read_leaves_the_executor_free() {
-        let device = connected_device(
-            MockCameraHandle::default().with_read_delay(Duration::from_millis(200)),
-        )
-        .await;
+        let (device, handle) = connected_device_with_handle(MockCameraHandle::default()).await;
+        handle.hold_parameter_reads();
         let ran_meanwhile = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ran_meanwhile);
         let other = tokio::spawn(async move {
             flag.store(true, Ordering::Release);
+            handle.release_parameter_reads();
         });
 
         device.ccd_temperature().await.unwrap();
@@ -8403,7 +8426,7 @@ mod tests {
     /// actually returns, which is what this asserts either side of the release.
     #[tokio::test]
     async fn a_dropped_start_exposure_keeps_the_device_until_its_sdk_call_returns() {
-        let (device, handle) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, handle) = connected_with_small_frame(MockCameraHandle::default()).await;
         // Hold the arming call open so the request is demonstrably inside the
         // SDK when it is dropped, rather than racing that window.
         handle.hold_set_roi();
@@ -9393,7 +9416,7 @@ mod tests {
     async fn a_frame_with_data_in_it_asks_no_presence_question() {
         let handle = MockCameraHandle::default();
         handle.frame_fill.store(0x11, Ordering::SeqCst);
-        let (device, handle) = connected_device_with_handle(handle).await;
+        let (device, handle) = connected_with_small_frame(handle).await;
         let checks_before = handle.presence_checks.load(Ordering::SeqCst);
 
         device
@@ -9414,7 +9437,7 @@ mod tests {
     /// carries on.
     #[tokio::test]
     async fn a_blank_frame_from_a_camera_still_on_the_bus_is_published() {
-        let (device, handle) = connected_device_with_handle(MockCameraHandle::default()).await;
+        let (device, handle) = connected_with_small_frame(MockCameraHandle::default()).await;
         let checks_before = handle.presence_checks.load(Ordering::SeqCst);
 
         device

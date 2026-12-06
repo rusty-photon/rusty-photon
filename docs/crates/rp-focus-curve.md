@@ -1,12 +1,9 @@
 # `rp-focus-curve` Crate Design
 
-The V-curve a star traces through focus, and its weighted fit. Two sweeps
-fit it: the `focus-model` provider's capture sweep
-([focus-model.md § The sweep](../services/focus-model.md#the-sweep), step 4)
-and `rp`'s guide-train sweep, which reads the guider's HFD instead of
-capturing ([rp.md § `auto_focus` Contract](../services/rp.md#auto_focus-contract)).
-One fit in one place means the two sweeps cannot drift apart in how they
-find focus.
+The V-curve a star traces through focus, and its weighted fit. The
+`focus-model` provider's capture sweep fits it
+([focus-model.md § The sweep](../services/focus-model.md#the-sweep), step 4),
+for every train, the guiding train's included.
 
 This is a workspace library, not a service. It depends on `thiserror` and
 nothing else.
@@ -19,9 +16,8 @@ nothing else.
 
 Out of scope: everything a sweep decides around the fit. That covers the
 sparse gate, the bound on the centre, a threshold on the R², the
-confirmation frame and the retry. Both sweeps bound the centre by the
-samples they fitted. The provider may also enforce `min_fit_r_squared`,
-while `rp` enforces no threshold.
+confirmation frame and the retry. The provider bounds the centre by
+the samples it fitted and may enforce `min_fit_r_squared`.
 Rounding the centre to a whole focuser step also belongs to the caller,
 next to that bound, so the crate returns it as an `f64`.
 
@@ -33,7 +29,7 @@ value(x) = a·√(1 + ((x − x₀)/b)²)  =  √(a² + m²·(x − x₀)²),   
 
 - `x₀` (`Hyperbola::centre`): best focus, in focuser steps.
 - `a ≥ 0` (`Hyperbola::minimum`), the value at the centre: the focused
-  HFR (or HFD) that seeing and the optics leave.
+  HFR that seeing and the optics leave.
 - `m` (`Hyperbola::slope`), the wing slope, in value units per step.
   Far from focus the curve
   is the two lines `m·|x − x₀|`. Geometrically this is the cone of a
@@ -111,7 +107,7 @@ The closed-form start alone would weight each residual by roughly the
 square of its value, so the wings would dominate. The wings are where a
 fragmenting detector puts its worst samples
 ([a defocused star of rig2's coarse sweep](../../services/rp/tests/fixtures/star_detection/README.md)
-is 32 components at a median HFR of 1.51 px, beside an aperture HFR of
+is 31 components at a median HFR of 1.55 px, beside an aperture HFR of
 38.2 px), so
 the refinement in the value itself is the fit; the starts are only
 where it begins. The crate's tests check this on noisy generated
@@ -152,18 +148,15 @@ goes negative on a fit worse than the mean.
 
 The provider folds `NotEnoughStars` into its own error of that name, with
 the 3 as the samples needed, so a run records `not_enough_stars`
-whichever gate refused it. `rp` relays the message as it stands.
+whichever gate refused it.
 
 ## Consumers
 
 - `focus-model` (`sweep.rs`): gates, fits, refuses a centre outside the
   accepted samples as `monotonic_curve`, then applies
   `trains.<id>.min_fit_r_squared` as `poor_fit`.
-- `rp` (`auto_focus`, the guiding train's sweep): fits, refuses a
-  centre outside the positions that produced an HFD as
-  `monotonic_curve`, and reports the R² with no threshold.
 
-These are the only two sweeps: `rp` has no capture sweep of its own.
+It is the only consumer: `rp` runs no sweep of its own.
 
 ## Testing
 
@@ -175,7 +168,7 @@ The crate's unit tests cover:
 - the flat, concave, single-position and too-few refusals;
 - zero weights dropped, and heavy weights pulling the fit;
 - samples on one wing extrapolating the centre past their end, which is
-  what the callers' bound exists for;
+  what the caller's bound exists for;
 - the value at a position, and an R² inside `[0, 1]` on every noisy
   curve;
 - noisy curves on which the refinement ends at the residual a

@@ -10,10 +10,11 @@
 
 use std::time::Duration;
 
+use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{
     AlpacaDeviceStub, CameraConfig, CoverCalibratorConfig, FilterWheelConfig, FocuserConfig,
     GuiderConfig, GuiderStub, IcrsCoord, MountConfig, OpticalTrainConfig, PlateSolverConfig,
-    PlateSolverStub, RpConfigBuilder, SafetyMonitorConfig, SseClient,
+    PlateSolverStub, PowerBoxStub, RpConfigBuilder, SafetyMonitorConfig, SseClient, SwitchConfig,
 };
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
@@ -89,10 +90,10 @@ pub struct SessionRunnerWorld {
     /// The `POST /runs` body (`workflow` + `params`), staged by the
     /// Given steps and posted by "a run is started".
     pub run_request: Option<Value>,
-    /// The port rp bound on its first start. A restart pins it so the
-    /// run's configured `mcp_server_url` finds the new instance where
-    /// it left the old one.
-    pub rp_port: Option<u16>,
+    /// The port session-runner's `mcp_server_url` and the focus-model
+    /// provider dial for rp, held across an rp restart, so the run finds
+    /// the new instance where it left the old one.
+    pub rp_relay: Option<RestartRelay>,
 
     // --- Recovery scenario state ---
     /// The blackboard's frame counter, read when the run reports paused
@@ -104,6 +105,10 @@ pub struct SessionRunnerWorld {
     /// State for the shared TLS + auth smoke steps.
     pub tls_auth: TlsAuthState,
 
+    // --- Doctor subcommand (`doctor.feature`) ---
+    /// The staged config file and the doctor run's output.
+    pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
+
     // --- Flat plan ---
     /// Filter name → count, forwarded as the `filters` parameter of the
     /// run request (`sky_flat.feature`).
@@ -112,6 +117,20 @@ pub struct SessionRunnerWorld {
     // --- REST API state ---
     pub last_api_status: Option<u16>,
     pub last_api_body: Option<Value>,
+    /// The raw body of the last answer that was not an accepted start
+    /// (`run_lease.feature`).
+    pub last_api_text: Option<String>,
+
+    // --- Night schedule (`night.feature`) ---
+    /// The last `GET /night` body.
+    pub night_report: Option<Value>,
+    /// Why session-runner refused to start, when a scenario expects it to.
+    pub start_error: Option<String>,
+    /// The scenario's stub power box and rp's `switches[]` entries.
+    pub power_box: Option<PowerBoxStub>,
+    pub switches: Vec<SwitchConfig>,
+    /// The run a scenario left in `state_dir` for the self-resume.
+    pub left_run_id: Option<String>,
 }
 
 impl TlsAuthSmokeWorld for SessionRunnerWorld {
@@ -154,6 +173,19 @@ impl TlsAuthSmokeWorld for SessionRunnerWorld {
     }
 }
 
+impl bdd_infra::doctor_smoke::DoctorSmokeWorld for SessionRunnerWorld {
+    fn doctor_smoke(&mut self) -> &mut bdd_infra::doctor_smoke::DoctorSmokeState {
+        &mut self.doctor_smoke
+    }
+
+    fn valid_config(&self) -> serde_json::Value {
+        // The tls-auth smoke's base config plus a plain `server` block.
+        let mut config = TlsAuthSmokeWorld::base_test_config(self);
+        config["server"] = serde_json::json!({ "port": 0 });
+        config
+    }
+}
+
 impl SessionRunnerWorld {
     pub fn omnisim_url(&self) -> String {
         self.omnisim
@@ -168,6 +200,13 @@ impl SessionRunnerWorld {
             .as_ref()
             .map(ServiceHandle::base_url)
             .expect("rp must be started before accessing its URL")
+    }
+
+    /// The relay in front of rp.
+    pub const fn rp_relay(&self) -> &RestartRelay {
+        self.rp_relay
+            .as_ref()
+            .expect("rp's relay must be started before it is used")
     }
 
     /// Build the rp config JSON by feeding accumulated equipment and plugin
@@ -198,6 +237,9 @@ impl SessionRunnerWorld {
         for sm in &self.safety_monitors {
             builder.add_safety_monitor(sm.clone());
         }
+        for switch in &self.switches {
+            builder.add_switch(switch.clone());
+        }
         if let Some(interval) = self.safety_poll_interval {
             builder.with_safety_poll_interval(interval);
         }
@@ -209,9 +251,6 @@ impl SessionRunnerWorld {
         }
         for plugin in &self.plugin_configs {
             builder.add_plugin(plugin.clone());
-        }
-        if let Some(port) = self.rp_port {
-            builder.with_port(port);
         }
         builder.build()
     }

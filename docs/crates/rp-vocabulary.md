@@ -15,6 +15,13 @@ is the plan-side analogue of what
 [`rusty-photon-config`](../../crates/rusty-photon-config) is for driver
 config — a shared contract crate, not a grab-bag of utilities.
 
+It also holds one rule that is not a noun: the
+[ASCII form of a name](#the-ascii-form-of-a-name), `fold_to_ascii`. A
+target's slug and a frame's FITS cards are both written from it. Two
+copies of a rule two surfaces must apply identically would drift, which
+is the force this crate exists to answer
+([§ Why this crate exists](#why-this-crate-exists), force 1).
+
 ## Why this crate exists
 
 Two forces shape it.
@@ -45,13 +52,13 @@ surfaces" is the setup pages' `ConfigurableDriver` in
 dotted-path field errors the page renders inline, and one authoritative
 server-side gate. Extending that
 pattern to plan data (targets, goals, naming patterns — see
-[Schema + validate protocol](#schema--validate-protocol-the-decision-1-role))
+[Schema + validate protocol](#schema--validate-protocol))
 needs a crate that owns the *typed vocabulary + its schema + its
 constructor validation*. That is this crate.
 
 ## Scope
 
-In scope — validated domain value types and nothing else:
+In scope — validated domain value types, and one rule:
 
 - **`IcrsCoord`** — a J2000/ICRS pointing, `try_new`-validated to
   `ra_hours ∈ [0,24)`, `dec_degrees ∈ [-90,90]`.
@@ -66,6 +73,13 @@ Each type derives `Serialize`/`Deserialize` (validating on the way in),
 and — behind the [`schema` feature](#feature-flags) — `JsonSchema` with
 its constraint encoded, so the generated schema is a true projection of
 the validator.
+
+The one rule is **`fold_to_ascii`**, the
+[ASCII form of a name](#the-ascii-form-of-a-name). It is a function, not
+a type, so it has no serde or schema projection. A rule belongs here only
+when more than one surface must apply it identically, as a target's slug
+and a frame's FITS cards must; any other helper belongs with its one
+caller.
 
 Out of scope — owned elsewhere, listed so the boundary is explicit:
 
@@ -105,8 +119,8 @@ dependency cycle is structurally possible. `rp-targets`, `rp-ephemeris`
 and `rp-catalog` each have an edge *to* it and none to each other.
 
 ```
-                    rp-vocabulary  (leaf: serde, thiserror, [schema] schemars)
-                    IcrsCoord::try_new   Binning: FromStr   FrameType
+                    rp-vocabulary  (leaf: serde, thiserror, unicode-normalization, [schema] schemars)
+                    IcrsCoord::try_new   Binning: FromStr   FrameType   fold_to_ascii
                         ▲          ▲            ▲
         ┌───────────────┘          │            └───────────────┐
    rp-ephemeris              rp-targets                     rp-catalog
@@ -174,7 +188,9 @@ The containing `Target`, `ResolvedTarget` and `PlannerTarget` do not
 `"coord": { "ra_hours": <f64>, "dec_degrees": <f64> }` — one canonical
 shape on disk and on the MCP wire alike. The values inside are plain
 decimal hours and degrees: the type adds validation, not units. Read
-sites call `.ra_hours()` / `.dec_degrees()`.
+sites call `.ra_hours()` / `.dec_degrees()`. Both ranges admit `-0.0`,
+which `try_new` stores as `0.0`, so a coordinate never reads back or
+serializes as `"ra_hours": -0.0`.
 
 ### `Binning` — the `"AxB"` round-trip
 
@@ -263,7 +279,7 @@ coordinate as `"coord": { "ra_hours": <f64>, "dec_degrees": <f64> }`
 (above), so the redb rows and the MCP JSON both carry one canonical
 `coord` object.
 
-## Schema + validate protocol (the decision-1 role)
+## Schema + validate protocol
 
 `rp-vocabulary` is the *enabler* of a plan-data analogue of the setup
 pages' schema and validation; it does not own the protocol. The division:
@@ -373,6 +389,32 @@ validation (`rp-targets`, `rp-catalog`, `rp-ephemeris`) does not inherit
 one lever that keeps the store leaf schemars-free while letting `rp`
 project the vocabulary onto the wire.
 
+## The ASCII form of a name
+
+`fold_to_ascii(&str) -> String` folds free text to the ASCII a slug and a
+FITS string card can carry:
+
+- typographic dashes, quotes (curly, low-9, primes, guillemets, the
+  modifier apostrophe) and spaces become `-`, `'`, `"` and ` `;
+- an accented letter loses its accent (`Hélix` → `Helix`), by canonical
+  decomposition (NFD) with the combining marks dropped;
+- the invisible characters copy-paste carries (zero-width space and
+  joiners, word joiner, byte order mark, soft hyphen) are dropped;
+- every other character passes through, for the caller to judge. A
+  character with no ASCII stand-in (`α`, `ø`, `★`) has no substitute that
+  would keep it distinct.
+
+Two callers depend on the result being the same text:
+
+- `rp-targets`' `TargetSlug::from_display_name` derives a slug from it
+  ([rp-targets.md § Identity](rp-targets.md#identity-the-slug)).
+- `rp` writes every free-text FITS card in it, and leaves out a card
+  whose folded value is still not printable ASCII
+  ([rp.md § FITS header](../services/rp.md#fits-header)).
+
+So an editor's en dash, a pasted zero-width space or an accent changes
+neither a name's slug nor its `OBJECT` card.
+
 ## Dependencies
 
 | Crate | Purpose |
@@ -380,6 +422,7 @@ project the vocabulary onto the wire.
 | `serde` | value (de)serialization, validating on input |
 | `thiserror` | the constructor error enums (`CoordError`, `BinningParseError`, `FrameTypeParseError`) |
 | `derive_more` | `Display` derives (`Binning`, `FrameType`) |
+| `unicode-normalization` | the canonical decomposition `fold_to_ascii` folds accents with |
 | `schemars` *(optional, `schema`)* | `JsonSchema` for the wire projection |
 
 Each is a workspace dependency; `serde_json` is a dev-dependency, for
@@ -392,6 +435,7 @@ crates/rp-vocabulary/src/
 ├── lib.rs        # crate root + re-exports; #![deny(unsafe_code)]
 ├── coord.rs      # IcrsCoord, CoordError, IcrsCoordWire
 ├── binning.rs    # Binning + FromStr
+├── fold.rs       # fold_to_ascii
 └── frame_type.rs # FrameType + calibration_slug
 ```
 
@@ -414,6 +458,9 @@ so a change to one side of a render/parse pair fails a test:
 - `FrameType` — `Display`/`FromStr` round-trip every variant, and
   `FromStr` is case-sensitive; `calibration_slug`; `serde` round-trips
   through the display string.
+- `fold_to_ascii` — each typographic class folds, invisible characters
+  drop, accents fold, and a character with no ASCII stand-in passes
+  through.
 
 Tests use `.unwrap()`/`.unwrap_err()` per
 [testing.md](../skills/testing.md), which the workspace `clippy.toml`
@@ -451,5 +498,5 @@ allows in test scope.
   scatters the plan vocabulary that the multi-surface schema/validate
   protocol wants in one place. The leaf crate is what makes the
   [coordinate-field guarantee](#the-coordinate-fields) and the
-  [schema + validate protocol](#schema--validate-protocol-the-decision-1-role)
+  [schema + validate protocol](#schema--validate-protocol)
   both buildable.

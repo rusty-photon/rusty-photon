@@ -89,8 +89,8 @@ impl Severity {
 
 /// Classify an envelope: `*_failed` and `safety_changed:unsafe` are bad,
 /// `*_complete`/`*_settled` ok, `*_started` live, `stream_error`,
-/// `guide_stopped` and `guide_star_lost` warn; other point events are
-/// neutral.
+/// `guide_stopped`, `guide_star_lost` and an unsolved
+/// `centering_iteration` warn; other point events are neutral.
 fn severity_of(env: &EventEnvelope) -> Severity {
     match env.event.as_str() {
         "safety_changed" => {
@@ -101,6 +101,11 @@ fn severity_of(env: &EventEnvelope) -> Severity {
             }
         }
         "stream_error" | "guide_stopped" | "guide_star_lost" => Severity::Warn,
+        "centering_iteration"
+            if env.payload.get("action").and_then(Value::as_str) == Some("unsolved") =>
+        {
+            Severity::Warn
+        }
         event if event.ends_with("_failed") => Severity::Bad,
         event if event.ends_with("_complete") || event.ends_with("_settled") => Severity::Ok,
         event if event.ends_with("_started") => Severity::Live,
@@ -124,13 +129,14 @@ fn field(payload: &Value, key: &str) -> Option<String> {
 
 /// Compact display for a JSON number: integers verbatim, floats trimmed to at
 /// most 4 decimals (a raw f64 repr like `10.684583333333333` doesn't belong in
-/// a feed card).
+/// a feed card). A float that rounds to zero reads `0`: `-0.0`, and anything
+/// in `(-0.00005, 0)`, trims to `-0`.
 fn num_display(n: &serde_json::Number) -> String {
     match n.as_f64() {
         Some(f) if n.is_f64() => {
             let s = format!("{f:.4}");
             let s = s.trim_end_matches('0').trim_end_matches('.');
-            if s.is_empty() || s == "-" {
+            if s == "-0" {
                 "0".to_string()
             } else {
                 s.to_string()
@@ -317,6 +323,8 @@ fn imaging_card(event: &str, p: &Value) -> Option<(String, Vec<String>)> {
                 .chain(field(p, "max_attempts").map(|n| format!("≤ {n} attempts")))
                 .collect(),
         ),
+        // A solved frame carries its residual and solve, an unsolved one
+        // the solver's error.
         "centering_iteration" => (
             join_parts("Centering iteration", &[field(p, "camera_id")]),
             [
@@ -326,6 +334,7 @@ fn imaging_card(event: &str, p: &Value) -> Option<(String, Vec<String>)> {
             .into_iter()
             .flatten()
             .chain(coords(p, "solved_ra", "solved_dec"))
+            .chain(error_detail(p))
             .collect(),
         ),
         "centering_complete" => (
@@ -916,6 +925,13 @@ mod tests {
                 Some("residual 12.4″ · nudge · RA 10.49 · Dec 41.21"),
             ),
             case(
+                "centering_iteration",
+                json!({"camera_id": "main-cam", "document_id": "d2", "action": "unsolved", "error": "plate_solve: solve_failed: no stars"}),
+                "sev-warn",
+                "Centering iteration · main-cam",
+                Some("unsolved · plate_solve: solve_failed: no stars"),
+            ),
+            case(
                 "centering_complete",
                 json!({"camera_id": "main-cam", "final_error_arcsec": 8.2, "attempts": 2, "final_ra": 10.5, "final_dec": 41.2}),
                 "sev-ok",
@@ -1140,6 +1156,18 @@ mod tests {
         assert_eq!(n(json!(10.684_583_333)), "10.6846");
         assert_eq!(n(json!(2.0)), "2");
         assert_eq!(n(json!(-2.25)), "-2.25");
+    }
+
+    #[test]
+    fn num_display_reads_a_float_that_rounds_to_zero_as_0() {
+        let n = |v: Value| match v {
+            Value::Number(n) => num_display(&n),
+            _ => unreachable!(),
+        };
+        assert_eq!(n(json!(-0.0)), "0");
+        assert_eq!(n(json!(-0.000_04)), "0");
+        assert_eq!(n(json!(0.0)), "0");
+        assert_eq!(n(json!(-0.0001)), "-0.0001");
     }
 
     // --- the gap divider + stream_error card -----------------------------------

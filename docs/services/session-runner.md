@@ -13,6 +13,12 @@ provider whose `take_flats` a document calls like any other catalog
 tool ([`calibrator-flats.md`](calibrator-flats.md)). The DSL is an
 addition, not a replacement.
 
+When its configuration carries a `night` block, `session-runner` also
+runs the rig's night: it powers the rig up through `rp` at dusk, starts
+the configured documents one after another, and at dawn ends whatever
+run is active and powers the rig down, all under one train lease on
+every train and the mount ([Night Schedule](#night-schedule)).
+
 ### Tenets
 
 1. **Documents describe procedure and reaction, never choice or safety.**
@@ -44,8 +50,10 @@ addition, not a replacement.
 
 `session-runner` is a standalone HTTP service and a session-less MCP
 client of `rp`. An operator, `ui-htmx`, or a scheduler starts a
-run with `POST /runs`; the engine connects to `rp`'s MCP server, drives
-the session with tool calls, and owns the run end to end — it pauses on
+run with `POST /runs`, and the service's own night schedule starts the
+night's runs the same way; the engine connects to `rp`'s MCP server, drives
+the session with tool calls under a train lease
+([The run's lease](#the-runs-lease)), and owns the run end to end — it pauses on
 a safety stop or an `rp` outage, resumes in-process, and records the
 outcome where it started (`GET /runs/{id}`). Nothing is posted back to
 `rp`, which has no notion of a session. In addition, `session-runner`
@@ -126,16 +134,24 @@ validation error — misspellings must not silently no-op.
   computed is wrapped as `{ "$expr": "<expression>" }`. This keeps literal
   strings (humantime durations, filter names) unambiguous and lets static
   validation type-check every literal argument against the tool's JSON
-  Schema. `$expr` is recognized only as a **direct** argument value; a
-  `$expr` key nested anywhere inside a literal value is a validation
-  error — letting it pass as data would silently send the wrapper object
-  to the tool, exactly the no-op misspelling the format forbids.
+  Schema. `$expr` is recognized as a **direct** argument value, and as
+  a member value of an object written literally as a direct argument
+  (`focus_train`'s `center`: `{ "ra": { "$expr": "session.target_ra" },
+  … }`), so a tool whose parameter is an object of computed fields can
+  be called. A `$expr` key nested anywhere deeper, or inside an array,
+  is a validation error — letting it pass as data would silently send
+  the wrapper object to the tool, exactly the no-op misspelling the
+  format forbids.
   A `$expr` result that is a whole number within f64's exact-integer
   range is serialized as a JSON **integer**: expression arithmetic
   always produces f64, while tool parameters are commonly
   integer-typed (a panel brightness, a camera gain), and a `127.0`
   would fail their deserialization where `127` succeeds. Fractional
   and out-of-range results pass through unchanged.
+- A document names no train lease. The engine adds the run's lease id
+  as `lease_id` to every call whose tool declares that parameter, and
+  an `args` that names `lease_id` is a validation error
+  ([The run's lease](#the-runs-lease)).
 - The tool's structured result becomes `result` for the instructions that
   follow (see [`result` scoping](#result-scoping)).
 - Optional `retry`: on tool error, retry up to `max_attempts` total attempts
@@ -533,6 +549,17 @@ offending namespace root within the expression.
   system that moves telescopes is worse than a loud 2 a.m. error.
 - Division or remainder by zero raises. There is no implicit type
   coercion.
+- **A threshold on a difference or product of decimals compares
+  rounded values.** Arithmetic on f64 decimals carries binary residue:
+  `1.3 - 2.3` has a magnitude of `0.9999999999999998`, and
+  `5000 * 1.13` computes as `5649.999999999999`. A bare
+  `abs(a - b) >= delta` therefore misses a difference of exactly
+  `delta`, and a value exactly on a computed bound falls on either side
+  of it. A document that holds such a quantity against a threshold
+  scales both sides to a whole unit far below the quantity's
+  resolution and rounds them, e.g.
+  `round(abs(a - b) * 1000) >= round(delta * 1000)`. The shipped
+  documents do this for temperatures (millidegrees) and ADU (milli-ADU).
 
 **Grammar pins:**
 
@@ -649,8 +676,10 @@ this session's state on resume.
 
 Next to the blackboard lives the **run manifest**,
 `<state_dir>/<session_id>.run.json` — `run_id`, `session_id`, `workflow`,
-the raw `params`, `started_at` — the record a restarted `session-runner`
-resumes from (§ Runs → Self-resume on startup). It is written (with the
+the raw `params`, `started_at`, and for a run started outside a night
+its own lease's `lease_id` (§ Runs → The run's lease) — the record a
+restarted `session-runner` resumes from (§ Runs → Self-resume on
+startup). It is written (with the
 same atomic-write pattern) before the first instruction runs and, when
 the run ends, unlinked **before** the blackboard: the manifest is the one
 marker self-resume acts on, so a crash between the two unlinks leaves an
@@ -698,31 +727,39 @@ Resume behavior — on every in-process resume (a safety pause lifting,
 
 1. Confirm safe conditions (`get_safety_status`) — a resume never
    re-executes into a closed gate (§ Safety Behavior).
-2. Reload the blackboard for `session_id`. A missing blackboard file is not
+2. Hold the run's lease ([The run's lease](#the-runs-lease)): renew it, and take it again with a fresh id when `rp`
+   reads it not held. The unsafe transition ended it, an `rp` restart
+   forgot it, and a `session-runner` restart finds it live until its
+   idle window has passed. A lease `rp` reads `released`, or a re-acquire
+   it refuses, ends the run as `failed` instead.
+3. Reload the blackboard for `session_id`. A missing blackboard file is not
    an error — the document starts with an empty `session.*` (first-run
    equivalent), because a crash can predate the first `set`.
-3. Re-validate the document against the live tool catalog (equipment may
+4. Re-validate the document against the live tool catalog (equipment may
    have changed across the outage).
-4. Log the reason at `info!` and expose it as `params._recovery.reason`
+5. Log the reason at `info!` and expose it as `params._recovery.reason`
    — `"safety_interruption"`, `"rp_outage"`, or `"engine_restart"` — so a
    document *may* branch on it (e.g. re-run `center_on_target` after any
    interruption) — but a correct document does not need to.
-5. Execute from the root.
+6. Execute from the root.
 
 ## Safety Behavior
 
 On an unsafe transition `rp` — not `session-runner` — cancels the run's
 in-flight *gated* tool call (a `slew` aborts its motion, a `capture` of
 a frame that needs the sky aborts its exposure, and either answers the
-tool error `cancelled: safety`), stops guiding, parks the mount, and
-answers the run's further gated calls with the `SafetyUnsafe` JSON-RPC
-error while conditions stay unsafe. A `capture` of a frame that needs
+tool error `cancelled: safety`), stops guiding, parks the mount, ends
+every train lease, the run's among them, and answers the run's further
+gated calls with the `SafetyUnsafe` JSON-RPC error while conditions stay
+unsafe. A `capture` of a frame that needs
 the sky is gated for its call: a `Light`, and a `Flat` or an untyped
 capture that names no panel as its `light_source` (per `rp.md`
 § Safety and § Capture Tool Details). Ungated calls — reads, `park`,
 `close_cover`, a dark-frame or panel-flat `capture` — keep answering,
 and one in flight runs to its end, so a run of darks or panel flats
-carries on through the transition.
+carries on through the transition. The transition ends the run's lease,
+and the run takes it again at its next call, which goes on
+([The run's lease](#the-runs-lease)).
 There is no MCP session to terminate — the transport is session-less
 — so the engine sees a safety stop as two signals: the
 in-flight call fails with `cancelled: safety`, and its next gated call
@@ -741,6 +778,19 @@ error mapping:
 | returns with the MCP `is_error` flag, or with a result violating the one-JSON-text-block convention | `Failed` | a **workflow error** — retryable per the instruction's `retry`, catchable by `try` |
 | is cancelled for safety (the exact text `cancelled: safety`) or refused while unsafe (`SafetyUnsafe`, `McpCallError::SafetyStopped`) | `SafetyStopped` | a **safety pause** — never retried, never caught |
 | fails at the request level — transport loss or a JSON-RPC protocol error (`rp` restarting, the network) | `Unavailable` | an **`rp` outage** — never retried in place, never caught |
+| is refused because the run's lease is not held (a tool error containing `lease '<lease_id>' is not held: <why>`) | `LeaseLost` | never retried in place, and by the why: when the unsafe transition ended the lease, an `rp` restart forgot it, or it ended idle because its renewals could not reach `rp` for its whole window, the run takes the lease again with a fresh id. A call `rp` refused itself is then sent again under the new id, so an ungated call, a dark or a panel flat, goes on, and a gated one meets the safety gate as any does. A call whose refusal came from inside it, a provider tool's or `center_on_target`'s that ran part of its work, is a **workflow error** carrying the refusal, retryable per the instruction's `retry` and catchable by `try`. When the lease was released, or the re-acquire is refused, it is the **end of the run**, `failed` with the refusal as its error, never caught, `finally` blocks run best-effort |
+
+A call `rp` refused itself is one whose error leads with its own tool's
+name: `rp` leads its refusal of a call's lease with the tool the call
+named (`capture: lease '<lease_id>' is not held: …`). A provider tool
+that relays `rp`'s refusal of one of its own calls carries that inner
+call's tool instead (`move_focuser: lease …` inside a `focus_train`
+error), and so does `center_on_target` for one of its captures: the
+call ran, and sending it again would repeat what it had done. The
+document decides whether to run it again. A call refused because
+another workflow's lease holds its device (a tool error containing
+`is held by lease <handle> (<holder>)`) is an ordinary `Failed`: a
+workflow error, retryable and catchable.
 
 `rp` reports ordinary tool failures via `is_error` results, so a
 protocol error means `rp` itself is unhealthy. Tool results arrive as
@@ -763,6 +813,7 @@ On a safety pause the engine:
    `new_state: "safe"` on the SSE stream. `GET /runs/{id}` reports
    `state: "paused"`, `paused_reason: "safety"` meanwhile.
 5. Resumes through the [re-entrancy contract](#re-entrancy-contract):
+   takes the run's lease again, which the unsafe transition ended,
    reloads the blackboard, re-validates the document against the live
    catalog, sets `params._recovery.reason = "safety_interruption"`, and
    re-executes from the root.
@@ -774,7 +825,8 @@ bounded by `rp_outage_grace` (default 10 m), after which the run
 any failed run's); and the resume reason is `"rp_outage"`. A
 reconnected `rp` is checked for safe conditions before the run
 re-executes, so an outage that ends unsafe simply becomes a safety
-pause. `GET /runs/{id}` reports `paused_reason: "rp_outage"` during the
+pause, and the run's lease is renewed, or taken again when a restart of
+`rp` forgot it. `GET /runs/{id}` reports `paused_reason: "rp_outage"` during the
 wait.
 
 Both waits happen in this process: `rp` keeps no session registry and
@@ -878,8 +930,17 @@ server, nothing more.
   unreachable `rp` is `502`, and any validation failure (unknown document,
   schema violation, unknown tool, bad parameters) is `400` carrying the
   issues — the run fails to start loudly, before any hardware moves.
+- **The run's own lease** is taken after validation and before the
+  response ([The run's lease](#the-runs-lease)). An acquire `rp`
+  refuses, because another workflow holds one of the run's trains or the
+  mount, answers `409 Conflict` carrying `rp`'s refusal, which names that
+  lease's handle and holder, and nothing runs. A night's lease holds
+  every train, so a `POST /runs` while a night holds its lease is
+  refused this way.
 - **One run at a time.** A `POST /runs` while a run is `running` or
-  `paused` answers `409 Conflict` naming the active run. The service
+  `paused` answers `409 Conflict` naming the active run, and so does one
+  while the night schedule holds the slot for its own steps
+  ([Night Schedule](#night-schedule)), naming the night. The service
   drives one rig; two documents contending for the mount is never what
   anyone meant.
 
@@ -917,6 +978,83 @@ exposure), then enclosing `finally` blocks run best-effort, and the run
 ends as `stopped`. A paused run stops at once, without `finally` blocks
 (§ Safety Behavior). The blackboard and manifest are deleted either way.
 
+### The run's lease
+
+A run works under `rp`'s train lease as
+[rp.md § Train Lease](rp.md#train-lease) defines it
+([docs/plans/train-leases.md](../plans/train-leases.md)).
+
+Every run works under a train lease, so that no other workflow acts on
+its trains between two of its calls. A run the night starts works under
+the night's lease ([The night's lease](#the-nights-lease)) and takes
+none of its own. A run started outside a night, by an operator's
+`POST /runs`, takes a lease of its own:
+
+- **What it holds.** The imaging train its `train_id` parameter names,
+  `rp`'s guiding train with it when its `guide` parameter is `true`, and
+  the mount. The parameters are read as bound, a default the document
+  declares included, and `rp`'s guiding train is the train
+  `get_target_context` lists with the purpose `guiding`. A document that
+  declares no `train_id` leases every train `get_target_context` lists,
+  as a night does: `session-runner` cannot tell what such a document
+  works with. The acquire is `{lease_id, train_ids, claim_mount: true,
+  idle: "5m", holder: "session-runner run <session_id>"}`, `lease_id`
+  being a fresh UUID. Both shipped documents name their imaging train in
+  `train_id`.
+- **When it is taken.** After validation and before `POST /runs`
+  answers. The run writes the id into its manifest before it sends the
+  acquire, so a resume after a crash in the middle of it still knows the
+  id. A refused acquire answers `409 Conflict` (§ `POST /runs`), and an
+  acquire that cannot reach `rp` answers as `rp` being unreachable;
+  either removes the manifest before `POST /runs` answers, so the run
+  never started and nothing resumes it.
+- **When it is released.** When the run ends, complete, failed or
+  stopped, once its `finally` blocks have run.
+
+Under either lease:
+
+- **The engine passes the lease on every call.** It adds the lease's id
+  as `lease_id` to every tool call of the run whose tool declares that
+  parameter in `rp`'s catalog, poll triggers' calls included: every
+  actuating tool, and the provider tools that act on a train
+  (`focus_train`, `determine_filter_offsets`, `train_flats`,
+  `take_flats`, `build_guide_darks`), which then run under it. Reads
+  declare none. The securing calls `rp` lets through every lease
+  (`park`, `abort_slew`, `stop_guiding`, `pause_guiding`, `close_cover`,
+  `calibrator_off`, `start_warmup`) declare an optional `lease_id` too,
+  and the engine passes it, so the lease stays alive through them. A document names no lease,
+  and an `args` that names `lease_id` fails validation
+  ([Validation](#validation)).
+- **Renewal.** A call under the lease renews it when it ends. While no
+  call under it is in flight, as through a document's `wait`
+  (`deep_sky.json` waits five minutes at a time for a target to rise),
+  `session-runner` renews it every minute (`renew_train_lease`).
+  The window holds five renewals, so a renewal or two that does not
+  reach `rp` costs nothing, and a `session-runner` that died frees the
+  trains five minutes after its last call. A renewal refused as not
+  held stops the renewals until the lease is taken again.
+- **Losing it.** The unsafe transition ends the lease, a restart of
+  `rp` forgets it, renewals that cannot reach `rp` for the whole window
+  let it end idle, and an operator can release it by its handle. The run
+  learns of it from the refusal of its next call
+  (`lease '<lease_id>' is not held: <why>`), as
+  [Safety Behavior](#safety-behavior) tabulates. After any end but a
+  release, the lease's taker takes it again with a fresh id: the night
+  takes the night's lease again, and a run outside a night takes its
+  own, writing the new id into its manifest. A call `rp` refused itself
+  is sent again under the new id. It goes on when it is ungated, a dark
+  or a panel flat, and meets the safety gate, which pauses the run,
+  when it is gated and conditions are unsafe. A call whose refusal came
+  from inside it, a provider tool's, is a workflow error the document's
+  `retry` and `try` decide on. A lease
+  `rp` reads `released`, or a re-acquire `rp` refuses because another
+  workflow took a train in between, ends the run as `failed` with the
+  refusal as its error, and a run of the night's ends the night with
+  it.
+- **The id stays the holder's.** It is kept in the run's manifest and
+  in `night.json` alone. `GET /runs` and `GET /night` never show it,
+  since whoever presents the id acts as the lease's holder.
+
 ### Self-resume on startup
 
 A run is operator-started, so a `session-runner` restart — a crash, a
@@ -931,6 +1069,15 @@ safe conditions, then re-executes the document from the root with
 `run_id` and `session_id`. With `resume_on_start: false` the manifests
 are left in place and logged.
 
+A resumed run goes on under its lease ([The run's lease](#the-runs-lease)):
+a run of the night's under the night's lease,
+whose id `night.json` keeps ([Night Schedule → Restarts](#restarts)),
+and a run started outside a night under its own, whose id its manifest
+keeps. A restart of `session-runner` leaves the lease live in `rp` until
+its idle window has passed, so the resume renews it before the document
+re-executes, and takes it again with a fresh id only once it has ended
+([Re-entrancy Contract](#re-entrancy-contract), step 2).
+
 This is the carve-out workspace tenet 3 grants, not an exception to it:
 the tenet forbids actuation on a service start *without* an operator or
 workflow decision, and a manifest exists only because an operator
@@ -938,7 +1085,10 @@ started that run and nothing ended it — a crash is not a decision to
 stop. Resuming is that decision continuing, and the resumed document
 moves nothing until `rp` reports safe conditions. An
 operator who wants a restart to stay passive sets `resume_on_start:
-false` (or stops the run first: an ended run leaves no manifest).
+false` (or stops the run first: an ended run leaves no manifest), and
+with a `night` block removes the block too: the night schedule acts
+after a start whatever `resume_on_start` says
+([Night Schedule → Restarts](#restarts)).
 
 ### Lifecycle
 
@@ -951,8 +1101,482 @@ POST /runs ─► running ──(safety: cancelled / SafetyUnsafe)──► paus
                 └── re-execute from the root, params._recovery.reason set ◄─────────────────┘
               running ──(tree completes)──► complete
               running ──(uncaught workflow error)──► failed
+              running / paused ──(lease released, or not taken again)──► failed
               running / paused ──(POST /runs/{id}/stop)──► stopped
 ```
+
+## Night Schedule
+
+With a `night` block in its configuration, `session-runner` runs the
+rig's night itself. At dusk it has `rp` power the rig up, checks each
+camera for a wedge, opens the covers and starts the cooldown, then
+starts the configured runs one after another. At dawn it ends whatever run is active, warms
+the cameras, parks the mount, closes the covers and has `rp` power the
+rig down. All of it runs under one train lease on every train and the
+mount, taken once dusk's wait for safe conditions ends and released
+after dawn's last step ([The night's lease](#the-nights-lease)). A night
+with no configured run does nothing at dusk. Without a `night` block
+nothing is scheduled, and a run starts only on `POST /runs`.
+
+The schedule is code in this service, an MCP client of `rp` beside the
+run engine, not a document. One document runs at a time, so a dawn
+document could not start while an imaging run holds the run slot, and a
+run paused for safety runs none of its cleanup until the pause lifts: a
+night that ended under cloud would never reach dawn, and the camera would
+stay cold all day. The loops over devices are `rp`'s: `power_up`,
+`power_down` and `check_camera` take a step of the night over every
+device it touches ([rp.md § Power
+Switching](rp.md#power-switching);
+[daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+decision 12).
+
+### `night` configuration
+
+```jsonc
+"night": {
+  "dusk_offset": "-30m",
+  "dawn_offset": "0s",
+  "settle": "30s",
+  "warmup_timeout": "45m",
+  "runs": [
+    { "workflow": "sky_flat",
+      "params": { "train_id": "main", "site_latitude_degrees": 47.6,
+                  "filters": [ { "name": "L", "count": 20 } ] } },
+    { "workflow": "deep_sky", "params": { "train_id": "main" } }
+  ]
+}
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `dusk_offset` | signed duration | `"0s"` | When dusk starts, from the evening end of civil twilight (`get_twilight`'s `begin_utc`, the Sun sinking below −6°). A leading `-` is earlier: sky flats need dusk before that end |
+| `dawn_offset` | signed duration | `"0s"` | When dawn starts, from the morning end of civil twilight (`get_twilight`'s `end_utc`) |
+| `settle` | duration | `"30s"` | Passed to `power_up`: the time the devices get between their outputs going on and their services restarting |
+| `warmup_timeout` | duration | `"45m"` | How long dawn waits for the cameras' coolers to stop before it applies the cut rules, how long an output whose camera cannot be read stays on after dawn's `start_warmup`, and how long dusk waits for a cooler left running to stop before its power-up |
+| `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body. With none, dusk does nothing ([A night](#a-night), step 1) |
+
+The block is checked at load as far as `session-runner` can check it
+without `rp`: each offset lies within ±6 h, `settle` is at most `5m`
+(the longest `power_up` takes), every `runs` entry's
+`workflow` resolves in `workflows_dir` and passes the schema layer, and
+its `params` bind to the document's declarations. A bad block fails the
+start, naming the field, and so does a `night` block without
+`mcp_server_url`: the night runs through `rp`. The catalog layer runs when the run starts,
+against the live `rp`.
+
+### A night
+
+The schedule works one night at a time. It reads `get_twilight` with
+`kind: "civil"` for the night ahead, and dusk and dawn are the window's
+two ends plus their offsets. A night whose window lacks an end (a site
+with no civil darkness that night) is skipped with a `warn!`.
+
+1. **Dusk.** A night with no configured run (an empty `runs`) does
+   nothing, at dusk or at dawn: it takes no lease, powers nothing, cools
+   nothing, opens no cover and runs no dawn. A night the last process
+   left past its dusk, its `night.json` in a phase after `dusk`, still
+   runs its dawn and the checks after it once its runs are removed,
+   since its dusk may have powered the rig. An operator who runs a night by hand
+   powers up, cools and secures the rig with direct `rp` calls, which
+   need no lease on devices no lease holds, and starts each document
+   with `POST /runs`, whose run takes its own lease
+   ([The run's lease](#the-runs-lease)). Otherwise, at dusk the schedule reads `get_safety_status` every
+   `safety_poll_interval`, woken early by a `safety_changed` event, until
+   `overall` reads `safe`, and goes no further until then. While a run an
+   operator started holds the run slot, it waits for that run to end as
+   well, since the power-up restarts the services the run's devices are
+   on. It then takes the night's lease
+   ([The night's lease](#the-nights-lease)), trying again every minute
+   while another workflow holds one of its trains or the mount. It waits
+   until dawn at most: a night whose roof stays shut, whose slot an
+   operator's run holds all night, or whose trains another workflow
+   holds all night, takes no lease, powers nothing and starts no run, and
+   the schedule logs at `info!` that it did not.
+2. **Power-up.** From here until its first run starts, the schedule
+   holds the run slot itself, so that no run starts under the power-up,
+   the camera check or a wedge retry, and it hands the slot straight to
+   that run. With no run to start (every run refused, a `power_up`
+   refused as a whole), it keeps the slot and the lease until dawn,
+   which secures the rig under the lease. It reads
+   `get_power_map` and records in `night.json` the daily outputs that do
+   not read on, those whose box it cannot read among them: those are the
+   outputs this dusk powers up, whatever a later `power_up` reports after
+   a crash in the middle of this one. A camera on a daily output that
+   reads its cooler running (`get_camera_info`'s `cooler_running`) is
+   warmed first: `start_warmup`, and a wait until no such camera reads
+   its cooler running, polled every 30 s and woken early by
+   `cooler_warmup_complete`, for at most `warmup_timeout`. A power-up
+   restarts and reconnects a service whose output was already on, and a
+   `zwo-camera` connect runs `ASIInitCamera`, which stops a running TEC
+   abruptly ([zwo-camera.md](zwo-camera.md), C5). No cooler runs again
+   before the cooldown, so a wedge retry finds none running. Then `power_up {settle}` switches every daily output on,
+   restarts each service with a device on them and connects every
+   device. A device that fails to connect is logged at `warn!` and the
+   night goes on without it, while `rp`'s reconnect supervisor goes on
+   trying it.
+3. **Camera check.** Each camera the power-up connected takes
+   `check_camera`. On `wedged` the schedule cycles the camera's daily
+   outputs, `power_down` and then `power_up` with exactly those outputs,
+   under the cut rules below, and checks once more every camera on those
+   outputs, since the cycle power-cycled each of them. The `power_up`
+   follows whatever the cut came to, so every device `power_down` held
+   out connects again. A second `wedged`, an output the cut rules leave
+   on, a cut that fails, or a camera no daily output feeds, gives a
+   camera up for the night with a `warn!`. `unavailable` is logged at `warn!`, with no retry. The night
+   goes on either way. A camera given up is not checked again that night,
+   a restart of `session-runner` included.
+4. **Covers.** `open_cover` for each calibrator the power map lists:
+   the covers dawn closes. One on an output that reads off has no power
+   to open with, and is left alone. `open_cover` is gated, and dusk has already
+   waited for the roof to read safe. A cover that fails to open (refused
+   while the roof reads unsafe again, or a cover that does not answer)
+   is logged at `warn!` once and tried again every 5 minutes while
+   `get_cover_state` does not read it open, until dawn, or until `rp`
+   reports the cover moved (`open_cover_complete` or
+   `close_cover_complete` for it, [rp.md § Events](rp.md#events)): a run
+   that closed it for darks or panel flats keeps it closed. The night
+   goes on meanwhile.
+5. **Cooldown.** `start_cooldown`.
+6. **Runs.** Each `runs` entry starts in turn, as a `POST /runs` with its
+   `workflow` and `params` would start it, under the session id
+   `night-<date>-<n>`, which carries its index in the list, and under
+   the night's lease, taking none of its own. The next
+   starts once it has ended, however it ended. A start that fails at the
+   request level, `rp` unreachable, is retried as § Errors retries any
+   step, until dawn; a run `rp` refuses (the catalog layer) is logged at
+   `warn!`, and the next starts. No run an operator starts can begin
+   in between: its own lease would name trains the night's holds.
+   Once the list is done, the schedule waits for dawn, renewing the
+   lease.
+7. **Dawn.** At dawn the schedule ends the active run as
+   `POST /runs/{id}/stop` ends it, the operator's included: a running run
+   at its next safe point with its `finally` blocks, a paused one at once.
+   It waits 10 minutes at most for the run to end; a run still ending
+   then is left to end, and dawn goes on. From the moment that run lets
+   the slot go until dawn's `power_down` returns, or step 5 skips it, the
+   schedule holds the run slot itself, so that no run starts under
+   dawn. Dawn runs under the night's lease, which a night that lost it
+   while it waited for dawn takes again first
+   ([The night's lease](#the-nights-lease)). Every
+   step of dawn is an ungated tool, so dawn runs whatever the weather:
+   1. `start_warmup`, which returns without waiting for a ramp and ramps
+      in the background;
+   2. `park`, with the warm-up under way, so that the mount never waits
+      out the warm-up away from its park;
+   3. `close_cover` for each calibrator the power map lists, a daily
+      output's before its power goes; one on an output that reads off
+      has no power to close with, and is left alone. A cover that fails to close holds
+      its output (the cut rules below), and the after-dawn checks try it
+      again. A cover on an output the map does not list is out of the
+      schedule's sight, and the imaging document's to close;
+   4. a wait until no camera on a daily output reads its cooler running
+      (`get_camera_info`'s `cooler_running`), polled every 30 s and woken
+      early by `cooler_warmup_complete`, for at most `warmup_timeout`;
+   5. the cut rules over the daily outputs that do not read off, and
+      `power_down` with the outputs they allow, skipped when they allow
+      none. An output whose box cannot be read (`on: null`), or whose cut
+      `power_down` reports with an `error`, joins the outputs dawn left
+      on with that reason, and the after-dawn checks try it again.
+
+   The night releases its lease once step 5 has returned, or once the
+   cut rules allowed no output.
+
+   Dawn runs every morning of a night with a configured run, whether
+   or not dusk powered anything: a daily output that reads on at dawn
+   goes back to the rig's daytime state. A dawn the night reaches
+   without a lease, after a roof that stayed shut or a night that
+   ended, takes one first, on the same trains and the mount, under a
+   fresh id. While another workflow holds a train, dawn waits for its
+   release, trying again every minute until the next dusk, and secures
+   the rig once it holds the lease.
+8. **After dawn**, with the lease released, the schedule checks every
+   output dawn left on each
+   5 minutes until the next dusk, and cuts each once its reason has
+   cleared, through `power_down` with that output. The checks carry no
+   lease: a check refused because another workflow's lease holds a
+   device on the output is tried again at the next check, as any check
+   that fails is. A check of an output
+   the mount holds calls `park` again first while the mount does not read
+   parked, three times in all at most, since a park that failed at dawn
+   (the mount briefly unreachable, a park that timed out) otherwise holds
+   the mount's output, and every device on it, until dusk. After the
+   third failed park the schedule logs at `warn!` that the mount stays
+   unparked, and leaves its output on until dusk. When the schedule sees
+   `rp` come back from a restart while an output is held for a running
+   cooler (its event stream drops and reconnects, or a call fails at the
+   request level and then answers), it calls `start_warmup` once: the
+   restart emptied `rp`'s record and left any ramp it cut short at its
+   last setpoint, and the call warms exactly those cameras. Without an
+   `rp` restart nothing calls it again, so a camera an operator cools by
+   day is left alone. A check of an output
+   whose cut failed, or whose box could not be read, first connects the
+   devices on it again through `connect_device`: `power_down` held them
+   out before its cut, and a mount still held out fails every park and
+   every pose read. A check of an output held for a cover calls
+   `close_cover` again first, three times in all at most, as for the
+   park: after the third failed close the schedule logs at `warn!` that
+   the cover stays open, and leaves its output on until dusk. Once the checks have cut every output dawn left on,
+   or at the next dusk, `night.json` moves to the next night, in phase
+   `day` or `dusk`.
+
+The schedule learns the daily outputs and the devices on them from
+`get_power_map`.
+
+### The night's lease
+
+The night holds one train lease ([rp.md § Train Lease](rp.md#train-lease))
+from the end of dusk's wait for safe conditions to after dawn's last
+step, so that no other workflow acts on the rig in between: a dark
+build, a flats run or an operator's run started meanwhile is refused at
+once, naming the night ([docs/plans/train-leases.md](../plans/train-leases.md)).
+
+- **What it holds.** Every train the night's steps and runs reach, and
+  the mount. Its steps reach every device on a daily output, every
+  camera and every cover the power map lists, and its runs slew, guide
+  and capture through the imaging and the guiding train, so on a rig the
+  lease names every train `rp` has, as `get_target_context` lists them
+  with each train's purpose. The acquire is
+  `{lease_id, train_ids, claim_mount: true, idle: "5m", holder:
+  "session-runner night <date>"}`, `<date>` being the night's date as
+  `GET /night` names it, and `lease_id` a fresh UUID.
+- **When it is taken.** Once dusk's wait for safe conditions ends, just
+  before the power-up ([A night](#a-night), step 1). A night whose roof
+  stays shut until dawn takes none, so darks and panel flats run freely
+  meanwhile. While another workflow holds one of the trains or the
+  mount, `rp` refuses the acquire, naming that lease, and the night
+  tries again every minute, each attempt under a fresh id, until it is
+  granted or dawn comes.
+- **Every call carries it.** Each call the night makes on what the lease
+  holds carries its id: `power_up`, `check_camera`, the wedge retry's
+  `power_down` and `power_up`, `open_cover` and its retries,
+  `start_cooldown`, and dawn's `power_down`. The night's runs work under
+  it, and the engine passes its id on every call of theirs that takes
+  one, the provider tools included, which then run under it
+  ([The run's lease](#the-runs-lease)). Dawn's warm-up, park and cover
+  closing are securing calls, which pass every lease; they carry its
+  id, so the lease stays alive through them.
+- **Renewal.** A call under the lease renews it when it ends. While no
+  call under it is in flight, `session-runner` renews it every minute:
+  through dusk's wait for a running cooler, a document's waits, the wait
+  for dawn after the last run, and dawn's waits for the run to end and
+  for the coolers to stop.
+- **After an unsafe spell, an idle end or an `rp` restart.** The unsafe
+  transition ends the lease, a restart of `rp` forgets it, and renewals
+  that cannot reach `rp` for the whole idle window let it end idle. The night learns of
+  it from the refusal of its next call or renewal
+  (`lease '<lease_id>' is not held: <why>`), and takes the lease again,
+  with a fresh id, before its next call that needs it: when a run paused
+  for safety resumes ([Re-entrancy Contract](#re-entrancy-contract)), at
+  once in the middle of dusk's steps, and at dawn for a night waiting for
+  it. A re-acquire that `rp` refuses, because another workflow took a
+  train in between, ends the night.
+- **An operator's release ends the night.** A refusal whose why is
+  `released` is an operator's force release, made to recover a device by
+  hand.
+- **A night that ends** ends its active run as `failed`, with the
+  refusal as its error, starts no other, stops its covers' retries, and
+  logs the refusal at `warn!`; a refused re-acquire's names the lease
+  that holds the train. `night.json` records no lease and no run left to
+  start. Dawn
+  still runs at its time, under a lease it takes then ([A night](#a-night),
+  step 7).
+- **The release.** After dawn's last step; the after-dawn checks run
+  without the lease.
+- **The id in `night.json`.** The night writes each id to `night.json`
+  before it sends the acquire, so a crash in the middle of one still
+  knows it, and removes it once the release has answered
+  ([Restarts](#restarts)).
+
+The idle window is 5 minutes: it holds five renewals, so a renewal or
+two that does not reach `rp` costs the night nothing, and a
+`session-runner` that died frees the rig five minutes after its last
+call, while a restart that takes less finds the lease live.
+
+### The cut rules
+
+Before it calls `power_down`, at dawn, after dawn and for a wedge
+retry, the schedule takes off its list:
+
+- every output that feeds a camera whose `cooler_running` reads `true`:
+  its TEC is still driving the sensor cold. A cut is the TEC switching
+  off, abruptly, so only a running TEC makes it a shock to the sensor; once
+  the warm-up has ramped the TEC off, a cut changes nothing thermally.
+  `cooler_running` reads the TEC's drive as well as `CoolerOn`, which a
+  driver can hold in its process alone: `qhy-camera` reads `CoolerOn`
+  false in a process started after the cooler was engaged, while its TEC
+  regulates on. `null`, a camera with no cooler, cuts;
+- every output that feeds a camera the schedule cannot read: one `rp`
+  holds no session with, after a `connect_device` for it has failed, or
+  one whose `get_camera_info` fails. It stays on until `warmup_timeout`
+  has passed since dawn's `start_warmup`, and is cut then: an unreadable
+  camera has had the warm-up's whole time to warm, and holding its output
+  for good would keep a wedged camera wedged and its fan running all day;
+- every output that feeds the mount while `get_park_state` reads
+  `at_park` false, or `park_matches_power_up_pose` anything but `true`,
+  or fails;
+- every output that feeds a calibrator the power map lists whose
+  `get_cover_state` reads neither `Closed` nor `NotPresent`, or fails:
+  a cover whose power goes while it is open stays open until the next
+  dusk powers it.
+
+The mount's output is cut only when `park_matches_power_up_pose` reads
+`true`: `null`, a mount whose driver offers no such check and whose `rp`
+entry sets no `power_cut_keeps_pose`, keeps its power through the day.
+For a wedge retry at dusk, an output `night.json` records as not
+reading on before dusk's first `power_up` feeds no running cooler and no camera
+that warmed by day, since every camera on it was unpowered all day, so
+only the mount's and the cover's rules can hold it; the camera rules,
+the unreadable camera's among them, do not apply to it. On such an output the mount's rule
+skips `at_park`: the night has not moved the mount since dusk's power-up
+seeded it, and a driver restarted by the power-up need not remember that
+it was parked (`star-adventurer-gti` reads `AtPark` false in a new
+process); `park_matches_power_up_pose` reading anything but `true`, or
+a failed read, still holds the output. On an output that was already
+on, the mount may have been left away from its park by day, so every
+rule applies as at dawn, except that an unreadable camera holds the
+output outright: no warm-up has run tonight to time it from, and the
+camera is given up. Each output left on is
+logged at `warn!` once, with its reason, the re-checks that follow at
+`debug!`, and the cut that ends it at `info!`.
+The rules are the schedule's, not `power_down`'s, which cuts what it is
+given ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+decisions 15 and 16). A sensor whose running TEC is cut can frost, and a
+mount cut away from its power-up pose comes back with its position lost.
+
+### Restarts
+
+The schedule keeps its place in `<state_dir>/night.json`, written with
+the workspace atomic-write pattern at every change: the night's date,
+dusk and dawn, its phase (`day`, `dusk`, `power_up`, `camera_check`,
+`runs`, `dawn`, `after_dawn`; `camera_check` lasts through the covers
+and the cooldown, and `runs` is written once the cooldown has begun),
+the daily outputs that did not read on before
+dusk's first `power_up`, the index of the next run to start (moved on as each run ends), the
+covers still to open, the cameras it gave up, the
+time of dawn's `start_warmup`, the outputs dawn left on, and the id of
+the night's lease from just before its acquire until its release
+([The night's lease](#the-nights-lease)). A start reads it and
+carries on, at any time of day. A start whose offsets or site move the
+night's dusk or dawn keeps its place in that night, with the new times.
+A configured night is the operator's standing decision to run every night, power, cooling, runs and dawn
+alike, which
+[tenet 3](../workspace.md#project-tenets) names beside `rp`'s safety
+response ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+decision 13). The file stays with its night through `after_dawn`, and
+moves to the next night only once the after-dawn checks have nothing
+left to cut, in phase `day`, or at the next dusk; so a `day` file is the
+night ahead's, and says the latest dawn is done. The cases below are
+taken in order, and the first that matches decides:
+
+1. **A dawn still owed.** The latest dawn has passed and the next dusk
+   has not, and nothing shows that dawn done. This night is the night
+   whose dawn passed latest; its dawn is owed when there is no file, the
+   file is an earlier night's, or the file is this night's in any phase
+   before `after_dawn`, `day` included (the service was down from before
+   its dusk until after its dawn). A file already moved to the next
+   night shows this dawn done. Dawn runs from its first step, then the after-dawn checks
+   until dusk. One dawn settles every dawn a long outage missed, and a
+   first start in the day, with every service started on powered devices
+   (decision 2), puts the rig in its daytime state. Every step of dawn is
+   idempotent.
+2. **Between a dusk and its dawn, with no file, an earlier night's, or
+   this night's still in phase `day`:**
+   the schedule takes up this night at dusk's safety wait, and takes its
+   lease and powers the rig up once the roof reads open.
+3. **`day`, or `after_dawn`:** the schedule waits for dusk, running the
+   after-dawn checks meanwhile.
+4. **`dusk`:** back to the safety wait.
+5. **`power_up` or `camera_check`:** after dusk's safety wait, and its
+   wait for a run an operator started (a self-resumed one included) to
+   end, the schedule takes the slot again and runs `power_up` from the
+   top, then the camera
+   check of every camera not already given up, and the steps that follow
+   it. A second round of service restarts at dusk costs seconds, and
+   leaves no service on an SDK that saw its device go. The outputs
+   recorded as not reading on before the first `power_up` stay recorded, so a wedge
+   retry still treats them as powered up this dusk.
+6. **`runs`:** a run the self-resume picks up
+   ([Self-resume on startup](#self-resume-on-startup)) names its own
+   index in its session id, `night-<date>-<n>`, and counts as the
+   night's only when the configured run at that index is its workflow:
+   the schedule waits for it and goes on from run n+1, whatever `night.json`'s index says, so a
+   crash between a run's start and the file's next write neither repeats
+   nor skips a run. With no such run, the schedule starts the run
+   `night.json` names. A crash in the moment between a run's end and the
+   file's move to the next index starts that run once more, which a
+   planner-driven document absorbs: it re-asks the planner and finds its
+   goals met. With `resume_on_start: false` nothing is picked up, the
+   run's manifest stays where it is, and the schedule goes on with the
+   run after the one the manifest names. The retries of the covers
+   `night.json` records as still to open go on.
+
+**The lease across a restart.** A restart of `session-runner` leaves the
+night's lease live in `rp` until its idle window has passed, so a start
+that finds a lease id in `night.json` renews it before its first call
+under it. While the lease is held, the night goes on under it, its
+run's resume included ([Self-resume on startup](#self-resume-on-startup)).
+Once it has ended, at the unsafe transition, idle or with a restart of
+`rp`, the night takes it again with a fresh id, as after an unsafe
+spell. A re-acquire `rp` refuses ends the night, and so does a lease
+`rp` reads `released` ([The night's lease](#the-nights-lease)). In phase
+`dusk` the id is that of an acquire the last process sent: if it is not
+held, the night releases it and goes back to its attempts with a fresh
+id.
+
+`resume_on_start: false` keeps a start passive for runs, and does not
+hold the schedule: an operator who wants no night removes the `night`
+block.
+
+### `GET /night`
+
+```jsonc
+{
+  "phase": "runs",                 // off | day | dusk | power_up | camera_check | runs | dawn | after_dawn
+  "night": "2026-11-23",
+  "dusk": "2026-11-23T16:58:00Z",
+  "dawn": "2026-11-24T06:31:00Z",
+  "run_id": "run-6f1c0e2a…",       // the run the schedule started, while it is active
+  "cameras_given_up": [ "main-cam" ],
+  "outputs_left_on": [
+    { "switch_id": "ppba", "output": "Quad 12V Output", "reason": "main-cam's cooler is running" }
+  ]
+}
+```
+
+`phase` is `off` without a `night` block, and the other fields are then
+absent. `night`, `dusk` and `dawn` are `null` until the schedule knows
+its night, from the `night.json` the last process left or from `rp`'s
+twilight.
+
+### Errors
+
+- **`rp` unreachable.** A step whose call fails at the request level
+  is retried, backing off from 1 s to 30 s, until the phase's deadline:
+  dusk's steps until dawn, dawn's until the next dusk.
+- **A tool error** at a step is logged at `warn!`, and the night goes
+  on. A `power_up` refused as a whole leaves the night without its runs.
+  Dawn still runs. A power map `rp` cannot read leaves every output as
+  it is, and is logged at `warn!`.
+- **The lease.** An acquire at dusk that `rp` refuses is tried again
+  every minute until dawn. A call refused because the lease is not held
+  sends the night to take it again; a re-acquire `rp` refuses, or a
+  lease an operator released, ends the night
+  ([The night's lease](#the-nights-lease)).
+- **`get_twilight` answered with a tool error** (`rp` has no site
+  configured, for one): the schedule logs it at `warn!` once, asks again
+  every hour, and runs no dusk and no dawn it does not already know
+  until an answer comes. A dawn `night.json` holds for the night in
+  progress still runs at its time. A request-level failure of the
+  call is retried like any other step. A window lacking an end skips the
+  night.
+
+### Not in this stage
+
+A route that skips a night or ends one early, a `ui-htmx` view of the
+schedule, nights that differ by weekday, and dew-heater levels other than
+on and off. Until the first lands, an operator ends a night's power cycle
+by removing the `night` block, which takes effect at the service's next
+start.
 
 ## Validation
 
@@ -960,7 +1584,9 @@ Three layers, all sharing one implementation:
 
 1. **Schema validation** — the document against the rules published in
    `schema/workflow-v1.schema.json`: structure, discriminant keys, unknown
-   keys, reserved names (`_`-prefixed parameters, `session._*` writes),
+   keys, reserved names (`_`-prefixed parameters, `session._*` writes,
+   a `lease_id` tool argument, which the engine passes:
+   [The run's lease](#the-runs-lease)),
    unique trigger `id`s / `once` keys, loop-bound requirements,
    expression fields parse-checked (including the namespace-scope rule
    above), `$expr` placement, non-overlapping `set` keys, and duration
@@ -1002,7 +1628,14 @@ Three layers, all sharing one implementation:
    separately so they see `$expr` arguments too); nested constraints
    inside a literal value (types, nested `required`, ranges) apply in
    full, and issue pointers extend into the literal
-   (`…/args/target/ra_hours`).
+   (`…/args/target/ra_hours`). An object argument with `$expr` members
+   is checked as the object of its literal members alone: those meet
+   their properties' constraints in full, and a nested `required` counts the
+   `$expr` members' names as present, and a nested
+   `additionalProperties: false` requires every member name, literal or
+   `$expr`, to be a declared property, as the top level does, so
+   `center: { "ra": { "$expr": … }, … }` is not refused for an `ra` that
+   is not a number.
 3. **Parameter validation** — the `POST /runs` body's `params` against
    the document's declarations.
 
@@ -1056,20 +1689,22 @@ rejected — it names the blackboard file.
   "ca_cert": null,              // optional PEM CA path for a TLS-enabled rp
   "rp_outage_grace": "10m",     // reconnect window before a paused run fails
   "safety_poll_interval": "10s",// get_safety_status cadence while paused for safety
-  "resume_on_start": true       // resume run manifests left by a previous process
+  "resume_on_start": true,      // resume run manifests left by a previous process
+  "night": null                 // the night schedule; null runs no night (§ Night Schedule)
 }
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `server` | object | `{ "port": 11171 }` | The HTTP server for `/runs`, `/validate`, `/health` |
+| `server` | object | `{ "port": 11171 }` | The HTTP server for `/runs`, `/night`, `/validate`, `/health` |
 | `workflows_dir` | path | required | Directory of workflow documents; first-party documents ship in the package |
-| `state_dir` | path | required | Blackboard + run-manifest persistence directory |
-| `mcp_server_url` | string or null | null | `rp`'s MCP endpoint — every `POST /runs` run and standalone `/validate` use it (a run cannot start without it) |
-| `events_url` | string or null | null | Explicit SSE endpoint; null derives `<mcp origin>/api/events/subscribe` |
+| `state_dir` | path | required | Blackboard + run-manifest persistence directory, and the night schedule's `night.json` |
+| `mcp_server_url` | string or null | null | `rp`'s MCP endpoint — every `POST /runs` run and standalone `/validate` use it (a run cannot start without it). Doctor `--fix` moves it to `https://` once `rp` serves TLS ([doctor.md](doctor.md) §Client-target joins) |
+| `events_url` | string or null | null | Explicit SSE endpoint; null derives `<mcp origin>/api/events/subscribe`. When set, doctor judges and fixes it as it does `mcp_server_url` |
 | `rp_outage_grace` | duration | `"10m"` | How long a paused run keeps reconnecting after `rp` becomes unreachable before it fails (§ Safety Behavior). Startup self-resume waits unbounded |
 | `safety_poll_interval` | duration | `"10s"` | `get_safety_status` cadence while a run waits for safe conditions; a `safety_changed` event ends the wait sooner |
 | `resume_on_start` | bool | `true` | Resume every run manifest in `state_dir` on startup (§ Runs → Self-resume on startup) |
+| `night` | object or null | null | The night schedule: dusk and dawn offsets, the settle and warm-up times, and the runs in order (§ Night Schedule → `night` configuration). Null schedules nothing |
 | `service_auth` | object or null | null | HTTP Basic credentials presented to `rp` — MCP calls and the event stream alike. The observatory credential; doctor `--fix` wires it (see [doctor.md](doctor.md) §Provisioning) |
 | `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled `rp` for the same connections |
 
@@ -1083,9 +1718,15 @@ plain, unauthenticated HTTP.
 derived events subscription. The MCP client is
 built through the shared `rp-mcp-client` crate, which
 enforces the credentials-only-over-verified-HTTPS policy: `service_auth`
-without `ca_cert` (or on a non-HTTPS URL) is **not sent** — the client
-connects unauthenticated and logs a loud warning, so plaintext
-credentials never travel over cleartext.
+rides an `https://` URL verified against `ca_cert` when it is set and
+against the platform roots when it is not — an ACME install's trust,
+where no `ca_cert` is written
+([ADR-027](../decisions/027-mcp-credentials-ride-https-verified-by-pin-or-platform-roots.md)).
+On a non-HTTPS URL it is **not sent** — the client connects
+unauthenticated and logs a loud warning, so plaintext credentials never
+travel over cleartext. A `ca_cert` that cannot be loaded withholds the
+credential from the events subscription, which falls back to default
+trust.
 
 Unknown configuration keys are rejected at load — a misspelled field must
 not silently fall back to a default. CLI: `--config <path>` (default: the
@@ -1094,6 +1735,14 @@ platform config directory, e.g.
 `%PROGRAMDATA%\rusty-photon\session-runner.json` on Windows), `--port` (overrides the
 file's `server.port`; `--port 0` binds an ephemeral port, printed at startup),
 `--bind-address` (overrides the file's `server.bind_address`), `--log-level`.
+
+`session-runner doctor [--config <file>] [--json]` diagnoses the config
+read-only and judges it as a start does: the typed load, then the
+`night` block's checks, which read the documents its runs name
+(§ Night Schedule → `night` configuration) — [doctor.md § Per-service
+doctors](doctor.md). Its `config.full-shape` check fails exactly the
+files a start refuses, naming the field. Central doctor runs it for an
+installed unit that is not active.
 
 The config file is **operator-provided, never self-created**:
 `workflows_dir` and `state_dir` are required with no usable defaults, so
@@ -1122,7 +1771,8 @@ The classic deep-sky session as a shipped first-party document: startup
 (unpark, tracking, `start_cooldown` — rp cools the camera to its
 dark-library rung in the background while the run carries on) → a
 dispatch loop (`get_next_target` → `set_filter`
-whenever the recommended filter differs from the wheel's current one →
+whenever the recommended filter differs from the wheel's current one,
+then `focus_train` when focus is on and the pass keeps its target →
 acquire on a target change, or after the guider stopped its run by
 itself: stop guiding if active, slew → optional
 `center_on_target` → optional `move_rotator` to the pass's effective
@@ -1154,11 +1804,40 @@ target's filter is already in the path when `focus_train` runs
 (`set_filter` comes first in the pass), so the provider focuses that
 filter and starts from its stored offset. The document takes no device
 ids and no sweep geometry (rp's tools keep device-id addressing for
-direct callers). `focus_min_area` / `focus_max_area`
+direct callers), and names no lease: the engine passes the run's lease,
+the night's or the run's own, on every call that takes one,
+`focus_train` and `start_guiding` among them
+([The run's lease](#the-runs-lease)). `focus_min_area` / `focus_max_area`
 are parameters because they are **measurement policy**, not
 sweep geometry: the HFR-degradation trigger's `measure_basic` call
 requires them (rp.md § `measure_basic` Contract — callers own that
 policy).
+
+**A filter change refocuses.** `focus-model`'s per-filter offsets reach
+the focuser only through a focus run: they place where the sweep
+starts ([focus-model.md § The predicted
+start](focus-model.md#the-predicted-start)), and `rp`'s `set_filter`
+moves no focuser. A pass that changes filter on a target change, or
+with `session.reacquire` set, is focused by its acquisition, after the
+slew and centering. A pass that changes filter and keeps its target —
+the planner rotating the plan when a goal is met, Red after Luminance —
+runs `focus_train` on the imaging train right after `set_filter`, when
+`focus` is on, before the pass's frame. Without it the frames after
+the change are taken at the previous filter's focus until a refocus
+rule fires, and the HFR rule, which measures each frame against the
+last focus's HFR, cannot fire before a frame has been taken out of
+focus. The provider starts the sweep from the new filter's offset, so the sweep
+is centred where the offset puts focus. The focus runs with
+`session.imaging` false, as an acquisition's does: the sweep's own
+frames and the probe readings taken during it would otherwise reach
+the imaging-loop rules, which judge them against the previous filter's
+focus and would start another sweep; the pass sets it true again
+before its frame. The call is the refocus rules': `center` when centering is on, with the committed target; the
+focus recorded in `session.last_focus_hfr` and
+`session.last_focus_temperature`, so the HFR rule measures the new
+filter's frames against the new filter's focus;
+`session.frames_since_focus` back to zero; and a failure logged, the
+frame taken at the current focus.
 
 Rotation is adopted behind the `rotate` parameter (default `false`,
 for rigs with a rotator in the imaging train): the document passes its
@@ -1189,7 +1868,30 @@ stop and restart guiding around their mount motion the same way.
 Failed stops are logged, not fatal — and `session.guiding` clears only
 on a **successful** stop, so the blackboard never claims a stopped
 loop the guider still runs and the next handshake point retries the
-stop.
+stop. A run started outside a night with `guide` on leases `rp`'s
+guiding train beside its imaging train
+([The run's lease](#the-runs-lease)).
+
+Every `focus_train` the document makes — the acquisition's focus, the
+focus after a filter change that keeps the target, the three refocus
+rules of the imaging train and `guide-af-on-degraded` —
+passes `center` when `params.centering` is true: `{train_id, ra, dec,
+duration, tolerance_arcsec, max_attempts}`, the imaging train, the
+target (`session.pass_ra` / `session.pass_dec` during acquisition,
+`session.target_ra` / `session.target_dec` once it is committed) and
+the `centering_exposure_duration`, `centering_tolerance_arcsec` and
+`centering_max_attempts` parameters, the arguments the document passes
+`center_on_target`. The provider uses it only when it stopped guiding
+for a sweep through the guide camera: it re-centres the target before
+it starts guiding again, removing the drift of the unguided minutes
+(focus-model.md § Tools). An imaging train's plan holds no such sweep,
+so on its calls `center` goes unused. Each call sits under an
+`if params.centering`, with and without the argument, since an
+expression builds no object. Every `focus_train` also carries the
+`lease_id` of the lease the night or the run holds, so the provider
+runs the walk under it — its stop, re-centre and start of guiding
+included — rather than taking a lease of its own
+([train-leases.md](../plans/train-leases.md) D3, D12).
 The full document lives in `workflows/deep_sky.json`; the shape:
 
 ```jsonc
@@ -1225,12 +1927,18 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            result.position_angle_degrees, set_filter
            (train-addressed) when that differs from the wheel's
            current filter (the planner rotates the plan as goals
-           complete, so this fires mid-target too); on a target
+           complete, so this fires mid-target too), then, when the
+           pass keeps its target and focus is on, focus_train on the
+           imaging train through the new filter; on a target
            change or with session.reacquire set (cleared and counted
            as the acquisition begins) stop_guiding if active, slew,
            center, move_rotator to the pass angle when params.rotate,
            focus, start_guiding when params.guide, commit
-           session.target_* and session.imaging = true; then one
+           session.target_* and session.imaging = true, then a
+           put-off guide refocus when session.guide_refocus_due is
+           set; a pass that keeps its target sets session.imaging =
+           true instead (a target-less pass and the focus after a
+           filter change clear it); then one
            capture at the pass duration, record_exposure, counter
            updates (session.reacquisitions back to zero unless
            session.reacquire is set), and a dither
@@ -1265,8 +1973,11 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   this pass's filter differ from the wheel's current one"
   (`session.current_filter`) — so it fires on a target switch **and**
   when the planner rotates within a plan (Red after the Luminance
-  goal completes), and centering/focus always run through the filter
-  the frame will use. A pass whose filter names a wheel the train
+  goal completes), and centering and focus always run through the
+  filter the frame will use: an acquisition's focus after its slew,
+  and on a change that keeps the target, a `focus_train` right after
+  `set_filter` (**A filter change refocuses**, above). A pass whose
+  filter names a wheel the train
   does not contain fails the session loudly — the train-addressed
   `set_filter` errors before the slew, since the target cannot be
   imaged as planned. `max_frames` (`0` = unbounded) is a run
@@ -1295,21 +2006,26 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   frames-captured heuristic of its own: a document that read a twilight
   wait after sunrise as dusk would wait forever.
 
-**Triggers.** Eight reactive rules. The four imaging-loop rules are
+**Triggers.** Seven reactive rules. The four imaging-loop rules are
 gated `while session.imaging == true` so they stay silent during
-acquisition and shutdown; the two guide-run rules (the last two
-below) are gated on `when params.guide == true`, the run-stop rule
+acquisition, the focus after a filter change, a target-less wait and
+shutdown. A pass that keeps its target sets the flag true again before
+its frame, so a target the planner recommends again after a
+target-less pass, which the mount never left and the document does not
+acquire again, has its flip and refocus rules back. The two guide-run
+rules (the last two below) are gated on `when params.guide == true`,
+the run-stop rule
 also on the event's reason, since their state read and their flag make
-them safe at any point of the document; the two guide-watch rules are
-gated only on
-`when params.guide == true && event.train_id != null` — rp emits their
-events exclusively while guiding is active, the metric sweep re-checks
-that precondition at the tool, and an `imaging` gate would race the
-acquisition's commit `set` (a firing evaluated in that gap would be
-dropped for the rest of the watch episode, since the degraded event
-fires once per episode). The `train_id` half keeps them silent when
-the watch runs without a guiding train and legally emits
-`train_id: null` — a null-addressed sweep would only spam the
+them safe at any point of the document; the guide-watch rule is gated
+only on
+`when params.guide == true && event.train_id != null` — rp emits its
+event exclusively while guiding is active, the provider stops and
+starts guiding only around a run it finds guiding, and an `imaging`
+gate would race the acquisition's commit `set` (a firing evaluated in
+that gap would be dropped for the rest of the watch episode, since the
+degraded event fires once per episode). The `train_id` half keeps it
+silent when the watch runs without a guiding train and legally emits
+`train_id: null` — a null-addressed focus would only spam the
 catch-log:
 
 - `refocus-after-frames` — on `exposure_complete`, when
@@ -1335,6 +2051,12 @@ catch-log:
   the temperature recorded at the last focus
   (`session.last_focus_temperature`) by at least the delta: re-run
   `focus_train` on the imaging train and record the new temperature.
+  The difference and the delta are compared in millidegrees, both
+  rounded (§ Expressions, *Semantics*), so a drift of exactly the delta
+  refocuses: 2.3 °C to 1.3 °C reaches a 1.0 °C delta although its bare
+  difference computes as `0.9999999999999998`, as rp compares the
+  drift that raises the event
+  ([Focuser Temperature Watch](rp.md#focuser-temperature-watch)).
   **Every** focus in the document — the acquisition sweep and the
   three reactive refocus rules — records `session.last_focus_temperature`
   from its result's `temperature_c`, so the baseline is always the
@@ -1349,34 +2071,60 @@ catch-log:
   `time_to_flip_seconds` drops under `meridian_margin` (default 300 s):
   stop guiding if active, re-slew to the current target (the
   post-meridian slew is what flips a GEM), re-center, and restart
-  guiding if it was stopped. Self-limiting: after the flip the next
+  guiding if it was stopped; after that restart, a guide refocus that
+  `guide-af-on-degraded` put off for the flip, when
+  `session.guide_refocus_due` is still set. Self-limiting: after the flip the next
   crossing is ~24 h out, so the gate goes false without
   `once`/`cooldown` bookkeeping.
 - `guide-af-on-degraded` — on `guide_focus_degraded` (rp's
   [Guide Focus Watch](rp.md#guide-focus-watch), emitted only while the watch is
-  configured and guiding): run the guide-only metric `auto_focus` on
-  `event.train_id` — the guiding train named by the event, so the
-  document needs no guide-train parameter. Sweep geometry comes from
-  that train's `auto_focus` block; re-fire pacing is the watch's own
-  `cooldown`. A guiding train whose only focuser the imaging train
-  holds (an unmotorised OAG, a duo camera) has no metric sweep: rp
-  refuses it, naming the imaging train, the `catch` logs that, and
-  the escalation below focuses the shared focuser through the
-  imaging camera.
-- `refocus-on-escalation` — on `guide_focus_escalation` (same gate):
-  read `get_refocus_plan` for `event.train_id`. A plan whose first step
-  is a `capture` step — `rp` orders the guide step last, so a plan
-  holding a capture step starts with one — gets the full walk,
-  `focus_train {train_id: event.train_id, shared: true}`: the shared
-  focusers through the imaging camera first, then the guide
-  differential (focus-model.md § `focus_train`). That walk moved the
-  imaging train's focuser, so it records `last_focus_hfr` and
-  `last_focus_temperature` from the result and resets
-  `session.frames_since_focus`. A plan holding only the guide step gets
-  `rp`'s metric `auto_focus` on the guiding train, which moves no
-  imaging focuser and so resets nothing. The plan read sits inside the
-  `try`, so a plan `rp` cannot answer (a guiding train with no
-  focuser) is logged like a failed sweep.
+  configured and guiding): `focus_train {train_id: event.train_id}` —
+  the guiding train named by the event, so the document needs no
+  guide-train parameter, and `center` when `params.centering` is true.
+  The provider walks that train's refocus plan
+  ([focus-model.md § Tools](focus-model.md#tools)): a
+  focuser the imaging train holds is swept through the imaging camera,
+  the guiding train's own focuser through the guide camera, with
+  guiding stopped before that sweep and the target centred and guiding
+  started again after it. A guiding train with no focuser of its own
+  is focused through the imaging camera. Re-fire pacing is the watch's
+  own `cooldown`.
+  The walk can run for a quarter of an hour, and a flip waits for it,
+  since a trigger lands between instructions. So the rule first reads
+  `get_meridian_status`, inside the rule's `try`, and walks only when `time_to_flip_seconds` is
+  `null` or above `meridian_margin + focus_flip_clearance` (a parameter,
+  default `1800` s: an imaging sweep, a sweep through the guide camera,
+  and the re-centre and the start of guiding). A
+  firing it skips sets `session.guide_refocus_due` to the event's
+  `train_id`. The next start of guiding re-arms the watch on the
+  degraded focus, so the watch alone would not fire again; whichever
+  start comes first therefore runs the put-off refocus: `flip-when-due`
+  after its restart of guiding, or the acquisition after its commit
+  `set`, a target change and a resume included, since the defocus is
+  in the guide focuser and neither moves it. It clears the flag and
+  runs that `focus_train` exactly as this rule does — `center`, the
+  recording and the `catch` included.
+  What the rule records follows from which camera measured. The plan
+  runs every step in an imaging train before the guiding train's own
+  step, so a walk that moved the imaging train's focuser has it as its
+  first step: when `result.steps[0].run_train_id == params.train_id`,
+  the rule records `result.hfr` as `session.last_focus_hfr` and
+  `result.temperature_c` as `session.last_focus_temperature` (a `null`
+  keeping the previous value) and resets `session.frames_since_focus`,
+  as the imaging train's own rules do. A walk with no such step moved
+  no imaging focuser and records nothing.
+  A failed call can leave guiding stopped: the re-centre or the start
+  failed, or the call was cancelled after the stop. The watch is idle
+  while the guider does not guide, so nothing would fire again and the
+  night would image unguided. So the `catch` logs the error, reads
+  `get_guiding_stats`, and when `session.guiding` is true and the
+  guider reports `idle` or `paused`, sets `session.reacquire`, as
+  `reacquire-on-guider-stop` does for a guider that stopped by itself:
+  the next pass acquires the target again from the slew, and its
+  `start_guiding` ends in a settled run or, after its three attempts,
+  in a failed session. A lost star is left to `reselect-on-star-lost`.
+  The read sits in a `try` of its own whose `catch` logs, so a guider
+  that cannot answer costs the rule nothing more.
 
 The other two rules answer `rp`'s
 [Guide Run Watch](rp.md#guide-run-watch), which reports a run that has
@@ -1422,8 +2170,9 @@ lost its stars and a run that ended without `rp` asking:
   focus until dawn. A run that stops now and then, with frames
   between, is acquired again each time, and nothing counts those.
 
-In all five focus triggers the sweep call is wrapped in `try` with
-a logging `catch`: a failed focus sweep degrades the night, but ending
+In all four focus triggers the sweep call is wrapped in `try` with
+a logging `catch`, and so is the deferred guide refocus in
+`flip-when-due`: a failed focus sweep degrades the night, but ending
 the session over it would be worse (tenet: robustness). The document
 ships no `correction_requested` trigger: nothing in the workspace emits
 a correction, so the trigger would be untested. The engine's synthetic
@@ -1455,6 +2204,13 @@ dims continuously, so there is no separate search: every pass is
 capture → measure → keep-if-in-band → rescale regardless. The full
 document lives in `workflows/sky_flat.json`; the load-bearing decisions:
 
+- **The document is train-addressed.** It takes a required `train_id`,
+  as `deep_sky.json` does, and passes it to `capture` and `set_filter`:
+  `rp` resolves the train's camera and sole filter wheel
+  (rp.md § Optical Trains). The camera's limits come from
+  `get_camera_info` on the camera `get_train_info` names for the train.
+  The train it names is the train a run's own lease names
+  ([The run's lease](#the-runs-lease)), and the document names no lease.
 - **Pointing is computed, not configured.** Zenith right ascension is
   the local sidereal time (`get_local_sidereal_time`, plus an optional
   `ra_offset_hours`, normalized with the
@@ -1475,7 +2231,16 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   lands within `tolerance` of `target_adu` increments the filter's
   count (`session.flat_count`) and the report total; an out-of-band
   frame is logged and discarded (the file stays on disk — the stacking
-  software selects by the report, not the engine). Either way the next
+  software selects by the report, not the engine). The band's edges,
+  `target_adu × (1 ± tolerance)`, are computed once per run in
+  milli-ADU and rounded (`session.band_low_milli_adu`,
+  `session.band_high_milli_adu`), and each frame's median is rounded
+  the same way (`session.median_milli_adu`). The band check and the two
+  window checks below compare against the same edges, so a median
+  exactly on an edge is in the band and never also too bright or too
+  dark: with `max_adu` 50000, `target_adu_fraction` 0.1 and `tolerance`
+  0.13, a median of 5650 is kept, where the bare product
+  `5000 × 1.13` computes as `5649.999999999999`. Either way the next
   duration is `clamp(duration × target/median, exp_min, exp_max)` —
   with a `median == 0 ? duration × 2` guard, since a zero median
   cannot be scaled from.
@@ -1530,6 +2295,8 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 |---------|----------|
 | Document fails schema/catalog/parameter validation | `POST /runs` returns the error; nothing executes. |
 | `POST /runs` while a run is running or paused | `409 Conflict`; the active run is unaffected. |
+| `POST /runs` while the night schedule holds the run slot | `409 Conflict`, with `active_run_id` `null` and an error naming the night schedule. |
+| `POST /runs` whose lease `rp` refuses (another workflow, or the night, holds one of its trains or the mount) | `409 Conflict` carrying `rp`'s refusal, which names that lease's handle and holder; nothing runs (§ The run's lease). |
 | Tool call errors (after `retry`) | Workflow error → nearest `catch`, `finally` blocks run; uncaught → the run ends `failed`, `GET /runs/{id}` carrying `outcome: "failed"` and the error. |
 | Tool result carries a correction | Synthetic `correction_requested` trigger; not an error. |
 | Expression error (null arithmetic, division by zero) | Workflow error at that instruction, same propagation as tool errors. |
@@ -1541,9 +2308,15 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Poll-trigger tool call fails | `debug!` log, skip cycle. |
 | `rp` cancelled or refused the run's call for safety | Safety pause: no `finally`, blackboard kept, wait for safe conditions in-process, then re-execute from the root with `_recovery.reason = "safety_interruption"` (§ Safety Behavior). |
 | `rp` unreachable (request-level failure) | Outage pause: reconnect with backoff up to `rp_outage_grace`, confirm safe conditions, re-execute from the root with `_recovery.reason = "rp_outage"`; grace spent → the run fails. |
+| `rp` refused the run's call because its lease is not held | After the unsafe transition, an `rp` restart or an idle end, the lease is taken again with a fresh id. A call `rp` refused itself is sent again under it: an ungated call goes on, and a gated one meets the safety gate, a safety pause while conditions stay unsafe. A call whose refusal came from inside it, a provider tool's, is a workflow error, retryable and catchable. A release, or a re-acquire `rp` refuses, ends the run `failed`, and a run of the night's ends the night (§ The run's lease). |
 | `POST /runs/{id}/stop` | Next safe point (in-flight call completes), `finally` best-effort, run ends `stopped`; a paused run ends at once. |
 | Engine crash / power failure | Blackboard reflects every completed `set`; on restart the run manifest is resumed by itself (`_recovery.reason = "engine_restart"`) per the re-entrancy contract. |
 | Blackboard write fails | Workflow error (fail loud — continuing with unpersistable state would silently break resume). |
+| Night schedule: `rp` unreachable at a step | Retried with backoff (1 s → 30 s) until the phase's deadline: dusk's steps until dawn, dawn's until the next dusk (§ Night Schedule → Errors). |
+| Night schedule: a tool error at a step | Logged at `warn!`; the night goes on with its next step, and dawn runs whatever happened at dusk. |
+| Night schedule: `session-runner` restarts | `night.json` carries the night on from its phase, at any time of day (§ Night Schedule → Restarts), under the lease whose id it keeps while that lease is live. |
+| Night schedule: another workflow holds a train or the mount at dusk | The acquire is tried again every minute until dawn; a night that never gets its lease powers nothing and starts no run (§ Night Schedule → The night's lease). |
+| Night schedule: another workflow holds a train or the mount at a dawn without a lease | Dawn's acquire is tried again every minute until the next dusk, and dawn secures the rig once it holds the lease (§ Night Schedule → A night, step 7). |
 
 ## Limits of format version 1
 
@@ -1564,7 +2337,9 @@ services/session-runner/
   src/
     main.rs            CLI entry point (rusty-photon-service-lifecycle)
     lib.rs             ServerBuilder (two-phase: build → start)
-    config.rs          Service configuration
+    config.rs          Service configuration and the checks a start
+                       applies to it
+    doctor.rs          `doctor` subcommand
     error.rs           SessionRunnerError (thiserror)
     document/          Document model, schema-layer and catalog
                        validation, parameter binding, workflow-name
@@ -1575,10 +2350,18 @@ services/session-runner/
     events.rs          SSE client (Last-Event-ID replay)
     mcp_client.rs      rp-mcp-client wrapper to rp's /mcp; the
                        three-way error mapping
-    runs.rs            Run registry + supervisor: the POST /runs lifecycle,
+    runs.rs            Run registry + supervisor: the POST /runs lifecycle
+                       (the start the night schedule's runs share),
                        pause/resume waits, run manifests, self-resume on startup
+    night/             The night schedule (§ Night Schedule): the `night`
+                       block and its load checks, night.json, the night's
+                       clock over rp's civil twilight, the cut rules, dusk
+                       from its safety wait to the cooldown, the night's
+                       runs, dawn and the after-dawn checks, and the loop
+                       that runs them and keeps night.json on the night
+                       ahead
     routes.rs          Axum router: POST /runs, GET /runs[/{id}], POST /runs/{id}/stop,
-                       POST /validate, GET /health
+                       GET /night, POST /validate, GET /health
 ```
 
 ## Testing Strategy
@@ -1598,6 +2381,12 @@ Testing follows [`docs/skills/testing.md`](../skills/testing.md).
   `result.converged`, trigger safe-point interleaving, `once`/`cooldown`
   bookkeeping.
 - Blackboard: atomic write, reload, reserved-key protection.
+- The night schedule against a mock MCP-client trait and an injected
+  clock: dusk and dawn from the twilight window and the offsets, the
+  safety wait bounded by dawn, the camera check's one retry and its
+  give-ups, the runs in turn and the wait for an operator's run, dawn
+  ending a paused run, every cut rule and the after-dawn re-checks, and
+  a restart from each phase of `night.json`.
 
 ### BDD tests (Cucumber, rp-harness)
 
@@ -1614,9 +2403,11 @@ workspace `target/`, so build both first.
 | Triggers | `triggers.feature` | a trigger action lands between exposures, never during one (proved by SSE seq order); `once` fires exactly once across three captures; cooldown suppresses firings inside its window; a poll trigger fires through its `when` gate |
 | Resume | `recovery.feature` | SIGKILL the engine mid-capture-loop → restart → the run resumes **by itself** (self-resume on startup) → progress continues without repeated frames (exposure totals prove it); `once` marker not re-run (`filter_switch` count proves it); an rp outage pauses the run (`paused` / `rp_outage`, service healthy, blackboard kept) and the run completes against the restarted rp — on the same port, as a real restart would — with only the remaining frames |
 | Safety | `recovery.feature` | a SafetyMonitor unsafe reading pauses the run end-to-end through rp's own machinery (rp cancels the in-flight call with `cancelled: safety` and refuses the run's further gated calls with `SafetyUnsafe`; the run reports `paused` / `safety` and keeps its blackboard) and the safe transition resumes it in-process — the resumed run captures exactly the remaining frames, the once marker is not re-run, and the completion deletes the blackboard. rp-side specifics (the per-tool `SafetyUnsafe` gate, `safety_changed` events) are pinned in rp's own `safety.feature` |
-| Deep-sky document | `deep_sky.feature` | the shipped `deep_sky.json` against a computed night sky (site + planner targets placed so a candidate is viable at test time): the full cycle completes (unpark → start_cooldown → slew → center → capture ×N → park → start_warmup); the planner's exposure plan drives the capture duration (a 2 s plan finishes a session the 300 s parameter default could not); a target whose integration goal is met ends the session through rp's derived progress (the frames `capture` wrote) → exhaustion → `end_of_session`, with exactly the goal's frame count and no `max_frames` budget; a session started after dawn (a computed morning site — Sun risen and climbing) ends on the planner's `end_of_session` with zero slews and zero frames; a target sinking below its per-target altitude floor switches the dispatch loop to the second target (a second slew, frames on both sides of it); `refocus_every` fires `focus_train` from the trigger overlay (rp's focus bracket around the provider call: the `focus_started` count proves it); a due meridian flip re-slews between exposures, never during one; a safety interruption resumes with re-acquisition (two `centering_complete`); a guided session (`guide: true` against the harness guider stub) starts guiding after acquisition, dithers on the `dither_every` cadence, and stops guiding before the park (`guide_settled` / `dither_settled` / `guide_stopped` counts prove it); rp's Guide Focus Watch escalating over a degrading stub HFD script fires the document's `refocus-on-escalation` trigger end-to-end. Its guiding train shares no focuser, so the plan holds only the guide step and the escalation runs the metric `auto_focus`; a second `focus_started` after `guide_focus_escalation`, beyond the one `guide-af-on-degraded` emitted, proves the wiring (sweep success is not asserted, per the OmniSim flat-HFR rule). With the guiding train's only focuser shared with the imaging train, the plan starts with a capture step, and the escalation walks `focus_train {shared: true}`: rp refuses the guide-only metric `auto_focus` there before any sweep starts, so the `focus_started` after the escalation is the walk's bracket. The guide-only scenario counts exactly two `focus_started`, one per trigger, since `guide-af-on-degraded`'s can run after the escalation. Every deep-sky scenario runs the real `focus-model` beside `rp`, registered with the `focus_tools` bracket and a starless `trains.main` block (`bdd-infra`), because a run's catalog check needs `focus_train`. The guider stub's device report names the simulator's mount and, on a rig with a guiding train, that train's camera, which an in-process Alpaca camera serves (the simulator has one camera, and the imaging train holds it), so `rp`'s check of the guider's devices passes before the document's `start_guiding`. The full guided call cadence, the `guide-af-on-degraded` wiring, the start-guiding retry-then-fail posture, the `rotate` cadence (train-addressed `get_next_target`, `move_rotator` at the recommendation's angle between slew and capture, off by default, failure non-fatal), and the `refocus-on-temperature` rule (fires only for the imaging train's terminal focuser, only past the delta, only once a focus has recorded a temperature, `0` disables, a null `temperature_c` keeps the baseline, a failed `get_train_info` leaves the rule off) are pinned by the engine exec tests against scripted tool results — a sweep never succeeds against OmniSim's starless frames, so the temperature baseline the rule needs cannot be seeded end to end. Mid-plan filter rotation is pinned by `rp`'s own planner BDD plus the engine golden tests (no simulated filter wheel or rotator in the deep-sky harness) |
+| Deep-sky document | `deep_sky.feature` | the shipped `deep_sky.json` against a computed night sky (site + planner targets placed so a candidate is viable at test time): the full cycle completes (unpark → start_cooldown → slew → center → capture ×N → park → start_warmup); the planner's exposure plan drives the capture duration (a 2 s plan finishes a session the 300 s parameter default could not); a target whose integration goal is met ends the session through rp's derived progress (the frames `capture` wrote) → exhaustion → `end_of_session`, with exactly the goal's frame count and no `max_frames` budget; a session started after dawn (a computed morning site — Sun risen and climbing) ends on the planner's `end_of_session` with zero slews and zero frames; a target sinking below its per-target altitude floor switches the dispatch loop to the second target (a second slew, frames on both sides of it); `refocus_every` fires `focus_train` from the trigger overlay (rp's focus bracket around the provider call: the `focus_started` count proves it); a target whose plan turns from Red to Green, on an imaging train with the simulator's filter wheel, is focused once at its acquisition and once after the change that keeps it — two `filter_switch`, exactly two `focus_started`, one of them after the second `filter_switch` — so the acquisition's own filter change costs no second sweep; a due meridian flip re-slews between exposures, never during one; a safety interruption resumes with re-acquisition (two `centering_complete`); a guided session (`guide: true` against the harness guider stub) starts guiding after acquisition, dithers on the `dither_every` cadence, and stops guiding before the park (`guide_settled` / `dither_settled` / `guide_stopped` counts prove it); rp's Guide Focus Watch over a degrading stub HFD script fires the document's `guide-af-on-degraded` trigger end-to-end: the `focus_started` of rp's bracket around the `focus_train` on the event's guiding train proves the wiring (sweep success is not asserted, per the OmniSim flat-HFR rule), once with a guiding train that shares no focuser, whose plan sweeps its own focuser through the guide camera, and once with a guiding train whose only focuser the imaging train holds, whose plan sweeps that focuser through the imaging camera. Every deep-sky scenario runs the real `focus-model` beside `rp`, registered with the `focus_tools` bracket and a starless `trains.main` block (`bdd-infra`), because a run's catalog check needs `focus_train`. The guider stub's device report names the simulator's mount and, on a rig with a guiding train, that train's camera, which an in-process Alpaca camera serves (the simulator has one camera, and the imaging train holds it), so `rp`'s check of the guider's devices passes before the document's `start_guiding`. The full guided call cadence, the `guide-af-on-degraded` wiring (`center` passed when `params.centering` is true, the focus recorded only for a walk whose first step ran in the imaging train, `session.reacquire` set by the `catch` when a failed call left the guider idle or paused, the walk skipped inside `meridian_margin + focus_flip_clearance` of the flip and `session.guide_refocus_due` set, the put-off `focus_train` run by whichever start of guiding comes first — `flip-when-due`'s restart or the acquisition's, after a target change or a resume too — with the rule's recording and `catch`, and the flag cleared by it), the start-guiding retry-then-fail posture, the focus after a filter change that keeps the target (`focus_train` between `set_filter` and the capture, one focus for a filter change on a target change, `center` passed when `params.centering` is true, the focus recorded, a failed call logged and the frame taken, the sweep's own frames and probe readings waking no imaging-loop rule while the next frame wakes them), a target the planner recommends again after a target-less pass keeping its imaging-loop rules with no second acquisition, the `rotate` cadence (train-addressed `get_next_target`, `move_rotator` at the recommendation's angle between slew and capture, off by default, failure non-fatal), and the `refocus-on-temperature` rule (fires only for the imaging train's terminal focuser, only past the delta, only once a focus has recorded a temperature, `0` disables, a null `temperature_c` keeps the baseline, a failed `get_train_info` leaves the rule off) are pinned by the engine exec tests against scripted tool results — a sweep never succeeds against OmniSim's starless frames, so the temperature baseline the rule needs cannot be seeded end to end. The planner's rotation of a plan is pinned by `rp`'s own planner BDD; the deep-sky harness has no simulated rotator |
 | Guide-run rules | `guide_run_rules.feature` | the shipped `deep_sky.json`'s two guide-run rules against `bdd-infra`'s guider stub, with `rp`'s `star_lost_after` shortened to 2 s: a lost star gets one more `start_guiding`, with no slew and no centring, and the session runs to its last frame; a star the guider cannot find again is asked for at each `guide_star_lost` while the frames go on, and the run completes; a run the guider stopped by itself is acquired again from the slew on; a stop `rp` was asked for starts no re-acquisition. The count of re-acquisitions that fails the session, a re-acquisition whose three starts fail, and an event drained after the run has recovered or stopped are pinned by the engine exec tests against scripted tool results: a trigger lands between exposures, so whether a frame resets the count before the next stop depends on engine ordering that a process-level scenario cannot hold still |
 | Sky-flat document | `sky_flat.feature` | the shipped `sky_flat.json` end-to-end against OmniSim: a computed night site with the mount taught the site and synced near the zenith → the session slews to the zenith from live LST, captures exactly the plan's flats through both filters, and parks (a 0.5 target fraction with 1.0 tolerance makes every OmniSim frame in-band, so the counts are deterministic — the simulator's image content does not track exposure). The adaptation math (rescale-always, discard-and-recapture, both window closures, the budget fallback) is pinned by engine exec tests running the shipped document against scripted medians |
+| Run lease | `run_lease.feature` | a run started by `POST /runs` holds a lease on the imaging train its `train_id` names and the mount, under `session-runner run <session_id>`, and gives it back when it completes; a start while another workflow's lease holds the train answers `409` naming that lease's handle and holder; an operator's release of the run's lease by its handle ends the run `failed`, naming the release; after the unsafe transition ends the lease, the resumed run takes it again and completes; a document that names `lease_id` fails the start with `400`. Which refusals send a call again and which raise a workflow error, the renewals, and a re-acquire `rp` refuses are pinned by the unit tests against a scripted `rp` |
+| Night schedule | `night.feature` | without a `night` block `GET /night` reports phase `off` and nothing else; with one, at a computed site whose dawn has passed, the schedule reports the night ahead in phase `day`, its dusk and dawn the night's civil twilight ends moved by the offsets, and writes the same to `night.json`; a run that names no document fails the start; at such a site with a daily output mapped to the simulator's camera, a start in the day parks the simulator's mount, cuts the stub power box's daily output and moves `night.json` to the night ahead, and dawn stops a run the previous process left; at a computed site whose dusk has passed, with that output off and no safety monitor, the schedule takes the night's lease on the imaging train and the mount, switches the output on, checks the camera and runs the two configured runs to their ends under `night-<date>-0` and `night-<date>-1`, both under the night's lease, and reaches phase `runs`; a night with no configured run leaves the daily output on at dawn and takes no lease. A roof that reads unsafe until dawn, the night's lease refused and tried again, taken again after a restart, ended for good and released after dawn's cut, the camera check's retry and give-ups, the covers' retries, the runs in turn and every cut rule are pinned by the unit tests, the service restarts inside `power_up` are `rp`'s, pinned in `rp`'s own power BDD against restart stubs, and a restart of `session-runner` from each phase of `night.json` by the unit tests too |
 
 Every scenario starts its run with `POST /runs` on session-runner and
 observes it through `GET /runs/{id}`; nothing registers with rp. The
@@ -1632,7 +2423,10 @@ directory.
 
 A separate TLS + auth smoke scenario (`auth.feature`) spawns only
 session-runner itself with `server.tls` and `server.auth` configured and
-proves `/health` requires HTTP Basic Auth over HTTPS.
+proves `/health` requires HTTP Basic Auth over HTTPS. `doctor.feature`
+runs only the binary's `doctor` subcommand: the shared doctor smoke,
+and a `night` block whose run names no document, which fails
+`config.full-shape` naming `night.runs[0].workflow`.
 
 ### Golden documents
 

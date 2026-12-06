@@ -83,6 +83,22 @@ pub(super) fn cases() -> Vec<Case> {
             }),
         ),
         valid(
+            "object_arg_with_expr_members",
+            doc(json!({
+                "tool": "focus_train",
+                "args": {
+                    "train_id": "main",
+                    "center": {
+                        "train_id": "main",
+                        "ra": { "$expr": "session.target_ra" },
+                        "dec": { "$expr": "session.target_dec" },
+                        "duration": "5s",
+                        "window": { "w": 100 }
+                    }
+                }
+            })),
+        ),
+        valid(
             "tool_with_literal_and_expr_args_and_retry",
             doc(json!({
                 "tool": "capture",
@@ -355,6 +371,30 @@ pub(super) fn cases() -> Vec<Case> {
         ),
         // ---- invalid: instruction shape --------------------------------
         invalid(
+            "a_tool_call_names_a_lease",
+            doc(json!({
+                "tool": "capture",
+                "args": { "train_id": "main", "lease_id": "made-up" }
+            })),
+            &[("/root/args/lease_id", "a document names no `lease_id`")],
+        ),
+        invalid(
+            "a_poll_trigger_names_a_lease",
+            json!({
+                "version": 1, "name": "t",
+                "triggers": [{
+                    "id": "watch",
+                    "on": { "poll": { "tool": "get_filter", "args": { "lease_id": { "$expr": "session.lease" } }, "interval": "10s" } },
+                    "do": [ { "log": { "message": "polled" } } ]
+                }],
+                "root": { "sequence": [] }
+            }),
+            &[(
+                "/triggers/0/on/poll/args/lease_id",
+                "a document names no `lease_id`",
+            )],
+        ),
+        invalid(
             "root_not_an_object",
             doc(json!("park")),
             &[("/root", "an instruction must be a JSON object")],
@@ -452,10 +492,36 @@ pub(super) fn cases() -> Vec<Case> {
             &[("/root/args/d/$expr", "must be an expression string")],
         ),
         invalid(
-            "nested_expr_inside_literal_arg",
+            "expr_two_levels_inside_an_object_arg",
             doc(json!({ "tool": "slew",
-                        "args": { "coords": { "ra": { "$expr": "session.ra" }, "dec": 1.5 } } })),
-            &[("/root/args/coords/ra/$expr", "direct argument value")],
+                        "args": { "coords": { "ra": 1.0,
+                                              "at": { "dec": { "$expr": "session.dec" } } } } })),
+            &[(
+                "/root/args/coords/at/dec/$expr",
+                "member value of an object argument",
+            )],
+        ),
+        invalid(
+            "expr_in_an_array_member_of_an_object_arg",
+            doc(json!({ "tool": "slew",
+                        "args": { "coords": { "ra": { "$expr": "session.ra" },
+                                              "list": [ { "$expr": "session.dec" } ] } } })),
+            &[(
+                "/root/args/coords/list/0/$expr",
+                "member value of an object argument",
+            )],
+        ),
+        invalid(
+            "expr_member_wrapper_with_extra_key",
+            doc(json!({ "tool": "slew",
+                        "args": { "coords": { "ra": { "$expr": "session.ra", "unit": "h" } } } })),
+            &[("/root/args/coords/ra", "must contain only that key")],
+        ),
+        invalid(
+            "expr_member_with_an_unknown_namespace",
+            doc(json!({ "tool": "slew",
+                        "args": { "coords": { "ra": { "$expr": "nowhere.ra" } } } })),
+            &[("/root/args/coords/ra/$expr", "invalid expression")],
         ),
         invalid(
             "nested_expr_inside_literal_array",

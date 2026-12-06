@@ -3,7 +3,7 @@
 A [`redb`](https://crates.io/crates/redb)-backed store for the imaging
 **plan**: the operator's target list, the per-sub-spec acquisition
 quotas, and the per-target overrides for grading thresholds and
-scheduling constraints. Pure storage behind one mockable trait — no
+scheduling constraints. Pure storage behind one trait — no
 filesystem scanning, no ephemeris, no policy.
 
 This is a workspace library, not a service. The `rp` orchestrator
@@ -19,8 +19,8 @@ compute progress; this doc covers the crate's own design.
 In scope — the crate is a typed CRUD repository over a single `redb`
 file:
 
-- **Targets** — a named pointing with denormalized coordinates,
-  priority, an active flag, and optional per-target overrides.
+- **Targets** — a named pointing with denormalized coordinates, an
+  active flag, and optional per-target overrides.
 - **Acquisition goals** — the desired frame count per
   `(filter, binning, exposure_duration)` sub-spec, owned by a target.
 - **Override storage** — per-target grading thresholds and scheduling
@@ -76,8 +76,7 @@ The division of labour with the consumer:
 ```
 
 The crate is testable in isolation (no filesystem, no clock, no
-network), and a mock `TargetStore` lets `rp`'s planner be tested without
-a real database.
+network).
 
 ## Data Model
 
@@ -123,7 +122,6 @@ pub struct Target {
     pub position_angle_degrees: Option<f64>,
 
     // --- Planning ---
-    pub priority: i32,
     pub active: bool,
     pub goals: Vec<AcquisitionGoal>,
 
@@ -177,9 +175,9 @@ pub struct SchedulingConstraints {
     pub meridian_window_hours: Option<f64>,
 }
 
-/// Per-target grading thresholds. The grading plugin owns the *meaning*
-/// of these; this crate only stores the overriding values. Each `None`
-/// falls back to the rp-config global default.
+/// Per-target grading thresholds. Each `None` falls back to the rp-config
+/// global default. *Stored here; rp's progress derivation applies them to
+/// the metrics in each frame's sidecar (§ Progress derivation).*
 pub struct GradingThresholds {
     pub max_hfr_pixels: Option<f64>,
     pub min_star_count: Option<u32>,
@@ -195,15 +193,49 @@ pub struct GradingThresholds {
 It has **two constructors and exactly one derivation**:
 
 - `TargetSlug::from_display_name(&str)` is the only way a human-readable
-  name becomes a slug. Whitespace runs collapse to a single `-`, the
-  result is lower-cased, and anything outside `[a-z0-9-]` is rejected:
-  `"NGC 7000"` → `ngc-7000`, `"Comet Test"` → `comet-test`. It is
-  idempotent, since a valid slug contains no whitespace to collapse.
+  name becomes a slug:
+  1. The name folds to ASCII by `rp_vocabulary::fold_to_ascii`
+     ([rp-vocabulary.md § The ASCII form of a name](rp-vocabulary.md#the-ascii-form-of-a-name)),
+     the fold rp writes FITS cards with. Accented letters lose their
+     accents (`é` → `e`, `ñ` → `n`), typographic dashes and quotes become
+     `-` and `'`, and invisible copy-paste characters drop. So an
+     editor's en dash or a pasted zero-width space derives what the
+     plain spelling does.
+  2. Apostrophes are dropped, so a possessive stays one word.
+  3. A `+` directly before a digit, a declination's sign as in
+     `"J2059+4432"` or `"BD+60 2522"`, becomes `p`. A minus cannot do
+     the same, because `-` is the slug's own separator, kept as written.
+  4. Every run of whitespace or of any other character outside
+     `[A-Za-z0-9-]` is a word break, and that includes a letter that has
+     no ASCII decomposition, such as `ß`, `ø` or a non-Latin letter.
+  5. The words are lower-cased and joined with a single `-`.
+
+  | Name | Slug |
+  |---|---|
+  | `"NGC 7000"` | `ngc-7000` |
+  | `"Comet Test"` | `comet-test` |
+  | `"Pleiades (M45)"` | `pleiades-m45` |
+  | `"Barnard's Loop"` | `barnards-loop` |
+  | `"NGC 2264 / Cone"` | `ngc-2264-cone` |
+  | `"Sh2-155 (Cave)"` | `sh2-155-cave` |
+  | `"Hélix"` | `helix` |
+  | `"J2059+4432"` | `j2059p4432` |
+  | `"J0530-0045"` | `j0530-0045` |
+
+  It is idempotent: a valid slug is a single word of `[a-z0-9-]`, so
+  re-deriving one is a no-op. That is also why a hyphen in the name is
+  kept as written, never collapsed or trimmed. A name that leaves
+  nothing to join, with no ASCII letter, digit or hyphen after folding,
+  such as `"(?)"` or a name written wholly in a non-Latin script, has no
+  slug to derive and is refused. `TargetSlugError::NothingToDerive`
+  names the name. The display name itself keeps every character. Only
+  the slug is derived from it.
 - `TargetSlug::new(&str)` parses an already-canonical token. It
-  lower-cases and validates, but **rejects whitespace** rather than
-  normalizing it — the error names the slug `from_display_name` would
-  have produced, so a caller who passed a display name to a `slug`
-  parameter is told what to use instead.
+  lower-cases and validates, but **rejects whitespace and every other
+  character outside `[a-z0-9-]`** rather than normalizing it. The error
+  names the slug `from_display_name` derives from the same input, so a
+  caller who passed a display name to a `slug` parameter, such as
+  `"Pleiades (M45)"`, is told to use `pleiades-m45`.
 
 Splitting them this way is deliberate. Two constructors that each
 accepted a name and answered *differently* — one stripping whitespace,
@@ -258,8 +290,7 @@ One async trait — the single seam between the plan store and `rp`.
 `redb` is a synchronous engine; the shipped impl does each operation's
 work on the Tokio blocking pool (`spawn_blocking`), exactly as
 `rp-fits`/`persistence::document` already wrap blocking sidecar I/O. The
-async surface keeps the consumer ergonomic inside `rp`'s async planner,
-and a mock impl needs no blocking pool at all.
+async surface keeps the consumer ergonomic inside `rp`'s async planner.
 
 ```text
 upsert_target(target)            -> Result<(), TargetStoreError>
@@ -278,8 +309,7 @@ supplies both at the call boundary, exactly as it does for the
 altitude floor) and orders (nearest transit, then least progress, then
 the filter in the wheel — rp.md § Decision Logic) in Rust — the row
 count is tens, so a scan-and-sort is cheaper and simpler than
-maintaining an index. `priority` is stored and editable, but no
-selection reads it.
+maintaining an index.
 There is intentionally **no** `record_exposure`/counter-mutation method:
 actuals are derived from the filesystem, never written here
 (see [rp Integration](#rp-integration-outside-this-crate)).
@@ -388,11 +418,19 @@ On open, read `meta["schema_version"]`:
   `#[serde(default)]` their new fields and tolerate unknown ones, so an
   old value deserializes into the new `Target` directly. A migration
   step is only authored for a breaking re-shape (rename, split, type
-  change), as a `Target_vN → Target` transform. `CURRENT_SCHEMA_VERSION`
-  is 1, so no step exists: an older version is stamped current.
+  change), as a `Target_vN → Target` transform. Removing a field an
+  older build requires needs no step either, but bumps the version, so
+  that the older build refuses the database at open instead of failing
+  on each row a newer build has written. `CURRENT_SCHEMA_VERSION` is 2:
+  a row a version 2 build writes has no `priority`, which version 1
+  builds require, while an upgraded version 1 database keeps each row's
+  `priority` until the row is rewritten. No step exists, and a version 1
+  database is stamped current on open.
 - **> current** → `UnsupportedSchemaVersion` (refuse to run against a
   database written by a newer build, rather than silently dropping
-  fields).
+  fields). rp opens the store at startup and does not start against a
+  refused one, so rolling rp back past a version bump needs the store
+  file as it was before the upgrade.
 
 ### File location
 
@@ -701,8 +739,7 @@ as good rather than as not-good.
 **This crate:** the `Target` + `AcquisitionGoal` model, the
 `TargetSlug` newtype, the `TargetStore` trait, `RedbTargetStore`
 (two-table layout, transaction-per-op, ACID), the `schema_version`
-migration scaffold, and override storage for scheduling + grading. An
-in-memory test double for consumer tests.
+migration scaffold, and override storage for scheduling + grading.
 
 **rp-side:** target CRUD MCP tools (resolve via
 `rp-catalog` → derive slug → `upsert`), the round-trippable naming
@@ -752,7 +789,9 @@ Happy path:
 Errors:
 
 - **Invalid slug** — `TargetSlug::new` rejects empty, whitespace, or
-  out-of-charset input (caller-side, before `upsert`).
+  out-of-charset input, naming the slug `from_display_name` derives
+  from it; `from_display_name` refuses a name that leaves nothing to
+  derive a slug from (both caller-side, before `upsert`).
 - **Newer on-disk schema** — `UnsupportedSchemaVersion` rather than
   lossy load.
 - **Encode/storage faults** — surfaced as the corresponding
@@ -784,8 +823,7 @@ crates/rp-targets/src/
 │                 #   come from rp-vocabulary)
 ├── error.rs      # TargetStoreError (thiserror)
 ├── redb_store.rs # RedbTargetStore: tables, transaction-per-op, spawn_blocking
-├── migrate.rs    # schema_version constant + ordered migration steps
-└── memory.rs     # InMemoryTargetStore test double (cfg(any(test, feature = "mock")))
+└── migrate.rs    # schema_version constant + ordered migration steps
 ```
 
 Crate-root attributes match the sibling crates:
@@ -795,18 +833,16 @@ Crate-root attributes match the sibling crates:
 ## Testing
 
 - **Unit (in-crate):** `Target`/`AcquisitionGoal` serde round-trip;
-  `TargetSlug` normalization + rejection; `upsert` overwrites rather than
+  `TargetSlug` derivation, normalization and rejection, with property
+  tests of the derivation; `upsert` overwrites rather than
   duplicates; `delete` of present vs absent; `set_goals` replaces;
   reopening preserves data; the schema-version check passes the current
   and an older version and refuses a newer one, and `open` refuses a
   database a newer build wrote. Tests use `.unwrap()` per
   [testing.md](../skills/testing.md), which the workspace `clippy.toml`
   allows in test scope.
-- **Test doubles:** `InMemoryTargetStore` (a `BTreeMap<String, Target>`
-  behind the same trait) gives `rp`'s planner deterministic, clock-free
-  unit tests without a temp database. `MockTargetStore`
-  (`mockall::automock`) serves tests that want call-assertions; both
-  are behind `cfg(any(test, feature = "mock"))`.
+- **No test double:** the crate's tests and `rp`'s use
+  `RedbTargetStore` over a temporary directory.
 - **BDD (rp-side):** target CRUD via MCP; progress derivation
   over a fixture `data_directory` (total from filenames, good/rejected
   from fixture sidecars + thresholds); naming-pattern validation
@@ -818,12 +854,11 @@ Crate-root attributes match the sibling crates:
 | Crate | Purpose |
 |---|---|
 | `redb` | embedded ACID key-value store (the file format) |
-| `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`; `schema` feature off, so the store stays schemars-free |
+| `rp-vocabulary` | shared plan value types `Binning` / `IcrsCoord`, and `fold_to_ascii`, the fold a slug is derived from; `schema` feature off, so the store stays schemars-free |
 | `serde` / `serde_json` | value encoding inside `redb` |
 | `humantime-serde` | `exposure_duration` (`Duration`) config/value encoding |
 | `derive_more` | `Display` derive for `TargetSlug` |
 | `thiserror` | `TargetStoreError` derive |
-| `tracing` | `debug!` on store operations |
 | `async-trait` | the `TargetStore` async seam |
 
 `redb` is MIT-OR-Apache-2.0 and pure Rust with no `build.rs` C
@@ -856,7 +891,7 @@ resolution and ephemeris evaluation happen in `rp`, which passes already
   verdict is computed from per-frame sidecar metrics + dynamic
   thresholds, so it is reversible and never baked into disk layout.
 - **Pure plan repository, not a progress/selection engine.** Keeps the
-  crate clock-free, filesystem-free, and mockable, consistent with the
+  crate clock-free and filesystem-free, consistent with the
   `rp-ephemeris` / `rp-catalog` / `rp-fits` split.
 - **Targets denormalize catalog coordinates.** Self-contained rows that
   also represent non-catalog targets (comets, custom framings, mosaic

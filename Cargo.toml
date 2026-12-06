@@ -1,7 +1,10 @@
 [workspace]
 members = [
+  "crates/ap-gto-protocol",
   "crates/bdd-infra",
+  "crates/guide-replay",
   "crates/guide-simulator",
+  "crates/guide-simulator-alpaca",
   "crates/qhyccd-rs",
   "crates/qhyccd-rs/libqhyccd-sys",
   "crates/rp-auth",
@@ -31,6 +34,7 @@ members = [
   "crates/rusty-photon-shared-transport",
   "crates/skywatcher-motor-protocol",
   "crates/transport-doubles",
+  "services/ap-mount",
   "services/filemonitor",
   "services/gemini-powerbox-adv3-driver",
   "services/pa-falcon-rotator",
@@ -42,6 +46,8 @@ members = [
   "services/qhy-focuser",
   "services/calibrator-flats",
   "services/focus-model",
+  "services/guider",
+  "services/guide-darks",
   "services/doctor",
   "services/dsd-fp2",
   "services/rp",
@@ -70,9 +76,8 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Igor von Nyssen <igor@vonnyssen.com>"]
 license = "MIT OR Apache-2.0"
-rust-version = "1.99.0"
+rust-version = "1.100.0"
 repository = "https://github.com/ivonnyssen/rusty_photon"
-description = "Rusty Photon - An astrophotography application"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
@@ -121,8 +126,10 @@ pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
+ap-gto-protocol = { path = "crates/ap-gto-protocol" }
 bdd-infra = { path = "crates/bdd-infra" }
 guide-simulator = { path = "crates/guide-simulator" }
+guide-simulator-alpaca = { path = "crates/guide-simulator-alpaca" }
 tokio = { version = "1.52.3", features = ["full"] }
 tokio-util = "0.7"
 async-stream = "0.3"
@@ -156,12 +163,15 @@ ndarray-ndimage = "0.6.0"
 num-traits = "0.2.19"
 rmpfit = "2.0"
 thiserror = "2.0.18"
+# Canonical decomposition (NFD), for rp-vocabulary's fold_to_ascii: the accent
+# fold a target's slug and rp's free-text FITS cards share.
+unicode-normalization = "0.1.26"
 # A YAML 1.2 parser that keeps each node's line, for rusty-photon-ci's tests
 # that read the workflows and .github/actionlint.yaml. Pinned exactly: its 0.x
 # API still changes in minor releases (0.2.0 made a duplicate key an error).
-saphyr = { version = "=0.3.4", default-features = false }
+saphyr = { version = "=0.4.1", default-features = false }
 # saphyr's parser, whose events keep the tags saphyr drops; the same pin.
-saphyr-parser = { version = "=0.3.4", default-features = false }
+saphyr-parser = { version = "=0.4.1", default-features = false }
 # A TOML reader, for rusty-photon-ci's rust-toolchain-sha256s, which reads Rust's
 # channel manifests. Reading only: no `display`, which writes TOML.
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
@@ -172,13 +182,15 @@ base64 = "0.23.0"
 mockall = "0.15.0"
 scraper = "0.29"
 parking_lot = "0.13.0"
+png = "0.18"
 # Single-file embedded stores: rp-targets (the imaging plan),
 # calibrator-flats (flat timing per train and filter) and focus-model (each
-# train's focus record and run history). Pinned to the 4.x
-# file-format generation — a redb-major bump needs a one-time
-# `Database::upgrade()` step, distinct from each store's own `schema_version`
-# (docs/crates/rp-targets.md "Schema migration").
-redb = "4"
+# train's focus record and run history). redb 3 to 5 write file format 3; a
+# redb that raises the file format needs a one-time `Database::upgrade()` step,
+# distinct from each store's own `schema_version` (docs/crates/rp-targets.md
+# "Schema migration"). Every table maps `&str` to `&[u8]` (JSON), so a change
+# to redb's encoding of its other value types does not reach the stores.
+redb = "5"
 if-addrs = "0.15"
 tokio-serial = "5.4.5"
 # 0.10.1, not 0.10: rand 0.10.0's feature table references `rand/getrandom` as a

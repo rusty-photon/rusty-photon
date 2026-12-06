@@ -517,6 +517,10 @@ binary discovery, spawning, port parsing, and graceful shutdown logic.
   credential pair, generated once per test process on the blocking pool. Steps
   call this, never `PkiFixture::generate` directly; see
   [§5.7](#57-never-block-in-a-step--the-whole-suite-shares-one-poll-loop).
+- `restart_relay::RestartRelay` — a loopback port the test holds for a
+  whole scenario, in front of a service process it stops and starts again:
+  `forward_to(port)` after each start, `refuse()` before each stop. See
+  "A service a scenario stops and brings back" below.
 - `scratch::new_dir(prefix)` — a fresh scratch directory named
   `<prefix><random>`, deleted with its contents when the returned `TempDir`
   guard drops. Created under Bazel's per-action `TEST_TMPDIR` when that is set
@@ -818,9 +822,9 @@ processes whose starts coincide still walk the band together, and the connect
 probe cannot see a port the other has reserved but not yet bound, so each
 reserved port is a small race the announced-port pattern does not have.
 `bdd_infra::reserved_test_port_async()`
-is the shared helper for suites built on `bdd-infra` (calibrator-flats' suite
-pins rp's port with it so the provider's config can name rp before rp
-starts). It probes on the blocking pool, and has no synchronous form outside
+is the shared helper for suites built on `bdd-infra` (zwo-focuser's suite
+takes the port it pins on the command line from it). It probes on the
+blocking pool, and has no synchronous form outside
 the crate, because a probe is a wait
 ([§5.7](#57-never-block-in-a-step--the-whole-suite-shares-one-poll-loop)).
 
@@ -837,6 +841,15 @@ Do **not** probe by binding `:0` and releasing it. Two things go wrong:
   an integration suite whose tests each spawned a mock server child. **Probe by
   connecting instead**: a refused connect is the same "nobody is there" answer
   and leaves nothing behind.
+
+A test that dials the refused port itself, rather than handing it to a
+child, does not need the band: it holds a port of its own, the local port
+of a loopback connection it keeps open, where nothing listens. A socket
+that is only bound holds a port too, but a connect to it is not refused on
+macOS, whose TCP drops a SYN that reaches a socket neither listening nor
+connected and sends no reset: the connect waits out its timeout.
+`a_refused_connect_is_an_open_error` in
+`crates/rusty-photon-shared-transport/tests/tcp.rs` is the reference.
 
 A child that cannot bind port 0 and report the port it got is told a band
 port. Pebble's harness is the one such case: Pebble and `pebble-challtestsrv`
@@ -858,6 +871,30 @@ just the one easiest to poll: a child that survives a lost bind, serving its
 other listeners as if nothing happened, otherwise sails through readiness and
 fails in the middle of a scenario, long past the point where picking another
 port was still possible.
+
+**A service a scenario stops and brings back.** A client that keeps one
+address across the restart (sentinel polling filemonitor, rp reconnecting
+to a device service) needs that port held through the gap, never released
+and rebound: concurrent test binaries take a port freed between a stop and
+a restart often enough to fail a scenario on a healthy tree, and the
+restarted service then fails its bind. So the test owns the socket the
+client dials, for the whole scenario. An in-process stub serves on it and,
+while stopped, accepts each connection and drops it unanswered
+(`rp_harness/held_port.rs`). A service process binds port 0 on every start
+behind a `bdd_infra::restart_relay::RestartRelay` the test holds, which
+forwards each connection to the service's current port and drops each one
+while the service is stopped: sentinel's filemonitor and session-runner's
+rp run behind one. The relay's port exists before the service starts, so
+it also serves a client that has to be configured first, with no band
+port: every tool provider a suite starts before rp (calibrator-flats',
+focus-model's, and session-runner's focus-model) names rp's relay.
+
+The same relay stands in for a service that is down from the start and
+comes up later at the address its client was given. A band port held with
+nothing listening until then is the same race, since another process can
+take it first: planetarium-bridge's "rp is unreachable" names a relay that
+drops every connection instead, and "the stub rp comes up at the
+configured rp address" starts the stub on port 0 behind it.
 
 #### 5.2 Entry Point Structure
 
@@ -1255,13 +1292,12 @@ health wait runs out with its service up and connected: in the measured
 run, 48 of 58 scenarios failed on a service that had done nothing wrong.
 
 So synchronous work a scenario does goes through `off_loop`: steps take a
-port from **`bdd_infra::reserved_test_port_async`** (or keep one with
-`reserved_port_once`), `ServiceHandle`'s async starts find their binary
-and spawn their process there (the lookup stats files and reads
-`Cargo.toml`, and process creation is a synchronous call a loaded host
-makes slow), a binary run to its exit goes through `run_once_async`, and
-doctor's Pebble harness mints its certificates and spawns its pair there
-for every `@pebble` scenario.
+port from **`bdd_infra::reserved_test_port_async`**, `ServiceHandle`'s
+async starts find their binary and spawn their process there (the lookup
+stats files and reads `Cargo.toml`, and process creation is a synchronous
+call a loaded host makes slow), a binary run to its exit goes through
+`run_once_async`, and doctor's Pebble harness mints its certificates and
+spawns its pair there for every `@pebble` scenario.
 
 Off the loop, spawns run in parallel on pool threads, where the loop
 would run them one at a time, so every process creation in a test process
@@ -1341,7 +1377,8 @@ blocking step freezes the one poll loop every scenario shares, and an
 in-flight response that had already delivered its headers sits unread
 until the loop resumes. Concurrency compounds it — up to 64 scenarios,
 most suites spawning a service process each, several suites at once via
-`--local_test_jobs=HOST_CPUS*1.25`, on 4-vCPU Windows and macOS runners.
+`--local_test_jobs` (`HOST_CPUS*1.25` on the 3-core macOS runners,
+`HOST_CPUS` on the 4-vCPU Windows ones).
 
 Fixing the blocking step is the cure; this section is the client side of
 the same problem, and it holds regardless. Four rules for any step helper
@@ -1686,11 +1723,8 @@ focus-model's per-train block
 session-runner's deep-sky scenarios register the provider with it).
 Never leave it to the default and hope.
 
-Two limits are worth knowing. rp **refuses** `threshold_sigma` on a
-guiding train's block — a metric sweep measures the guider's HFD and
-never looks at stars — so those blocks leave it `None`. And a scenario
-that wants the detector's real behaviour wants a fixture, not the
-simulator: `measure_basic` / `detect_stars` / `compute_snr` assert only
+One limit is worth knowing. A scenario that wants the detector's real
+behaviour wants a fixture, not the simulator: `measure_basic` / `detect_stars` / `compute_snr` assert only
 "a non-negative count" against a simulator frame for this same reason,
 and the star-level assertions live in unit tests over synthetic frames.
 
@@ -1702,7 +1736,7 @@ the runner. A scenario that syncs to an RA and then asserts the mount
 reports that same RA back is asserting on how fast the machine is.
 
 The mechanism, measured against the fork's `v0.5.0-467.2` release (the
-pinned `467.3` carries its telescope code unchanged):
+pinned `467.4` carries its telescope code unchanged):
 
 - `MountFunctions.ConvertRaDecToAxes` builds the mount axis from the
   **cached** `TelescopeHardware.SiderealTime`, which is refreshed only
@@ -1870,7 +1904,7 @@ async fn test_focuser_position_not_connected() {
 
 #### 6.5 Mock Infrastructure Lives in Test Files
 
-Hand-written test doubles (ppba-driver's `FailingPpbaTransportFactory`, upbv2-driver's `PpbaPingFactory`) are defined in the `#[cfg(test)]` modules that use them. They are NOT feature-gated. A double the unit tests of several drivers share lives in the `transport-doubles` crate, a dev-dependency: `HoldingFactory` (§6.14), and `FailingFactory`, which fails the next frame sent so a test reaches a driver's wire-failure branches. The `mock` feature is reserved for the device simulators in `src/mock.rs` (`MockPpbaTransportFactory`, `MockQhyTransportFactory`), which stand in for the serial port in ConformU, server and BDD tests.
+Hand-written test doubles (ppba-driver's `FailingPpbaTransportFactory`, upbv2-driver's `PpbaPingFactory`) are defined in the `#[cfg(test)]` modules that use them. They are NOT feature-gated. A double the unit tests of several drivers share lives in the `transport-doubles` crate, a dev-dependency: `HoldingFactory` (§6.14), and `FailingFactory`, which fails the next frame sent so a test reaches a driver's wire-failure branches, and every open while the test says, so a reconnect stays in progress. The `mock` feature is reserved for the device simulators in `src/mock.rs` (`MockPpbaTransportFactory`, `MockQhyTransportFactory`), which stand in for the serial port in ConformU, server and BDD tests.
 
 #### 6.6 Serialize Tests That Share Process-Global State
 
@@ -2116,6 +2150,32 @@ A longer window can only make the bug easier to catch, never harder — the
 opposite of a nap, which gets weaker as the machine gets slower. Give the
 assertion a message naming the invariant, since the interesting failure is
 about *which* state was observed, not about a bare equality.
+
+That holds only while nothing the window depends on is itself on a timer.
+Whatever keeps the watched state alive for the window — here, the second
+exposure that has to stay `Exposing` — is held until the test releases it,
+never by a delay. A delay runs on the wall clock, so a runner that stalls for
+longer than it ends the state legitimately and fails a correct build. The
+camera mocks of `svbony-camera` and `zwo-camera` have no capture delay for
+that reason: `MockCameraHandle::hold_captures()` returns a guard, and while it
+lives a capture stays in its integration, ending early only on what ends that
+driver's own wait: an abort in both, a stop in `zwo-camera`, a camera found
+gone in `svbony-camera`. A `zwo-camera` capture finds its camera gone at the
+readout, so a test of that drops the guard after the camera leaves. Dropping
+the guard releases the capture, so a failed assertion releases it too and is
+reported at once. A test that proves an abort ended a
+capture keeps the guard alive until it has seen the capture end; dropped
+earlier, the release would end the capture and the test would pass with the
+abort lost.
+
+The camera mocks hold their other calls the same way: `svbony-camera`'s
+`hold_open()` keeps a connect inside the camera's open until a second connect
+has been admitted behind it, and `qhy-camera`'s `hold_parameter_reads()` keeps
+a property read inside the SDK until another task has run. Where the timer is
+the driver's own and cannot be held — a guide pulse ends at its wall-clock
+deadline — the test asks for a pulse longer than its test target may run, so
+no stall the test survives can end it (`pulse_guide_reports_in_flight`,
+`services/zwo-camera/src/camera.rs`).
 
 Prove such a test earns its name: reintroduce the defect it targets and watch
 it fail. For a nap-based test, also delay the code under test (a temporary

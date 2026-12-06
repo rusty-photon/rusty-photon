@@ -14,6 +14,7 @@ use ascom_alpaca::api::{Telescope, TypedDevice};
 use ascom_alpaca::ASCOMErrorCode;
 use ascom_alpaca::Client as AlpacaClient;
 use bdd_infra::doctor_smoke::{DoctorSmokeState, DoctorSmokeWorld};
+use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::setup_pages::{self, SetupPagesState, SetupPagesWorld};
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
@@ -37,11 +38,12 @@ use crate::stub_rp::StubRp;
 /// rather than to a multiple of anything.
 ///
 /// The slowest leg is `safety.yml`'s nightly sanitizer job, not the
-/// coverage leg: there the suite's 69 scenarios put ~68 ASan-instrumented
-/// bridges through startup at once on a 4-vCPU runner. Measured spawn to
-/// device-registered, one uncontended instance takes 0.8 s, the herd
-/// medians 27 s, and on a noisy runner it medians 46 s with a 74 s tail —
-/// against 15 s for the same herd on the leak leg.
+/// coverage leg: there the scenarios put dozens of ASan-instrumented
+/// bridges through startup at once on a 4-vCPU runner. Measured with 69
+/// scenarios starting ~68 bridges, spawn to device-registered takes 0.8 s
+/// for one uncontended instance, the herd medians 27 s, and on a noisy
+/// runner it medians 46 s with a 74 s tail — against 15 s for the same
+/// herd on the leak leg.
 ///
 /// Do not anchor this to the allowance the harness gives a service just to
 /// print its bound port: `ServiceHandle::start`, the call this suite
@@ -50,9 +52,9 @@ use crate::stub_rp::StubRp;
 /// nothing here uses.
 ///
 /// Cucumber runs the scenarios concurrently, so a systemic hang costs the
-/// suite this once rather than once per scenario: a healthy sanitizer run
-/// of the whole suite is ~35 s wall, so even a hang stays far inside the
-/// `size = "large"` target it runs under.
+/// suite this once rather than once per scenario: the healthy sanitizer
+/// run measured above took ~35 s wall for the whole suite, so even a hang
+/// stays far inside the `size = "large"` target it runs under.
 pub const WAIT_BUDGET: Duration = Duration::from_secs(120);
 
 /// Gap between polls inside a wait — short enough that the elapsed time a
@@ -113,6 +115,10 @@ pub struct BridgeWorld {
     pub telescope: Option<Arc<dyn Telescope>>,
     pub temp_dir: Option<TempDir>,
     pub stub_rp: Option<StubRp>,
+    /// The address the rp-unreachable scenarios configure for rp, held
+    /// from "rp is unreachable" until the stub rp comes up behind it, so
+    /// no other process can take it in between.
+    pub rp_relay: Option<RestartRelay>,
     /// Staged config and captured output of the shared doctor smoke — it
     /// runs the binary's `doctor` subcommand, never a server.
     pub doctor_smoke: DoctorSmokeState,
@@ -130,9 +136,9 @@ pub struct BridgeWorld {
     pub site_latitude_deg: Option<f64>,
     pub site_longitude_deg: Option<f64>,
     /// rp MCP URL for the bridge config; set by the stub-rp /
-    /// rp-unreachable Givens. When still `None` at start, an unreachable
-    /// reserved-band URL is used, so scenarios that never look at imports
-    /// need no stub (their Aligns spool into the scenario temp dir).
+    /// rp-unreachable Givens. When still `None` at start, [`dead_rp_url`]
+    /// is used, so scenarios that never look at imports need no stub (their
+    /// Aligns spool into the scenario temp dir).
     pub rp_url: Option<String>,
     /// The `rp.service_auth` credential (username, password) the bridge
     /// presents to rp, when a Given sets one.
@@ -158,16 +164,6 @@ impl BridgeWorld {
     /// it survives a bridge restart but never a scenario boundary).
     pub fn spool_path(&mut self) -> PathBuf {
         self.temp_dir().path().join("spool.jsonl")
-    }
-
-    /// The port of the configured rp URL — where the "rp comes back up"
-    /// step must re-bind the stub.
-    pub fn configured_rp_port(&self) -> u16 {
-        let url = self.rp_url.as_ref().expect("no rp URL configured");
-        url.strip_prefix("http://127.0.0.1:")
-            .and_then(|rest| rest.split('/').next())
-            .and_then(|port| port.parse().ok())
-            .expect("rp URL is not the harness shape http://127.0.0.1:PORT/mcp")
     }
 
     /// The service-specific half of a bridge config — everything but the
@@ -457,27 +453,14 @@ pub fn ascom_code(name: &str) -> u16 {
     }
 }
 
-/// A URL where nothing listens — the "rp is unreachable" fixture.
-///
-/// Unlike [`dead_rp_url`], this port must be one the scenario can later
-/// bind: "the stub rp comes up at the configured rp address" starts a stub
-/// on it, and concurrent scenarios must not share it. So it is reserved
-/// with `bdd_infra::reserved_test_port_async` (testing.md §5.1), which
-/// probes off the poll loop (§5.7).
-pub async fn unreachable_rp_url() -> String {
-    let port = bdd_infra::reserved_test_port_async().await;
-    format!("http://127.0.0.1:{port}/mcp")
-}
-
 /// The port of [`dead_rp_url`], which no scenario can bring rp up on: port 1
 /// is reserved, nothing on a test host listens there, and the bridge's own
 /// config tests use it for their dead URL.
-pub const DEAD_RP_PORT: u16 = 1;
+const DEAD_RP_PORT: u16 = 1;
 
 /// The rp URL of a scenario that never brings rp up, and of the doctor and
-/// TLS/auth smokes. It needs no probe, and none of these binds a stub on
-/// it: a scenario that does says "rp is unreachable" and gets
-/// [`unreachable_rp_url`] instead.
+/// TLS/auth smokes. None of these brings a stub up behind it: a scenario
+/// that does says "rp is unreachable" and gets a relay's address instead.
 fn dead_rp_url() -> String {
     format!("http://127.0.0.1:{DEAD_RP_PORT}/mcp")
 }

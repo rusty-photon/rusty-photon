@@ -6,7 +6,7 @@
 //! rp's blocking helpers in [`super::internals`] run for a long time by
 //! design — a slew or park up to its predicted deadline, an exposure
 //! plus readout, a focuser settle — and a client watching a compound
-//! tool (`center_on_target`, `auto_focus`) sees nothing at all between
+//! tool (`center_on_target`) sees nothing at all between
 //! the request and the final result otherwise. Emitting
 //! `notifications/progress` every [`PROGRESS_INTERVAL`] from each poll
 //! loop gives a `progressToken`-bearing client a live phase label

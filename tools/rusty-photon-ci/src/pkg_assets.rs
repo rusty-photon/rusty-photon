@@ -6,23 +6,25 @@
 //! from that table and `pkg/`, its macOS tarball and Homebrew formula by
 //! `cargo ci build-tarballs` and `cargo ci brew-formulas`, and
 //! its feature of the Windows suite MSI from
-//! `installer/fragments/<service>.wxs` (docs/packaging.md, ADR-012,
-//! ADR-015). Most of what can go wrong there shows only when a nightly
-//! installs the package, long after the pull request that broke it merged.
-//! These tests catch it in that pull request:
+//! `installer/fragments/<service>.wxs` (docs/packaging.md and its macOS
+//! and Windows siblings). Most of what can go wrong there shows only when a
+//! nightly installs the package, long after the pull request that broke it
+//! merged. These tests catch it in that pull request:
 //!
 //! - **Units.** Each systemd unit starts `/usr/bin/rusty-photon-<service>`
 //!   with no arguments: the config is found by XDG. A service that reloads
 //!   on SIGHUP ([`RELOADING`]) has the `ExecReload` that sends it, and one
 //!   with no config it can default ([`GATED`]) waits for its config with
 //!   `ConditionPathExists`.
-//! - **Groups.** A serial driver ([`SERIAL`]) keeps a Debian unit with
+//! - **Groups.** A service that opens a serial port ([`SERIAL`]), gated or
+//!   not, keeps a Debian unit with
 //!   `SupplementaryGroups=dialout plugdev` and an rpm unit with `dialout`
 //!   alone, the same otherwise, and its `Cargo.toml` ships each flavor's. A
 //!   camera-class package ([`CAMERAS`]) gives its devices to the
-//!   `rusty-photon` group in its udev rules, never plugdev, and its unit
-//!   adds no group. No rpm scriptlet creates plugdev, a Debian group, and
-//!   no rpm unit names it.
+//!   `rusty-photon` group with MODE 0660 in its udev rules, and assigns no
+//!   other group (never plugdev) or mode there; its unit adds no group. No
+//!   rpm scriptlet creates plugdev, a Debian group, and no rpm unit names
+//!   it.
 //! - **Maintainer scripts.** `pkg/postrm` is `packaging/postrm.common`.
 //!   `pkg/postinst` is `packaging/postinst.common`, with
 //!   `packaging/postinst.udev-stanza` before `#DEBHELPER#` for
@@ -33,7 +35,7 @@
 //!   svbony-camera's SDK helper, which installs the SDK into the RUNPATH
 //!   the Linux binaries are built with (`build_packages::RUNPATH`) and
 //!   writes a development udev rule of its own, for the packaged rule's
-//!   vendor and never world-writable.
+//!   vendor and with no MODE but 0660.
 //! - **Names.** The deb, its systemd unit and the rpm are all
 //!   `rusty-photon-<service>`.
 //! - **SDK pins**, where they are copied: the QHY SDK's version and Linux
@@ -56,10 +58,11 @@
 //! This is the one list of these checks; the packaging docs point here. One
 //! run names every problem it finds.
 //!
-//! The units, scripts and `WiX` fragments are read line by line, as the shell
-//! they replaced did; `Cargo.toml` with the TOML parser. Under Bazel the
-//! files are the unit test's data in `BUILD.bazel`, so a file missing from it
-//! fails these tests: every `services/*` member must be in its `_SERVICES`.
+//! The units, scripts and `WiX` fragments are read line by line, as no
+//! parser in the workspace reads them; `Cargo.toml` with the TOML parser.
+//! Under Bazel the files are the unit test's data in `BUILD.bazel`, so a
+//! file missing from it fails these tests: every `services/*` member must be
+//! in its `_SERVICES`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -83,6 +86,7 @@ const RELOADING: &[&str] = &[
     "pa-scops-oag",
     "dsd-fp2",
     "star-adventurer-gti",
+    "ap-mount",
     "qhy-camera",
     "zwo-camera",
     "zwo-focuser",
@@ -110,8 +114,9 @@ const OWN_FILES: &[(&str, &str)] = &[
     ("svbony-camera", "90-rusty-photon-svbony.rules"),
 ];
 
-/// It has no `SVBony` SDK on macOS or Windows (ADR-018), so no tarball,
-/// formula or MSI feature.
+/// It has no `SVBony` SDK a build can link on macOS, nor one it may ship on
+/// Windows ([`packaging::NO_MACOS_SDK`], [`packaging::NO_WINDOWS_SDK`]), so
+/// no tarball, formula or MSI feature.
 const SVBONY: &str = "svbony-camera";
 
 const QHY_HELPER: &str = "services/qhy-camera/pkg/rusty-photon-qhy-firmware-install";
@@ -418,7 +423,8 @@ fn problems(repo: &Repo) -> Vec<String> {
     check.problems
 }
 
-/// The units a service ships: one, or a serial driver's two.
+/// The units a service ships: one, or the two of a service that opens a
+/// serial port.
 fn unit_paths(service: &Service) -> Vec<String> {
     let (pkg, package) = (service.pkg(), service.package());
     if service.is(SERIAL) {
@@ -465,7 +471,8 @@ fn units(check: &mut Check, service: &Service) {
     }
 }
 
-/// The serial drivers' two units, and the camera-class packages' group.
+/// The two units of a service that opens a serial port, and the
+/// camera-class packages' group.
 fn groups(check: &mut Check, service: &Service) {
     let (svc, pkg, package) = (&service.name, service.pkg(), service.package());
     if service.is(SERIAL) {
@@ -513,12 +520,42 @@ fn groups(check: &mut Check, service: &Service) {
             let Some(text) = check.read(&format!("{pkg}/{rule}")) else {
                 continue;
             };
-            check.require(text.contains("GROUP=\"rusty-photon\""), || {
-                format!("{svc}: {rule} must assign GROUP=\"rusty-photon\"")
-            });
-            check.require(!text.contains("GROUP=\"plugdev\""), || {
-                format!("{svc}: {rule} must not assign plugdev")
-            });
+            // The rule's comments name the vendors' `MODE="0666"`, which
+            // is no assignment.
+            let live: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .collect();
+            let assigned = |key| -> Vec<&str> {
+                live.iter()
+                    .flat_map(|line| udev_values(line, key))
+                    .collect()
+            };
+            // udev applies the last GROUP and the last MODE a rule assigns,
+            // unless an earlier `:=` made one final, so each must be the one
+            // value wherever the rule assigns it.
+            let groups = assigned("GROUP");
+            check.require(
+                !groups.is_empty() && groups.iter().all(|group| *group == "rusty-photon"),
+                || {
+                    format!(
+                        "{svc}: {rule} must set GROUP=\"rusty-photon\" and no other GROUP, \
+                         never plugdev, which rpm hosts lack (found {})",
+                        found(&groups)
+                    )
+                },
+            );
+            let modes = assigned("MODE");
+            check.require(
+                !modes.is_empty() && modes.iter().all(|mode| *mode == "0660"),
+                || {
+                    format!(
+                        "{svc}: {rule} must set MODE=\"0660\" and no other MODE, never one \
+                         that opens the device to every user (found {})",
+                        found(&modes)
+                    )
+                },
+            );
         }
         if let Ok(unit) = check.repo.read(&format!("{pkg}/{package}.service")) {
             check.require(!has_line_starting(&unit, "SupplementaryGroups="), || {
@@ -705,13 +742,68 @@ fn vendor_id(rule: &str) -> Option<&str> {
     })
 }
 
+/// The value of each udev assignment to `key` in `text`, by `=`, `:=` or
+/// `+=` (which udev warns about and takes as `=` for `MODE` and `GROUP`)
+/// and with or without spaces around the operator: all that its quotes
+/// hold, which a shell string may escape with backslashes. A value it
+/// cannot find the quotes of is the rest of its line, which no check
+/// accepts.
+fn udev_values<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut values = Vec::new();
+    let mut parts = text.split(key);
+    let mut before = parts.next().unwrap_or_default();
+    for after in parts {
+        // `key` as a key of its own, not part of a longer name.
+        let keyed = !before.chars().next_back().is_some_and(word)
+            && !after.chars().next().is_some_and(word);
+        let operator = after.trim_start();
+        let assigned = operator
+            .strip_prefix([':', '+'])
+            .unwrap_or(operator)
+            .strip_prefix('=')
+            .filter(|rest| !rest.starts_with('='));
+        if let (true, Some(rest)) = (keyed, assigned) {
+            let rest = rest.trim_start();
+            let quote = if rest.starts_with("\\\"") {
+                "\\\""
+            } else {
+                "\""
+            };
+            let value = rest
+                .strip_prefix(quote)
+                .and_then(|inner| inner.split_once(quote))
+                .map_or_else(
+                    || rest.lines().next().unwrap_or_default(),
+                    |(value, _)| value,
+                );
+            values.push(value);
+        }
+        before = after;
+    }
+    values
+}
+
+/// `values` for a problem's message, each quoted, so that an empty value or
+/// a stray space shows.
+fn found(values: &[&str]) -> String {
+    if values.is_empty() {
+        return "none".to_owned();
+    }
+    values
+        .iter()
+        .map(|value| format!("{value:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// `SVBony`'s SDK has no license grant, so its package ships a helper that
-/// downloads it on the target (ADR-018).
+/// downloads it on the target.
 fn svbony_helper(check: &mut Check, service: &Service) {
     let (svc, pkg) = (&service.name, service.pkg());
     if let Some(helper) = check.read(SVBONY_HELPER) {
-        // Nothing else makes the loader look in the RUNPATH, which is off
-        // ldconfig's path on purpose (ADR-013, ADR-018).
+        // The binary finds the SDK nowhere but in the RUNPATH, which is off
+        // ldconfig's path on purpose (`build_packages::RUNPATH` says why).
         let installs_there = has_line(&helper, "DEST=\"$DEST_DIR/libSVBCameraSDK.so\"")
             && has_line(&helper, &format!("DEST_DIR=\"$ROOT{RUNPATH}\""));
         check.require(installs_there, || {
@@ -738,8 +830,13 @@ fn svbony_helper(check: &mut Check, service: &Service) {
                 )
             },
         );
-        check.require(!helper.contains("MODE=\"0666\""), || {
-            format!("{svc}: helper must not install a world-writable udev rule (ADR-013 §3)")
+        let modes = udev_values(&helper, "MODE");
+        check.require(modes.iter().all(|mode| *mode == "0660"), || {
+            format!(
+                "{svc}: helper's udev rule may set no MODE but \"0660\", never one that \
+                 opens the camera to every user (found {})",
+                found(&modes)
+            )
         });
     }
     check.require(
@@ -1227,22 +1324,105 @@ fn names_each_mistake_in_a_unit() {
         ),
         (
             &[Replace(
-                ZWO_RULE,
-                "GROUP=\"rusty-photon\"",
-                "GROUP=\"plugdev\"",
-            )],
-            &[
-                "zwo-camera: 90-rusty-photon-zwo.rules must assign GROUP=\"rusty-photon\"",
-                "zwo-camera: 90-rusty-photon-zwo.rules must not assign plugdev",
-            ],
-        ),
-        (
-            &[Replace(
                 "services/zwo-camera/pkg/rusty-photon-zwo-camera.service",
                 "[Service]\n",
                 "[Service]\nSupplementaryGroups=video\n",
             )],
             &["zwo-camera: camera unit needs no SupplementaryGroups"],
+        ),
+    ]);
+}
+
+#[test]
+fn names_each_mistake_in_a_camera_udev_rules_group() {
+    use Change::Replace;
+    assert_named(&[
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\"", "GROUP=\"plugdev\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set GROUP=\"rusty-photon\" and no other GROUP, never plugdev, which rpm hosts lack (found \"plugdev\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\"", "GROUP=\"rusty-photon\", GROUP=\"users\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set GROUP=\"rusty-photon\" and no other GROUP, never plugdev, which rpm hosts lack (found \"rusty-photon\", \"users\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\"", "GROUP=\"rusty-photon\", GROUP+=\"plugdev\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set GROUP=\"rusty-photon\" and no other GROUP, never plugdev, which rpm hosts lack (found \"rusty-photon\", \"plugdev\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\"", "GROUP:=\"plugdev\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set GROUP=\"rusty-photon\" and no other GROUP, never plugdev, which rpm hosts lack (found \"plugdev\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\", ", "")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set GROUP=\"rusty-photon\" and no other GROUP, never plugdev, which rpm hosts lack (found none)"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\", MODE=\"0660\"", "GROUP=\"users\", MODE=\"0660\"\n# GROUP=\"rusty-photon\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set GROUP=\"rusty-photon\" and no other GROUP, never plugdev, which rpm hosts lack (found \"users\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "GROUP=\"rusty-photon\"", "GROUP := \"rusty-photon\"")],
+            &[],
+        ),
+    ]);
+}
+
+#[test]
+fn names_each_mistake_in_a_camera_udev_rules_mode() {
+    use Change::Replace;
+    assert_named(&[
+        (
+            &[Replace(ZWO_RULE, "MODE=\"0660\"", "MODE=\"0666\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set MODE=\"0660\" and no other MODE, never one that opens the device to every user (found \"0666\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "MODE=\"0660\"", "MODE:=\"0664\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set MODE=\"0660\" and no other MODE"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "MODE=\"0660\"", "MODE=\"0660\", MODE = \"666\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set MODE=\"0660\" and no other MODE, never one that opens the device to every user (found \"0660\", \"666\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "MODE=\"0660\"", "MODE=\"0660\", MODE+=\"0666\"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set MODE=\"0660\" and no other MODE, never one that opens the device to every user (found \"0660\", \"0666\")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "MODE=\"0660\"", "MODE=\"0660 \"")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set MODE=\"0660\" and no other MODE, never one that opens the device to every user (found \"0660 \")"],
+        ),
+        (
+            &[Replace(ZWO_RULE, ", MODE=\"0660\"", "")],
+            &["zwo-camera: 90-rusty-photon-zwo.rules must set MODE=\"0660\" and no other MODE, never one that opens the device to every user (found none)"],
+        ),
+        (
+            &[Replace(ZWO_RULE, "MODE=\"0660\"", "MODE=\"0660\"\n  # MODE=\"0666\"")],
+            &[],
+        ),
+        (
+            &[Replace(
+                "services/qhy-camera/pkg/90-rusty-photon-qhy.rules",
+                "MODE=\"0660\"",
+                "MODE=\"0666\"",
+            )],
+            &["qhy-camera: 90-rusty-photon-qhy.rules must set MODE=\"0660\""],
+        ),
+        (
+            &[Replace(
+                "services/svbony-camera/pkg/90-rusty-photon-svbony.rules",
+                "MODE=\"0660\"",
+                "MODE=\"0666\"",
+            )],
+            &["svbony-camera: 90-rusty-photon-svbony.rules must set MODE=\"0660\""],
+        ),
+        (
+            &[Replace(
+                "services/zwo-focuser/pkg/90-rusty-photon-zwo-focuser.rules",
+                "MODE=\"0660\"",
+                "MODE=\"0666\"",
+            )],
+            &["zwo-focuser: 90-rusty-photon-zwo-focuser.rules must set MODE=\"0660\""],
         ),
     ]);
 }
@@ -1444,7 +1624,31 @@ fn names_each_mistake_in_svbony_cameras_sdk_helper() {
         ),
         (
             &[Replace(SVBONY_HELPER, "DEV_RULE=90-rusty-photon-svbony-dev.rules\n", "DEV_RULE=90-rusty-photon-svbony-dev.rules\n# MODE=\"0666\"\n")],
-            &["svbony-camera: helper must not install a world-writable udev rule"],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\""],
+        ),
+        (
+            &[Replace(SVBONY_HELPER, "MODE=\\\"0660\\\"", "MODE=\\\"0664\\\"")],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\""],
+        ),
+        (
+            &[Replace(SVBONY_HELPER, "MODE=\\\"0660\\\"", "MODE=\\\"666\\\"")],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\""],
+        ),
+        (
+            &[Replace(SVBONY_HELPER, "MODE=\\\"0660\\\"", "MODE:=\\\"0666\\\"")],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\""],
+        ),
+        (
+            &[Replace(SVBONY_HELPER, "MODE=\\\"0660\\\"", "MODE+=\\\"0666\\\"")],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\""],
+        ),
+        (
+            &[Replace(SVBONY_HELPER, "MODE=\\\"0660\\\"", "MODE=\\\"0660 \\\"")],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\", never one that opens the camera to every user (found \"0660 \")"],
+        ),
+        (
+            &[Replace(SVBONY_HELPER, "MODE=\\\"0660\\\"", "MODE = \\\"0666\\\"")],
+            &["svbony-camera: helper's udev rule may set no MODE but \"0660\""],
         ),
         (
             &[Replace(

@@ -11,7 +11,8 @@ through `rp`'s catalog — `train_flats`, `take_flats`,
 `get_flat_training` — backed by a [redb](https://crates.io/crates/redb)
 store keyed by train and filter, and drives the rig by calling `rp`'s
 own primitive tools as an MCP client. A night document takes flats with
-one `take_flats` call and a `train_id`.
+one `take_flats` call, a `train_id` and its night's
+[train lease](#the-train-lease).
 
 The service has no run surface of its own: MCP is the only way in, and
 `/health` serves systemd, sentinel and `doctor`.
@@ -27,9 +28,12 @@ The service has no run surface of its own: MCP is the only way in, and
    and brightness. Nothing is re-derived on a night that is only taking
    flats.
 3. **A stale record is untrained.** A record whose `camera_id`,
-   `max_adu`, binning, `gain` or `offset` no longer match what `rp`
-   reports for the train's camera is refused, naming the filter and the
-   field that changed. Age alone is not a criterion.
+   `max_adu`, `gain` or `offset` no longer match what `rp` reports for
+   the train's camera is refused, naming the filter and the field that
+   changed. Age alone is not a criterion, and neither is the binning:
+   the provider names the binning of every frame it takes, so the
+   record's binning is the one its flats are taken at
+   ([Binning](#binning)).
 4. **A bad request actuates nothing.** `take_flats` checks every
    requested filter against the store *before* touching the cover, the
    panel or the wheel. The first thing a refused call moves is nothing.
@@ -68,6 +72,7 @@ verbatim, with progress relayed and cancellation forwarded.
                                    │ get_train_info        │◄───────────────────────┘
                                    │ get_camera_info       │   set_filter, capture, compute_image_stats,
                                    │ close_cover, open_cover, calibrator_on, calibrator_off, get_cover_state
+                                   │ acquire_train_lease, renew_train_lease, release_train_lease
                                    └───────────────────────┘
 ```
 
@@ -128,18 +133,120 @@ error naming it and listing what the wheel has. On a filterless train
 (a one-shot-color camera), `filters` must be absent — passing it is an
 error — and the single capture group stores under the train id alone.
 
-### `train_flats {train_id, filters?, brightness?}`
+### Binning
+
+Every `capture` the provider makes names its `binning`. A probe names
+the binning `train_flats` trains at: `"1x1"`, or what its `binning`
+argument names. A flat names the binning of its filter's record, which
+is the binning that record's search captured at, so `take_flats` takes
+its flats at the binning their duration was learned at.
+
+A train and filter hold one record, so a retrain at another binning
+replaces a filter's record, and a filter the retrain did not converge
+keeps the record at the binning it had. Flats must match the binning of
+the lights they calibrate, so `take_flats` takes a `binning` too: named,
+it refuses, before anything moves, every requested filter whose record
+is at another binning. Unnamed, each filter is taken at its record's
+binning, which lets a train hold filters trained at different binnings
+on purpose (luminance at 1x1, colour at 2x2). Either way each filter's
+result names the binning its flats were taken at.
+
+The provider never reads the binning from the camera. `rp` writes the
+binning before every capture, `"1x1"` when the call names none, so
+`get_camera_info`'s `bin_x`/`bin_y` report what the last capture left:
+after a centering at bin 2 they read 2x2, whatever the next capture
+names. The live binning is neither stamped on a record nor compared
+against one.
+
+`rp` checks a binning against the camera when it captures
+([rp.md § Capture Tool Details](rp.md#capture-tool-details)): a
+`train_flats` binning the camera cannot do fails the run at its first
+probe, after cleanup, with `rp`'s message.
+
+### The train lease
+
+`train_flats` and `take_flats` run under a
+[train lease](rp.md#train-lease) on their train, from their first call
+to `rp` to the end of their cleanup. While the lease holds the train,
+`rp` refuses at once every other workflow's capture through its camera,
+move of its filter wheel and `open_cover` of its cover, so nothing lands
+between two of the run's frames, and the cover state the run read is
+the one it puts back. `get_flat_training` moves nothing and takes no
+lease.
+
+- **The caller's lease.** Both tools take an optional `lease_id`. Given
+  one, the run makes every call that acts on the train under it: each
+  `set_filter`, `calibrator_on` and `capture`, and the closing
+  `open_cover`, carries the id. A night document passes its night's
+  lease this way.
+- **A lease of its own.** Without a `lease_id`, the run's first call
+  takes one:
+  `acquire_train_lease {lease_id: "<a fresh UUID>", train_ids: ["<train_id>"], holder: "calibrator-flats"}`,
+  which claims no mount, so slews stay free while flats run, and keeps
+  the default idle window. Another workflow's lease on a device of the
+  train, the night's or a dark build's on a guiding train behind the
+  same cover, refuses the acquire at once, and the tool answers with
+  `rp`'s refusal, which names that lease, before anything moves. The
+  run releases its lease after the cleanup on every exit, an acquire
+  that was refused or cancelled included, so that a lease `rp` granted
+  after the provider stopped waiting goes too. The release runs on the
+  client a cancellation cannot reach. One that fails is logged, not
+  raised: the lease ends on its own one idle window after the run's
+  last call.
+- **Kept alive.** A call in flight keeps the lease alive, so a frame of
+  any length holds it. Between two calls, while `compute_image_stats`
+  measures a probe, the run renews the lease it runs under with
+  `renew_train_lease`.
+- **The unsafe transition and a restart of `rp`.** Flats are taken
+  while conditions are unsafe, and the unsafe transition ends every
+  lease. The frame in flight runs to its end
+  ([Cleanup and cancellation](#cleanup-and-cancellation)), and the
+  run's next call is refused with `lease '<lease_id>' is not held:
+  <why>`. So is its next call after a restart of `rp`, which forgets
+  every lease.
+  - With a lease of its own, the run acquires again under a fresh UUID,
+    sends the refused call again under it, and goes on. A re-acquire
+    refused because another workflow took a device of the train in
+    between ends the run.
+  - Under its caller's lease, the run ends at the refusal: it puts back
+    what it can and answers with a tool error that carries `rp`'s
+    refusal, so the caller learns at once that its lease ended. Taking the lease again is
+    the caller's, and so is the choice to call the tool again.
+  - A lease that ended idle is met as after the unsafe transition.
+  - A lease an operator released ends the run, whoever took it: the
+    refusal's reason tells a release from the unsafe transition and a
+    restart. The run puts nothing back: the operator holds the devices
+    now.
+- **A put-back on a train another workflow holds.** A put-back refused
+  because the run's lease is no longer held, after anything but an
+  operator's release, is sent again without the id. On a train no lease holds, it runs as any call does. A reopen
+  refused because another workflow's lease now holds the cover (`rp`'s
+  `is held by lease <handle> (<holder>)`) leaves the cover to that
+  holder: `cover_restored` is `false`, and the result names the cover
+  and that lease, in `warnings`, or after the cause of a tool error.
+  The opening `close_cover` and the cleanup's `calibrator_off` are
+  securing calls, which `rp` admits past every lease, so the panel goes
+  off whoever holds the train.
+
+### `train_flats {train_id, filters?, brightness?, binning?, lease_id?}`
 
 Learns the flat timing for a train. `brightness` is the ladder's
 starting level; default the device maximum (whatever `calibrator_on`
-reports when asked for none).
+reports when asked for none). `binning` (`"AxB"`, default `"1x1"`) is
+the binning every probe is taken at and every record is stamped with
+([Binning](#binning)). A train and filter hold one record, so training
+at another binning replaces the record trained before. `lease_id` is
+the caller's train lease, which the run makes its calls under
+([The train lease](#the-train-lease)). Every step runs under the run's
+lease, its caller's or its own.
 
 1. Reads the cover state, closes the cover, lights the panel.
 2. Per filter: moves the wheel, runs the [exposure search](#exposure-search)
-   with the brightness ladder from `initial_duration`, and **writes a
-   record when it converges**. An unconverged search writes nothing and
-   leaves any earlier record for that filter in place.
-3. Turns the panel off; reopens the cover only if it started open.
+   with the brightness ladder from `initial_duration` at `binning`, and
+   **writes a record when it converges**. An unconverged search writes
+   nothing and leaves any earlier record for that filter in place.
+3. Turns the panel off; reopens the cover only if it started open;
+   releases a lease of its own.
 
 Result:
 
@@ -148,8 +255,8 @@ Result:
   "train_id": "main",
   "trained": [                        // one record per converged filter
     { "train_id": "main", "filter": "Luminance", "duration": "1s 200ms",
-      "brightness": 127, "median_adu": 32100, "max_adu": 65535,
-      "bin_x": 1, "bin_y": 1, "gain": 100, "offset": 10,
+      "brightness": 127, "median_adu": 32100, "bin_x": 1, "bin_y": 1,
+      "max_adu": 65535, "gain": 100, "offset": 10,
       "camera_id": "main-cam", "trained_at": "2026-09-05T19:02:11Z" }
   ],
   "unconverged": [                    // per failure; nothing was written
@@ -166,21 +273,29 @@ iteration, `progress` counting iterations across filters, `total`
 absent (the ladder makes it unknowable), message naming the filter, the
 exposure and the measured median.
 
-### `take_flats {train_id, count, filters?}`
+### `take_flats {train_id, count, filters?, binning?, lease_id?}`
 
-Captures `count` flats per filter at the trained timing.
+Captures `count` flats per filter at the trained timing and binning.
+`binning` (`"AxB"`) is the binning the caller needs its flats at, the
+binning of its lights; without it each filter is taken at its record's
+([Binning](#binning)). `lease_id` is
+the caller's train lease, as for `train_flats`. Every step runs under
+the run's lease, its caller's or its own, so the camera facts the check
+reads are the ones the flats are taken at.
 
 1. **Checks the store before touching anything.** Every requested filter
    must have a record, and that record must match the live camera facts
-   (`camera_id`, `max_adu`, `bin_x`, `bin_y`, `gain`, `offset` — read
-   through `get_camera_info`). The call fails naming every untrained or
-   stale filter and, for a stale one, each field that changed; `rp`
-   sees no actuation at all. `count` must be at least 1.
+   (`camera_id`, `max_adu`, `gain`, `offset` — read through
+   `get_camera_info`) and, when the call names a `binning`, be at that
+   binning. The call fails naming every untrained, stale or
+   other-binning filter and, for a stale one, each field that changed;
+   `rp` sees no actuation at all. `count` must be at least 1.
 2. Reads the cover state, closes the cover.
 3. Per filter: moves the wheel, `calibrator_on` at the record's
    `brightness`, captures `count` frames as `frame_type: "Flat"`,
-   `light_source: "panel"` at the record's `duration`.
-4. Turns the panel off; reopens the cover only if it started open.
+   `light_source: "panel"` at the record's `duration` and binning.
+4. Turns the panel off; reopens the cover only if it started open;
+   releases a lease of its own.
 
 Every frame is verified per [Verification](#verification) without
 holding up the next exposure: the statistics of frame *n* are computed
@@ -193,7 +308,7 @@ Result:
   "train_id": "main",
   "filters": [
     { "filter": "Luminance", "duration": "1s 200ms", "brightness": 127,
-      "frames": 20,
+      "binning": "1x1", "frames": 20,
       "out_of_range": [ { "image_path": "/data/flats/…_003.fits", "median_adu": 21000 } ] }
   ],
   "total_frames": 20,
@@ -219,8 +334,7 @@ see *why* a filter counts as untrained. Reads `get_train_info` and
 ```jsonc
 {
   "train_id": "main",
-  "camera": { "camera_id": "main-cam", "max_adu": 65535, "bin_x": 1, "bin_y": 1,
-              "gain": 120, "offset": 10 },
+  "camera": { "camera_id": "main-cam", "max_adu": 65535, "gain": 120, "offset": 10 },
   "records": [
     { "record": { …FlatRecord… }, "status": "stale",
       "stale": [ "gain changed from 100 to 120" ] },
@@ -244,7 +358,10 @@ Tool errors (`isError: true`, one text block) name the cause:
 | Unknown filter name | `filter 'Ha' is not on train 'x' (wheel 'main-fw' has: Luminance, Red, Green, Blue)` |
 | A wheel with no configured names, or an empty `filters` list | `the filter wheel 'main-fw' of train 'x' has no configured filters` / `filters must name at least one filter` |
 | `count` of 0 | `count must be at least 1` |
-| `take_flats` on untrained / stale filters | `train 'x' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 100 to 120) — run train_flats first` |
+| `take_flats` on untrained / stale / other-binning filters | `train 'x' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 100 to 120); Green trained at 1x1, not 2x2 — run train_flats first` |
+| Another workflow's lease holds a device of the train when the run takes its own ([The train lease](#the-train-lease)) | `rp`'s refusal, naming that lease; nothing has moved |
+| The run's lease ended and the run cannot go on: an operator released it, it was the caller's, or the re-acquire was refused | the refused call's error, which carries `lease '<lease_id>' is not held: <why>`, or `rp`'s refusal of the re-acquire, after cleanup |
+| A `train_flats` `binning` the camera cannot do ([Binning](#binning)) | `rp`'s refusal of the first probe, `capture: invalid binning 5x5: this camera bins at most 4 on x`, after cleanup |
 | An `rp` tool failed mid-run (device error, aborted exposure) | the `rp` message, after cleanup |
 | The caller cancelled | `cancelled: <reason>`, after cleanup |
 
@@ -257,6 +374,8 @@ Both actuating tools wrap their body in the same guard: read the cover
 state before anything moves (a failed read aborts with nothing to clean
 up), close the cover, run the body, then — **on every exit** —
 `calibrator_off` and, only if the cover started `Open`, `open_cover`.
+A lease of its own is released after that, on every exit
+([The train lease](#the-train-lease)).
 `cover_restored` in the result is `true` exactly when the cover started
 open and was reopened; a cover that started closed has nothing to
 restore.
@@ -270,7 +389,10 @@ transition lands *during* an exposure, the exposure runs to its end:
 `rp` neither cancels a panel-lit capture nor aborts its camera
 (`rp.md` § SafetyMonitor Polling), so `train_flats` and `take_flats`
 carry on through the transition, and only that closing `open_cover`
-is refused.
+is refused. The transition also ends the run's lease: a run with a
+lease of its own takes it again and carries on, and a run under its
+caller's lease ends at its next call
+([The train lease](#the-train-lease)).
 
 A client cancellation (a stopped document, an operator cancel, the
 caller's connection dropping) reaches the provider as
@@ -279,7 +401,8 @@ its request token: the in-flight `rp` call is cancelled with its own
 `notifications/cancelled` (so `rp` aborts the exposure instead of
 finishing it into the void), the body returns `cancelled: <reason>`,
 and cleanup runs on a client whose token the cancellation cannot reach —
-panel off, cover restored if it started open. The body runs on its own
+panel off, cover restored if it started open, a lease of its own
+released. The body runs on its own
 task, so cleanup completes even if the transport has stopped waiting
 for the answer.
 
@@ -304,6 +427,18 @@ new_duration = current_duration * (target_adu / measured_median)
 with a doubling guard for a zero median, clamped above at the camera's
 `exposure_max`. Convergence is a measured deviation within `tolerance`;
 `max_iterations` bounds one pass.
+
+**Rounding**: every exposure the search proposes, a pass's start and
+each proportional step alike, is rounded to the nearest whole
+millisecond, or below a millisecond to the nearest whole microsecond,
+before the floor and the ceiling apply. The search converges within
+`tolerance` of the target, 5 % by default, so a finer duration carries
+nothing for a flat, and the probe the search takes is at the duration
+it stores: the record, the tool results and the flats' file names read
+`173ms`, not `173ms40us769ns`. A step that rounds to the floor is taken
+at the floor. A duration clamped to the floor or the ceiling is that
+bound, unrounded, so rounding never takes an exposure below the
+camera's `exposure_min` or above its `exposure_max`.
 
 **The floor**: a search never exposes shorter than the larger
 of `min_exposure` (default `250ms`) and the camera's `exposure_min`. The
@@ -353,16 +488,19 @@ open a file written by a newer build.
   A train id or filter name that itself carries the separator is
   refused by the store rather than allowed to collide.
 - **Record.** `train_id`, `filter` (or null), `duration`, `brightness`
-  (the ladder level the search settled on), `median_adu`, `max_adu`,
-  `bin_x`, `bin_y`, `gain`, `offset` (null when the driver has none),
-  `camera_id`, `trained_at` (RFC 3339, UTC).
+  (the ladder level the search settled on), `median_adu`, `bin_x`,
+  `bin_y` (the binning the search captured at), `max_adu`, `gain`,
+  `offset` (null when the driver has none), `camera_id`, `trained_at`
+  (RFC 3339, UTC).
 - **Writes.** A converged search overwrites the record for the same
   train and filter; an unconverged search writes nothing. `take_flats`
   and `get_flat_training` never write.
 - **Staleness.** A record is stale when any of `camera_id`, `max_adu`,
-  `bin_x`, `bin_y`, `gain`, `offset` differs from what `get_camera_info`
-  reports now; every changed field is named, as
-  `<field> changed from <recorded> to <current>`.
+  `gain`, `offset` differs from what `get_camera_info` reports now;
+  every changed field is named, as
+  `<field> changed from <recorded> to <current>`. The record's binning
+  is not compared: it is the binning `take_flats` captures at
+  ([Binning](#binning)).
 
 ## Configuration
 
@@ -421,8 +559,9 @@ tool argument, the filters come from the wheel, the fraction is fixed.
 
 `calibrator-flats doctor [--config <file>] [--json]` diagnoses the config
 read-only through the same load path — [doctor.md § Per-service
-doctors](doctor.md). Doctor `--fix` wires `service_auth` and `ca_cert`
-like every other MCP client of `rp`.
+doctors](doctor.md). Doctor `--fix` wires `service_auth` and `ca_cert`,
+and moves `mcp_server_url` to `https://` once `rp` serves TLS, like
+every other MCP client of `rp`.
 
 ### Registration in `rp`
 
@@ -441,12 +580,17 @@ without the `gate` map the three tools come up gated:
   "requires_tools": [
     "get_train_info", "get_camera_info", "capture", "compute_image_stats",
     "set_filter", "get_cover_state", "close_cover", "open_cover",
-    "calibrator_on", "calibrator_off"
+    "calibrator_on", "calibrator_off",
+    "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
 ```
 
-The `rp` tools the provider calls are exactly the `requires_tools` list.
+The `rp` tools the provider calls are exactly the `requires_tools` list,
+the three lease tools among them for [the train lease](#the-train-lease).
+`rp` refuses to start when a tool a plugin requires is missing from its
+catalog, so a rig's `plugins[]` entry lists them where an `rp` that
+serves the train lease is installed.
 A train the tools address must list its cover calibrator first
 ([rp.md § Optical Trains](rp.md#optical-trains)).
 
@@ -460,10 +604,12 @@ services/calibrator-flats/src/
   doctor.rs          `doctor` subcommand
   error.rs           CalibratorFlatsError (thiserror)
   store.rs           FlatStore (redb), FlatRecord, CameraFacts, staleness
-  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls; FlatsRig impl
+  mcp_client.rs      McpClient: rp-mcp-client wrapper; cancellable calls under the run's
+                     train lease (rp-mcp-client's RunLease); FlatsRig impl
   workflow.rs        FlatsRig trait; train resolution; exposure search + ladder + floor;
                      train_flats / take_flats / get_flat_training bodies; the cover/panel guard
-  tools.rs           rmcp ServerHandler: the three #[tool]s, progress relay, cancellation
+  tools.rs           rmcp ServerHandler: the three #[tool]s, progress relay, cancellation;
+                     a run's own lease taken, renewed and released
   routes.rs          Axum router: GET /health, /mcp
 ```
 
@@ -482,11 +628,25 @@ port pinned in advance. Scenarios: the tools appear in the catalog
 ungated; `train_flats` records a converged filter; an unconverged filter
 is reported and writes nothing; `take_flats` refuses an untrained filter
 and a stale record (naming the changed field) before actuating; it
-captures the requested frames and warns on an out-of-range median; a
+captures the requested frames and warns on an out-of-range median;
+`train_flats` stamps a record with the binning it trained at, 1x1 by
+default, not the binning a capture before it left on the camera, and
+`take_flats` takes its flats at the record's binning, whatever binning
+the camera was left at, and refuses a filter trained at another binning
+than the one it names; a binning the camera cannot do fails
+`train_flats` with `rp`'s refusal, its panel off; a
 cancelled `take_flats` turns the panel off and restores an open cover; a
 refused `open_cover` after an unsafe transition is a warning, not a
 failure — the flats themselves are trained while unsafe, which pins
-that every capture names the panel as its light source.
+that every capture names the panel as its light source. `train_lease.feature` pins [the train lease](#the-train-lease) in the
+same topology: a run of its own holds its train under a lease of
+`calibrator-flats`, claiming no mount, and gives it back; a run whose
+train another workflow's lease holds is refused naming that lease, and
+nothing moves; a run under its caller's lease makes its calls under it
+and leaves the lease the caller's; a run of its own takes its lease
+again after the unsafe transition and takes every flat; and a run under
+its caller's lease ends at the unsafe transition with `rp`'s refusal,
+its panel off.
 
 `auth.feature` spawns only calibrator-flats with `server.tls` and
 `server.auth` and proves `/health` and `/mcp` both require the
@@ -499,15 +659,22 @@ credential — and that `tools/list` answers with no `rp` running.
   named, unknown keys rejected, the default store path per platform.
 - Store: round trip, overwrite, the filterless key, reopen, a newer
   schema refused, staleness per field.
-- Workflow, against a `mockall` rig: the proportional step and its
-  clamps, the floor (a start below it is raised, a step below it ends
-  the pass over-bright), the ladder (a refused step ends it and the run
+- Workflow, against a `mockall` rig: the proportional step, its
+  rounding and its clamps, the floor (a start below it is raised, a
+  step below it ends the pass over-bright), the ladder (a refused step ends it and the run
   goes on; any other `calibrator_on` failure fails the run), train resolution and filter
-  selection, `take_flats`'s pre-flight refusal actuating nothing, the
+  selection, the binning every probe and flat names (`train_flats`'s,
+  1x1 by default, and the record's), `take_flats`'s pre-flight
+  refusal actuating nothing, an other-binning filter's among them, the
   cleanup guard on success, error and cancellation, the refused reopen
   as a warning, unconverged-writes-nothing.
 - Tools: the result shapes and the error text for the argument-level
   refusals.
+
+Only the store's tests open a redb file. Every other unit test holds
+its store in memory (`FlatStore::in_memory`): each redb commit flushes its
+file, so a test on a file pays a flush per write and runs as slowly as
+the disk answers.
 
 ## Future Considerations
 

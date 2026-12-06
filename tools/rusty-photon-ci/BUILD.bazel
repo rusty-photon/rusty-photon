@@ -34,11 +34,14 @@ rust_binary(
 # (src/pkg_assets.rs). It reads the workspace's members, so a service missing
 # here fails it.
 _SERVICES = [
+    "ap-mount",
     "calibrator-flats",
     "dsd-fp2",
     "filemonitor",
     "focus-model",
     "gemini-powerbox-adv3-driver",
+    "guide-darks",
+    "guider",
     "pa-falcon-rotator",
     "pa-scops-oag",
     "planetarium-bridge",
@@ -63,8 +66,11 @@ _SERVICES = [
 # filegroup the bare-reference guard reads (src/bare_refs.rs). The guard takes
 # the members from Cargo.toml, so a member missing here fails it.
 _MEMBERS = [
+    "crates/ap-gto-protocol",
     "crates/bdd-infra",
+    "crates/guide-replay",
     "crates/guide-simulator",
+    "crates/guide-simulator-alpaca",
     "crates/qhyccd-rs",
     "crates/qhyccd-rs/libqhyccd-sys",
     "crates/rp-auth",
@@ -98,12 +104,15 @@ _MEMBERS = [
     "crates/transport-doubles",
     "crates/zwo-rs",
     "crates/zwo-rs/libzwo-sys",
+    "services/ap-mount",
     "services/calibrator-flats",
     "services/doctor",
     "services/dsd-fp2",
     "services/filemonitor",
     "services/focus-model",
     "services/gemini-powerbox-adv3-driver",
+    "services/guide-darks",
+    "services/guider",
     "services/pa-falcon-rotator",
     "services/pa-scops-oag",
     "services/planetarium-bridge",
@@ -127,14 +136,15 @@ _MEMBERS = [
 ]
 
 # pool_routing.rs reads the workflows and actionlint's runner labels,
-# toolchain_pins.rs MODULE.bazel and the root Cargo.toml, and pkg_assets.rs the
+# toolchain_pins.rs MODULE.bazel and the root Cargo.toml, packaging.rs's tests
+# the install modules' pins and the services' pkg/, and pkg_assets.rs the
 # packaging files, among them doctor's Cargo.toml: doctor has no package of its
 # own, it ships in sentinel's. bare_refs.rs reads every member's sources, the
 # root's own files (this BUILD file among them), the workflows and the local
-# actions'. Cargo sets
-# CARGO_MANIFEST_DIR when it runs a test; here it is relative to the runfiles
-# root the test starts in. rust_toolchain_sha256s.rs's tests `include_str!` the
-# saved channel manifests in testdata/.
+# actions'. Cargo sets CARGO_MANIFEST_DIR when it runs a test; here it is
+# relative to the runfiles root the test starts in. The tests of
+# rust_toolchain_sha256s.rs and brew_formulas.rs `include_str!` the saved
+# channel manifests and formulas in testdata/.
 rust_test(
     name = "rusty-photon-ci_unit_test",
     size = "small",

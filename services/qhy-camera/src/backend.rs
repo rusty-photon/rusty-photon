@@ -559,7 +559,18 @@ impl SharedCameraConnection {
             // A fresh handle, so whatever the last one lost, this one has not.
             self.lost.store(false, Ordering::SeqCst);
             self.generation.fetch_add(1, Ordering::SeqCst);
-        } else if self.lost.load(Ordering::SeqCst) {
+        } else {
+            // The holder may have made no SDK call since the camera left — a
+            // settled wheel answers `Position` from its cache (FW1) — so the
+            // join asks first (C9). Asked under the lifecycle lock, which
+            // withholds every other verdict: this one is the connect's own and
+            // comes before anything it sends, and the holder finished its
+            // connect under that lock, so the handle is not in transition.
+            if !self.lost.load(Ordering::SeqCst) && !self.answers_for_single_frame() {
+                self.mark_lost();
+            }
+        }
+        if self.lost.load(Ordering::SeqCst) {
             // Joining would hand this device a handle the SDK no longer answers
             // for; only a fresh open can give it a working one, and that waits
             // on the device still holding this one (C9).
@@ -665,21 +676,33 @@ impl SharedCameraConnection {
         if !connected.load(Ordering::SeqCst) {
             return Verdict::Withheld;
         }
-        if self
-            .camera
-            .is_control_available(ControlType::CamSingleFrameMode)
-            .is_some()
-        {
+        if self.answers_for_single_frame() {
             return Verdict::Present;
         }
-        self.lost.store(true, Ordering::SeqCst);
+        self.mark_lost();
         drop(refs);
+        Verdict::Lost
+    }
+
+    /// The presence question itself (C9): whether the camera behind the open
+    /// handle still answers for `CamSingleFrameMode`, the control every connect
+    /// requires (C1). Asked under `refs`, so it judges the handle the caller
+    /// holds that lock over.
+    fn answers_for_single_frame(&self) -> bool {
+        self.camera
+            .is_control_available(ControlType::CamSingleFrameMode)
+            .is_some()
+    }
+
+    /// Mark the connection lost, under `refs`: from here both devices on it
+    /// read disconnected, until a fresh open clears the mark (C9).
+    fn mark_lost(&self) {
+        self.lost.store(true, Ordering::SeqCst);
         warn!(
             camera = %self.camera.id(),
             "camera no longer answers for a control its connect required; it has left the bus, \
              and every device on its connection now reads disconnected"
         );
-        Verdict::Lost
     }
 
     /// [`Verdict::Lost`] if the connection is already lost, `otherwise` if not.
@@ -1201,10 +1224,11 @@ pub(crate) mod mock {
         /// driver really entered its poll loop rather than passing straight
         /// through on host-side timing alone.
         pub remaining_calls: AtomicU32,
-        /// Microseconds every `get_parameter` blocks for, standing in for the
-        /// USB round-trip a real property read makes. A test uses it to make a
-        /// read demonstrably slow, so where the driver runs it is observable.
-        read_delay_us: AtomicU64,
+        /// Holds every `get_parameter` inside the SDK, standing in for the USB
+        /// round-trip a real property read makes. A test uses it to keep a
+        /// read in flight until something else has run, so where the driver
+        /// runs the read is observable.
+        parameter_reads_held: AtomicBool,
         /// The camera has left the bus (C9): its handle stays open, every SDK
         /// call on it fails, `is_control_available` answers `None` for every
         /// control, and it cannot be opened — the shape a camera whose power or
@@ -1338,7 +1362,7 @@ pub(crate) mod mock {
                 image_size_calls: AtomicU32::new(0),
                 remaining_exposure_us: AtomicU32::new(0),
                 remaining_calls: AtomicU32::new(0),
-                read_delay_us: AtomicU64::new(0),
+                parameter_reads_held: AtomicBool::new(false),
                 departed: AtomicBool::new(false),
                 lost: AtomicBool::new(false),
                 presence_checks: AtomicU32::new(0),
@@ -1389,13 +1413,17 @@ pub(crate) mod mock {
         pub fn param(&self, control: ControlType) -> Option<f64> {
             self.params.lock().get(&control).copied()
         }
-        /// Make every `get_parameter` take `delay`, standing in for the USB
-        /// round-trip a real property read makes. A read that takes no time is
-        /// indistinguishable wherever the driver runs it.
-        pub fn with_read_delay(self, delay: Duration) -> Self {
-            let us = u64::try_from(delay.as_micros()).unwrap_or(u64::MAX);
-            self.read_delay_us.store(us, Ordering::SeqCst);
-            self
+        /// Park every `get_parameter` inside the SDK until
+        /// [`release_parameter_reads`](Self::release_parameter_reads). A read
+        /// that takes no time is indistinguishable wherever the driver runs
+        /// it.
+        pub fn hold_parameter_reads(&self) {
+            self.parameter_reads_held.store(true, Ordering::SeqCst);
+        }
+        /// Let the `get_parameter` calls parked by
+        /// [`hold_parameter_reads`](Self::hold_parameter_reads) answer.
+        pub fn release_parameter_reads(&self) {
+            self.parameter_reads_held.store(false, Ordering::SeqCst);
         }
         /// Hold the readout open once it starts, until
         /// [`release_readout`](Self::release_readout). Pair it with
@@ -1861,9 +1889,12 @@ pub(crate) mod mock {
             if self.fail_reads.lock().contains(&control) {
                 return Err(BackendError(format!("simulated {control:?} read failure")));
             }
-            let delay = self.read_delay_us.load(Ordering::SeqCst);
-            if delay > 0 {
-                std::thread::sleep(Duration::from_micros(delay));
+            // Same shape (and same runaway backstop) as the held open above.
+            let deadline = std::time::Instant::now() + Duration::from_mins(1);
+            while self.parameter_reads_held.load(Ordering::SeqCst)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(1));
             }
             self.params
                 .lock()
@@ -2085,6 +2116,14 @@ pub(crate) mod mock {
         /// What the status names while the move in `pending` travels: the slot
         /// commanded before it, or slot 0 before any — the Linux SDK's answer.
         transit: Mutex<u32>,
+        /// The slot commanded before the last one, or slot 0 before any: what
+        /// the Linux SDK's status names while the wheel has no 12 V (FW9).
+        previous: Mutex<u32>,
+        /// The wheel's 12 V is cut: it drops every command, and its status
+        /// names [`previous`](Self::previous), or reports it moving where the
+        /// SDK passes the CFW's `'N'` through. Set through
+        /// [`cut_power`](Self::cut_power).
+        unpowered: AtomicBool,
         /// The status reports a travelling wheel as moving instead, as the
         /// Windows SDK passes the CFW's `'N'` through.
         pub reports_moving: AtomicBool,
@@ -2140,6 +2179,8 @@ pub(crate) mod mock {
                 pending: Mutex::new(None),
                 commanded: Mutex::new(None),
                 transit: Mutex::new(0),
+                previous: Mutex::new(0),
+                unpowered: AtomicBool::new(false),
                 reports_moving: AtomicBool::new(false),
                 commands: Mutex::new(Vec::new()),
                 status_override: Mutex::new(None),
@@ -2185,6 +2226,19 @@ pub(crate) mod mock {
         /// Whether a status read is currently parked.
         pub fn is_in_read(&self) -> bool {
             self.in_read.load(Ordering::SeqCst)
+        }
+
+        /// Cut the wheel's 12 V, its camera still on USB (FW9).
+        pub fn cut_power(&self) {
+            self.unpowered.store(true, Ordering::SeqCst);
+        }
+
+        /// Restore the wheel's 12 V. It has homed: it rests on slot 0, and a
+        /// move it was making is forgotten (C5).
+        pub fn restore_power(&self) {
+            self.unpowered.store(false, Ordering::SeqCst);
+            *self.position.lock() = 0;
+            *self.pending.lock() = None;
         }
 
         /// Take the camera the wheel hangs off off the bus, with the wheel's
@@ -2346,6 +2400,12 @@ pub(crate) mod mock {
             if self.fail_handshake.load(Ordering::SeqCst) {
                 return Err(BackendError("simulated handshake failure".to_string()));
             }
+            // A wheel with no 12 V does not answer for its slot count (FW9).
+            if self.unpowered.load(Ordering::SeqCst) {
+                return Err(BackendError(
+                    "simulated slot count with no power".to_string(),
+                ));
+            }
             Ok(self.filters)
         }
         fn get_position(&self) -> BackendResult<CfwStatus> {
@@ -2359,6 +2419,12 @@ pub(crate) mod mock {
             let read = self.on_bus().map(|()| {
                 if let Some(status) = *self.status_override.lock() {
                     status
+                } else if self.unpowered.load(Ordering::SeqCst) {
+                    if self.reports_moving.load(Ordering::SeqCst) {
+                        CfwStatus::Moving
+                    } else {
+                        CfwStatus::Slot(*self.previous.lock())
+                    }
                 } else if self.pending.lock().is_none() {
                     CfwStatus::Slot(*self.position.lock())
                 } else if self.reports_moving.load(Ordering::SeqCst) {
@@ -2378,6 +2444,10 @@ pub(crate) mod mock {
             }
             self.commands.lock().push(position);
             let before = self.commanded.lock().replace(position).unwrap_or(0);
+            *self.previous.lock() = before;
+            if self.unpowered.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             if position != *self.position.lock()
                 && self.drop_next_move.swap(false, Ordering::SeqCst)
             {
@@ -2702,6 +2772,73 @@ mod conn_tests {
             "unexpected refusal: {refused}"
         );
         assert!(!cam.is_open().unwrap());
+    }
+
+    /// A camera that leaves the bus while only its wheel holds the handle is
+    /// noticed by nothing the wheel answers from cache (C9, FW1). Its connect
+    /// would join the departed handle, so the join asks first, and the answer
+    /// ends the wheel's session too.
+    #[test]
+    fn a_camera_joining_a_handle_its_camera_has_left_marks_the_connection_lost() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let departure = dir.path().join("departed");
+        let (conn, cam, fw) = departing_pair(&departure);
+        fw.open().unwrap();
+        cam.open().unwrap();
+        std::fs::write(&departure, b"").unwrap();
+        cam.close().unwrap();
+        let generation = conn.generation();
+
+        let refused = cam.open().unwrap_err();
+
+        assert!(
+            refused.0.contains("left the bus"),
+            "unexpected refusal: {refused}"
+        );
+        assert!(cam.is_lost() && fw.is_lost());
+        assert!(!cam.is_open().unwrap(), "the camera did not join");
+        // Lost is not closed: the wheel still holds the handle until its own
+        // disconnect lets it go.
+        assert!(fw.is_open().unwrap() && conn.camera().is_open().unwrap());
+        assert_eq!(conn.generation(), generation, "nothing was opened");
+    }
+
+    #[test]
+    fn a_wheel_joining_a_handle_its_camera_has_left_marks_the_connection_lost() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let departure = dir.path().join("departed");
+        let (_conn, cam, fw) = departing_pair(&departure);
+        cam.open().unwrap();
+        std::fs::write(&departure, b"").unwrap();
+
+        let refused = fw.open().unwrap_err();
+
+        assert!(
+            refused.0.contains("left the bus"),
+            "unexpected refusal: {refused}"
+        );
+        assert!(cam.is_lost() && fw.is_lost());
+        assert!(!fw.is_open().unwrap(), "the wheel did not join");
+    }
+
+    /// The device that held the departed handle releases it and opens afresh,
+    /// and the device refused at the join then joins the fresh handle.
+    #[test]
+    fn a_device_refused_at_the_join_joins_the_handle_its_holder_reopens() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let departure = dir.path().join("departed");
+        let (_conn, cam, fw) = departing_pair(&departure);
+        fw.open().unwrap();
+        std::fs::write(&departure, b"").unwrap();
+        cam.open().unwrap_err();
+        std::fs::remove_file(&departure).unwrap();
+
+        fw.close().unwrap();
+        fw.open().unwrap();
+        cam.open().unwrap();
+
+        assert!(!cam.is_lost() && !fw.is_lost());
+        assert_eq!(cam.verify_presence(), Verdict::Present);
     }
 
     #[test]

@@ -9,6 +9,12 @@ holds no lease on the camera (decision 6)", and "the camera lease" in
 decision 7's list of what the contract gains. The rest of ADR-024
 stands.
 
+Superseded in part by
+[ADR-030](030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+(2026-12-02): decisions 2 and 3 whole. The train lease keeps other
+workflows off the guiding train, and the guide camera guard retires.
+Decision 1 stands: the guider serves no camera lease.
+
 ## Context
 
 ADR-024 makes the guide camera an ordinary camera: its rusty-photon

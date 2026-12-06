@@ -3,8 +3,8 @@
 //! two it pins:
 //!
 //! ```text
-//! cargo ci rust-toolchain-sha256s 1.99.0              # the stable pin
-//! cargo ci rust-toolchain-sha256s nightly/2026-08-15  # the coverage nightly
+//! cargo ci rust-toolchain-sha256s <major>.<minor>.<patch>  # the stable pin
+//! cargo ci rust-toolchain-sha256s nightly/<YYYY-MM-DD>     # the coverage nightly
 //! ```
 //!
 //! `rules_rust` pins the archives of the releases it knows (`known_shas.bzl`):

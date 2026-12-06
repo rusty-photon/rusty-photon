@@ -21,11 +21,14 @@ _INTRA_WORKSPACE_DEPS = [
 # tests/tree_parity.rs holds catalog.rs's list to services/*/pkg under
 # Cargo.
 _CATALOG_METADATA = [
+    "//services/ap-mount:pkg/doctor.toml",
     "//services/calibrator-flats:pkg/doctor.toml",
     "//services/dsd-fp2:pkg/doctor.toml",
     "//services/filemonitor:pkg/doctor.toml",
     "//services/focus-model:pkg/doctor.toml",
     "//services/gemini-powerbox-adv3-driver:pkg/doctor.toml",
+    "//services/guide-darks:pkg/doctor.toml",
+    "//services/guider:pkg/doctor.toml",
     "//services/pa-falcon-rotator:pkg/doctor.toml",
     "//services/pa-scops-oag:pkg/doctor.toml",
     "//services/planetarium-bridge:pkg/doctor.toml",

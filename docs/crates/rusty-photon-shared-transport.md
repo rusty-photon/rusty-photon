@@ -5,14 +5,18 @@ to its device that is not the device's protocol: opening the conduit,
 sharing it between the ASCOM devices and the poll task that talk over
 it, putting one exchange on the wire at a time, keeping the device
 stopped while no client is attached, and recovering a link that drops.
-A driver supplies a codec, a way to open the conduit and four hooks,
+A driver supplies a codec, a way to open the conduit and five hooks,
 and keeps its own cached state; the handshake and its identity check,
-what the no-client state is, the poll body and the mapping of errors to
-ASCOM are the driver's.
+what the no-client state is, what a start does beyond it, the poll body
+and the mapping of errors to ASCOM are the driver's.
 
 This is a workspace library, not a service, and it knows nothing of
 ASCOM. Every serial and UDP Alpaca driver in the workspace is built on
-it ([Adopters](#adopters)).
+it ([Adopters](#adopters)), and `ap-mount`, a TCP and serial driver, is
+designed onto it: the [reply shapes](#reply-shapes),
+[silence and late replies](#silence-and-late-replies), the
+[cold-start hook](#hooks) and the
+[TCP opener](#opening-a-tcp-connection) are there for it.
 
 ```text
  ServerBuilder::build ─start()─► Arc<SharedTransport<C>>
@@ -30,23 +34,32 @@ it ([Adopters](#adopters)).
 
 - **A `Codec`** ([Codec contract](#codec-contract)): typed `Command`
   and `Response`, an `Error`, `encode` and `decode` over whole frames,
-  and the overrides its protocol needs.
+  and the overrides its protocol needs, the
+  [reply shape](#reply-shapes) of a command whose reply is not one
+  frame among them.
 - **A `TransportFactory`**, whose `open()` returns a fresh
   `Box<dyn FrameTransport>` on every open — a lazy first `acquire`, a
   cold `start` and every reconnect attempt. A serial factory calls
   [`open_serial_port`](#opening-a-serial-port) and wraps the stream in
   `SerialFrameTransport::new(stream, terminator, max_frame_size)` with
-  its read and write timeouts. A UDP factory binds and `connect()`s a
-  socket by its own rules (the GTi binds inside the mount's subnet) and
-  wraps it in `UdpFrameTransport`.
+  its read and write timeouts. A TCP factory calls
+  [`open_tcp_stream`](#opening-a-tcp-connection) and wraps the stream
+  the same way, adding the reply filler its device sends. A UDP factory
+  binds and `connect()`s a socket by its own rules (the GTi binds inside
+  the mount's subnet) and wraps it in `UdpFrameTransport`.
 - **`Hooks`** ([Hooks](#hooks)). `Hooks::noop()`, also the `Default`,
-  does nothing and asserts trivially.
+  does nothing, asserts trivially and has no cold-start hook.
 - **A manager** wrapping `Arc<SharedTransport<C>>`
   (`SharedTransport::new(factory, codec, hooks)`) and the cache its
   hooks fill. `ServerBuilder::build()` calls
-  `manager.transport().start()` before the HTTP listener binds, so a
-  missing or wrong device fails the process before it advertises
-  anything, and calls `shutdown()` if anything after the start fails.
+  `manager.transport().start()` before the HTTP listener binds, and
+  calls `shutdown()` if anything after the start fails. In most drivers
+  a start that fails fails the process, so a missing or wrong device is
+  never advertised. `dsd-fp2`, whose panel is unpowered whenever its
+  rig is idle, serves its device as not connected instead and runs the
+  start at a client's connect, reading `is_service_lifetime()` to tell
+  a transport no start has published from one whose supervisor owns its
+  recovery.
   `BoundServer::start()` calls `shutdown()` once the HTTP server has
   stopped, on a shutdown and a reload alike, so the port and the
   supervisor are released before the service rebinds.
@@ -56,10 +69,13 @@ A request fails with `SessionError<E>`: `Transport` with a
 `Eof` for a closed peer, `Framing`, or the retryable `Reconnecting`),
 `Codec(E)`, or `SkipExhausted(n)` after `n` frames that did not match.
 The lifecycle's own refusals are `Io` errors whose messages say what
-happened. The handshake returns the codec's error type, so a codec's
-error carries transport failures too: a handshake request that fails on
-the wire reaches the caller of `start()` or `acquire()` as
-`SessionError::Codec`. A driver flattens both into its own error at the
+happened. A silence that answers is not a failure: it reaches the codec
+as a reply ([Silence and late replies](#silence-and-late-replies)), and
+a line that will not settle after one is `Framing`, so the reply shapes
+add no variant to either enum. The handshake returns the codec's error
+type, so a codec's error carries transport failures too: a handshake
+request that fails on the wire reaches the caller of `start()` or
+`acquire()` as `SessionError::Codec`. A driver flattens both into its own error at the
 manager's boundary, the `TransportError` arm being what
 `rusty-photon-driver`'s `driver_error!` macro generates.
 
@@ -78,6 +94,17 @@ released only by `Drop`'s detached fallback. The slot is the connected
 state: `Connected` answers `slot.is_some() && is_available()`, and the
 device keeps no flag beside it that could disagree.
 
+An `acquire()` during a reconnect hands out a session, so a
+`Connected = true` that stored it would succeed while `Connected` read
+`false` until the link recovered. Every adopter's device refuses that
+connect with `NOT_CONNECTED` instead, reading `is_reconnecting()` first,
+so a connect that succeeds reads back as connected: through
+`rusty_photon_driver::refuse_connect_while_reconnecting`, and in
+`dsd-fp2` through its manager, which also runs the start a failed one at
+boot left undone. A device that already holds a session keeps it; the
+session follows the recovered link, and the device reads connected again
+with no second connect.
+
 A disconnect closes the session with `close().await` rather than
 dropping it, so the last-disconnect hook has run before the ASCOM call
 returns, and fallible work after `acquire()` closes the session the
@@ -91,11 +118,16 @@ last-disconnect hook waits for the last of them.
 `dsd-fp2`, `gemini-powerbox-adv3-driver`, `pa-falcon-rotator`,
 `pa-scops-oag`, `ppba-driver`, `qhy-focuser`, `star-adventurer-gti`
 and `upbv2-driver`. All eight call `start()` from
-`ServerBuilder::build()`, so every production transport runs in
-`ServiceLifetime`. `star-adventurer-gti` is the one with a UDP
+`ServerBuilder::build()`, and `dsd-fp2` calls it again at a client's
+connect when that start failed, so every production transport that has
+opened runs in `ServiceLifetime`. `star-adventurer-gti` is the one with a UDP
 transport, and the one whose last-disconnect hook puts anything on the
-wire. `rusty-photon-driver` depends on the crate for `TransportError`,
-and `transport-doubles` for its test doubles ([Testing](#testing)).
+wire. None of the eight declares a reply other than one frame, sets a
+reply filler or a cold-start hook, or sends anything from its poll but
+inquiries, so nothing the crate holds for `ap-mount` changes what any
+of them does. `rusty-photon-driver` depends on the crate
+for `TransportError`, and `transport-doubles` for its test doubles
+([Testing](#testing)).
 
 ## Lifecycles
 
@@ -128,11 +160,13 @@ a lost link is the supervisor's to recover, not the next client's.
 
 - A cold `start()` releases what was left behind, the supervisor
   included, opens the conduit, runs the handshake,
-  [asserts the no-client state](#the-startup-gate), builds the poll
-  future, publishes the slot with the refcount at zero, and spawns the
-  poll task and then the supervisor. An error returns with nothing
+  [asserts the no-client state](#the-startup-gate), runs the cold-start
+  hook if the driver has one, builds the poll future, publishes the
+  slot with the refcount at zero, and spawns the poll task and then the
+  supervisor. An error returns with nothing
   published, and a guard clears the flags so a failed start never reads
-  as serving or as being retried.
+  as serving or as being retried. The guard logs at `debug!`: the error
+  is the caller's to report.
 - `start()` on a transport a client has already opened lazily promotes
   it in place: it spawns the supervisor, then sets the mode, with no
   I/O and no assertion, since a client may be driving the device. On a
@@ -161,7 +195,8 @@ their sessions first. A request already past its checks would
 otherwise wait on the command lock, which `Hooks::shutdown` releases
 between its commands, and could reach the device after the final stop.
 
-The mode is an `AtomicBool`, set only by `start()` and never cleared.
+The mode is an `AtomicBool`, set only by `start()`, once it publishes,
+and never cleared; `is_service_lifetime()` reads it.
 `start`, `shutdown`, `acquire` and the last release read it under
 `acquire_lock`, which spans the whole 0→1 and the whole 1→0, so one
 transition sees one mode. The reconnect attempt cannot take that lock —
@@ -177,9 +212,12 @@ session from before it fails as closed until reacquired.
 
 ## Hooks
 
-Each hook is a boxed closure. `handshake`, `on_last_disconnect` and
-`shutdown` take a `&Connection<C>` and share the command lock with
-every session, which is why `Connection` is public.
+Each hook is a boxed closure, fields of `Hooks`. `handshake`,
+`on_last_disconnect`, `on_cold_start` and `shutdown` take a
+`&Connection<C>` and share the command lock with every session, which
+is why `Connection` is public. `on_cold_start` and `while_open` are
+`Option`s, `None` in `Hooks::noop()`; `on_cold_start` has
+`on_last_disconnect`'s type, which `OnColdStartFn` names.
 
 **`handshake`** runs on every open, before any session can reach the
 conduit: the lazy 0→1, the cold start and every reconnect attempt, and
@@ -201,11 +239,11 @@ the attempt began ([An attempt](#an-attempt), step 7), and on a lazy
 reconnect under a live client with nothing owed runs no hook: a halt is
 not what a device mid-session should get.
 
-- **Stop-class only**: halt an axis, stop tracking, abort an exposure;
-  never a park, a slew, a cover or lamp, a power or dew toggle. It runs
-  on start and reconnect paths, where
-  [tenet 3](../workspace.md#project-tenets) permits stopping and
-  nothing else.
+- **Stop-class only** ([Stops and keep-alives](#stops-and-keep-alives)):
+  halt an axis, stop tracking, abort an exposure; never a park, a slew,
+  a cover or lamp, a power or dew toggle. It runs on start and reconnect
+  paths, where [tenet 3](../workspace.md#project-tenets) permits
+  stopping and nothing else.
 - **It returns a verdict**, `StateAssertion::Asserted` or
   `NotAsserted`: does the state now hold on the device? The runtime
   sees a command that never reached the wire, not one the device
@@ -223,6 +261,43 @@ not what a device mid-session should get.
 - **It does not clear what the handshake set up.** In `ServiceLifetime`
   the next `acquire` runs no handshake, so a cache emptied here stays
   empty until a reconnect refills it. Such cleanup goes in `shutdown`.
+
+**`on_cold_start`** (optional) is what a service start does that the
+no-client state does not. The no-client state must hold whenever
+nothing is attached, so the crate asserts it at a start, at a last
+release and at a reconnect alike, and for most devices that is all a
+start needs: the GTi's start halts the mount, as its last disconnect
+does. A device can also need something at a start that it must not get
+at a release or a reconnect. `ap-mount`'s start stops motion with no
+end of its own on a mount that is not parked and the tracking of a
+controller that does not know where it points, and feeds the servo's
+watchdog where the driver feeds it, while a goto in flight runs to its
+end and a tracking mount keeps tracking; a reconnect sends it none of
+that ([ap-mount.md](../services/ap-mount.md)). It puts its start work
+here and keeps in `on_last_disconnect` only its no-client state.
+
+- **Where it runs**: on every cold `start()`, a reload's included, on
+  the conduit just opened and handshaken, after the no-client assertion
+  and before the publish, so no client can have commanded anything it
+  acts on. Nowhere else: not on a promotion, whose conduit may have a
+  client on it; not on an `acquire` or a lazy 0→1, which are a client's
+  connect and not a start; not on a reconnect, a release or a
+  `shutdown()`.
+- **What it sends**: inquiries, stop-class commands and keep-alives
+  ([Stops and keep-alives](#stops-and-keep-alives)).
+- **It returns a verdict** and is best-effort about its own errors, as
+  `on_last_disconnect` is. A command of it that failed on the wire, or
+  a `NotAsserted`, fails the start, closing the conduit with nothing
+  published, in the [startup gate](#the-startup-gate)'s two wordings
+  with "the cold-start state" for "the last-disconnect state". A panic
+  in it unwinds out of `start()` with nothing published and drops the
+  conduit, which nothing else holds yet.
+- **It records no debt.** The debt is the no-client state's, which the
+  assertion before it has already paid or left owed. A start that fails
+  here publishes nothing, a driver's `build()` fails the process on it,
+  and the next cold start runs the hook again.
+- **With none**, a cold start is the startup gate alone. None of the
+  eight adopters sets one.
 
 **`shutdown`** runs once per `start()`/`shutdown()` cycle, in
 `ServiceLifetime` only, with the supervisor joined and the poll task
@@ -242,7 +317,25 @@ then aborts it; a teardown abandoned mid-join aborts the task it took.
 - `WhileOpen::request` goes straight to the connection, past the
   reconnecting and debt checks a session's request makes, and a
   replacement's poll task is spawned before the safety replay. A poll
-  body therefore only inquires, as every poll in the workspace does.
+  body therefore sends only what cannot undo a stop: inquiries,
+  stop-class commands and keep-alives
+  ([Stops and keep-alives](#stops-and-keep-alives)). The checks it goes
+  past keep a client's command off a device whose stop is not
+  confirmed, because such a command can set it moving again; a stop or
+  a keep-alive cannot, and one that lands before the replay, or while a
+  debt stands, leaves the device no less stopped. Every poll in the
+  workspace but `ap-mount`'s only inquires. `ap-mount`'s also stops
+  tracking where its guard or an uninitialized controller calls for it,
+  and feeds the servo's watchdog: safety work that runs whether or not
+  a client is attached, which only the poll does
+  ([ap-mount.md](../services/ap-mount.md)).
+- What a poll sends is the driver's to confirm. The crate keeps no debt
+  for it, and a poll's stop that fails on the wire raises the reconnect
+  signal as any request does.
+- No poll runs from the cancel at an attempt's start until an attempt
+  succeeds and respawns it, so a poll that feeds a device's watchdog
+  stops feeding it for the length of an outage: the case a watchdog
+  exists for.
 - Its liveness is its own: a body that returns or panics just stops,
   and the transport goes on reporting itself available. Treating a dead
   poll task as a transport failure would cycle the port for a bug the
@@ -250,6 +343,50 @@ then aborts it; a teardown abandoned mid-join aborts the task it took.
   `Access is denied` of a port reopened too soon. A stale cache is the
   lesser failure; a hook that must survive its own failures handles
   them in the body and exposes its staleness.
+
+### Stops and keep-alives
+
+Three hooks reach the device on paths where
+[tenet 3](../workspace.md#project-tenets) permits stopping and nothing
+that actuates. Beside inquiries, each may send:
+
+| Hook | Stop-class commands | Keep-alives |
+|---|---|---|
+| `on_last_disconnect` | Yes | No |
+| `on_cold_start` | Yes | Yes |
+| `while_open` | Yes | Yes |
+
+**Stop-class** commands end motion or work in progress: halt an axis,
+stop tracking, abort an exposure. Whether a command is one is judged
+against the device's state as the hook last read it, not by its name.
+On a GTO controller a quit stops both axes and also ends a park, which
+starts the mount tracking, so a quit is stop-class to an unparked mount
+and actuation to a parked one; a hook whose command's class depends on
+the state reads the state first.
+
+A **keep-alive** moves nothing: it renews, or starts, a countdown the
+device keeps on its own, at whose end the device stops itself in place,
+as a GTO servo's watchdog parks the mount where it stands when its
+action is set so. Renewing it changes nothing the device does now, and
+letting it lapse is what makes the device act, by the device's own
+design; starting it schedules a stop in place and nothing else. A
+command that renews a countdown ending in anything else, a slew to a
+park position for one, is not a keep-alive, and a driver that cannot
+tell what its device's countdown ends in sends none. A keep-alive that
+starts a countdown may open with the write that sets what the countdown
+ends in, when that write sets it to a stop in place: the pair, the
+write and then the start, schedules a stop in place and nothing else,
+so it is one keep-alive, as `ap-mount` arms the servo's watchdog with
+its action set to In Place. The same write on its own, or setting any
+other ending, is a write of the device's settings.
+`on_last_disconnect` sends none: the no-client state is a state to
+assert, and renewing a countdown is the poll's, which runs whether or
+not a client is attached.
+
+Nothing else goes out from these three: not a slew, a park, a cover or
+lamp, a power or dew toggle, a guide pulse or a write of the device's
+settings but the one that opens a keep-alive, each of which tenet 3
+leaves to an operator or a workflow.
 
 ## The command lock
 
@@ -266,27 +403,37 @@ tag a later reader could match a reply by, so an exchange dropped with
 its caller would leave its reply to answer the next request, and every
 reply after it would be one late until a read timed out or the conduit
 reopened. The cost is that the next request waits one round trip, or
-one read timeout. A request still queued for the lock sends nothing
-when its caller goes; a panic in the exchange reaches the caller.
+one read timeout. An exchange whose silence is the answer runs on past
+its bound until the line is quiet, for the same reason
+([Silence and late replies](#silence-and-late-replies)). A request
+still queued for the lock sends nothing when its caller goes; a panic
+in the exchange reaches the caller.
 
 Under the lock an exchange encodes the command (so a codec's state is
 not changed by a request still queueing), discards buffered input if
-the codec asks, writes the frame, and reads frames until one decodes
-and matches or the skip budget runs out.
+the codec asks, writes the frame, and reads replies of the command's
+shape until one decodes and matches or the skip budget runs out.
 
 ### Codec contract
 
-- **The transport splits frames; the codec writes terminators.** The
+- **The transport reads replies; the codec writes terminators.** The
   `FrameTransport` splits the stream into frames — up to a terminator on
-  serial, one datagram on UDP. `encode` returns the whole frame, any
-  terminator included (`\r` for Sky-Watcher, `}` for `qhy-focuser`'s
-  JSON), written verbatim; `decode` receives what `recv_frame`
-  returned, terminator included.
+  serial and TCP, one datagram on UDP — and reads a reply of another
+  shape where the codec declares one ([Reply shapes](#reply-shapes)).
+  `encode` returns the whole frame, any terminator included (`\r` for
+  Sky-Watcher, `}` for `qhy-focuser`'s JSON), written verbatim; `decode`
+  receives what `recv_frame` returned, terminator included.
+- **`reply` and `decode_reply`** (defaults: one frame, and `decode` of
+  what was read) declare a command's reply shape and decode what came
+  back, silence included ([Reply shapes](#reply-shapes)). A codec whose
+  every reply is one frame implements neither.
 - **`matches` and `max_skip`** (defaults: true, and 0) skip unsolicited
   frames: up to `max_skip` frames that do not match are read past, and
   then the request fails with `SkipExhausted`. `qhy-focuser` matches a
   reply's index to its command and skips up to 5 position frames a
-  moving focuser pushes.
+  moving focuser pushes. Both apply to a reply that was read; silence,
+  a late reply and a command with no reply end the exchange as they
+  are.
 - **`discard_before_send`** (default false) runs
   `FrameTransport::discard_input` just before the command's frame goes
   out, for a device that streams frames unasked; otherwise a frame that
@@ -307,28 +454,218 @@ and matches or the skip budget runs out.
   opens and one whose timeout draws a retry. Each skip is a `debug!`
   event with the frame's bytes.
 - **`Clone`**: each conduit gets its own codec, shared by its
-  exchanges.
+  exchanges. A codec carries the driver's configuration it needs, the
+  bound of a silence that answers among it.
+
+### Reply shapes
+
+Every adopter's device answers each command with one frame, and the
+transport reads it up to the terminator or as one datagram. A GTO
+mount controller answers in five shapes, and two of them have no
+terminator to read to; one reply is no reply at all. So a codec
+declares, per command, the shape of what comes back, and the transport
+reads that.
+
+`Codec::reply(&cmd)` returns a `ReplySpec`:
+
+- **`ReplySpec::Nothing`**: the device sends nothing back, and the
+  exchange ends when the frame is written. Written means handed to the
+  OS, on a serial port and a socket alike, so a driver that must know
+  such a command landed reads the state back.
+- **`ReplySpec::Expect { shape, silence }`**: a reply of `shape`, with
+  `silence` saying what no reply means. `ReplySpec::FRAME`, one frame
+  whose absence is a failure, is the default (`ReplySpec::default()`)
+  and every adopter's only reply.
+
+`ReplyShape` is one of:
+
+- **`Frames(n)`**: `n` frames in a row, read as one reply: up to the
+  terminator `n` times on a stream, `n` datagrams on UDP.
+- **`Bytes(n)`**: exactly `n` bytes with no terminator.
+
+`Frames(0)` and `Bytes(0)` read nothing and are a `Read` of no bytes.
+- **`FirstDecides { alone }`**: the first byte decides the rest. A byte
+  listed in `alone` is the whole reply; any other begins a frame that
+  runs to the terminator.
+
+`Silence` is one of:
+
+- **`Failure`**, the default: no reply within the transport's read
+  timeout is `TransportError::Timeout`, a wire failure, as it is for
+  every adopter.
+- **`Answer { after, settle }`**: no first byte within `after` is the
+  device's answer. The exchange then waits for the line to stay quiet
+  for `settle` before it ends
+  ([Silence and late replies](#silence-and-late-replies)).
+
+What came back reaches `Codec::decode_reply(&cmd, reply)` as a
+`Reply<'_>`: `Read(bytes)`, `Nothing`, `Silent`, or `Late(bytes)`, the
+bytes borrowed from the exchange's buffer and `Reply::bytes()` giving
+them, none for `Nothing` and `Silent`. Its default hands `decode`
+those bytes; a codec that declares only `ReplySpec::FRAME` never
+receives `Nothing` or `Silent`. `Read` holds what the shape read,
+terminators included, the `n` frames of `Frames(n)` back to back; what
+each outcome means is the protocol's.
+
+The GTO command language
+([the command set](../references/astro-physics-gto-command-set.md))
+maps onto it so. Which command has which shape is
+[`ap-gto-protocol`](ap-gto-protocol.md)'s, a pure crate with no
+dependency on this one, and `ap-mount`'s codec turns that crate's shape
+of each command into a `ReplySpec`.
+
+| What the controller sends | Commands | `ReplySpec` |
+|---|---|---|
+| One `#`-terminated frame | `:GR#`, `:GOS#`, `:CMR#` | `ReplySpec::FRAME` |
+| Two `#`-terminated frames | `:SC` | `Expect { shape: Frames(2), silence: Failure }` |
+| One character with no terminator | `1` to `:Sr`, `:Sd` and the site and time writes | `Expect { shape: Bytes(1), silence: Failure }` |
+| Nothing | `:Q#`, `:RT9#`, the pulses, `:KA#`, `:PO#` | `Nothing` |
+| `0` alone; `1` and a reason to `#`; or nothing, a refusal | `:MS#` | `Expect { shape: FirstDecides { alone: b"0" }, silence: Answer { after, settle } }` |
+
+`FrameTransport::recv_reply(spec, buf)` reads one reply into `buf` as
+the spec describes and returns which of the four outcomes it was, as a
+`Reply` borrowing `buf`. The exchange does not call it for
+`ReplySpec::Nothing`, which ends at the write; a transport answers
+`Nothing` there without reading. Its default treats each frame
+`recv_frame` returns as one unit of reply: `Frames(n)` is `n` units,
+`Bytes(n)` one unit of exactly `n` bytes (another length is
+`Framing`), `FirstDecides` one unit, and under `Answer` the first unit
+is awaited for the shorter of `after` and the read timeout, a
+`Timeout` from `recv_frame` within that wait being the same silence,
+and the settle reads units. The default cannot see the transport's
+read timeout, so its settle's bound is `settle` plus
+`DEFAULT_IO_TIMEOUT`. That is right for a datagram transport, so
+`UdpFrameTransport` takes it as it is, and for a test double that
+scripts whole replies, so every driver's mock serves every shape
+unchanged. Under `ReplySpec::FRAME` the default is a plain
+`recv_frame`, the exchange every adopter has. A byte-stream transport
+overrides it, as `SerialFrameTransport` does: it reads the shapes byte
+by byte, the first byte awaited for `after` under `Answer`, and each
+unit of the reply, a frame of `Frames(n)` or the whole of `Bytes(n)`
+and `FirstDecides`, within one read timeout, its first byte included
+under `Failure`. Under `ReplySpec::FRAME` with no filler that is what
+`recv_frame` reads, within the same timeout. The size guard applies to
+each frame of `Frames(n)` alone.
+
+A transport whose device's TCP server adds bytes between replies takes
+them as **reply filler**: `SerialFrameTransport::with_reply_filler`
+names bytes that never begin a reply, and the transport drops them
+where a reply's first byte is awaited, before each frame of
+`Frames(n)` included, and nowhere inside a reply. The terminator is
+never filler, so an empty frame stays a frame. `recv_frame` itself
+drops none: the exchange reads only through `recv_reply`. The default
+is none,
+which leaves every adopter's read as it is. The GTOCP4 adds a line feed
+after its replies over TCP, as INDI's driver records ("When using a tcp
+connection, the GTOCP4 adds trailing LF to response",
+`drivers/telescope/lx200ap_v2.cpp` at `a12061d2` of
+<https://github.com/indilib/indi>), and INDI drops a line feed that
+arrives as the first byte of a read (`libs/indicore/indicom.c`,
+`tty_clr_trailing_read_lf`, at the same commit). Dropping it in the
+transport rather than the codec is what the shapes need: a `Bytes(1)`
+or `FirstDecides` read cannot tell a line feed from its byte unless it
+is dropped before the reply begins, a silence that answers must not end
+on the line feed of the reply before it, and one codec then serves the
+controller over TCP and over serial alike. Whether the line feed
+follows every reply or only the `#`-terminated ones, the filler drops
+it where the next reply begins.
+
+### Silence and late replies
+
+A silence that answers is an answer, not a wire failure. No first byte
+within `after` makes the reply `Silent`: no wire failure is counted, no
+reconnect signal raised, no skip spent. A closed or reset stream within
+the bound is not silence: it is `Eof` or `Io`, a wire failure like any
+other. `Silent` says the device sent nothing, not that it heard the
+command, so on a link that has died without a close it is what a
+silence-bounded command reads; a driver confirms what a silence means
+with a request whose silence is a failure, and on a dead link that
+request fails and wakes the supervisor. How long `:MS#`'s silence
+lasts before it is a refusal, and how a refusal is confirmed against a
+status read that can lag the slew, are `ap-mount`'s
+([ap-mount.md](../services/ap-mount.md)). The crate sets no default
+for `after` or `settle`: a silence that answers is a fact about one
+command of one protocol, and its codec carries both.
+
+A reply can still come after the bound, and the protocols here carry no
+tag to tell it from the next command's. So a silence-bounded exchange
+does not release the line at its bound. It keeps the command lock and
+**settles** the line: it reads until no byte, filler included, has
+arrived for `settle`. Bytes that arrive meanwhile are a late reply, and
+the exchange answers `Late` with them, filler dropped from their start;
+none, or filler alone, and it answers `Silent`. Either way the line is quiet when the
+lock is released, and the next exchange starts on a clean stream. This
+is [the command lock](#the-command-lock)'s rule, an exchange runs to
+its reply, for a reply that may or may not come: the exchange runs
+until none can still be on its way, whether or not its caller waits.
+What a late reply means is the protocol's: a late `0` to `:MS#` is a
+slew the controller accepted after all. A silence can answer only on a
+device that speaks when asked and not otherwise: one that streams
+frames unasked, as the Gemini hub does, never leaves a quiet line to
+settle on.
+
+The stream resyncs on three levels:
+
+- **The settle**, above, keeps what arrives late from reaching the next
+  exchange. A line that will not go quiet within `settle` plus one read
+  timeout fails the exchange with `Framing`, a wire failure, and so
+  does a late reply longer than the transport's `max_frame_size`: the
+  supervisor closes the conduit and opens a fresh one, whose stream is
+  empty. That is the resync of last resort, the one every adopter has
+  for a reply that never came.
+- **`discard_before_send`** drops whatever arrived between exchanges. A
+  codec for a device that sends nothing unasked can answer it for every
+  command: anything waiting before a send is then a late reply, a stray
+  line feed or noise, never a frame the device meant. The discard reads
+  the stream dry rather than flushing a tty queue, so it works on a
+  socket as on a port. INDI's LX200 and AP drivers flush with `tcflush`
+  after each reply, and INDI's `setCalenderDate` reads `:SC`'s second
+  frame rather than flushing it because the flush "doesn't seem to work
+  correctly on sockets" (`drivers/telescope/lx200driver.cpp` at
+  `a12061d2`).
+- **The device's own buffer** is the codec's: a codec that prefixes
+  each frame with its device's buffer-clear character, the GTO's `#`,
+  which INDI's AP driver sends before most of its commands
+  (`drivers/telescope/lx200apdriver.cpp` at `a12061d2`), writes it as
+  part of the frame.
+
+A reply that comes after the line has settled, and after the next
+exchange's discard, reaches that exchange, and nothing in the crate can
+tell it from that exchange's reply. A codec whose decode checks its
+reply's shape fails that exchange rather than misreading it, and the
+driver's choice of `after` and `settle`, against the controller's
+measured latency, keeps such a reply out of reach.
+
+`FirstDecides` reads the reason after a `1` to its terminator rather
+than the first byte alone. INDI's `:MS#` reads one byte, treats none
+within five seconds as an error and flushes the reason (`Slew` in
+`drivers/telescope/lx200driver.cpp` at `a12061d2`); on a stream that
+cannot be flushed, that reason would answer the next read.
 
 ### Bounded I/O
 
-Every `send_frame`, `recv_frame` and `discard_input` must complete or
-fail in bounded time, whatever the device does. Closing a conduit takes
-the command lock, so an operation that can block forever blocks the
-reconnect and the shutdown that need the port; timing out the lock
-instead would leave the handle open, the thing being released. Both
-transports here wrap each send and receive in a `tokio::time::timeout`
-(`DEFAULT_IO_TIMEOUT`, 5 s, unless the factory sets one), and the
-serial discard never waits. A close waits out the exchange on the wire
-and every one queued ahead of it on the lock, each bounded by the write
-timeout plus `max_skip + 1` read timeouts. At `shutdown()`, with the
-server drained and the poll task cancelled, that is at most one; a
-reconnect's close can find several sessions queued behind a silent
-device.
+Every `send_frame`, `recv_frame`, `recv_reply` and `discard_input` must
+complete or fail in bounded time, whatever the device does. Closing a
+conduit takes the command lock, so an operation that can block forever
+blocks the reconnect and the shutdown that need the port; timing out
+the lock instead would leave the handle open, the thing being released.
+Both transports here wrap each send and receive in a
+`tokio::time::timeout` (`DEFAULT_IO_TIMEOUT`, 5 s, unless the factory
+sets one), and the serial discard never waits. A close waits out the
+exchange on the wire and every one queued ahead of it on the lock, each
+bounded by the write timeout plus `max_skip + 1` replies: a read
+timeout for each frame of a reply, and for a silence that answers,
+`after` for its first byte and, when none comes, `settle` plus one read
+timeout for the settle. At `shutdown()`, with the server drained and
+the poll task cancelled, that is at most one; a reconnect's close can
+find several sessions queued behind a silent device.
 
 Each frame is a `trace!` event under
 `RUST_LOG=rusty_photon_shared_transport=trace`, with bytes outside
 printable ASCII (and `\`) escaped as `\xNN` so a frame cannot drive a
-terminal, capped at 256 bytes, unredacted.
+terminal, capped at 256 bytes, unredacted. A silence that answers is a
+`trace!` event naming its bound, and a late reply a `debug!` event with
+its bytes.
 
 ## The no-client state
 
@@ -364,6 +701,14 @@ and without that record a caller that handled the error and called
 `acquire()` would find nothing owed and get a session on a conduit
 whose state was never asserted.
 
+A driver's cold-start hook runs next, on the same unpublished conduit
+([Hooks](#hooks)). Both must land for the start to succeed, and a
+failure in the second is worded for "the cold-start state". The
+no-client assertion keeps its place and its bookkeeping, so what this
+gate guarantees, the no-client state asserted at every cold start
+before anything is published, holds with a cold-start hook and
+without.
+
 ### The safety debt
 
 The debt is a pair of counters, incurred and paid, outstanding while
@@ -393,6 +738,10 @@ stop the device refused: that request completed, so nothing else raised
 one. `LazyAcquire` closes the conduit there anyway, and a reconnecting
 flag would strand later requests on a retry no supervisor makes.
 
+Neither the cold-start hook nor anything the poll sends touches the
+debt: a start whose hook fails publishes nothing, and what a poll sends
+is the driver's to confirm.
+
 ### The request gate
 
 `Session::request` refuses with `TransportError::Reconnecting` while
@@ -411,6 +760,11 @@ reconnecting answers "transport has been shut down" in
 `ServiceLifetime`, and in `LazyAcquire`, where a failed reconnect
 closed it, "transport is closed; it reopens once every session is
 released".
+
+The poll's requests go past this gate. What keeps that safe is what a
+poll may send ([Stops and keep-alives](#stops-and-keep-alives)): the
+gate holds back a client's command, which could set the device moving,
+and a poll sends nothing that could.
 
 ### The publish gate
 
@@ -472,7 +826,8 @@ Attempts are serialised. One attempt:
    the replacement is closed and the attempt fails;
 6. spawns the poll task on it;
 7. replays `on_last_disconnect` if a debt is outstanding, in either
-   mode, or in `ServiceLifetime` if the refcount was zero at step 1;
+   mode, or in `ServiceLifetime` if the refcount was zero at step 1,
+   and never the cold-start hook, which is a start's alone;
 8. commits, or fails, closing the replacement and cancelling its poll
    task, if a request failed on the wire since the handshake, the
    replay said `NotAsserted`, or a debt is outstanding once the replay
@@ -604,7 +959,79 @@ than the drain cannot hold it there.
 `UdpFrameTransport` wraps a `connect()`ed `UdpSocket`: one datagram per
 `send_frame` and per `recv_frame`, so a protocol that requires one frame
 per packet keeps it by construction. A frame over `max_frame_size` is
-refused before sending, and a short send is an error.
+refused before sending, and a short send is an error. It serves every
+reply shape through `recv_reply`'s default, a datagram being one unit
+of reply ([Reply shapes](#reply-shapes)).
+
+## Opening a TCP connection
+
+`open_tcp_stream(host, port, connect_timeout)` opens a connection to a
+device whose command port is a TCP byte stream, as `open_serial_port`
+opens a port, and a TCP factory wraps the `tokio::net::TcpStream` it
+returns in
+`SerialFrameTransport`, which is generic over any
+`AsyncRead + AsyncWrite` stream. A transport of its own for TCP would
+repeat the framing, the size guard, the discard and the reply shapes,
+for a stream that differs from a serial port only in how it opens and,
+on the GTOCP4, in the line feed the [reply filler](#reply-shapes)
+drops. What is TCP's lives in the opener:
+
+- **Resolution on every open.** `host` is a name or an address literal,
+  resolved through the operating system's resolver
+  (`tokio::net::lookup_host`) on each call, so a reconnect follows a
+  controller whose address has changed, and an mDNS `.local` name
+  resolves wherever the host's resolver does. The addresses are tried
+  in the order returned until one connects.
+- **One bound for the whole open.** `connect_timeout` bounds the
+  resolution and every connect together, and at its end the open fails
+  with `TransportError::Open`, an `io::ErrorKind::TimedOut` naming the
+  bound. Without it, a connect to a host that drops the SYN waits out
+  the OS's retries: a start against an unreachable controller could not
+  fail the process until they ran out, and each reconnect attempt would
+  take as long. The connect yields while it waits, so a teardown's
+  abort of the attempt reaches it either way. A refused connection, an
+  unreachable network and a name that resolves to nothing are `Open`
+  errors at once, carrying the last address's error, or `NotFound` for
+  no address at all. There is no retry ladder: the
+  serial ladder is for a Windows COM handle still closing, which a
+  socket does not have, and the supervisor's interval is the retry.
+- **`TCP_NODELAY` is set.** Command frames are a few bytes, and Nagle's
+  algorithm (RFC 896) holds a small segment back while an earlier one
+  is unacknowledged. After a command with no reply nothing carries the
+  device's acknowledgement back but its delayed ACK, which RFC 1122
+  allows up to 500 ms, so the next frame, a park after a tracking stop
+  for one, would wait that long. With the option set, each frame goes
+  out when it is written.
+- **No keepalive.** A poll's reads find a dead peer within a read
+  timeout of the next one, and keepalive would add nothing a poll does
+  not already do.
+
+A connection is a conduit like a port, and its failures take a port's
+paths ([Reconnect](#reconnect)):
+
+- **A reset**, from a controller that restarted and no longer knows the
+  connection, fails the next read or write with `ConnectionReset` or
+  `BrokenPipe`: `TransportError::Io`, a wire failure, which raises the
+  reconnect signal. The supervisor cancels the poll, closes the
+  conduit, resolves and connects afresh, handshakes and replays as for
+  any conduit. A setting the device keeps per connection is restored by
+  the handshake, which runs on every open.
+- **An EOF**, from a controller that closed its end, is
+  `TransportError::Eof` on the next read, the same wire failure. Within
+  a silence bound or a settle it is still `Eof`, never silence: silence
+  is no bytes on a live stream.
+- **A half-open connection**, to a controller that lost power or behind
+  a cable that came out, with no FIN or reset, takes writes into the
+  OS's send buffer and answers no read. A request with a reply fails at
+  its read timeout, a wire failure as a silent serial device's is; a
+  command with no reply completes, and a silence-bounded one reads
+  `Silent`, which is why a driver confirms both with a request that has
+  a reply ([Silence and late replies](#silence-and-late-replies)). A
+  controller that comes back answers the next segment with a reset.
+- **Closing** drops the stream. The supervisor closes before it opens,
+  as for a port ([Giving the port back](#giving-the-port-back)); a
+  client socket holds nothing a new connection needs, so the order
+  costs nothing here.
 
 ## Stamped values
 
@@ -640,8 +1067,11 @@ in none of them.
   normally microseconds; more says the task was held up on its way to
   the write.
 - `received_at`, just after the `recv_frame` of the answering frame,
-  not of a frame skipped before it. The reply reached the host earlier
-  by however long the host took to notice it.
+  not of a frame skipped before it, or the last read of a reply of
+  another shape. The reply reached the host earlier by however long the
+  host took to notice it. For a command with no reply it is
+  `written_at`, and for a silence that answers, the instant the
+  exchange stopped listening.
 
 The device handled the command within `[sent_at, received_at]`
 (`round_trip()`), provided the answer is this command's reply; a
@@ -663,10 +1093,11 @@ The crate's timing tests use a 41 ms reply delay for that reason.
 |------|-------|
 | `src/lib.rs` | Re-exports; `BoxFuture`, so the crate needs no `futures` |
 | `src/shared.rs` | `SharedTransport`: both lifecycles, the safety debt, the supervisor and the attempt; `DEFAULT_RECONNECT_INTERVAL`, `MIN_RECONNECT_INTERVAL` |
-| `src/session.rs` | `Session`, `WhileOpen`, `Hooks`, `StateAssertion`, the connection cell |
-| `src/connection.rs` | `Connection`: the command lock, the exchange, the wire-failure count and signal, wire tracing; `WireTiming` |
-| `src/codec.rs` | `Codec` |
-| `src/transport.rs` | `FrameTransport`, `TransportFactory`, `SerialFrameTransport`, `UdpFrameTransport`, `open_serial_port`, `DEFAULT_IO_TIMEOUT` |
+| `src/session.rs` | `Session`, `WhileOpen`, `Hooks` with `on_cold_start`, `StateAssertion`, the connection cell |
+| `src/connection.rs` | `Connection`: the command lock, the exchange and its settle, the wire-failure count and signal, wire tracing; `WireTiming` |
+| `src/codec.rs` | `Codec`, with `reply` and `decode_reply` |
+| `src/reply.rs` | `ReplySpec`, `ReplyShape`, `Silence`, `Reply` |
+| `src/transport.rs` | `FrameTransport` with `recv_reply` and its default, `TransportFactory`, `SerialFrameTransport` with its reading of each shape and the reply filler, `UdpFrameTransport`, `open_serial_port`, `open_tcp_stream`, `DEFAULT_IO_TIMEOUT` |
 | `src/read_stamp.rs` | `ReadStamp`, `Stamped` |
 | `src/error.rs` | `TransportError`, `SessionError` |
 
@@ -676,8 +1107,17 @@ Unit tests sit with what they pin: in `shared.rs` the request gate
 against flags set by hand to a state no caller can schedule, the
 publish gate, the outage counts and `Notify`'s permit semantics; in
 `connection.rs` the exchange outliving its caller, the instants, the
-discard and the undecodable skip; in `transport.rs` framing, the absent
-flush, timeouts and the retry ladder.
+discard and the undecodable skip, that `Silent`, `Late` and `Nothing`
+count no wire failure and raise no signal, that the skip budget runs
+over replies read and never over silence, that a settle outlives its
+caller, and the instants of a reply that did not come; in
+`transport.rs` framing, the absent flush, timeouts and the retry
+ladder, each reply shape over a `tokio::io::duplex` stream, the filler
+dropped where a reply begins and kept inside one, `Silent` and `Late`
+at their bounds on a paused clock, a line that will not settle failing
+with `Framing`, `Eof` within a silence bound, `recv_reply`'s default
+over a unit transport, and the connect bound through a split-out helper
+on a paused clock, as the retry ladder is.
 
 | File in `tests/` | Pins |
 |------|------|
@@ -685,8 +1125,9 @@ flush, timeouts and the retry ladder.
 | `rollback.rs` | A failed 0→1 — the factory, the handshake, a panic in the handshake, a panicking poll constructor — leaves the refcount at zero, and the next acquire opens again |
 | `idempotent.rs` | Sequential acquires share one open; a reacquire handshakes again; the `Drop` release; availability by phase |
 | `while_open.rs` | The poll task's lifetime in `LazyAcquire`; the abort of one that ignores cancellation |
-| `lifecycle.rs` | `start` and `shutdown`, the startup gate's two failures, promotion, the `ServiceLifetime` release, releasing the port with sessions alive, panicking hooks, the quiesce before a cold open, tolerated probes |
+| `lifecycle.rs` | `start` and `shutdown`, the startup gate's two failures, promotion, the `ServiceLifetime` release, releasing the port with sessions alive, panicking hooks, the quiesce before a cold open, tolerated probes; the cold-start hook after the no-client assertion and before the publish, its two failures, the debt it leaves alone, and the paths that never run it: promotion, `acquire`, the lazy 0→1, a reconnect, a release and `shutdown()` |
 | `reconnect.rs` | The supervisor and `reconnect_now`: the cell swap, `Reconnecting`, recovery by signal and by tick, close-before-open, the no-client replay, the debt across reconnects and lazy opens, refused stops, the cadence floor, panics mid-attempt |
+| `tcp.rs` | `open_tcp_stream` and the stream transport against a local listener: `TCP_NODELAY` on what it returns, a refused connect as `Open`, a reset and an EOF waking the supervisor, a fresh connection after each, and a silence-bounded exchange and the filler on a live socket |
 
 `tests/common/mod.rs` holds an echo codec and transport, a counting
 `ProgrammableFactory`, and an `ExclusiveFactory` that refuses to open
@@ -696,8 +1137,18 @@ order is right or wrong. A driver's own tests use `transport-doubles`:
 `HoldingFactory` for store-order races ([testing.md](../skills/testing.md)
 §6.14), `FailingFactory` to fail the next frame sent.
 
+A driver whose device declares reply shapes, as `ap-mount`'s does, gets
+the crate's reading of them under test by putting its simulator at the
+far end of a `tokio::io::duplex` stream wrapped in
+`SerialFrameTransport`, rather than behind a `FrameTransport` of its
+own: the simulator then writes bytes, and a line feed after a reply, a
+silence and a reply that comes late reach the driver through the same
+code they reach it through on the wire.
+
 ## Dependencies
 
 `async-trait`, `derive_more`, `thiserror`, `tokio`, `tokio-serial`,
 `tokio-util` (the cancellation tokens) and `tracing`. The `test-util`
-feature compiles `reconnect_now` and what only it uses.
+feature compiles `reconnect_now` and what only it uses. TCP adds none:
+`tokio`'s `net`, which the UDP transport already uses, covers the
+resolution, the connection and `TCP_NODELAY`.

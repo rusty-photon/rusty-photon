@@ -6,7 +6,7 @@
 //! observer site, planner targets, plate-solver client, guider
 //! client, target store, train leases) and exposes its built-in tools
 //! by category: camera, imaging, filter wheel, cover/calibrator, focuser,
-//! mount, rotator, `auto_focus`, `plate_solve`,
+//! mount, rotator, `plate_solve`,
 //! guider, `center_on_target`, planner, targets, `plan_schema`, safety,
 //! cooling, optical trains, train lease, power — plus
 //! every tool a registered tool provider offers, proxied through
@@ -25,7 +25,7 @@
 //! transport.
 //!
 //! Cross-category helper methods on `McpHandler`
-//! (`do_capture`, `do_move_focuser_blocking`, `*_via_document` /
+//! (`do_capture`, `do_move_focuser_under`, `*_via_document` /
 //! `*_via_path` dispatch helpers, `persist_capture_artifact`,
 //! `resolve_mount`, `do_plate_solve`,
 //! `do_slew_blocking`, `do_park_blocking`) live in [`internals`]

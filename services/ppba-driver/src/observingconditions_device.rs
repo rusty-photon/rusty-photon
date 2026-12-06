@@ -90,6 +90,15 @@ impl Device for PpbaObservingConditionsDevice {
         reason = "the write lock deliberately spans the whole check-and-modify so two concurrent connects cannot both observe an empty slot and double-acquire"
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
+        if connected {
+            // A session taken while the transport reconnects would read
+            // back as not connected, so the connect is refused until the
+            // link is back.
+            rusty_photon_driver::refuse_connect_while_reconnecting(
+                self.static_name(),
+                self.manager.transport().is_reconnecting(),
+            )?;
+        }
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
             (true, false) => {
@@ -173,10 +182,11 @@ impl ObservingConditions for PpbaObservingConditionsDevice {
         ensure_connected!(self);
         // A range check, not a pair of ordered comparisons: every ordered
         // comparison against NaN is false, so a `period < low || period > high`
-        // form accepts NaN and passes it to the manager's seconds-to-`Duration`
-        // conversion, which panics on a non-finite value. `contains` is false
-        // for NaN, so this rejects it. The range comes from the manager, which
-        // enforces the same bound for callers that bypass the device.
+        // form accepts NaN and hands it to the manager, which ignores a period
+        // outside the range and leaves the client an `Ok` for a setting that
+        // never took. `contains` is false for NaN, so this rejects it. The
+        // range is the shared `average_period_hours()`, which the manager
+        // enforces too for callers that bypass the device.
         let allowed = average_period_hours();
         if !allowed.contains(&period) {
             return Err(ASCOMError::new(
@@ -414,8 +424,8 @@ mod tests {
     #[tokio::test]
     async fn set_average_period_nan_is_invalid_value() {
         // NaN compares false against both range bounds, so any check built
-        // from ordered comparisons accepts it and hands it to the manager's
-        // `Duration` conversion, which panics on a non-finite value.
+        // from ordered comparisons accepts it, and the manager, which ignores
+        // a period outside its range, leaves it unapplied behind an `Ok`.
         let device = connected_device().await;
         let err = device.set_average_period(f64::NAN).await.unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::INVALID_VALUE);
@@ -545,7 +555,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_config_actions_are_gone() {
+    async fn no_action_is_offered_and_config_get_is_not_implemented() {
         let device = make_device();
         assert_eq!(
             device.supported_actions().await.unwrap(),
@@ -567,4 +577,59 @@ mod tests {
 
     // PpbaError → ASCOMError mapping tests live in error.rs, beside the
     // classification both devices share.
+
+    /// A connect while the transport reconnects is refused, so it never
+    /// succeeds while `Connected` reads `false`; the session the device held
+    /// reads connected again once the link is back.
+    #[tokio::test]
+    async fn a_connect_while_the_link_reconnects_is_refused_and_the_held_session_comes_back() {
+        use std::time::Duration;
+        let factory = Arc::new(transport_doubles::FailingFactory::new(
+            crate::mock::MockPpbaTransportFactory::default(),
+        ));
+        let mut config = Config::default();
+        config.serial.polling_interval = Duration::from_millis(20);
+        let dyn_factory: Arc<dyn rusty_photon_shared_transport::TransportFactory> =
+            Arc::<transport_doubles::FailingFactory<_>>::clone(&factory);
+        let manager = PpbaManager::new(&config, dyn_factory);
+        manager
+            .transport()
+            .set_reconnect_interval(Duration::from_millis(50))
+            .await;
+        manager.transport().start().await.unwrap();
+        let device =
+            PpbaObservingConditionsDevice::new(config.observingconditions, Arc::clone(&manager));
+        device.set_connected(true).await.unwrap();
+
+        // The link drops and the device stays gone: the poll's next frame fails, and so
+        // does every reopen.
+        factory.fail_opens(true);
+        factory.fail_next_send();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !manager.transport().is_reconnecting() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the supervisor never took up the lost link");
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(
+            err.code,
+            ascom_alpaca::ASCOMErrorCode::NOT_CONNECTED,
+            "{err}"
+        );
+        assert!(!device.connected().await.unwrap());
+
+        factory.fail_opens(false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !device.connected().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the held session never read connected again");
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
+    }
 }

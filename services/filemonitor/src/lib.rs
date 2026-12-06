@@ -45,7 +45,7 @@ use rusty_photon_tls::server::Draining;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock};
-use tokio::time::{interval, Duration};
+use tokio::time::{interval, Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -156,7 +156,7 @@ impl ParsingConfig {
 
 /// The packaged first-start default watch path, under the service's
 /// platform-dependent state directory: the packaged unit's `StateDirectory`
-/// on Unix, `%PROGRAMDATA%\rusty-photon\filemonitor\` on Windows (ADR-015).
+/// on Unix, `%PROGRAMDATA%\rusty-photon\filemonitor\` on Windows.
 /// A placeholder either way — the operator points it at the real roof-status
 /// file.
 #[cfg(not(windows))]
@@ -190,12 +190,12 @@ impl Default for Config {
                     ParsingRule {
                         rule_type: RuleType::Contains,
                         pattern: "CLOSED".to_string(),
-                        safe: true,
+                        safe: false,
                     },
                     ParsingRule {
-                        rule_type: RuleType::Contains,
-                        pattern: "OPEN".to_string(),
-                        safe: false,
+                        rule_type: RuleType::Regex,
+                        pattern: r"Status:\s*OPEN\b".to_string(),
+                        safe: true,
                     },
                     ParsingRule {
                         rule_type: RuleType::Regex,
@@ -210,11 +210,19 @@ impl Default for Config {
     }
 }
 
+/// The watched file's content, and when the read that returned it
+/// returned.
+#[derive(Debug)]
+struct Reading {
+    content: String,
+    at: Instant,
+}
+
 #[derive(derive_more::Debug)]
 pub struct FileMonitorDevice {
     config: Config,
     connected: Arc<RwLock<bool>>,
-    last_content: Arc<Mutex<Option<String>>>,
+    last_content: Arc<Mutex<Option<Reading>>>,
     polling_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// The setup pages behind `/setup/v1/safetymonitor/0/setup`: `Some` when
     /// the driver was built with a config source (the normal path through
@@ -277,8 +285,13 @@ impl FileMonitorDevice {
         false
     }
 
-    fn read_file(&self) -> Result<String, std::io::Error> {
-        std::fs::read_to_string(&self.config.file.path)
+    /// Read the watched file on tokio's blocking pool, never on a runtime
+    /// worker. The file can sit on a network share, whose read stalls for
+    /// seconds while the share reconnects, and a worker blocked in that read
+    /// holds up the requests the server answers meanwhile, `is_safe`
+    /// included.
+    async fn read_file(path: &Path) -> Result<String, std::io::Error> {
+        tokio::fs::read_to_string(path).await
     }
 
     async fn start_polling(&self) {
@@ -288,6 +301,9 @@ impl FileMonitorDevice {
 
         let handle = tokio::spawn(async move {
             let mut interval = interval(config.file.polling_interval);
+            // The connect has just read the file, so the first poll comes one
+            // interval later: an interval's first tick completes at once.
+            interval.tick().await;
 
             loop {
                 interval.tick().await;
@@ -298,9 +314,12 @@ impl FileMonitorDevice {
                 }
 
                 // Read and store file content
-                if let Ok(content) = std::fs::read_to_string(&config.file.path) {
+                if let Ok(content) = Self::read_file(&config.file.path).await {
                     let mut last = last_content.lock().await;
-                    *last = Some(content);
+                    *last = Some(Reading {
+                        content,
+                        at: Instant::now(),
+                    });
                 }
             }
         });
@@ -346,10 +365,13 @@ impl Device for FileMonitorDevice {
     async fn set_connected(&self, connected: bool) -> Result<(), ASCOMError> {
         if connected {
             // Reload the file
-            match self.read_file() {
+            match Self::read_file(&self.config.file.path).await {
                 Ok(content) => {
                     let mut last_content = self.last_content.lock().await;
-                    *last_content = Some(content);
+                    *last_content = Some(Reading {
+                        content,
+                        at: Instant::now(),
+                    });
                 }
                 Err(e) => {
                     return Err(ASCOMError::new(
@@ -424,10 +446,22 @@ impl SafetyMonitor for FileMonitorDevice {
             return Err(ASCOMError::NOT_CONNECTED);
         }
 
-        let last_content = self.last_content.lock().await;
-        Ok(last_content
+        let Some((content, age)) = self
+            .last_content
+            .lock()
+            .await
             .as_ref()
-            .is_some_and(|content| self.evaluate_safety(content)))
+            .map(|reading| (reading.content.clone(), reading.at.elapsed()))
+        else {
+            return Ok(false);
+        };
+        // Content older than twice the polling interval no longer stands for
+        // the file: a poll's read has not returned, or the reads fail.
+        if age > self.config.file.polling_interval.saturating_mul(2) {
+            debug!("The content last read is {age:?} old, older than twice the polling interval: unsafe");
+            return Ok(false);
+        }
+        Ok(self.evaluate_safety(&content))
     }
 }
 
@@ -982,7 +1016,7 @@ mod device_setup_page_tests {
     }
 
     #[tokio::test]
-    async fn the_config_actions_are_gone() {
+    async fn no_action_is_offered_and_config_get_is_not_implemented() {
         let (device, _reload, _dir, _path) = device_with_setup_pages(test_config());
         assert_eq!(
             device.supported_actions().await.unwrap(),
@@ -1414,6 +1448,63 @@ mod regex_rule_tests {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod staleness_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A one-second polling interval and a rule that reads `open` safe.
+    fn config_reading_open_safe() -> Config {
+        Config {
+            device: DeviceConfig {
+                name: "Test Device".to_string(),
+                unique_id: "test-123".to_string(),
+                description: "Test Description".to_string(),
+            },
+            file: FileConfig {
+                path: PathBuf::from("/tmp/test.txt"),
+                polling_interval: Duration::from_secs(1),
+            },
+            parsing: ParsingConfig {
+                rules: vec![ParsingRule {
+                    rule_type: RuleType::Contains,
+                    pattern: "open".to_string(),
+                    safe: true,
+                }],
+                case_sensitive: false,
+            },
+            server: AlpacaServerConfig::new(8080),
+        }
+    }
+
+    /// A connected device holding `content`, read now, under a one-second
+    /// polling interval and a rule that reads `open` safe.
+    async fn connected_device_holding(content: &str) -> FileMonitorDevice {
+        let device = FileMonitorDevice::new(config_reading_open_safe());
+        *device.connected.write().await = true;
+        *device.last_content.lock().await = Some(Reading {
+            content: content.to_string(),
+            at: Instant::now(),
+        });
+        device
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn content_read_two_polling_intervals_ago_still_reads_as_the_file() {
+        let device = connected_device_holding("Roof Status: OPEN").await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(device.is_safe().await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn content_older_than_two_polling_intervals_reads_unsafe() {
+        let device = connected_device_holding("Roof Status: OPEN").await;
+        tokio::time::advance(Duration::from_millis(2001)).await;
+        assert!(!device.is_safe().await.unwrap());
+    }
+}
+
+#[cfg(test)]
 #[cfg(not(miri))]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod property_tests {
@@ -1745,6 +1836,33 @@ mod default_config_tests {
         let c = load_config(&path).unwrap();
 
         assert_eq!(c.server.port, 11111);
+    }
+
+    #[test]
+    fn the_default_reads_an_open_roof_safe() {
+        let device = FileMonitorDevice::new(Config::default());
+        assert!(device.evaluate_safety("2025-12-15 01:20:13AM Roof Status: OPEN"));
+        assert!(device.evaluate_safety("Roof Status: open"));
+    }
+
+    #[test]
+    fn the_default_reads_a_closed_roof_unsafe() {
+        let device = FileMonitorDevice::new(Config::default());
+        assert!(!device.evaluate_safety("2025-12-15 01:20:13AM Roof Status: CLOSED"));
+    }
+
+    #[test]
+    fn the_default_reads_a_status_that_is_not_exactly_open_unsafe() {
+        let device = FileMonitorDevice::new(Config::default());
+        for content in [
+            "Roof Status: OPENING",
+            "Roof Status: CLOSED (last opened 21:04)",
+            "Roof Status: OPEN, CLOSED at 06:00",
+            "Roof NOT OPEN",
+            "ERROR: could not open COM3, roof status unknown",
+        ] {
+            assert!(!device.evaluate_safety(content), "{content:?} read safe");
+        }
     }
 
     /// Writes `config` to a file in `dir` and loads it back.

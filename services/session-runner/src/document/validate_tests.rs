@@ -215,26 +215,26 @@ fn test_golden_document_builds_the_expected_tree() {
     let doc = parse(corpus::golden_sky_flat());
     assert_eq!(doc.version, 1);
     assert_eq!(doc.name, "sky-flat");
-    assert_eq!(doc.parameters.len(), 13);
+    assert_eq!(doc.parameters.len(), 12);
     assert_eq!(doc.triggers, Vec::<crate::document::model::Trigger>::new());
 
     let InstructionKind::Sequence(steps) = &doc.root.kind else {
         panic!("root is {:?}", doc.root.kind);
     };
-    assert_eq!(steps.len(), 9);
+    assert_eq!(steps.len(), 10);
 
-    // camera-info tool, two sets, the two fail-fast guards, unpark,
-    // tracking on, start_cooldown, then the try.
-    assert_eq!(steps[3].id.as_deref(), Some("target-adu-guard"));
-    assert_eq!(steps[4].id.as_deref(), Some("exposure-window-guard"));
-    assert_eq!(steps[8].id.as_deref(), Some("flats"));
+    // train-info and camera-info tools, two sets, the two fail-fast
+    // guards, unpark, tracking on, start_cooldown, then the try.
+    assert_eq!(steps[4].id.as_deref(), Some("target-adu-guard"));
+    assert_eq!(steps[5].id.as_deref(), Some("exposure-window-guard"));
+    assert_eq!(steps[9].id.as_deref(), Some("flats"));
     let InstructionKind::Try {
         body,
         catch,
         finally,
-    } = &steps[8].kind
+    } = &steps[9].kind
     else {
-        panic!("ninth step is {:?}", steps[8].kind);
+        panic!("tenth step is {:?}", steps[9].kind);
     };
     assert!(catch.is_none());
     // start_warmup, however the run ended.
@@ -289,14 +289,14 @@ fn test_golden_document_builds_the_expected_tree() {
     );
 
     // Tool args: `$expr` wrappers and literals are told apart.
-    let InstructionKind::Tool(get_info) = &steps[0].kind else {
-        panic!("first step is {:?}", steps[0].kind);
+    let InstructionKind::Tool(get_info) = &steps[1].kind else {
+        panic!("second step is {:?}", steps[1].kind);
     };
     assert_eq!(get_info.tool, "get_camera_info");
     assert!(matches!(get_info.args["camera_id"], ArgValue::Expr(_)));
     assert!(get_info.retry.is_none());
-    let InstructionKind::Tool(tracking) = &steps[6].kind else {
-        panic!("seventh step is {:?}", steps[6].kind);
+    let InstructionKind::Tool(tracking) = &steps[7].kind else {
+        panic!("eighth step is {:?}", steps[7].kind);
     };
     assert_eq!(tracking.tool, "set_tracking");
     assert!(matches!(tracking.args["enabled"], ArgValue::Literal(_)));
@@ -324,9 +324,9 @@ fn test_count_loops_carry_an_expr_bound() {
 #[test]
 fn test_parameter_declarations_capture_type_and_default() {
     let doc = parse(corpus::golden_sky_flat());
-    let cam = &doc.parameters["camera_id"];
-    assert_eq!(cam.ty, ParameterType::String);
-    assert!(cam.default.is_none());
+    let train = &doc.parameters["train_id"];
+    assert_eq!(train.ty, ParameterType::String);
+    assert!(train.default.is_none());
 
     let tolerance = &doc.parameters["tolerance"];
     assert_eq!(tolerance.ty, ParameterType::Number);

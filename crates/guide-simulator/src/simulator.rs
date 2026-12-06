@@ -126,6 +126,26 @@ impl Simulator {
     pub fn stars(&self) -> &[Star] {
         &self.stars
     }
+
+    /// Where the hot pixels lie, as `(row, column)` of the sensor, in the
+    /// order they were placed.
+    #[must_use]
+    pub fn hot_pixels(&self) -> &[(usize, usize)] {
+        self.camera.hot_pixels()
+    }
+
+    /// Covers or uncovers the sensor, as a cover over the guide scope
+    /// closes and opens: a frame exposed while it is covered takes no star
+    /// light and no sky, and is a dark.
+    pub const fn set_covered(&mut self, covered: bool) {
+        self.camera.set_covered(covered);
+    }
+
+    /// Whether the sensor is covered.
+    #[must_use]
+    pub const fn covered(&self) -> bool {
+        self.camera.covered()
+    }
 }
 
 /// Stars placed uniform over the frame as it lies at the start, with

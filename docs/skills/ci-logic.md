@@ -56,7 +56,7 @@ tools/rusty-photon-ci/
   src/pkg_assets.rs        a guard over the packaging files, likewise
   src/bare_refs.rs         a guard over the comments in the code, likewise
   testdata/                files the tests include_str!: saved channel
-                           manifests, the formulas the shell rendered
+                           manifests, the formulas the renderer must reproduce
 ```
 
 - **One module per tool, one subcommand per module.** `main.rs` parses
@@ -509,7 +509,8 @@ stream's log as a group.
   unless given an environment). So does a program the action runs in
   place of a `run:` step, so that it gets nothing a `run:` step's program
   would not: `bazel-coverage` and `rules-rust-patches` run Bazel so, which
-  runs the build's repository rules, `uncovered-diff-lines` runs pip,
+  runs the build's repository rules, `bazel-stall-probe` runs bazel.yml's
+  macOS build so, `uncovered-diff-lines` runs pip,
   diff-cover and the coverage scripts' poster so, `cargo-workspace` runs
   Cargo and cargo-msrv so, `conformu-run` runs each service's `cargo
   test` so, `beta-clippy` runs clippy and the census script so,

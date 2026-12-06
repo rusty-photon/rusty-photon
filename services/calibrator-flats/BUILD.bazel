@@ -12,6 +12,7 @@ exports_files(
 _INTRA_WORKSPACE_DEPS = [
     "//crates/rp-auth:rp-auth",
     "//crates/rp-mcp-client:rp-mcp-client",
+    "//crates/rp-vocabulary:rp-vocabulary",
     "//crates/rusty-photon-tls:rusty-photon-tls",
     "//crates/rusty-photon-config:rusty-photon-config",
     "//crates/rusty-photon-doctor-checks:rusty-photon-doctor-checks",

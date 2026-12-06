@@ -42,6 +42,7 @@ mod power_box_stub;
 mod scratch;
 mod sse;
 mod tool_provider_stub;
+pub mod train_leases;
 mod webhook;
 
 pub use alpaca_stub::{
@@ -53,11 +54,10 @@ pub use config::{
     build_calibrator_flats_config, BacklashConfig, CameraConfig, CoolingOverrides,
     CoverCalibratorConfig, DomeConfig, FilterWheelConfig, FocuserConfig, GuiderConfig, MountConfig,
     ObservingConditionsConfig, OpticalTrainConfig, PlateSolverConfig, RotatorConfig,
-    RpConfigBuilder, SafetyMonitorConfig, SwitchConfig, TrainAutoFocusConfig,
-    STARLESS_THRESHOLD_SIGMA,
+    RpConfigBuilder, SafetyMonitorConfig, SwitchConfig, STARLESS_THRESHOLD_SIGMA,
 };
 pub use focus_model_provider::{
-    starless_focus_train, FocusModelProvider, FOCUS_MODEL_PROVIDER_NAME,
+    starless_focus_train, FocusModelProvider, FOCUS_MODEL_GATED_TOOLS, FOCUS_MODEL_PROVIDER_NAME,
     FOCUS_MODEL_REQUIRED_RP_TOOLS, FOCUS_MODEL_TOOLS,
 };
 pub use guider_stub::{
@@ -66,7 +66,9 @@ pub use guider_stub::{
 pub use launcher::{start_rp, wait_for_rp_healthy, write_temp_config_file};
 pub use mcp_client::McpTestClient;
 pub use omnisim::OmniSimHandle;
-pub use plate_solver_stub::{CannedWcs, CannedWcsMatrix, PlateSolverStub, StubBehavior};
+pub use plate_solver_stub::{
+    CannedWcs, CannedWcsMatrix, PlateSolverStub, StubBehavior, StubResponse,
+};
 pub use power_box_stub::PowerBoxStub;
 pub use sse::{SseClient, SseFrame};
 pub use tool_provider_stub::ToolProviderStub;

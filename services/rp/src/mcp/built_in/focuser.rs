@@ -21,8 +21,9 @@ pub struct MoveFocuserParams {
     pub focuser_id: String,
     pub position: i32,
     /// A held train lease to move under (docs/services/rp.md § Train
-    /// Lease): admitted only for the focuser the lease moves. Omitted,
-    /// a move of a focuser a lease reserves waits for the lease to end.
+    /// Lease): admitted only for a focuser of the lease's trains.
+    /// Omitted, a move of a focuser a lease holds is refused at once,
+    /// naming the lease.
     #[serde(default)]
     pub lease_id: Option<String>,
 }

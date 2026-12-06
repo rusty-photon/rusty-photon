@@ -1,0 +1,11 @@
+# controller: unknown: no uninitialized controller's replies are on record
+# path: document
+# state: uninitialized
+# source: docs/references/astro-physics-gto-command-set.md, The power-up signature: FindMounts (VFM-04, [GTOU]) and INDI's isAPInitialized
+# note: the strings each source compares a reply against, not captured replies. [V2M] gives the values, right ascension 0 and declination 90, without a wire form
+@ FindMounts (VFM-04): an uninitialized controller's right ascension and declination, each compared as a string
+:GR#	00:00.0#
+:GD#	+90*00:00#
+@ INDI isAPInitialized: the right ascension in short and long format
+:GR#	00:00.0#
+:GR#	00:00:00.0#

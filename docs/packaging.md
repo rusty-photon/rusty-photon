@@ -44,12 +44,15 @@ installed.
 | svbony-camera | 11125 | USB camera; its SDK installed on the target by a helper (below) |
 | planetarium-bridge | 11126 | virtual planetarium target-entry telescope (no hardware) |
 | upbv2-driver | 11127 | serial (dialout; deb adds plugdev) |
+| guider | 11129 | guider: Alpaca client of a camera and a mount; `/health` answers 503 while they are not named |
 | gemini-powerbox-adv3-driver | 11132 | serial (dialout; deb adds plugdev) |
+| ap-mount | 11133 | config-gated and serial (dialout; deb adds plugdev) |
 | plate-solver | 11131 | config-gated; needs ASTAP (below) |
 | calibrator-flats | 11170 | config-gated |
 | session-runner | 11171 | config-gated |
 | polar-align | 11172 | config-gated |
 | focus-model | 11173 | config-gated |
+| guide-darks | 11174 | config-gated |
 
 Alpaca UDP discovery is deliberately not served: with this many Alpaca
 servers on one host they would collide on the discovery port. Point
@@ -65,8 +68,9 @@ delivery vehicle.
 
 ## Building packages
 
-Packages are built natively on the target architecture — nightly in CI on
-hosted x86_64 + arm64 runners (see [Nightly channel](#nightly-channel)),
+Packages are built natively on the target architecture — in CI on hosted
+x86_64 + arm64 runners, nightly (see [Nightly channel](#nightly-channel))
+and for the release of each `v*` tag (`.github/workflows/release.yml`),
 or on demand directly on the rig / a dev box. From a repo checkout on a
 Debian-family machine with Rust installed:
 
@@ -266,14 +270,20 @@ curl http://localhost:<port>/management/apiversions   # Alpaca services
 ```
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
-`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`) have
+`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
+`guide-darks`, `ap-mount`) have
 no sensible default config, so their units carry `ConditionPathExists=`
 on the config file: on a fresh install the unit stays inactive (not
 failed) until you write `/etc/rusty-photon/<svc>.json`, then
-`systemctl start rusty-photon-<svc>`.
+`systemctl start rusty-photon-<svc>`. `ap-mount`'s file names the
+controller, over TCP or serial, and the site
+([ap-mount.md § Configuration](services/ap-mount.md#configuration)), and
+moving it aside is how a rig keeps the service stopped while APCC runs.
+Its units carry the serial drivers' groups, for a controller on a serial
+port; on TCP it needs none.
 
 **Tool-provider ordering.** `rusty-photon-rp.service` carries
-`After=rusty-photon-calibrator-flats.service rusty-photon-focus-model.service`:
+`After=rusty-photon-calibrator-flats.service rusty-photon-focus-model.service rusty-photon-guide-darks.service`:
 `rp` dials its registered tool providers at startup and fails when one is
 down (rp.md § Tool Provider Registration), so a cold boot brings the
 shipped providers up first. It is ordering only, not a requirement — an
@@ -281,12 +291,18 @@ shipped providers up first. It is ordering only, not a requirement — an
 config-gated provider unit with no config file is simply skipped.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`, `gemini-powerbox-adv3-driver`,
-`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `dsd-fp2`, `star-adventurer-gti`) validate their
+`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`, and the
+config-gated `ap-mount`) validate their
 hardware eagerly at startup and exit if the device is missing — by design,
 so a broken device is never advertised on the network. Until the device is
 attached (and its path matches the config), the unit sits in a
 restart-every-5s loop; it comes up by itself once the hardware appears.
+`dsd-fp2` validates its flat panel at startup too, but serves the panel as
+not connected when that fails, and opens it at a client's connect.
 The cameras and the network-only services serve with no hardware attached.
+`ap-mount` is gated first: until its config exists the unit waits on
+its condition and nothing starts; once it exists, a controller that does
+not answer, over TCP or serial, fails its start the same way.
 
 ## First wiring: rusty-photon-doctor
 
@@ -332,7 +348,7 @@ daemon to supervise.
 Packages ship no config files. Daemons self-create their config on first
 start at `/var/lib/rusty-photon/.config/rusty-photon/<svc>.json` (the
 shared user's XDG path), reachable via the `/etc/rusty-photon` symlink.
-Exceptions: the config-gated six (above) never write one. To change
+Exceptions: the config-gated services (above) never write one. To change
 settings:
 
 ```sh
@@ -343,8 +359,8 @@ sudo systemctl restart rusty-photon-<svc>   # the rest
 
 Reload-capable (SIGHUP): filemonitor, ppba-driver, upbv2-driver,
 gemini-powerbox-adv3-driver, qhy-focuser, sky-survey-camera,
-pa-falcon-rotator, pa-scops-oag, dsd-fp2, star-adventurer-gti, qhy-camera,
-zwo-camera, svbony-camera, zwo-focuser, planetarium-bridge. Note that a service's setup page (`/setup`) rewrites
+pa-falcon-rotator, pa-scops-oag, dsd-fp2, star-adventurer-gti, ap-mount,
+qhy-camera, zwo-camera, svbony-camera, zwo-focuser, planetarium-bridge. Note that a service's setup page (`/setup`) rewrites
 its file when a page is saved — hand-edits and page edits share the same
 file.
 
@@ -372,7 +388,9 @@ service's devices then. A camera that is off at that moment is not served
 until the service is restarted or reloaded with the camera powered (a
 listed camera is a placeholder meanwhile). A serial device that is off
 fails its service's start, or ends its process on a reload, and the service
-restarts every 5 s until the device answers.
+restarts every 5 s until the device answers. The FP2 flat panel is the
+exception: `dsd-fp2` serves it as not connected and opens it at a client's
+connect.
 
 ## Camera specifics
 
@@ -534,7 +552,9 @@ enabled-but-not-started contract before starting each unit itself, its
 `dnf install` doubles as the proof that every rpm's declared requires
 resolve (nothing is preinstalled to compensate), and erase is verified as
 remove-not-purge — config and state must survive. Gated
-services verify enabled-but-inactive-and-not-failed instead. The serial
+services verify enabled-but-inactive-and-not-failed instead. The guider
+names no device on a fresh install, so its probe takes a `503` from
+`/health` as the answer it is. The serial
 drivers are held to handshake-attempted plus config-self-created, since
 with no device attached they exit and restart rather than serve; the port
 probe applies to them only once a driver settles into a steady `active`
@@ -549,6 +569,11 @@ sandboxing, so the tool resets the hardening inside the container — hardening 
 verified on real hosts with `systemd-analyze security
 rusty-photon-<svc>.service`. An interrupted run leaves its container,
 `rusty-photon-verify-<pid>`, running; `podman rm -f` it.
+
+CI runs both flavors on both architectures before anything publishes:
+the nightly's `linux` legs and `release.yml`'s `build-linux` legs build
+with `cargo ci build-packages --rpm` and gate the upload on
+`cargo ci verify-packages` and `cargo ci verify-packages --rpm`.
 
 Expected `lintian` findings (accepted, not bugs):
 `custom-library-search-path` on every package (the RUNPATH is injected

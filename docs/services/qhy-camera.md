@@ -900,6 +900,28 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   Camera devices, logged at `warn!`; a later restart re-enumerates, and on
   Linux a reload does too (on Windows, see C9).
 
+  **On macOS the SDK starts before the USB scan.** A cold QHY camera — one
+  whose firmware has not been loaded since it last powered up — is on the bus
+  as its firmware loader, a product id the join places no camera on (U2),
+  until something loads its firmware. On Linux that is udev and `fxload`, and
+  on Windows QHY's driver, both outside this process and before it asks. On
+  macOS it is the SDK: its first `InitQHYCCDResource` in a process loads the
+  firmware of each cold camera on the bus, from images the mac SDK carries in
+  its library, waits about a second and scans. For the rest of the process its
+  libusb hot-plug thread loads a cold camera plugged in later, and every later
+  initialisation returns at once: its release keeps the resource under its
+  default `force_release = false`. That is SDK 26.06.04 as its code reads; no
+  cold camera has yet been plugged into a Mac. So on macOS a build opens the
+  SDK first, takes the USB scan, then has the SDK scan again
+  (`Sdk::rescan`), so that a camera the USB scan saw back from its loader is
+  one the SDK lists too. A second scan that fails leaves the cameras the SDK
+  listed when it opened, logged at `warn!`. A camera still on its loader when
+  the USB scan runs is served from the next reload, which finds it under its
+  own product id; one plugged in cold later is too, as on Linux (on Windows
+  a reload finds no camera that arrived after the process started, C9). On
+  Linux and Windows a build takes the scan first, and opens the SDK only once
+  the scan has run (U6).
+
   **Enumerating opens nothing; finding the CFW opens each camera, but never
   initialises one.** The enumeration is `ScanQHYCCD` and `GetQHYCCDId` per
   camera, which reads every id without an open. Without a list, each camera
@@ -1030,7 +1052,8 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   re-inits and a close and re-open
   ([record](../validation/2026-10-10-qhy-camera-qhy178m-cfw-linux-first-move/README.md)). Power does home a CFW, before any connect: left at
   slot 5 and at slot 4 with its 12 V off, the dev box's wheel read slot 0
-  once the 12 V came back. The homing takes about 20 s. With the 12 V cut
+  once the 12 V came back. A connected wheel homes the same way, under the
+  slot the driver cached (FW9). The homing takes about 20 s. With the 12 V cut
   mid-move and restored 8 s later, the status read at the pace of a wheel in
   transit for 17.4–19.5 s after the power came back, at rest once, in transit
   2.1 s more, and at rest on slot 0 from 19.9–21.9 s on (3 of 3). A command
@@ -1312,7 +1335,8 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   reports. Nor is it given while a connect, a disconnect or a readout-mode
   change holds the connection's lifecycle lock (C8): those run `OpenQHYCCD`,
   `InitQHYCCD` and `CloseQHYCCD`, and a probe landing among them would be asking
-  a camera in transition rather than one that has gone. A device that really
+  a camera in transition rather than one that has gone. The one question asked
+  under that lock is a connect's own, before it joins a handle (below). A device that really
   has gone is found out by the next failure outside those windows. A
   capability probe whose question is withheld does not publish its answer: an
   "absent" heard then is no more a fact than one from a departed camera. It
@@ -1338,6 +1362,30 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   holds the lost handle (the CFW, say): the open would join a handle the SDK no
   longer answers for, so every device on it has to be released first.
 
+  **A connect that joins the handle asks first.** A connect that finds the
+  other device on its connection holding the handle joins it instead of
+  opening one, and that device may have made no SDK call since the camera
+  left: a settled wheel answers `Position` from its cache (FW1), so no failure
+  has asked the question. A camera whose 12 V cut takes it off the bus comes
+  back as a new USB device and leaves the handle dead. On rig2's QHY600M a
+  connect that joined it failed the handshake's single-frame check from 1.5 s
+  to 80 s after power-on, while the wheel read `Connected == true` and the
+  slot it held before the cut, though it had homed to slot 0 when its 12 V
+  returned (C5; [daily power cycle plan](../plans/daily-power-cycle.md#rig2-the-other-devices-2026-12-02)).
+  So before joining, the connect puts the question to the handle, under the
+  lock the open and close take. A camera that no longer answers for
+  `CamSingleFrameMode` marks the connection lost there: both devices read
+  `Connected == false`, the wheel's cached members answer `NOT_CONNECTED`, and
+  the connect is refused as any connect beside a lost handle is. The holder's
+  own `Connected = true` then releases the handle and opens it afresh, and
+  the refused device's next connect joins that fresh handle. rp's supervisor,
+  which reconnects whatever reads disconnected, so brings both back without a
+  restart. The question is asked while the connect holds the lifecycle lock,
+  which withholds every other verdict, because it is the connect's own and
+  comes before anything the connect sends: the holder finished its connect
+  under that lock, so the handle is not in transition. A handle the camera
+  still answers for is joined as before.
+
   A close that fails keeps the SDK's handle (`qhyccd_rs::Camera::close`), so the
   camera still reads open with no device holding it. Left alone, the next
   physical open would answer "already open" and hand that handle back as if it
@@ -1348,9 +1396,10 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   handle. A restart releases it then.
 
   **The check is lazy.** `Connected` turns false at the first SDK failure after
-  the camera leaves, not when it leaves: the `Connected` read itself, and the
-  cache-served members, never reach the SDK (C8, GO1). A client that reads only
-  those finds out at its next exposure, cooler read or capability probe. A
+  the camera leaves, or at a connect that joins its handle, not when it leaves:
+  the `Connected` read itself, and the cache-served members, never reach the
+  SDK (C8, GO1). A client that reads only those finds out at its next
+  exposure, cooler read or capability probe. A
   capture in flight finds out by itself, but only when its frame is due. It
   sleeps through the exposure, and the progress poll that follows is the first
   call to fail. A capture whose camera is found gone by then is not read out,
@@ -1385,6 +1434,13 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   - **12 V cut, camera still on USB.** A QHY178M whose 12 V is cut stays on USB
     and answers every call. On both platforms, the probes run against it did
     not mark it lost.
+  - **A temperature read with the camera gone** (Linux, 2026-11-28, in the
+    [daily power cycle's validation](../plans/daily-power-cycle.md#qhy-linux-a-temperature-read-with-the-camera-off-2026-11-28)).
+    `CCDTemperature` asks whether the cooler is available before it reads.
+    The dead handle answers that it is not, the presence probe finds the
+    camera gone, and the read answers `NOT_CONNECTED`, 4 of 4, with the
+    cooler regulating or not. The SDK's `CurTemp`, which returns −722.2 °C on
+    that handle (K2), is never reached.
   - **A readout that stalls inside `GetQHYCCDSingleFrame`** (Windows). The call
     neither hangs nor fails: it blocked for about 86 s, until the host dropped
     the device, then returned success with an all-zero frame. That is why a
@@ -1432,13 +1488,15 @@ replaces with the declaration.
   list, `build()` takes the host's USB scan (the passive collector of
   [doctor.md](doctor.md), "USB inventory" — sysfs, PnP properties or
   `system_profiler`, nothing opened, claimed or reset), enumerates the SDK
-  (`ScanQHYCCD`, then `GetQHYCCDId` and `GetQHYCCDModel` per camera, pre-open),
-  places each SDK camera on a port (U2), and registers the list (U4, U10). No
+  (`ScanQHYCCD`, then `GetQHYCCDId` and `GetQHYCCDModel` per camera, pre-open)
+  — on macOS opening the SDK before the scan and having it scan again after
+  (C0) — places each SDK camera on a port (U2), and registers the list (U4,
+  U10). No
   camera is opened, listed or not: a listed camera is first opened by a client's
   connect, and a camera on an unlisted port never is, so another application's
   camera is never touched — where without a list every camera is opened for the
   CFW probe (C0). An empty list makes neither the scan nor the enumeration, and
-  a failed scan stops before the enumeration (U6).
+  a failed scan places nothing and keeps no SDK (U6).
 
   **Placement holds from one start or reload to the next; it is not watched.**
   A registered camera's connect opens its camera by SDK id (`OpenQHYCCD(id)`,
@@ -1537,8 +1595,8 @@ replaces with the declaration.
      QHY one the SDK does not report: *"`<port>` holds `<product>`
      (`<vid>:<pid>`), which the QHY SDK does not report as a camera"*. A QHY
      camera whose firmware never loaded is one: it enumerates under its
-     loader's product id until `fxload` (Linux) or QHY's driver (Windows) loads
-     it. Every power-up passes through that state — the dev box's QHY178M
+     loader's product id until `fxload` (Linux), QHY's driver (Windows) or the
+     SDK's first initialisation in this service (macOS, C0) loads it. Every power-up passes through that state — the dev box's QHY178M
      enumerates as `1618:c178` on the hub's USB 2.0 half, then about a second
      later as `1618:c179` at SuperSpeed (2026-10-11) — and once it stayed there,
      after a replug following a wedge, until the cable was re-seated. When the
@@ -1616,8 +1674,11 @@ replaces with the declaration.
   `system_profiler` erroring or outrunning its 10 s deadline, output the query
   cannot have produced — has no opinion about what is on the bus, so nothing is
   placed: every listed number is a placeholder naming the collector's error,
-  every declared wheel a placeholder FilterWheel naming it too (U10), the SDK is
-  not opened or enumerated, and the error is logged at `error!`. It is never a
+  every declared wheel a placeholder FilterWheel naming it too (U10), no SDK is
+  kept — on macOS the one opened before the scan is dropped (C0) — and the
+  error is logged at `error!`. On macOS an SDK that cannot be opened fails the
+  start before any scan, as one that cannot enumerate after a scan does
+  elsewhere (U1). It is never a
   startup failure — the service starts and serves its placeholders — so the
   service manager's restart-on-failure would never retry it, and one slow
   `powershell.exe` at boot would otherwise cost the night. (Like the SDK
@@ -1761,6 +1822,11 @@ replaces with the declaration.
   than one camera is listed, the unplug procedure: unplug one, re-run, and the
   port that disappears is the one just unplugged. Look-alikes are said plainly
   to stay unservable while both are connected.
+
+  On macOS `--devices` takes its USB scan before its SDK starts, and that
+  start loads the firmware of any cold camera on the bus (C0). A camera cold
+  when it runs is therefore listed as its loader's record — `1618:c178` for a
+  QHY178M — and as itself by the next run.
 
   Exit codes follow the shared doctor contract: `0`; `1` when the config cannot
   be read, the scan failed, or the SDK could not enumerate; `2` when the config
@@ -2886,13 +2952,16 @@ it is registered and in learning on its connect whether a CFW answers.
   while the move is `IPS_BUSY`. A status read is judged against the move it
   was taken under: one that returns after a later move went out, or after the
   wheel was connected anew, reads as the moving sentinel, since under Linux it
-  may name that move's slot while the wheel still travels there (FW7).
+  may name that move's slot while the wheel still travels there (FW7). A
+  wheel that homed after its 12 V was cut answers the cached slot too, until a
+  write finds it elsewhere (FW9).
 - **FW2.** `set_position` validates `index < filter_count` and commands the SDK;
   out-of-range returns `INVALID_VALUE`. The check runs on the slot as ASCOM
   sends it (a `usize`), *before* it is narrowed to the SDK's `u32`, so a value
   past 2^32 is rejected rather than wrapped onto a real slot. The slot already
   commanded is not sent again, whether or not the wheel has reached it (FW5),
-  unless its move failed (FW8). **A write of another slot while this
+  unless its move failed (FW8), or the wheel had settled there and its status
+  now names another slot (FW9). **A write of another slot while this
   connection's move is under way is refused** with `INVALID_OPERATION` (`the
   filter wheel is still moving to slot 3`): a CFW drops a move sent while it
   travels (FW5), so sending it would strand the wheel. Under way means sent
@@ -2918,11 +2987,12 @@ it is registered and in learning on its connect whether a CFW answers.
   instead would have given `Names` an index it has no entry for.
 - **FW3.** `FocusOffsets` returns zeros per filter.
 - **FW4.** The wheel shares its camera's physical connection, so it shares C9:
-  once the connection is marked lost — by the camera or by the wheel's own
-  failed SDK call, which asks the same question — the wheel reads
-  `Connected == false` and its members answer `NOT_CONNECTED`. `Connected =
-  false` releases it, and a reconnect is refused until the camera has been
-  released too.
+  once the connection is marked lost — by the camera, by the wheel's own
+  failed SDK call, which asks the same question, or by a connect of either
+  that joins the handle the other holds — the wheel reads
+  `Connected == false` and its members answer `NOT_CONNECTED`, its cached
+  `Position` included. `Connected = false` releases it, and a reconnect is
+  refused until the camera has been released too.
 - **FW5.** **A move waits 250 ms after the wheel's last status read.** A QHY
   CFW drops a move commanded straight after the read that saw the previous
   move arrive. Measured on the dev box's QHY178M + CFW3 ([record](../validation/2026-10-10-qhy-camera-qhy178m-cfw-linux-wheel/README.md)):
@@ -3097,6 +3167,101 @@ it is registered and in learning on its connect whether a CFW answers.
   sooner, its status naming the slot the wheel stayed on, at rest, where a
   move under way reads `N` from its first read (FW7). The driver does not act
   on that, so a move fails the same way under both SDKs.
+- **FW9.** **A write of the slot a settled wheel was left on reads the wheel
+  first.** A CFW whose 12 V is cut homes to slot 0 when the power returns
+  (C5). On a camera that stays on USB without its 12 V, nothing tells the
+  driver: the dev box's QHY178M, whose 12 V feeds its cooler and its wheel,
+  answers every call (C9), and a settled `Position` answers the slot cached
+  at the end of the last move (FW1). Taken at its word, a write of that slot
+  would send nothing (FW2), and the next frame would go through slot 0's
+  filter. So the write reads the status first. A status naming the slot is
+  the wheel there, and nothing is sent. A status naming another slot, or
+  none, is a wheel that is not where it was left.
+
+  Measured on the dev box's QHY178M + CFW3 under Linux (SDK 26.06.04),
+  through a 10 s cut of its 12 V and the 17–22 s homing after it (3 of 3):
+  every status read returned in ≈100 ms, against ≈255 ms at rest, and named
+  the slot commanded before the last move, the Linux SDK's answer for a
+  wheel in transit (FW7). With the wheel resting on slot 4 that was slot 0
+  in one run and slot 2 in the other. With the wheel resting on slot 0 and
+  nothing commanded in the process, it was slot 0, the slot the wheel rests
+  on. The slot count failed and the plug query answered `false` for the same
+  stretch, 153 reads of each. Then the wheel rested on slot 0, and the status
+  named it.
+
+  So a status naming the slot is the wheel there only where that answer
+  cannot name it too: where the slot sent before the last is known to this
+  connection and is another. A connection that has not moved the wheel, as
+  on a night spent on slot 0 after dusk's power-up, knows no such slot. Nor
+  does one whose last two sends named the same slot. There the write also
+  reads the slot count, which the wheel answers at rest and not while it has
+  no power, homes or travels (FW8). A wheel that answers is there, and
+  nothing is sent; the write takes ≈1 s instead of 256 ms. A wheel that does
+  not answer is held on no slot, `Position` reports why until a write goes
+  out, and the write is refused with `INVALID_OPERATION`, sending nothing: a
+  prime through the slot the status names would read as confirmed.
+
+  A wheel found elsewhere is held on no slot. `Position` answers error
+  `0x500` naming the slot the wheel was left on and the slot its status
+  names, until a write goes out to the wheel, as after a failed move (FW8):
+  read during an outage, the Linux status names a slot the wheel was sent
+  to, which `Position` would otherwise take as the slot it rests on. The
+  failure is logged at `warn!`. The write goes on through the slot the
+  status names, as FW7's prime does. While the wheel has no power or is
+  homing, it drops the prime, and the Linux status then names the slot sent
+  before the prime, so the prime is not confirmed: the write is refused with
+  `INVALID_OPERATION` and the wheel is sent nothing more. A write while the
+  wheel is held on no slot reads the status afresh, as after a failed move
+  (FW8), and one naming the slot asked for is held to the slot count first,
+  for the same reason. Once the wheel has homed, its status names slot 0, the
+  prime is confirmed, and the move goes out.
+
+  Through the service, the wheel's 12 V cut for about 11 s: with the wheel
+  left on slot 3, and on slot 5, by a move of the connection's (3 of 3), a
+  write of that slot 5 s into the cut and another 1 s after the power
+  returned were refused, `Position` answering the failure meanwhile, and one
+  30 s after the power returned went out in 1.28 s through slot 0. With the
+  wheel resting on slot 0 and never moved (1 of 1), a write of slot 0 before
+  the cut was accepted in 1.02 s with nothing sent, writes in the cut and
+  1.3 s after it were refused in 0.20 s and 0.33 s, and one 32 s after it
+  was accepted. Each time the wheel reconnected on the slot written. Without
+  the read, each write returns in 1 ms, `Position` names the slot
+  throughout, and a reconnect finds the wheel on slot 0
+  ([record](../validation/2026-12-05-qhy-camera-qhy178m-cfw-linux-power-cut/README.md)).
+  A write of the slot a wheel rests on takes one status read, 256 ms, once
+  the connection has moved the wheel.
+
+  The Windows SDK answers `N`, a wheel moving (FW7), through the cut and the
+  homing, whatever was commanded before. Measured on the same camera and
+  wheel in a Windows 11 KVM guest with SDK 26.06.04 (3 of 3, 149 reads): each
+  status read returned in ≈100–110 ms, and the slot count failed and the
+  plug query answered `false` for the same stretch. So there a write of the
+  slot the wheel was left on always finds it elsewhere, and no status names
+  a slot during an outage. The move goes out unprimed, since the wheel has
+  reported itself moving, and the wheel drops it. `Position` reads the
+  moving sentinel until the homing ends. Then it names the slot if the wheel
+  homed onto it, slot 0. Otherwise the move fails at its deadline (FW8), and
+  the next write sends the wheel there. rp's `set_filter` waits through the
+  moving sentinel, so no frame is taken through a homing wheel under either
+  SDK. Through the service (2 of 2): a write 5 s into the cut went out in
+  0.40 s, one 1 s after the power returned found that move under way and
+  sent nothing, `Position` read the moving sentinel, and the wheel
+  reconnected on the slot written
+  ([record](../validation/2026-12-05-qhy-camera-qhy178m-cfw-windows-power-cut/README.md)).
+  A connection whose first move went out unprimed, after the process saw
+  `N`, knows no slot sent before the last until it moves again, so a write
+  of the slot the wheel rests on there reads the slot count too, ≈1 s.
+
+  Only a write asks, not `Position`. Every query that could tell is a serial
+  round trip through the camera: at rest the status takes ≈255 ms, the plug
+  query ≈503 ms and the slot count ≈758 ms, so asking on a settled
+  `Position` read would put it outside ASCOM's 100 ms target (FW1). The plug
+  query also answered `false` twice in 88 reads with the wheel at rest, so it
+  is not the check a write makes. rp's
+  `set_filter` writes the slot before every frame, the slot the
+  wheel already names included, so the write is where a frame is kept from
+  the wrong filter. A client that writes only a slot other than the one
+  `Position` names is told the cached slot until it writes.
 
 ---
 
@@ -3400,7 +3565,11 @@ Layered per [`testing.md`](../skills/testing.md).
   window between a connect's `open()` and its caches (C6, reached by holding the
   mock's `init` open) — against an
   in-crate trait seam over the SDK (mockall doubles), so unit tests need **neither
-  hardware nor the SDK linked** where possible.
+  hardware nor the SDK linked** where possible. The order a build takes its USB
+  scan and its SDK in (C0) is tested on every platform: both orders on a
+  stand-in SDK that logs each step and its drop, and the macOS order end to
+  end on the simulated SDK, whose `add_simulated_camera_on_rescan` stands in
+  for a camera back from its loader after the SDK's first scan.
 - **The double's close window** — `MockCameraHandle::close` clears its connected
   flag where `SharedCameraConnection::disconnect` clears the real one: *before*
   the SDK close, and left clear when that call fails. This matters because the
@@ -3490,6 +3659,21 @@ Layered per [`testing.md`](../skills/testing.md).
   `filter_wheel.feature` pins the refusal through the service. The simulated
   wheel drops no move, so BDD cannot reach the deadline; the hardware evidence
   is the [move-deadline record](../validation/2026-10-10-qhy-camera-qhy178m-cfw-linux-move-deadline/README.md).
+- **A wheel whose 12 V is cut (FW9)** — `filter_wheel_power.feature` starts
+  the `simulation` binary with the hidden `--simulation-cfw-power-file
+  <path>` flag, which gives the default simulated camera `qhyccd-rs`'s CFW
+  power file: while it holds `off` the wheel drops every command and reports
+  itself moving, and the first wheel call after it holds anything else finds
+  the wheel homed to slot 0, a call during the cut or not. The scenarios
+  write the slot the wheel was left on, then reconnect the wheel, whose
+  connect reads where it rests. The unit tests drive the Linux SDK's answer
+  through `MockFilterWheelHandle::cut_power` / `restore_power`: a status
+  naming the slot commanded before the last one, a prime that is not
+  confirmed, and the refusal and the reported failure that follow. They also
+  cover the slot a write finds the wheel resting on, the wheel homed, a
+  wheel that reports itself moving, and a wheel the connection has never
+  moved, whose slot count a write reads, at rest and with no power (the
+  mock's slot count fails while its power is cut).
 - **A camera that leaves the bus (C9, FW4)** — `camera_departure.feature`
   starts the `simulation` binary with the hidden `--simulation-departure-file
   <path>` flag, which builds the default simulated camera
@@ -3503,7 +3687,8 @@ Layered per [`testing.md`](../skills/testing.md).
   lifecycle lock is held, a concurrent check waiting for the verdict in
   progress, the generation moving on a fresh physical open only, one lost mark
   for both devices, a connect refused
-  from joining a lost connection, the mark cleared by a fresh open, and a
+  from joining a lost connection, a join that finds the camera gone marking
+  the connection lost for both devices, the mark cleared by a fresh open, and a
   handle a failed close left behind freed before that open, or the connect
   refused while the SDK keeps it (the simulator's `with_close_failure_file`).
   Unit tests
@@ -3632,7 +3817,10 @@ the camera firmware (`/lib/firmware/qhy`), the SDK's firmware-upload udev
 rules, and QHYCCD's FX2/FX3-capable `fxload` (`/usr/local/sbin`) — on
 Linux a cold-plugged camera receives firmware via udev + fxload as root,
 not in-process, so all three pieces are required for a factory-fresh
-camera to enumerate.
+camera to enumerate. On macOS nothing is installed for the firmware: the
+mac SDK, linked statically, carries the images in its library, and its
+first initialisation in the service's process loads them into each cold
+camera on the bus (C0).
 
 ## References
 

@@ -26,9 +26,11 @@ use crate::sizing::plan_sweep;
 use crate::store::{filter_sets_differ, fmt_filters, FocusRecord, FocusStore};
 use crate::sweep::check_span;
 use crate::workflow::{
-    append_note, append_store_note, focus_one, lower_middle, model_label, record_for_write,
-    resolve_train, stale_fields, within_travel, FocusRig, FocusTrainParams, Guiding, NoProgress,
-    Outstanding, Progress, Rig, Session, TrainContext, GUIDING_NOT_RESUMED, RUN_NOT_RECORDED,
+    append_note, append_store_note, focus_one, lower_middle, model_label, put_back_move,
+    record_for_write, release_lease, resolve_train, restart_guiding, resume_under, run_trains,
+    stale_fields, take_lease, within_travel, Center, FocusRig, FocusTrainParams, GuideStop,
+    Guiding, NoProgress, Outstanding, Progress, Rig, Session, TrainContext, GUIDING_NOT_RESUMED,
+    RUN_NOT_RECORDED,
 };
 
 /// Rounds a call makes when it does not say.
@@ -51,6 +53,11 @@ pub struct OffsetsParams {
     pub reference: Option<String>,
     /// How many times to walk the list; default 2, at most 5.
     pub rounds: Option<u32>,
+    /// The target re-centred after the procedure on a guiding train.
+    pub center: Option<Center>,
+    /// The caller's train lease; `None` takes one of the procedure's
+    /// own.
+    pub lease_id: Option<String>,
 }
 
 /// One sweep of the procedure, as the result reports it.
@@ -161,6 +168,10 @@ pub struct OffsetsView {
     pub recorded: OffsetsRecorded,
     /// How the record reads against the train now.
     pub model: String,
+    /// Whether the procedure stopped guiding and started it again.
+    pub guiding_stopped: bool,
+    /// `center_on_target`'s result when the procedure re-centred.
+    pub recentred: Option<serde_json::Value>,
 }
 
 /// The arguments resolved against the train, before anything moves.
@@ -184,6 +195,9 @@ struct Plan {
     /// Whether the train had no record when the call arrived. The first
     /// sweep's write creates one, so this too would be lost by then.
     entering_empty: bool,
+    /// On a guiding train, the guider the first sweep stops and every
+    /// later sweep finds stopped.
+    guide_stop: GuideStop,
 }
 
 impl Plan {
@@ -412,8 +426,60 @@ pub async fn determine_filter_offsets(
 ) -> Result<OffsetsView> {
     let plan = resolve(rig.active, store, config, params).await?;
     let started = started_state(rig.active, &plan).await?;
+    // One lease for the whole procedure, taken once its refusals are
+    // behind it, before the first sweep, and released after the
+    // restore on every path (focus-model.md § The run's lease).
+    let own = if params.lease_id.is_some() {
+        None
+    } else {
+        let mut trains = run_trains(&plan.ctx);
+        if let Some(center) = &params.center {
+            if !trains.contains(&center.train_id) {
+                trains.push(center.train_id.clone());
+            }
+        }
+        Some(take_lease(rig, trains).await?)
+    };
+    let lease_id = params
+        .lease_id
+        .as_deref()
+        .or(own.as_deref())
+        .unwrap_or_default();
     let session = Session { rig, store, config };
-    let (mut measured, fatal, outstanding) = run_rounds(session, &plan, progress).await;
+    let answered = offsets_under(session, &plan, &started, progress, lease_id).await;
+    // After the restore, under the same lease: a procedure that stopped
+    // a guide run re-centres and starts guiding again.
+    let answered = restart_guiding(
+        rig,
+        &plan.guide_stop,
+        params.center.as_ref(),
+        lease_id,
+        answered,
+    )
+    .await
+    .map(|(mut view, restarted)| {
+        view.guiding_stopped = restarted.started;
+        view.recentred = restarted.recentred;
+        view
+    });
+    if let Some(own) = &own {
+        release_lease(rig.cleanup, own).await;
+    }
+    answered
+}
+
+/// The procedure under its lease: the rounds, the write and the
+/// restore.
+async fn offsets_under(
+    session: Session<'_>,
+    plan: &Plan,
+    started: &Started,
+    progress: &dyn Progress,
+    lease_id: &str,
+) -> Result<OffsetsView> {
+    let rig = session.rig;
+    let store = session.store;
+    let (mut measured, fatal, outstanding) = run_rounds(session, plan, progress, lease_id).await;
     measured.difference(&plan.reference);
     let offsets = offsets_from(&measured, &plan.reference);
     // A cancellation that lands after the last sweep still ends the
@@ -431,7 +497,7 @@ pub async fn determine_filter_offsets(
     // caller may be gone, and the wheel is not left on whichever
     // filter the rounds swept last.
     if fatal.is_some() || offsets.len() <= 1 {
-        let mut restored = restore(rig, &plan, &started, &measured).await;
+        let mut restored = restore(rig, plan, started, &measured, lease_id).await;
         // Every sweep resumes the guiding it paused, and the sweeps
         // say when one of them could not: that pause is this call's to
         // undo, and the last chance to do it is here, on the client a
@@ -439,7 +505,7 @@ pub async fn determine_filter_offsets(
         // rather than what their errors read like, so no guider this
         // call never paused is pulsed by a phrase in a message.
         if outstanding.guiding_paused {
-            if let Err(error) = rig.cleanup.resume_guiding().await {
+            if let Err(error) = resume_under(rig.cleanup, Some(lease_id)).await {
                 note(
                     &mut restored,
                     format!("{GUIDING_NOT_RESUMED}: {}", error.tool_message()),
@@ -464,9 +530,9 @@ pub async fn determine_filter_offsets(
     // Something was measured, so it goes to the record before the rig
     // is touched again: half an hour of sweeps must not be lost to a
     // put-back that hangs.
-    let unmeasured = unmeasured(&plan, &offsets, &measured);
-    let (offsets, recorded, model) = write_offsets(store, &plan, offsets).await;
-    let restored = restore(rig, &plan, &started, &measured).await;
+    let unmeasured = unmeasured(plan, &offsets, &measured);
+    let (offsets, recorded, model) = write_offsets(store, plan, offsets).await;
+    let restored = restore(rig, plan, started, &measured, lease_id).await;
     Ok(OffsetsView {
         train_id: plan.ctx.train_id.clone(),
         reference: plan.reference.clone(),
@@ -479,6 +545,8 @@ pub async fn determine_filter_offsets(
         restored,
         recorded,
         model,
+        guiding_stopped: false,
+        recentred: None,
     })
 }
 
@@ -490,7 +558,7 @@ async fn resolve(
     params: &OffsetsParams,
 ) -> Result<Plan> {
     let ctx = resolve_train(rig, config, &params.train_id).await?;
-    ctx.check_training_run()?;
+    ctx.check_borrowed_focuser()?;
     let Some(wheel) = ctx.filter_wheel_id.clone() else {
         return Err(FocusModelError::Workflow(format!(
             "train '{}' has no filter wheel; an offset is a difference between filters",
@@ -541,11 +609,6 @@ async fn resolve(
         // run's to find.
         check_span(plan.half_width, plan.step_size)
             .map_err(|failure| FocusModelError::Workflow(failure.to_string()))?;
-        // So is a sweep too long for one train lease, on the guiding
-        // train where every sweep takes one.
-        if ctx.guiding {
-            lease::lease_duration(&ctx.train_id, &train, &plan)?;
-        }
     }
     Ok(Plan {
         ctx,
@@ -555,6 +618,7 @@ async fn resolve(
         rounds,
         entering_stale,
         entering_empty,
+        guide_stop: GuideStop::default(),
     })
 }
 
@@ -645,6 +709,7 @@ async fn run_rounds(
     session: Session<'_>,
     plan: &Plan,
     progress: &dyn Progress,
+    lease_id: &str,
 ) -> (Measured, Option<FocusModelError>, Outstanding) {
     let mut measured = Measured::default();
     let mut outstanding = Outstanding::default();
@@ -652,7 +717,15 @@ async fn run_rounds(
     let began = Instant::now();
     let mut done: u32 = 0;
     for (round, filter) in plan.walk() {
-        let sweep = match one_sweep(session, plan, round, filter, began, &mut outstanding).await {
+        let sweep = match one_sweep(
+            session,
+            plan,
+            (round, filter, lease_id),
+            began,
+            &mut outstanding,
+        )
+        .await
+        {
             Ok(sweep) => sweep,
             Err(error) => return (measured, Some(error), outstanding),
         };
@@ -737,8 +810,7 @@ fn tenths(elapsed: std::time::Duration) -> f64 {
 async fn one_sweep(
     session: Session<'_>,
     plan: &Plan,
-    round: u32,
-    filter: &str,
+    (round, filter, lease_id): (u32, &str, &str),
     began: Instant,
     outstanding: &mut Outstanding,
 ) -> Result<OffsetSweep> {
@@ -746,9 +818,23 @@ async fn one_sweep(
     let params = FocusTrainParams {
         train_id: plan.ctx.train_id.clone(),
         filter: Some(filter.to_owned()),
-        shared: false,
+        center: None,
+        lease_id: None,
     };
-    let outcome = focus_one(session, &params, &NoProgress, Guiding::Own, outstanding).await;
+    // On a guiding train every sweep runs through the guide camera: the
+    // first stops the guider, the rest find it stopped.
+    let outcome = focus_one(
+        session,
+        &params,
+        &NoProgress,
+        (
+            Guiding::Own,
+            lease_id,
+            plan.ctx.guiding.then_some(&plan.guide_stop),
+        ),
+        outstanding,
+    )
+    .await;
     // The sweep is placed at its end: that stands as far from the
     // samples its focus was fitted to whichever attempt held, and
     // however long the wheel took to turn first.
@@ -947,14 +1033,24 @@ async fn write_offsets(
 /// the path, at that filter's measured position from the last sweep
 /// that placed it, else where the focuser was when the call arrived.
 /// Runs on the client a cancellation cannot reach.
-async fn restore(rig: Rig<'_>, plan: &Plan, started: &Started, measured: &Measured) -> Restored {
+async fn restore(
+    rig: Rig<'_>,
+    plan: &Plan,
+    started: &Started,
+    measured: &Measured,
+    lease_id: &str,
+) -> Restored {
     let mut restored = Restored {
         filter: started.filter.clone(),
         position: None,
         error: None,
     };
     if let Some(name) = &started.filter {
-        if let Err(error) = rig.cleanup.set_filter(&plan.wheel, name, None).await {
+        let set = lease::put_back_under(Some(lease_id), "the wheel's put-back", |lease_id| {
+            rig.cleanup.set_filter(&plan.wheel, name, lease_id)
+        })
+        .await;
+        if let Err(error) = set {
             note(&mut restored, error.tool_message());
             // The wheel is wherever the last sweep left it, so naming
             // the call's own filter would pair the reported position
@@ -978,7 +1074,8 @@ async fn restore(rig: Rig<'_>, plan: &Plan, started: &Started, measured: &Measur
         .and_then(|name| measured.last_measured(name))
         .or_else(|| restorable.then_some(started.position));
     if let Some(target) = target {
-        let (reached, failed) = settle_at(rig.cleanup, &plan.ctx.focuser_id, target).await;
+        let (reached, failed) =
+            settle_at(rig.cleanup, &plan.ctx.focuser_id, target, lease_id).await;
         restored.position = reached;
         if let Some(failed) = failed {
             note(&mut restored, failed);
@@ -1037,10 +1134,11 @@ async fn settle_at(
     rig: &dyn FocusRig,
     focuser_id: &str,
     target: i32,
+    lease_id: &str,
 ) -> (Option<i32>, Option<String>) {
     let mut last = None;
     for _ in 0..2 {
-        match rig.move_focuser(focuser_id, target, None).await {
+        match put_back_move(rig, focuser_id, target, Some(lease_id)).await {
             Ok(reached) if reached == target => return (Some(reached), None),
             Ok(reached) => last = Some(reached),
             // A move that failed may have travelled before it did,
@@ -1153,14 +1251,6 @@ mod tests {
         crate::config::parse_config(CONFIGURED, "test").unwrap()
     }
 
-    async fn temp_store() -> (FocusStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FocusStore::open(dir.path().join("focus.redb"))
-            .await
-            .unwrap();
-        (store, dir)
-    }
-
     fn filters() -> Vec<String> {
         ["Luminance", "Ha", "OIII"]
             .iter()
@@ -1215,6 +1305,8 @@ mod tests {
         /// How long the wheel takes to turn, on a bench whose clock is
         /// paused and so passes only when something waits on it.
         turn: Arc<Mutex<Option<std::time::Duration>>>,
+        /// The guider's state, which a stop returns to `idle`.
+        guider: Arc<Mutex<&'static str>>,
     }
 
     /// How a focuser stops answering once its move budget runs out.
@@ -1255,7 +1347,13 @@ mod tests {
                 epoch: tokio::time::Instant::now(),
                 drift_per_minute: Arc::new(Mutex::new(0.0)),
                 turn: Arc::new(Mutex::new(None)),
+                guider: Arc::new(Mutex::new("idle")),
             }
+        }
+
+        /// The guider in `state` when the procedure begins.
+        fn guider_in(&self, state: &'static str) {
+            *self.guider.lock().unwrap() = state;
         }
 
         /// Every filter's focus moving `per_minute` steps a minute, and
@@ -1391,7 +1489,30 @@ mod tests {
             rig.expect_guiding_active()
                 .returning(|| Box::pin(async { Ok(true) }));
             rig.expect_pause_guiding()
-                .returning(|| Box::pin(async { Ok(()) }));
+                .returning(|_| Box::pin(async { Ok(()) }));
+            let guider = Arc::clone(&self.guider);
+            rig.expect_guider_state().returning(move || {
+                let state = *guider.lock().unwrap();
+                Box::pin(async move { Ok(Some(state.to_owned())) })
+            });
+            let (guider, log) = (Arc::clone(&self.guider), Arc::clone(&self.log));
+            rig.expect_stop_guiding().returning(move |lease_id| {
+                *guider.lock().unwrap() = "idle";
+                log.lock().unwrap().push(format!(
+                    "stop {}",
+                    lease_id.unwrap_or_else(|| "-".to_owned())
+                ));
+                Box::pin(async { Ok(()) })
+            });
+            let (guider, log) = (Arc::clone(&self.guider), Arc::clone(&self.log));
+            rig.expect_start_guiding().returning(move |lease_id| {
+                *guider.lock().unwrap() = "guiding";
+                log.lock().unwrap().push(format!(
+                    "start {}",
+                    lease_id.unwrap_or_else(|| "-".to_owned())
+                ));
+                Box::pin(async { Ok(()) })
+            });
             rig.expect_get_focuser_temperature()
                 .returning(|_| Box::pin(async { Ok(Some(11.0)) }));
             let reads = Arc::clone(&self.train_reads);
@@ -1409,7 +1530,7 @@ mod tests {
             });
             let log = Arc::clone(&self.log);
             rig.expect_acquire_train_lease()
-                .returning(move |_, lease_id, _| {
+                .returning(move |lease_id, _| {
                     log.lock().unwrap().push(format!("acquire {lease_id}"));
                     Box::pin(async { Ok(()) })
                 });
@@ -1433,7 +1554,7 @@ mod tests {
             });
             let resumes = Arc::clone(&self.resumes);
             let loses_first = Arc::clone(&self.first_resume_fails);
-            rig.expect_resume_guiding().returning(move || {
+            rig.expect_resume_guiding().returning(move |_| {
                 let mut seen = resumes.lock().unwrap();
                 *seen = seen.saturating_add(1);
                 let lost = *seen == 1 && *loses_first.lock().unwrap();
@@ -1630,7 +1751,7 @@ mod tests {
     /// is measured between two reference sweeps.
     #[tokio::test]
     async fn every_filter_is_measured_against_the_reference_each_round() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1682,7 +1803,7 @@ mod tests {
     /// a sweep found, not one the offsets computed.
     #[tokio::test]
     async fn the_rig_goes_back_to_the_filter_the_call_found() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1704,7 +1825,7 @@ mod tests {
     /// a position with a path that was never restored.
     #[tokio::test]
     async fn a_wheel_that_named_no_filter_is_not_reported_as_restored() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1743,7 +1864,7 @@ mod tests {
     /// named with why; the filters that did confirm are still written.
     #[tokio::test]
     async fn a_filter_that_never_confirms_is_named_rather_than_guessed() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
 
         let view = run(&bench, &store, &params(1)).await.unwrap();
@@ -1774,7 +1895,7 @@ mod tests {
     /// write rather than inventing an offset.
     #[tokio::test]
     async fn a_reference_that_never_confirms_leaves_nothing_to_write() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Ha", 25_030), ("OIII", 24_980)]);
 
         let err = run(&bench, &store, &params(1)).await.unwrap_err();
@@ -1792,7 +1913,7 @@ mod tests {
     /// way, so the procedure stops there — and still puts the rig back.
     #[tokio::test]
     async fn a_failed_device_ends_the_procedure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         // Enough moves for the first sweep and its confirmation, then
         // the focuser stops answering part way through the second.
@@ -1817,7 +1938,7 @@ mod tests {
     /// them.
     #[tokio::test]
     async fn a_subset_call_keeps_the_offsets_it_did_not_measure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         let subset = OffsetsParams {
@@ -1844,7 +1965,7 @@ mod tests {
     /// that this call measured nothing for that filter.
     #[tokio::test]
     async fn a_filter_this_call_could_not_place_keeps_what_the_record_held() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         // OIII has no vertex, so its frames carry no stars.
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
@@ -1866,7 +1987,7 @@ mod tests {
     /// filter they were never measured against — and they are named.
     #[tokio::test]
     async fn changing_the_reference_drops_the_offsets_it_invalidates() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_030, &[("Luminance", 25_000), ("Ha", 25_030)]);
         let rebased = OffsetsParams {
@@ -1890,10 +2011,13 @@ mod tests {
     /// reading it in the log.
     #[tokio::test]
     async fn a_put_back_that_did_not_land_ends_the_procedure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[]);
         let active = bench.rig();
         let mut cleanup = MockFocusRig::new();
+        cleanup
+            .expect_release_train_lease()
+            .returning(|_| Box::pin(async { Ok(true) }));
         cleanup
             .expect_get_filter()
             .returning(|_| Box::pin(async { Ok(Some("Luminance".to_owned())) }));
@@ -1948,7 +2072,7 @@ mod tests {
     /// cancellation cannot reach.
     #[tokio::test]
     async fn a_cancelled_sweep_stops_the_rounds_and_still_puts_the_rig_back() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -1976,7 +2100,7 @@ mod tests {
     /// hide the reset this very call caused.
     #[tokio::test]
     async fn the_result_reports_the_reset_the_procedure_caused() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let record = crate::store::FocusRecord::new(
             "main",
             Some("main-focuser"),
@@ -1999,7 +2123,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_onto_a_matching_record_reports_it_fresh() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let record = crate::store::FocusRecord::new(
             "main",
             Some("main-focuser"),
@@ -2170,7 +2294,7 @@ mod tests {
     /// difference was corrected.
     #[tokio::test(start_paused = true)]
     async fn focus_that_drifts_while_the_wheel_turns_does_not_reach_the_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2273,7 +2397,7 @@ mod tests {
             }
         }
 
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2331,7 +2455,7 @@ mod tests {
     /// out, on the client a cancellation cannot reach.
     #[tokio::test]
     async fn a_procedure_that_died_holding_a_pause_resumes_on_its_way_out() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.couples_guiding_and_loses_the_first_resume();
 
@@ -2354,7 +2478,7 @@ mod tests {
     /// out, as it does for the sweep that focused first.
     #[tokio::test]
     async fn a_sweep_whose_put_back_could_not_resume_is_finished_on_the_way_out() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.couples_guiding_and_loses_the_first_resume();
         bench.fails_moving_after(6);
@@ -2378,7 +2502,7 @@ mod tests {
     /// pause — and none is undone.
     #[tokio::test]
     async fn a_failure_that_only_sounds_like_a_pause_pulses_no_guider() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.fails_saying("move_focuser: guiding could not be resumed");
         bench.fails_moving_after(6);
@@ -2402,7 +2526,7 @@ mod tests {
     /// rather than write offsets that mix two rigs.
     #[tokio::test]
     async fn a_train_that_changed_under_the_procedure_writes_nothing() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         // The focuser starts away from the vertex, so a restore to
         // the sweep's measured focus would read differently from a
@@ -2446,7 +2570,7 @@ mod tests {
     /// would leave, and the sweeps are in the history either way.
     #[tokio::test]
     async fn a_cancellation_after_the_last_sweep_writes_no_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         // One read resolves the train and two follow each sweep, so
@@ -2472,7 +2596,7 @@ mod tests {
     /// this very procedure dropped twice over.
     #[tokio::test]
     async fn a_wheel_relisted_under_the_procedure_ends_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         store.put(seeded("Luminance")).await.unwrap();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.relists_filters_after(2);
@@ -2489,7 +2613,7 @@ mod tests {
     /// alike, so a reordered list costs the procedure nothing.
     #[tokio::test]
     async fn a_wheel_read_back_in_another_order_is_the_same_wheel() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.reorders_filters_after(1);
 
@@ -2505,7 +2629,7 @@ mod tests {
     /// position, and a later call would move a focuser to it.
     #[tokio::test]
     async fn a_difference_too_wide_for_a_focuser_position_is_not_clamped() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         // Each filter is predicted to its own last good focus, so
         // each sweep walks a small grid around a reachable vertex.
         let far_out = i32::MAX.saturating_sub(100_000);
@@ -2555,13 +2679,16 @@ mod tests {
     /// the failure named beside them.
     #[tokio::test]
     async fn a_rig_that_will_not_go_back_still_answers_with_the_offsets() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
         );
         let active = bench.rig();
         let mut cleanup = MockFocusRig::new();
+        cleanup
+            .expect_release_train_lease()
+            .returning(|_| Box::pin(async { Ok(true) }));
         cleanup
             .expect_set_filter()
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
@@ -2618,7 +2745,7 @@ mod tests {
     /// outside the range.
     #[tokio::test]
     async fn rounds_default_to_two_and_zero_is_refused() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(
             25_000,
             &[("Luminance", 25_000), ("Ha", 25_030), ("OIII", 24_980)],
@@ -2651,7 +2778,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_train_without_a_wheel_has_no_difference_to_measure() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut rig = MockFocusRig::new();
         rig.expect_get_train_info()
             .returning(|_| Box::pin(async { Ok(train_info(false)) }));
@@ -2671,7 +2798,7 @@ mod tests {
     /// filter rather than meeting it once per filter.
     #[tokio::test]
     async fn a_grid_wider_than_the_cap_is_refused_up_front() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         let rig = bench.rig();
         let wide = crate::config::parse_config(
@@ -2702,7 +2829,7 @@ mod tests {
     /// rather than ending on a count of sweeps that did not confirm.
     #[tokio::test]
     async fn a_focuser_outside_its_travel_is_refused_before_the_rounds() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         // The reads `resolve` and `started_state` make, and nothing
         // else: a refusal this early touches no device.
         let mut rig = MockFocusRig::new();
@@ -2738,7 +2865,7 @@ mod tests {
     /// measured nothing; it is named once, before the first move.
     #[tokio::test]
     async fn optics_the_sweep_cannot_be_sized_from_are_refused_up_front() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         let rig = bench.rig();
         let bare = crate::config::parse_config(
@@ -2755,7 +2882,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_arguments_are_refused_before_anything_moves() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         let rig = bench.rig();
 
@@ -2814,7 +2941,7 @@ mod tests {
     /// as the first night's.
     #[tokio::test]
     async fn the_reference_defaults_to_the_one_the_record_holds() {
-        let (store, _dir) = temp_store().await;
+        let store = FocusStore::in_memory();
         let mut record = crate::store::FocusRecord::new("main", None, None, Some(filters()));
         record.set_offsets(Some("Ha"), BTreeMap::new());
         record.set_last_good(LastGood {
@@ -2840,12 +2967,12 @@ mod tests {
 
     // --- the guiding train ------------------------------------------------
 
-    /// Each sweep on the guiding train takes a lease of its own and
-    /// gives it back before the next one starts; the procedure's own
-    /// put-back, after the last of them, runs under none.
+    /// One lease holds the whole procedure: taken before the first
+    /// sweep, every move and filter change of every sweep under it, the
+    /// restore too, and released last.
     #[tokio::test]
-    async fn every_sweep_on_the_guiding_train_has_its_own_lease() {
-        let (store, _dir) = temp_store().await;
+    async fn one_lease_holds_the_procedure_from_its_first_sweep_to_its_restore() {
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
         bench.guides(&[]);
         let params = OffsetsParams {
@@ -2857,50 +2984,88 @@ mod tests {
 
         assert_eq!(view.offsets.get("Ha"), Some(&30));
         let log = bench.log();
-        let leases: Vec<(usize, &str)> = log
+        let acquires: Vec<&str> = log
             .iter()
-            .enumerate()
-            .filter_map(|(at, entry)| entry.strip_prefix("acquire ").map(|id| (at, id)))
+            .filter_map(|entry| entry.strip_prefix("acquire "))
             .collect();
-        assert_eq!(
-            leases.len(),
-            3,
-            "one lease per sweep, the closing one too: {log:?}"
-        );
-        assert_ne!(leases[0].1, leases[1].1, "a fresh id each time");
-        for (n, (at, id)) in leases.iter().enumerate() {
-            let release = log
-                .iter()
-                .position(|entry| *entry == format!("release {id}"))
-                .unwrap_or_else(|| panic!("lease {id} was never released: {log:?}"));
-            let next = leases.get(n + 1).map_or(log.len(), |(next, _)| *next);
-            assert!(release < next, "lease {id} outlived its sweep: {log:?}");
-            for entry in &log[at + 1..release] {
-                assert!(
-                    entry.ends_with(&format!(" {id}")),
-                    "{entry} ran outside {id}"
-                );
-            }
-        }
-        let last_release = log
-            .iter()
-            .rposition(|entry| entry.starts_with("release "))
-            .unwrap();
-        let put_back = &log[last_release + 1..];
-        assert!(
-            !put_back.is_empty(),
-            "the procedure put the rig back: {log:?}"
-        );
-        for entry in put_back {
-            assert!(entry.ends_with(" -"), "{entry} ran under a lease");
+        assert_eq!(acquires.len(), 1, "one lease for the procedure: {log:?}");
+        let id = acquires[0];
+        assert_eq!(log.first(), Some(&format!("acquire {id}")), "{log:?}");
+        assert_eq!(log.last(), Some(&format!("release {id}")), "{log:?}");
+        for entry in &log[1..log.len() - 1] {
+            assert!(
+                entry.ends_with(&format!(" {id}")),
+                "{entry} ran outside {id}: {log:?}"
+            );
         }
     }
 
-    /// The guard and the lease's size are facts about the train, so
-    /// the procedure refuses on them before its first sweep.
+    /// On a guiding train the procedure stops guiding once, before its
+    /// first sweep moves anything, keeps it stopped across every sweep,
+    /// and starts it again after the restore, under the one lease.
     #[tokio::test]
-    async fn the_guiding_train_is_refused_up_front_on_a_shared_focuser_or_an_oversize_lease() {
-        let (store, _dir) = temp_store().await;
+    async fn a_guiding_trains_procedure_stops_guiding_once_and_starts_it_after_the_restore() {
+        let store = FocusStore::in_memory();
+        let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
+        bench.guides(&[]);
+        bench.guider_in("guiding");
+        let params = OffsetsParams {
+            filters: Some(vec!["Luminance".to_owned(), "Ha".to_owned()]),
+            ..params(2)
+        };
+
+        let view = run(&bench, &store, &params).await.unwrap();
+
+        assert!(view.guiding_stopped);
+        let log = bench.log();
+        let id = log
+            .iter()
+            .find_map(|entry| entry.strip_prefix("acquire "))
+            .unwrap()
+            .to_owned();
+        let at = |prefix: &str| log.iter().position(|e| e.starts_with(prefix)).unwrap();
+        let stops: Vec<_> = log.iter().filter(|e| e.starts_with("stop ")).collect();
+        let starts: Vec<_> = log.iter().filter(|e| e.starts_with("start ")).collect();
+        assert_eq!(stops, [&format!("stop {id}")], "{log:?}");
+        assert_eq!(starts, [&format!("start {id}")], "{log:?}");
+        assert!(at("stop ") < at("move "), "the stop comes first: {log:?}");
+        let last_move = log.iter().rposition(|e| e.starts_with("move ")).unwrap();
+        assert!(
+            last_move < at("start "),
+            "the start comes after the restore: {log:?}"
+        );
+        assert_eq!(log.last(), Some(&format!("release {id}")), "{log:?}");
+    }
+
+    /// A caller's lease is carried on every call, and the procedure
+    /// takes and releases none of its own.
+    #[tokio::test]
+    async fn a_procedure_under_the_callers_lease_takes_none_of_its_own() {
+        let store = FocusStore::in_memory();
+        let bench = Bench::new(25_000, &[("Luminance", 25_000), ("Ha", 25_030)]);
+        let params = OffsetsParams {
+            filters: Some(vec!["Luminance".to_owned(), "Ha".to_owned()]),
+            lease_id: Some("night".to_owned()),
+            ..params(1)
+        };
+
+        run(&bench, &store, &params).await.unwrap();
+
+        let log = bench.log();
+        assert!(!log.is_empty(), "nothing moved");
+        for entry in &log {
+            assert!(
+                entry.ends_with(" night"),
+                "{entry} ran outside the caller's lease"
+            );
+        }
+    }
+
+    /// The guard is a fact about the train, so the procedure refuses on
+    /// it before its first sweep.
+    #[tokio::test]
+    async fn the_guiding_train_is_refused_up_front_on_a_shared_focuser() {
+        let store = FocusStore::in_memory();
         let bench = Bench::new(25_000, &[("Luminance", 25_000)]);
         bench.guides(&["main-imaging"]);
         let rig = bench.rig();
@@ -2913,26 +3078,6 @@ mod tests {
             "{err}"
         );
 
-        bench.guides(&[]);
-        let long = crate::config::parse_config(
-            r#"{
-                "mcp_server_url": "http://127.0.0.1:1/mcp",
-                "trains": {
-                    "main": {
-                        "duration": "60s", "step_size": 10, "half_width": 60,
-                        "frames_per_step": 5, "max_attempts": 5
-                    }
-                }
-            }"#,
-            "test",
-        )
-        .unwrap();
-        let err = resolve(&rig, &store, &long, &params(1)).await.unwrap_err();
-        assert!(
-            err.tool_message()
-                .contains("longer than the 10m a lease may last"),
-            "{err}"
-        );
         assert_eq!(bench.at(), 25_000, "nothing moved");
         assert!(bench.log().is_empty(), "{:?}", bench.log());
     }

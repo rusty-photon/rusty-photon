@@ -1,0 +1,76 @@
+The commands APCC Pro sent the mount of its own, counted from its logs of the
+night's three starts, the third through 10:31 on 2026-11-28 (its log rolls at
+100,000,000 bytes, so that start spans three files). The logs stay on the rig
+until the cleanup deletes them. Each command is counted from the line APCC's
+command thread logs as it sends it (TX = '...'), not from the line that logs
+the mount's reply. Commands the AP driver passes through APCC are logged apart,
+as 'RX from VPort 0' lines, and are not in these counts; park-windows.txt
+counts them around rp's parks. Digits and separators at a command's end are
+dropped, so :RG2# counts as :RG#, and a line that batches several polls counts
+as one. APCC's licence exchange with the mount and a few queries carrying
+control bytes are counted as <masked>. Rig local time.
+
+== first start, 2026-11-27 21:41 (session 0): APCC-2026-11-27-214139.txt
+   2756 :GL#:GG#:GC#:GP#
+   2756 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+     98 :SPC#
+      5 <masked>
+      2 :U#
+      2 :G_E#
+      2 :G_S#
+      1 :LR#
+      1 :Gg#
+      1 :Gt#
+      1 :SL#
+      1 :LD#
+      1 :SC#
+      1 :SP#
+      1 :SPh#
+      1 :V#
+      1 :RG#
+      1 :GC#
+      1 :K#
+      1 :SPd#
+      1 :G_N#
+== second start, 2026-11-27 21:58 (by hand): APCC-2026-11-27-215838.txt
+   7636 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+   7636 :GL#:GG#:GC#:GP#
+    269 :SPC#
+      5 <masked>
+      2 :U#
+      2 :G_E#
+      2 :G_S#
+      1 :LR#
+      1 :Gg#
+      1 :Gt#
+      1 :SP#
+      1 :V#
+      1 :LD#
+      1 :RG#
+      1 :SPd#
+      1 :SPh#
+      1 :K#
+      1 :GC#
+      1 :G_N#
+== third start, 2026-11-27 22:43 (the task), through 2026-11-28 10:31: APCC-2026-11-27-224348.txt, APCC-2026-11-28-023958.txt, APCC-2026-11-28-063536.txt
+ 120511 :GOS#:GR#:GD#:pS#:GH#:Gh#:GS#:GM#:HRG#:HDG#:Rr#:Rd#
+ 120510 :GL#:GG#:GC#:GP#
+   4215 :SPC#
+      5 <masked>
+      2 :U#
+      2 :G_E#
+      2 :G_S#
+      1 :LR#
+      1 :Gg#
+      1 :Gt#
+      1 :LD#
+      1 :SL#
+      1 :SC#
+      1 :SP#
+      1 :SPh#
+      1 :V#
+      1 :RG#
+      1 :GC#
+      1 :K#
+      1 :SPd#
+      1 :G_N#

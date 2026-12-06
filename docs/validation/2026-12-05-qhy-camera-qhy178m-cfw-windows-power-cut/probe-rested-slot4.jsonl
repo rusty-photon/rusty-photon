@@ -1,0 +1,367 @@
+{"t":2277.8,"ev":"start","camera":"QHY178M-222b16468c5966524","slots":7}
+{"t":2571.5,"ev":"init","tag":"connect","start":2278,"init_start":2497.6,"stream":true,"mode":true,"ok":true}
+{"t":2827.2,"ev":"read","tag":"rested","start":2571.6,"raw":48,"slot":0}
+{"t":2861.4,"ev":"move","tag":"prime","slot":0,"start":2827.2,"ok":true}
+{"t":3329.7,"ev":"read","tag":"prime","start":2861.4,"raw":48,"slot":0}
+{"t":5365.4,"ev":"move","tag":"rested","slot":4,"start":5330.2,"ok":true}
+{"t":5476.2,"ev":"read","tag":"rested","start":5365.5,"raw":78,"slot":null}
+{"t":5586.3,"ev":"read","tag":"rested","start":5476.2,"raw":78,"slot":null}
+{"t":5689.3,"ev":"read","tag":"rested","start":5587.1,"raw":78,"slot":null}
+{"t":5792.3,"ev":"read","tag":"rested","start":5689.3,"raw":78,"slot":null}
+{"t":5893.4,"ev":"read","tag":"rested","start":5792.3,"raw":78,"slot":null}
+{"t":5997.6,"ev":"read","tag":"rested","start":5893.4,"raw":78,"slot":null}
+{"t":6098.6,"ev":"read","tag":"rested","start":5997.7,"raw":78,"slot":null}
+{"t":6203.2,"ev":"read","tag":"rested","start":6098.6,"raw":78,"slot":null}
+{"t":6304.2,"ev":"read","tag":"rested","start":6203.3,"raw":78,"slot":null}
+{"t":6408.8,"ev":"read","tag":"rested","start":6304.3,"raw":78,"slot":null}
+{"t":6509.7,"ev":"read","tag":"rested","start":6408.8,"raw":78,"slot":null}
+{"t":6615.8,"ev":"read","tag":"rested","start":6509.8,"raw":78,"slot":null}
+{"t":6726.5,"ev":"read","tag":"rested","start":6615.9,"raw":78,"slot":null}
+{"t":6837.9,"ev":"read","tag":"rested","start":6726.5,"raw":78,"slot":null}
+{"t":6948.5,"ev":"read","tag":"rested","start":6837.9,"raw":78,"slot":null}
+{"t":7049.4,"ev":"read","tag":"rested","start":6948.5,"raw":78,"slot":null}
+{"t":7154.1,"ev":"read","tag":"rested","start":7049.4,"raw":78,"slot":null}
+{"t":7255,"ev":"read","tag":"rested","start":7154.1,"raw":78,"slot":null}
+{"t":7359.2,"ev":"read","tag":"rested","start":7255,"raw":78,"slot":null}
+{"t":7470,"ev":"read","tag":"rested","start":7359.3,"raw":78,"slot":null}
+{"t":7580.9,"ev":"read","tag":"rested","start":7470.1,"raw":78,"slot":null}
+{"t":7681.9,"ev":"read","tag":"rested","start":7580.9,"raw":78,"slot":null}
+{"t":7783,"ev":"read","tag":"rested","start":7682,"raw":78,"slot":null}
+{"t":7897.4,"ev":"read","tag":"rested","start":7783,"raw":78,"slot":null}
+{"t":7998.2,"ev":"read","tag":"rested","start":7897.5,"raw":78,"slot":null}
+{"t":8102.9,"ev":"read","tag":"rested","start":7998.2,"raw":78,"slot":null}
+{"t":8203.8,"ev":"read","tag":"rested","start":8102.9,"raw":78,"slot":null}
+{"t":8304.9,"ev":"read","tag":"rested","start":8203.9,"raw":78,"slot":null}
+{"t":8407.3,"ev":"read","tag":"rested","start":8305,"raw":78,"slot":null}
+{"t":8508.3,"ev":"read","tag":"rested","start":8407.4,"raw":78,"slot":null}
+{"t":8611,"ev":"read","tag":"rested","start":8508.3,"raw":78,"slot":null}
+{"t":8711.9,"ev":"read","tag":"rested","start":8611,"raw":78,"slot":null}
+{"t":8814.6,"ev":"read","tag":"rested","start":8711.9,"raw":78,"slot":null}
+{"t":8916.9,"ev":"read","tag":"rested","start":8814.6,"raw":78,"slot":null}
+{"t":9019.7,"ev":"read","tag":"rested","start":8916.9,"raw":78,"slot":null}
+{"t":9120.6,"ev":"read","tag":"rested","start":9019.7,"raw":78,"slot":null}
+{"t":9221.5,"ev":"read","tag":"rested","start":9120.6,"raw":78,"slot":null}
+{"t":9322.2,"ev":"read","tag":"rested","start":9221.5,"raw":78,"slot":null}
+{"t":9423.3,"ev":"read","tag":"rested","start":9322.2,"raw":78,"slot":null}
+{"t":9526,"ev":"read","tag":"rested","start":9423.3,"raw":78,"slot":null}
+{"t":9629.1,"ev":"read","tag":"rested","start":9526.6,"raw":78,"slot":null}
+{"t":9732.3,"ev":"read","tag":"rested","start":9629.2,"raw":78,"slot":null}
+{"t":9833.4,"ev":"read","tag":"rested","start":9732.3,"raw":78,"slot":null}
+{"t":9934.2,"ev":"read","tag":"rested","start":9833.4,"raw":78,"slot":null}
+{"t":10048.9,"ev":"read","tag":"rested","start":9934.2,"raw":78,"slot":null}
+{"t":10159.7,"ev":"read","tag":"rested","start":10048.9,"raw":78,"slot":null}
+{"t":10403.9,"ev":"read","tag":"rested","start":10159.8,"raw":52,"slot":4}
+{"t":12404.2,"ev":"ready"}
+{"t":12907.4,"ev":"plugged","start":12404.3,"answer":"Ok(true)"}
+{"t":12907.6,"ev":"cfw_port_available","start":12907.5,"answer":"Some(0)"}
+{"t":13163,"ev":"read","tag":"rested","start":12907.6,"raw":52,"slot":4}
+{"t":13921.5,"ev":"slot_count","start":13163.1,"answer":"Ok(7)"}
+{"t":14674.8,"ev":"plugged","start":14171.8,"answer":"Ok(true)"}
+{"t":14674.9,"ev":"cfw_port_available","start":14674.9,"answer":"Some(0)"}
+{"t":14930.5,"ev":"read","tag":"rested","start":14674.9,"raw":52,"slot":4}
+{"t":15689,"ev":"slot_count","start":14930.5,"answer":"Ok(7)"}
+{"t":16442.5,"ev":"plugged","start":15939.4,"answer":"Ok(true)"}
+{"t":16442.6,"ev":"cfw_port_available","start":16442.6,"answer":"Some(0)"}
+{"t":16698.2,"ev":"read","tag":"rested","start":16442.6,"raw":52,"slot":4}
+{"t":17456.6,"ev":"slot_count","start":16698.2,"answer":"Ok(7)"}
+{"t":18210.2,"ev":"plugged","start":17707.1,"answer":"Ok(true)"}
+{"t":18210.3,"ev":"cfw_port_available","start":18210.3,"answer":"Some(0)"}
+{"t":18465.8,"ev":"read","tag":"rested","start":18210.3,"raw":52,"slot":4}
+{"t":19224.2,"ev":"slot_count","start":18465.9,"answer":"Ok(7)"}
+{"t":19977.9,"ev":"plugged","start":19474.7,"answer":"Ok(true)"}
+{"t":19978,"ev":"cfw_port_available","start":19978,"answer":"Some(0)"}
+{"t":20233.5,"ev":"read","tag":"rested","start":19978,"raw":52,"slot":4}
+{"t":20992,"ev":"slot_count","start":20233.6,"answer":"Ok(7)"}
+{"t":21745.3,"ev":"plugged","start":21242.4,"answer":"Ok(true)"}
+{"t":21745.4,"ev":"cfw_port_available","start":21745.4,"answer":"Some(0)"}
+{"t":22000.9,"ev":"read","tag":"rested","start":21745.4,"raw":52,"slot":4}
+{"t":22759.4,"ev":"slot_count","start":22001,"answer":"Ok(7)"}
+{"t":23111.4,"ev":"plugged","start":23009.8,"answer":"Ok(false)"}
+{"t":23111.4,"ev":"cfw_port_available","start":23111.4,"answer":"Some(0)"}
+{"t":23228.1,"ev":"read","tag":"rested","start":23111.4,"raw":78,"slot":null}
+{"t":23329.1,"ev":"slot_count","start":23228.1,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":23681.4,"ev":"plugged","start":23579.6,"answer":"Ok(false)"}
+{"t":23681.5,"ev":"cfw_port_available","start":23681.5,"answer":"Some(0)"}
+{"t":23784,"ev":"read","tag":"rested","start":23681.5,"raw":78,"slot":null}
+{"t":23884.9,"ev":"slot_count","start":23784.1,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":24239,"ev":"plugged","start":24135.3,"answer":"Ok(false)"}
+{"t":24239.1,"ev":"cfw_port_available","start":24239,"answer":"Some(0)"}
+{"t":24341.7,"ev":"read","tag":"rested","start":24239.1,"raw":78,"slot":null}
+{"t":24446.8,"ev":"slot_count","start":24341.7,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":24799,"ev":"plugged","start":24697.3,"answer":"Ok(false)"}
+{"t":24799,"ev":"cfw_port_available","start":24799,"answer":"Some(0)"}
+{"t":24901.8,"ev":"read","tag":"rested","start":24799,"raw":78,"slot":null}
+{"t":25004.4,"ev":"slot_count","start":24901.8,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":25364,"ev":"plugged","start":25254.8,"answer":"Ok(false)"}
+{"t":25364.1,"ev":"cfw_port_available","start":25364.1,"answer":"Some(0)"}
+{"t":25464.9,"ev":"read","tag":"rested","start":25364.1,"raw":78,"slot":null}
+{"t":25695.5,"ev":"slot_count","start":25464.9,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":26047,"ev":"plugged","start":25945.9,"answer":"Ok(false)"}
+{"t":26047.1,"ev":"cfw_port_available","start":26047.1,"answer":"Some(0)"}
+{"t":26148.1,"ev":"read","tag":"rested","start":26047.1,"raw":78,"slot":null}
+{"t":26249.2,"ev":"slot_count","start":26148.3,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":26601.6,"ev":"plugged","start":26499.4,"answer":"Ok(false)"}
+{"t":26601.7,"ev":"cfw_port_available","start":26601.6,"answer":"Some(0)"}
+{"t":26702.6,"ev":"read","tag":"rested","start":26601.7,"raw":78,"slot":null}
+{"t":26805,"ev":"slot_count","start":26702.7,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":27156.5,"ev":"plugged","start":27055.3,"answer":"Ok(false)"}
+{"t":27156.5,"ev":"cfw_port_available","start":27156.5,"answer":"Some(0)"}
+{"t":27265.3,"ev":"read","tag":"rested","start":27156.5,"raw":78,"slot":null}
+{"t":27376.5,"ev":"slot_count","start":27265.4,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":27740.4,"ev":"plugged","start":27627,"answer":"Ok(false)"}
+{"t":27740.5,"ev":"cfw_port_available","start":27740.5,"answer":"Some(0)"}
+{"t":27851.5,"ev":"read","tag":"rested","start":27740.5,"raw":78,"slot":null}
+{"t":27952.4,"ev":"slot_count","start":27851.5,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":28304.8,"ev":"plugged","start":28203,"answer":"Ok(false)"}
+{"t":28304.8,"ev":"cfw_port_available","start":28304.8,"answer":"Some(0)"}
+{"t":28405.6,"ev":"read","tag":"rested","start":28304.8,"raw":78,"slot":null}
+{"t":28506.7,"ev":"slot_count","start":28405.7,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":28866.7,"ev":"plugged","start":28757.3,"answer":"Ok(false)"}
+{"t":28866.8,"ev":"cfw_port_available","start":28866.8,"answer":"Some(0)"}
+{"t":29097.3,"ev":"read","tag":"rested","start":28866.8,"raw":78,"slot":null}
+{"t":29199.1,"ev":"slot_count","start":29097.3,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":29551,"ev":"plugged","start":29449.6,"answer":"Ok(false)"}
+{"t":29551,"ev":"cfw_port_available","start":29551,"answer":"Some(0)"}
+{"t":29652,"ev":"read","tag":"rested","start":29551,"raw":78,"slot":null}
+{"t":29752.8,"ev":"slot_count","start":29652.1,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":30105.3,"ev":"plugged","start":30002.9,"answer":"Ok(false)"}
+{"t":30105.4,"ev":"cfw_port_available","start":30105.4,"answer":"Some(0)"}
+{"t":30206.2,"ev":"read","tag":"rested","start":30105.4,"raw":78,"slot":null}
+{"t":30307,"ev":"slot_count","start":30206.3,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":30659.9,"ev":"plugged","start":30557.1,"answer":"Ok(false)"}
+{"t":30659.9,"ev":"cfw_port_available","start":30659.9,"answer":"Some(0)"}
+{"t":30760.9,"ev":"read","tag":"rested","start":30659.9,"raw":78,"slot":null}
+{"t":30861.5,"ev":"slot_count","start":30760.9,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":31214.1,"ev":"plugged","start":31111.7,"answer":"Ok(false)"}
+{"t":31214.2,"ev":"cfw_port_available","start":31214.2,"answer":"Some(0)"}
+{"t":31314.9,"ev":"read","tag":"rested","start":31214.2,"raw":78,"slot":null}
+{"t":31415.8,"ev":"slot_count","start":31315,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":31768.5,"ev":"plugged","start":31666,"answer":"Ok(false)"}
+{"t":31768.5,"ev":"cfw_port_available","start":31768.5,"answer":"Some(0)"}
+{"t":31875.2,"ev":"read","tag":"rested","start":31768.5,"raw":78,"slot":null}
+{"t":31977.6,"ev":"slot_count","start":31875.3,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":32335.1,"ev":"plugged","start":32227.9,"answer":"Ok(false)"}
+{"t":32335.2,"ev":"cfw_port_available","start":32335.2,"answer":"Some(0)"}
+{"t":32436.8,"ev":"read","tag":"rested","start":32335.2,"raw":78,"slot":null}
+{"t":32539.6,"ev":"slot_count","start":32436.9,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":32891,"ev":"plugged","start":32790.1,"answer":"Ok(false)"}
+{"t":32891.1,"ev":"cfw_port_available","start":32891.1,"answer":"Some(0)"}
+{"t":33001.8,"ev":"read","tag":"rested","start":32891.1,"raw":78,"slot":null}
+{"t":33112.8,"ev":"slot_count","start":33001.9,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":33464.4,"ev":"plugged","start":33363.4,"answer":"Ok(false)"}
+{"t":33464.4,"ev":"cfw_port_available","start":33464.4,"answer":"Some(0)"}
+{"t":33573.1,"ev":"read","tag":"rested","start":33464.4,"raw":78,"slot":null}
+{"t":33684,"ev":"slot_count","start":33573.2,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":34037.2,"ev":"plugged","start":33934.4,"answer":"Ok(false)"}
+{"t":34037.2,"ev":"cfw_port_available","start":34037.2,"answer":"Some(0)"}
+{"t":34138.2,"ev":"read","tag":"rested","start":34037.2,"raw":78,"slot":null}
+{"t":34241.2,"ev":"slot_count","start":34138.2,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":34604.8,"ev":"plugged","start":34491.7,"answer":"Ok(false)"}
+{"t":34604.9,"ev":"cfw_port_available","start":34604.9,"answer":"Some(0)"}
+{"t":34705.8,"ev":"read","tag":"rested","start":34604.9,"raw":78,"slot":null}
+{"t":34810.8,"ev":"slot_count","start":34705.8,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":35163.9,"ev":"plugged","start":35061.2,"answer":"Ok(false)"}
+{"t":35163.9,"ev":"cfw_port_available","start":35163.9,"answer":"Some(0)"}
+{"t":35269.4,"ev":"read","tag":"rested","start":35164,"raw":78,"slot":null}
+{"t":35371.8,"ev":"slot_count","start":35269.5,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":35723.9,"ev":"plugged","start":35622.1,"answer":"Ok(false)"}
+{"t":35723.9,"ev":"cfw_port_available","start":35723.9,"answer":"Some(0)"}
+{"t":35824.8,"ev":"read","tag":"rested","start":35723.9,"raw":78,"slot":null}
+{"t":35925.9,"ev":"slot_count","start":35824.9,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":36285.6,"ev":"plugged","start":36176.6,"answer":"Ok(false)"}
+{"t":36285.6,"ev":"cfw_port_available","start":36285.6,"answer":"Some(0)"}
+{"t":36386.6,"ev":"read","tag":"rested","start":36285.6,"raw":78,"slot":null}
+{"t":36487.6,"ev":"slot_count","start":36386.6,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":36839.6,"ev":"plugged","start":36738.1,"answer":"Ok(false)"}
+{"t":36839.7,"ev":"cfw_port_available","start":36839.6,"answer":"Some(0)"}
+{"t":36950.4,"ev":"read","tag":"rested","start":36839.7,"raw":78,"slot":null}
+{"t":37053,"ev":"slot_count","start":36950.4,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":37404.8,"ev":"plugged","start":37303.4,"answer":"Ok(false)"}
+{"t":37404.8,"ev":"cfw_port_available","start":37404.8,"answer":"Some(0)"}
+{"t":37519.6,"ev":"read","tag":"rested","start":37404.8,"raw":78,"slot":null}
+{"t":37621,"ev":"slot_count","start":37519.7,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":37972.5,"ev":"plugged","start":37871.2,"answer":"Ok(false)"}
+{"t":37972.5,"ev":"cfw_port_available","start":37972.5,"answer":"Some(0)"}
+{"t":38075.2,"ev":"read","tag":"rested","start":37972.5,"raw":78,"slot":null}
+{"t":38186.3,"ev":"slot_count","start":38075.2,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":38538,"ev":"plugged","start":38436.5,"answer":"Ok(false)"}
+{"t":38538,"ev":"cfw_port_available","start":38538,"answer":"Some(0)"}
+{"t":38645.6,"ev":"read","tag":"rested","start":38538,"raw":78,"slot":null}
+{"t":38746.5,"ev":"slot_count","start":38645.6,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":39104.1,"ev":"plugged","start":38996.6,"answer":"Ok(false)"}
+{"t":39104.1,"ev":"cfw_port_available","start":39104.1,"answer":"Some(0)"}
+{"t":39215,"ev":"read","tag":"rested","start":39104.1,"raw":78,"slot":null}
+{"t":39325.8,"ev":"slot_count","start":39215,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":39689.2,"ev":"plugged","start":39576,"answer":"Ok(false)"}
+{"t":39689.3,"ev":"cfw_port_available","start":39689.3,"answer":"Some(0)"}
+{"t":39800,"ev":"read","tag":"rested","start":39689.3,"raw":78,"slot":null}
+{"t":39900.9,"ev":"slot_count","start":39800,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":40253.1,"ev":"plugged","start":40151.3,"answer":"Ok(false)"}
+{"t":40253.1,"ev":"cfw_port_available","start":40253.1,"answer":"Some(0)"}
+{"t":40353.9,"ev":"read","tag":"rested","start":40253.1,"raw":78,"slot":null}
+{"t":40464.6,"ev":"slot_count","start":40353.9,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":40817.3,"ev":"plugged","start":40714.9,"answer":"Ok(false)"}
+{"t":40817.4,"ev":"cfw_port_available","start":40817.4,"answer":"Some(0)"}
+{"t":40925.3,"ev":"read","tag":"rested","start":40817.4,"raw":78,"slot":null}
+{"t":41026.1,"ev":"slot_count","start":40925.3,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":41378.2,"ev":"plugged","start":41276.6,"answer":"Ok(false)"}
+{"t":41378.3,"ev":"cfw_port_available","start":41378.3,"answer":"Some(0)"}
+{"t":41479,"ev":"read","tag":"rested","start":41378.3,"raw":78,"slot":null}
+{"t":41579.9,"ev":"slot_count","start":41479,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":41931.1,"ev":"plugged","start":41830.1,"answer":"Ok(false)"}
+{"t":41931.2,"ev":"cfw_port_available","start":41931.2,"answer":"Some(0)"}
+{"t":42036,"ev":"read","tag":"rested","start":41931.2,"raw":78,"slot":null}
+{"t":42137,"ev":"slot_count","start":42036.1,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":42497.1,"ev":"plugged","start":42387.2,"answer":"Ok(false)"}
+{"t":42497.1,"ev":"cfw_port_available","start":42497.1,"answer":"Some(0)"}
+{"t":42608,"ev":"read","tag":"rested","start":42497.1,"raw":78,"slot":null}
+{"t":42709,"ev":"slot_count","start":42608,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":43061.1,"ev":"plugged","start":42959.3,"answer":"Ok(false)"}
+{"t":43061.1,"ev":"cfw_port_available","start":43061.1,"answer":"Some(0)"}
+{"t":43161.8,"ev":"read","tag":"rested","start":43061.1,"raw":78,"slot":null}
+{"t":43262.8,"ev":"slot_count","start":43161.8,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":43614.9,"ev":"plugged","start":43513.3,"answer":"Ok(false)"}
+{"t":43615,"ev":"cfw_port_available","start":43615,"answer":"Some(0)"}
+{"t":43715.7,"ev":"read","tag":"rested","start":43615,"raw":78,"slot":null}
+{"t":43816.9,"ev":"slot_count","start":43715.8,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":44170.2,"ev":"plugged","start":44067.4,"answer":"Ok(false)"}
+{"t":44170.3,"ev":"cfw_port_available","start":44170.3,"answer":"Some(0)"}
+{"t":44271.3,"ev":"read","tag":"rested","start":44170.3,"raw":78,"slot":null}
+{"t":44372.6,"ev":"slot_count","start":44271.4,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":44724.5,"ev":"plugged","start":44622.8,"answer":"Ok(false)"}
+{"t":44724.6,"ev":"cfw_port_available","start":44724.6,"answer":"Some(0)"}
+{"t":44825.4,"ev":"read","tag":"rested","start":44724.6,"raw":78,"slot":null}
+{"t":44927.4,"ev":"slot_count","start":44825.5,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":45283.6,"ev":"plugged","start":45178,"answer":"Ok(false)"}
+{"t":45283.7,"ev":"cfw_port_available","start":45283.7,"answer":"Some(0)"}
+{"t":45397.3,"ev":"read","tag":"rested","start":45283.7,"raw":78,"slot":null}
+{"t":45500,"ev":"slot_count","start":45397.4,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":45856.6,"ev":"plugged","start":45750.6,"answer":"Ok(false)"}
+{"t":45856.7,"ev":"cfw_port_available","start":45856.7,"answer":"Some(0)"}
+{"t":45958.1,"ev":"read","tag":"rested","start":45856.7,"raw":78,"slot":null}
+{"t":46059.3,"ev":"slot_count","start":45958.2,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":46540.3,"ev":"plugged","start":46309.6,"answer":"Ok(false)"}
+{"t":46540.3,"ev":"cfw_port_available","start":46540.3,"answer":"Some(0)"}
+{"t":46650.4,"ev":"read","tag":"rested","start":46540.3,"raw":78,"slot":null}
+{"t":46761.8,"ev":"slot_count","start":46650.5,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":47125.2,"ev":"plugged","start":47012,"answer":"Ok(false)"}
+{"t":47125.2,"ev":"cfw_port_available","start":47125.2,"answer":"Some(0)"}
+{"t":47235.4,"ev":"read","tag":"rested","start":47125.2,"raw":78,"slot":null}
+{"t":47336.5,"ev":"slot_count","start":47235.5,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":47793.3,"ev":"plugged","start":47586.8,"answer":"Ok(false)"}
+{"t":47793.3,"ev":"cfw_port_available","start":47793.3,"answer":"Some(0)"}
+{"t":47900.5,"ev":"read","tag":"rested","start":47793.3,"raw":78,"slot":null}
+{"t":48003.4,"ev":"slot_count","start":47900.6,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":48358.7,"ev":"plugged","start":48254,"answer":"Ok(false)"}
+{"t":48358.8,"ev":"cfw_port_available","start":48358.8,"answer":"Some(0)"}
+{"t":48461.2,"ev":"read","tag":"rested","start":48358.8,"raw":78,"slot":null}
+{"t":48565.9,"ev":"slot_count","start":48461.2,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":48930.6,"ev":"plugged","start":48816.5,"answer":"Ok(false)"}
+{"t":48930.7,"ev":"cfw_port_available","start":48930.7,"answer":"Some(0)"}
+{"t":49031.6,"ev":"read","tag":"rested","start":48930.7,"raw":78,"slot":null}
+{"t":49136.3,"ev":"slot_count","start":49031.6,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":49488.4,"ev":"plugged","start":49386.6,"answer":"Ok(false)"}
+{"t":49488.5,"ev":"cfw_port_available","start":49488.5,"answer":"Some(0)"}
+{"t":49595.3,"ev":"read","tag":"rested","start":49488.5,"raw":78,"slot":null}
+{"t":49706.5,"ev":"slot_count","start":49595.3,"answer":"Err(GetParameter { control: CfwSlotsNum })"}
+{"t":50459.7,"ev":"plugged","start":49956.8,"answer":"Ok(true)"}
+{"t":50459.7,"ev":"cfw_port_available","start":50459.7,"answer":"Some(0)"}
+{"t":50715.3,"ev":"read","tag":"rested","start":50459.7,"raw":48,"slot":0}
+{"t":51473.8,"ev":"slot_count","start":50715.4,"answer":"Ok(7)"}
+{"t":52227.4,"ev":"plugged","start":51724.4,"answer":"Ok(true)"}
+{"t":52227.5,"ev":"cfw_port_available","start":52227.5,"answer":"Some(0)"}
+{"t":52483,"ev":"read","tag":"rested","start":52227.5,"raw":48,"slot":0}
+{"t":53241.6,"ev":"slot_count","start":52483.1,"answer":"Ok(7)"}
+{"t":53995.2,"ev":"plugged","start":53492,"answer":"Ok(true)"}
+{"t":53995.2,"ev":"cfw_port_available","start":53995.2,"answer":"Some(0)"}
+{"t":54250.8,"ev":"read","tag":"rested","start":53995.2,"raw":48,"slot":0}
+{"t":55009.2,"ev":"slot_count","start":54250.8,"answer":"Ok(7)"}
+{"t":55762.6,"ev":"plugged","start":55259.5,"answer":"Ok(true)"}
+{"t":55762.7,"ev":"cfw_port_available","start":55762.7,"answer":"Some(0)"}
+{"t":56018.1,"ev":"read","tag":"rested","start":55762.7,"raw":48,"slot":0}
+{"t":56776.6,"ev":"slot_count","start":56018.2,"answer":"Ok(7)"}
+{"t":57529.9,"ev":"plugged","start":57027,"answer":"Ok(true)"}
+{"t":57529.9,"ev":"cfw_port_available","start":57529.9,"answer":"Some(0)"}
+{"t":57785.3,"ev":"read","tag":"rested","start":57529.9,"raw":48,"slot":0}
+{"t":58543.7,"ev":"slot_count","start":57785.4,"answer":"Ok(7)"}
+{"t":59296.8,"ev":"plugged","start":58793.8,"answer":"Ok(true)"}
+{"t":59296.8,"ev":"cfw_port_available","start":59296.8,"answer":"Some(0)"}
+{"t":59552.2,"ev":"read","tag":"rested","start":59296.8,"raw":48,"slot":0}
+{"t":60310.6,"ev":"slot_count","start":59552.2,"answer":"Ok(7)"}
+{"t":61064.3,"ev":"plugged","start":60561,"answer":"Ok(true)"}
+{"t":61064.3,"ev":"cfw_port_available","start":61064.3,"answer":"Some(0)"}
+{"t":61319.9,"ev":"read","tag":"rested","start":61064.3,"raw":48,"slot":0}
+{"t":62078.3,"ev":"slot_count","start":61319.9,"answer":"Ok(7)"}
+{"t":62831.7,"ev":"plugged","start":62328.6,"answer":"Ok(true)"}
+{"t":62831.7,"ev":"cfw_port_available","start":62831.7,"answer":"Some(0)"}
+{"t":63087.3,"ev":"read","tag":"rested","start":62831.7,"raw":48,"slot":0}
+{"t":63845.8,"ev":"slot_count","start":63087.3,"answer":"Ok(7)"}
+{"t":64599.1,"ev":"plugged","start":64096.1,"answer":"Ok(true)"}
+{"t":64599.1,"ev":"cfw_port_available","start":64599.1,"answer":"Some(0)"}
+{"t":64854.7,"ev":"read","tag":"rested","start":64599.1,"raw":48,"slot":0}
+{"t":65613.1,"ev":"slot_count","start":64854.8,"answer":"Ok(7)"}
+{"t":66366.5,"ev":"plugged","start":65863.4,"answer":"Ok(true)"}
+{"t":66366.5,"ev":"cfw_port_available","start":66366.5,"answer":"Some(0)"}
+{"t":66622.1,"ev":"read","tag":"rested","start":66366.5,"raw":48,"slot":0}
+{"t":67380.6,"ev":"slot_count","start":66622.2,"answer":"Ok(7)"}
+{"t":68133.9,"ev":"plugged","start":67630.9,"answer":"Ok(true)"}
+{"t":68133.9,"ev":"cfw_port_available","start":68133.9,"answer":"Some(0)"}
+{"t":68389.5,"ev":"read","tag":"rested","start":68133.9,"raw":48,"slot":0}
+{"t":69148,"ev":"slot_count","start":68389.6,"answer":"Ok(7)"}
+{"t":69901.6,"ev":"plugged","start":69398.5,"answer":"Ok(true)"}
+{"t":69901.6,"ev":"cfw_port_available","start":69901.6,"answer":"Some(0)"}
+{"t":70157.2,"ev":"read","tag":"rested","start":69901.6,"raw":48,"slot":0}
+{"t":70915.7,"ev":"slot_count","start":70157.2,"answer":"Ok(7)"}
+{"t":71669,"ev":"plugged","start":71166,"answer":"Ok(true)"}
+{"t":71669,"ev":"cfw_port_available","start":71669,"answer":"Some(0)"}
+{"t":71924.6,"ev":"read","tag":"rested","start":71669,"raw":48,"slot":0}
+{"t":72683.1,"ev":"slot_count","start":71924.7,"answer":"Ok(7)"}
+{"t":73436.4,"ev":"plugged","start":72933.3,"answer":"Ok(true)"}
+{"t":73436.5,"ev":"cfw_port_available","start":73436.5,"answer":"Some(0)"}
+{"t":73692.1,"ev":"read","tag":"rested","start":73436.5,"raw":48,"slot":0}
+{"t":74450.5,"ev":"slot_count","start":73692.1,"answer":"Ok(7)"}
+{"t":75204.1,"ev":"plugged","start":74701.1,"answer":"Ok(true)"}
+{"t":75204.1,"ev":"cfw_port_available","start":75204.1,"answer":"Some(0)"}
+{"t":75459.7,"ev":"read","tag":"rested","start":75204.2,"raw":48,"slot":0}
+{"t":76218.2,"ev":"slot_count","start":75459.7,"answer":"Ok(7)"}
+{"t":76971.8,"ev":"plugged","start":76468.8,"answer":"Ok(true)"}
+{"t":76971.8,"ev":"cfw_port_available","start":76971.8,"answer":"Some(0)"}
+{"t":77227.4,"ev":"read","tag":"rested","start":76971.8,"raw":48,"slot":0}
+{"t":77986.1,"ev":"slot_count","start":77227.4,"answer":"Ok(7)"}
+{"t":78739.4,"ev":"plugged","start":78236.5,"answer":"Ok(true)"}
+{"t":78739.4,"ev":"cfw_port_available","start":78739.4,"answer":"Some(0)"}
+{"t":78994.8,"ev":"read","tag":"rested","start":78739.4,"raw":48,"slot":0}
+{"t":79753.2,"ev":"slot_count","start":78994.8,"answer":"Ok(7)"}
+{"t":80506.9,"ev":"plugged","start":80003.8,"answer":"Ok(true)"}
+{"t":80507,"ev":"cfw_port_available","start":80507,"answer":"Some(0)"}
+{"t":80762.5,"ev":"read","tag":"rested","start":80507,"raw":48,"slot":0}
+{"t":81521.2,"ev":"slot_count","start":80762.5,"answer":"Ok(7)"}
+{"t":82274.6,"ev":"plugged","start":81771.4,"answer":"Ok(true)"}
+{"t":82274.6,"ev":"cfw_port_available","start":82274.6,"answer":"Some(0)"}
+{"t":82530.2,"ev":"read","tag":"rested","start":82274.6,"raw":48,"slot":0}
+{"t":83288.6,"ev":"slot_count","start":82530.2,"answer":"Ok(7)"}
+{"t":84042.2,"ev":"plugged","start":83539.1,"answer":"Ok(true)"}
+{"t":84042.3,"ev":"cfw_port_available","start":84042.3,"answer":"Some(0)"}
+{"t":84297.8,"ev":"read","tag":"rested","start":84042.3,"raw":48,"slot":0}
+{"t":85056.3,"ev":"slot_count","start":84297.8,"answer":"Ok(7)"}
+{"t":85809.8,"ev":"plugged","start":85306.8,"answer":"Ok(true)"}
+{"t":85809.9,"ev":"cfw_port_available","start":85809.9,"answer":"Some(0)"}
+{"t":86065.3,"ev":"read","tag":"rested","start":85809.9,"raw":48,"slot":0}
+{"t":86823.7,"ev":"slot_count","start":86065.3,"answer":"Ok(7)"}
+{"t":87577.3,"ev":"plugged","start":87074.2,"answer":"Ok(true)"}
+{"t":87577.4,"ev":"cfw_port_available","start":87577.4,"answer":"Some(0)"}
+{"t":87833,"ev":"read","tag":"rested","start":87577.4,"raw":48,"slot":0}
+{"t":88591.6,"ev":"slot_count","start":87833,"answer":"Ok(7)"}
+{"t":89344.8,"ev":"plugged","start":88841.7,"answer":"Ok(true)"}
+{"t":89344.8,"ev":"cfw_port_available","start":89344.8,"answer":"Some(0)"}
+{"t":89600.1,"ev":"read","tag":"rested","start":89344.8,"raw":48,"slot":0}
+{"t":90358.6,"ev":"slot_count","start":89600.2,"answer":"Ok(7)"}
+{"t":91112.2,"ev":"plugged","start":90609.1,"answer":"Ok(true)"}
+{"t":91112.3,"ev":"cfw_port_available","start":91112.3,"answer":"Some(0)"}
+{"t":91367.8,"ev":"read","tag":"rested","start":91112.3,"raw":48,"slot":0}
+{"t":92126.2,"ev":"slot_count","start":91367.8,"answer":"Ok(7)"}
+{"t":92879.6,"ev":"plugged","start":92376.6,"answer":"Ok(true)"}
+{"t":92879.7,"ev":"cfw_port_available","start":92879.7,"answer":"Some(0)"}
+{"t":93135.3,"ev":"read","tag":"rested","start":92879.7,"raw":48,"slot":0}
+{"t":93893.8,"ev":"slot_count","start":93135.3,"answer":"Ok(7)"}
+{"t":94825.8,"ev":"done"}

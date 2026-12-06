@@ -342,6 +342,11 @@ explicitly. Therefore:
   a config-driven output state could leak onto the hardware. Their exclusion
   removes that path entirely.
 
+While the transport reconnects to a unit that has gone, `Connected = true`
+is refused with `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
+so a connect that succeeds reads back as connected. A device that holds a
+session keeps it, and reads connected again once the unit answers.
+
 A UPBv2 that is powered but has all outputs off is a normal, connectable
 state — the driver reports it and changes nothing.
 
@@ -434,7 +439,8 @@ everything else with `INVALID_VALUE` — including `NaN`, which an Alpaca client
 can send because `f64::from_str` parses `"NaN"`. The check is one range test
 rather than a pair of ordered comparisons on purpose: every ordered comparison
 against `NaN` is false, so `NaN` would otherwise pass validation and reach the
-seconds-to-`Duration` conversion, which panics on a non-finite value.
+manager, which leaves its state untouched for a period outside the range: the
+client would be told its `NaN` was accepted while nothing changed.
 
 The manager holds the same line for callers that do not come through the
 device: `set_averaging_period` leaves every sensor window *and* the recorded
@@ -522,7 +528,7 @@ its first start.
 
 | Condition | Result |
 |-----------|--------|
-| Serial port absent at startup | Startup handshake fails; the service restart-loops until the device answers. Same behavior as the other serial drivers, which is why the services start with every device powered (packaging guides ([Linux](../packaging.md#start-the-services-with-every-device-powered), [Windows](../packaging-windows.md#start-the-services-with-every-device-powered))). |
+| Serial port absent at startup | Startup handshake fails; the service restart-loops until the device answers. Same behavior as the other serial drivers except `dsd-fp2`, which is why the services start with every device powered (packaging guides ([Linux](../packaging.md#start-the-services-with-every-device-powered), [Windows](../packaging-windows.md#start-the-services-with-every-device-powered))). |
 | `P#` answers `PPBA_OK` | Connect fails with a message naming `ppba-driver` as the right service. The prefix check is the model guard. |
 | `PA` token count != 21 | `InvalidResponse` naming the count; cache untouched. |
 | Any field unparseable | `ParseError` naming the wire field; cache untouched. |
@@ -550,8 +556,9 @@ master off; auto-dew *writes*; boot-state (`PE:`/`US:`) configuration; the
 The [daily power cycle plan](../plans/daily-power-cycle.md) switches
 outputs at dusk and dawn through rp's switch tools. This driver
 *exposes* the outputs; deciding to flip one at dusk is a workflow decision
-that belongs in a session-runner document, not in any connect or
-supervisory path here (tenet 3).
+that belongs to `session-runner`'s night schedule, a session-runner
+document or an operator's tool call, not to any connect or supervisory
+path here (tenet 3).
 
 **Restart on request.** The service serves `POST /service/v1/restart`
 and `GET /service/v1/instance` beside the Alpaca API, behind the same

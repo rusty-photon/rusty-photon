@@ -1,7 +1,7 @@
 # This workflow runs checks for unsafe code. Runs:
 # - address sanitizer - detects memory errors
 # - leak sanitizer - detects memory leaks
-# Note: miri has been moved to the scheduled (rolling) workflow to avoid slow CI on every push
+# Miri runs in the scheduled (rolling) workflow, not on every push.
 #
 # Sanitizers run nightly + on push to main (not on PRs). The project uses
 # minimal unsafe code, so nightly coverage is sufficient to catch regressions
@@ -21,19 +21,21 @@ name: safety
 jobs:
   sanitizers:
     runs-on: ubuntu-latest
-    # Explicit timeout — see test.yml's plan job. The sanitizer `cargo test`
-    # step runs the same BDD scenarios that intermittently hang; without a
-    # cap GitHub's 360 min default let `ubuntu / nightly / address` burn a
-    # full 6 h. The suite's healthy runtime has crept up (address was
-    # already timing out at 40 min by 2026-07-20, leak within ~1-2 min of
-    # the cap by 2026-07-22), so 40 min started clipping healthy runs;
-    # 80 min restores headroom without reopening the 6 h risk.
-    timeout-minutes: 80
+    # Explicit timeout — see test.yml's `required` job. The sanitizer `cargo
+    # test` step runs the BDD scenarios that can hang, and without a cap a
+    # hung run holds the runner for GitHub's 360-minute default. Measured in
+    # November 2026, a leak run takes 62 to 77 minutes and an address run 71
+    # to about 95 (a cold `cargo build` of 19 to 28 minutes, the rest the
+    # `cargo test` step), so 160 leaves headroom over the slowest while still
+    # cutting a hang short.
+    timeout-minutes: 160
     name: ubuntu / nightly / ${{ matrix.sanitizer }}
     strategy:
       fail-fast: false
       matrix:
-        # only --lib --tests for asan b/c of https://github.com/rust-lang/rust/issues/53945
+        # only --lib --tests for asan, because of a sanitizer link failure in ld
+        # ("__sancov_guards has both ordered and unordered sections",
+        # https://github.com/rust-lang/rust/issues/53945)
         include:
           - sanitizer: address
             test-targets: --lib --tests
@@ -41,10 +43,11 @@ jobs:
             test-targets: --all-targets
     env:
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
-      # Workspace code builds at opt-level 1 for the sanitizers. The variable
-      # sets [profile.dev]'s opt-level over Cargo.toml's, and `cargo test`'s
-      # test profile inherits it.
-      # https://github.com/japaric/rust-san#unrealiable-leaksanitizer
+      # Workspace code builds at opt-level 1 for the sanitizers: LeakSanitizer
+      # does not always catch a leak in code built below it
+      # (https://github.com/japaric/rust-san#unrealiable-leaksanitizer). The
+      # variable sets [profile.dev]'s opt-level over Cargo.toml's, and
+      # `cargo test`'s test profile inherits it.
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       # Build the zwo + qhy + svbony crates' pure-Rust `simulation` path with
       # no native SDK link, so they can be sanitized without provisioning any
@@ -96,16 +99,15 @@ jobs:
     # scheduled-workflow logs. Skipped on push, pull_request, and
     # workflow_dispatch so manual debugging runs don't churn an issue.
     #
-    # cancelled() alongside failure(): a job killed by timeout-minutes reports
-    # conclusion "cancelled", not "failure" — failure() alone silently misses
-    # it. Safe to OR in here: this workflow only triggers on push/schedule/
-    # workflow_dispatch (github.head_ref is always empty for those), so the
-    # concurrency group above always falls back to the per-run github.run_id
-    # and can never cancel one of this workflow's own runs via supersession —
-    # every "cancelled" conclusion this can see is a genuine timeout (or a
-    # human explicitly cancelling, which is worth surfacing too).
+    # !cancelled() with the needed jobs' results, not failure(): a job killed
+    # by timeout-minutes concludes "cancelled", which failure() does not
+    # count, while cancelled() stays false unless the whole run is cancelled.
+    # So this files on a failed or timed-out job, and not when someone
+    # cancels the run or a newer run supersedes it.
     needs: sanitizers
-    if: (failure() || cancelled()) && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.event_name == 'schedule'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

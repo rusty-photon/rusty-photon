@@ -16,7 +16,7 @@ qhyccd-rs = "0.1.9"
 
 ## Rust version requirements
 
-qhyccd-rs works with stable Rust. The minimum required Rust version is 1.99.0,
+qhyccd-rs works with stable Rust. The minimum required Rust version is 1.100.0,
 the rusty-photon workspace's own minimum.
 
 ## Version of libqhyccd
@@ -124,6 +124,12 @@ opens no camera. A filter wheel is found by a second call,
 CFW is plugged in, and closes it again. It never sends `InitQHYCCD`, the call
 that may home a wheel. `Sdk::filter_wheels()` is empty until the probe has run,
 so name only the cameras your program owns.
+
+`Sdk::rescan()` scans the bus again and adds the cameras the `Sdk` does not
+list yet, leaving the listed ones as they are. A camera can come onto the bus
+after `Sdk::new()`'s scan: on macOS the SDK's first initialisation in a process
+loads each cold camera's firmware, and the camera then comes back under its
+own product id.
 
 ## One `Sdk` at a Time
 

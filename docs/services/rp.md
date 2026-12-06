@@ -106,7 +106,7 @@ process boundary:
 | Category | What | Examples | Process boundary | Supervised by |
 |----------|------|----------|------------------|---------------|
 | **Built-in tools** | Rust code running inside `rp`'s own process | Equipment primitives, planner, image analysis (`measure_basic`, HFR, FWHM, eccentricity), V-curve auto-focus, iterative centering | none — same process | Sentinel watches `rp` itself |
-| **rp-managed services** | Separate processes that wrap external apps `rp` cannot link against, or that run a first-party control loop which must keep running while `rp` restarts; their tools appear as built-in proxies in the catalog | Plate solver service (wraps ASTAP); the [`guider`](guider.md), designed and not yet built, is the control loop | one process per service | Sentinel restarts on hang/crash |
+| **rp-managed services** | Separate processes that wrap external apps `rp` cannot link against, or that run a first-party control loop which must keep running while `rp` restarts; their tools appear as built-in proxies in the catalog | Plate solver service (wraps ASTAP); the [`guider`](guider.md) is the control loop | one process per service | Sentinel restarts on hang/crash |
 | **Plugins (extension)** | Separate processes that follow the plugin protocol (event, tool provider): third-party extensions, and first-party capabilities that do not belong in `rp`'s process. | Custom analyzers (ML quality classifiers, wavefront tools), alternative tool providers, custom event consumers. | one process per plugin | `rp` applies the per-tool safety gate and bounds each webhook delivery and each provider dial, but not a proxied tool call, which runs until the provider answers or the call is cancelled; Sentinel may restart configurable plugins |
 
 The category boundary is **process supervision and lifecycle role**, not
@@ -116,8 +116,8 @@ rp-managed services only when they must wrap an external program (ASTAP
 the binary) that has its own crash and restart behavior.
 A first-party control loop is an rp-managed service too when it runs for
 hours, has device traffic of its own and must keep running while `rp`
-restarts. The guider ([`guider.md`](guider.md), designed
-and not yet built) is the one component of this kind; an algorithm that is a
+restarts. The guider ([`guider.md`](guider.md), being
+built) is the one component of this kind; an algorithm that is a
 tool call, which starts, runs and returns, stays built-in.
 
 Workflow logic stays out of `rp`, but not as a
@@ -1122,14 +1122,20 @@ Rules the table does not show:
   ([Site Configuration](#site-configuration)).
 - **Absent means unknown, never a placeholder.** A keyword whose source
   is missing is omitted rather than written as `0`, `''` or `'NA'`.
-- **Typographic variants are folded; anything else a card cannot
-  carry is left out.** In a target, filter, telescope or device name,
-  typographic dashes, quotes (curly, low-9 and guillemets) and spaces
-  become their ASCII look-alikes (`Pleiades – M45` → `Pleiades - M45`,
-  `„M31“` → `"M31"`) — deliberately one name, since editors substitute
-  them for the ASCII forms — and the invisible characters copy-paste
-  carries (zero-width space and joiners, word joiner, byte order mark,
-  soft hyphen) are dropped. The fold is rp-fits' `fold_to_ascii`. A value a card still cannot carry exactly
+- **Typographic variants and accents are folded; anything else a card
+  cannot carry is left out.** In a target, filter, telescope or device
+  name, typographic dashes, quotes (curly, low-9 and guillemets) and
+  spaces become their ASCII look-alikes (`Pleiades – M45` → `Pleiades -
+  M45`, `„M31“` → `"M31"`) — deliberately one name, since editors
+  substitute them for the ASCII forms. An accented letter loses its
+  accent (`Hélix` → `Helix`), by canonical decomposition with the
+  combining marks dropped, so an accented target keeps its `OBJECT`
+  card. The invisible characters copy-paste carries (zero-width space
+  and joiners, word joiner, byte order mark, soft hyphen) are dropped.
+  The fold is rp-vocabulary's `fold_to_ascii`, the one a target's slug
+  is derived from
+  ([rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)),
+  so the two cannot drift apart. A value a card still cannot carry exactly
   drops that one card: one with any other character outside printable
   ASCII — a filter named `Hα`, a control character — or one longer than
   the card's 68 characters (an apostrophe counting twice). Neither a
@@ -1190,27 +1196,32 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `sync_mount_failed` | error | Mount sync failed |
 | `move_focuser_started` | focuser_id, position, backlash_compensated | Focuser begins move to the target position; `backlash_compensated` is `true` when the move runs as an overshoot-then-approach pair (see [Focuser Tool Details](#focuser-tool-details)) |
 | `move_focuser_complete` | focuser_id, position | Focuser settled at the read-back position |
-| `move_focuser_failed` | error | Focuser move failed or timed out |
+| `move_focuser_failed` | error, position (a move that may have left the focuser moving) | Focuser move failed, timed out or was cancelled. After a cancellation, a timeout or a failed `IsMoving` read the event follows once the focuser has stopped, and `position` is where it came to rest, `null` when that is unknown (see [Focuser Tool Details](#focuser-tool-details)) |
 | `move_rotator_started` | rotator_id, angle, guiding_paused | Rotator move begins (before the ladder's pause, which is part of the operation); `guiding_paused` says whether the rotate-while-guiding ladder paused the guider's corrections for this move |
 | `move_rotator_complete` | rotator_id, angle, mechanical_angle, moved_trains, guiding_ladder | Rotator idle at the read-back angle; `moved_trains` lists the trains containing it, `guiding_ladder` the ladder outcome (`null` when it did not engage) |
-| `move_rotator_failed` | error | Rotator move failed or timed out (the guide stars re-selected and the corrections resumed best-effort when the ladder paused them) |
+| `move_rotator_failed` | error, angle and mechanical_angle (a move that may have left the rotator moving) | Rotator move failed, timed out or was cancelled (the guide stars re-selected and the corrections resumed best-effort when the ladder paused them). After a cancellation, a timeout or a failed `IsMoving` read the event follows once the rotator has stopped, and its angles are where it came to rest, `null` when unknown (see [Rotator Tool Details](#rotator-tool-details)) |
+| `open_cover_started` | calibrator_id | Dust cover begins opening. `calibrator_id` is the resolved calibrator, also when the call addressed its train (see [CoverCalibrator Tool Details](#covercalibrator-tool-details)) |
+| `open_cover_complete` | calibrator_id, status | Cover reports `Open`; `status` is the tool's own, `open` |
+| `open_cover_failed` | error, calibrator_id | Open failed: the device refused it, a cover-state poll failed, the cover was not open within the 60 s ceiling, or the call was cancelled (the cover halted where it is) |
+| `close_cover_started` | calibrator_id | Dust cover begins closing; `calibrator_id` as on `open_cover_started` |
+| `close_cover_complete` | calibrator_id, status | Cover reports `Closed`; `status` is the tool's own, `closed` |
+| `close_cover_failed` | error, calibrator_id | Close failed: the device refused it, a cover-state poll failed, the cover was not closed within the 60 s ceiling, or the call was cancelled (the cover goes on closing) |
 | `plate_solve_started` | document_id, image_path, blind | Plate solve begins; `blind` is the call's own flag, not whether the solve resolved to one |
 | `plate_solve_complete` | ra_center, dec_center, pixel_scale_arcsec, rotation_deg, solver | Plate solve succeeded |
 | `plate_solve_failed` | error | Plate solve failed |
 | `centering_started` | camera_id, ra, dec, tolerance_arcsec, max_attempts | Plate-solve + correct loop begins |
-| `centering_iteration` | camera_id, document_id, residual_arcsec, solved_ra, solved_dec, action | One centering iteration completed |
+| `centering_iteration` | camera_id, document_id, action, and residual_arcsec, solved_ra, solved_dec (a solved frame) or error (an `unsolved` one) | One centering iteration completed; the fields are the iteration's entry in the result's `iterations` (see [`center_on_target` Contract](#center_on_target-contract)) |
 | `centering_complete` | camera_id, final_error_arcsec, attempts, final_ra, final_dec | Centering converged |
 | `centering_failed` | error | Centering failed |
-| `focus_started` | camera_id, focuser_id, position, temperature | Auto-focus begins. The guiding train's metric sweep emits it (with `train_id` and `method: "guider_hfd"`, and a `null` `camera_id`, since nothing is captured), and so does the bracket rp puts around a provider tool declared in a registration's `focus_tools` map (§ [Tool Provider Registration](#tool-provider-registration)): the train's terminal camera and focuser, and the focuser's position and temperature read before the call (`null` when a read fails) |
-| `focus_complete` | camera_id, focuser_id, position, hfr, best_position, best_hfr, confirmed, fit_r_squared, samples_used, attempts, steps | Auto-focus result. `position`/`hfr` are where the focuser ended and the HFR measured there; `best_position`/`best_hfr` are the fit's vertex; `confirmed` says whether the two agree. The guiding train's metric sweep reports `hfd`/`best_hfd` and no `attempts`, since it makes one. Around a `focus_tools` call every field comes from the result's top-level field of the same name — one the result lacks is `null`, `attempts` and `steps` present only when the result carries them; `steps`, present when the run walked a refocus plan ([`get_refocus_plan`](#get_refocus_plan-contract)), lists one `{focuser_id, run_train_id, camera_id, metric, position, hfr, best_position, best_hfr, confirmed, samples_used}` per completed sweep in run order |
-| `focus_failed` | error | Auto-focus failed: the metric sweep's error (§ [`auto_focus` Contract](#auto_focus-contract), Error cases), or, around a `focus_tools` call, the provider's tool error, the cancellation reason, or the unreachable-provider error |
+| `focus_started` | train_id, camera_id, focuser_id, position, temperature | Auto-focus begins. rp emits it in the bracket it puts around a provider tool declared in a registration's `focus_tools` map (§ [Tool Provider Registration](#tool-provider-registration)): the train the call names, its terminal camera and focuser, and the focuser's position and temperature read before the call (`null` when a read fails) |
+| `focus_complete` | train_id, camera_id, focuser_id, position, hfr, best_position, best_hfr, confirmed, fit_r_squared, samples_used, attempts, steps | Auto-focus result. `position`/`hfr` are where the focuser ended and the HFR measured there; `best_position`/`best_hfr` are the fit's vertex; `confirmed` says whether the two agree. Every field comes from the result's top-level field of the same name — one the result lacks is `null`, `attempts` and `steps` present only when the result carries them; `steps`, present when the run walked a refocus plan ([`get_refocus_plan`](#get_refocus_plan-contract)), lists one `{focuser_id, run_train_id, camera_id, position, hfr, best_position, best_hfr, confirmed, samples_used}` per completed sweep in run order |
+| `focus_failed` | train_id, camera_id, focuser_id, error, cancelled | Auto-focus failed: the provider's tool error, the cancellation reason, or the unreachable-provider error. `train_id`, `camera_id` and `focuser_id` are `focus_started`'s; `cancelled` is `true` when the call was cancelled, and `false` otherwise |
 | `guide_started` | recalibrate, settle_pixels, settle_time, settle_timeout | Guiding starting; carries the start's deadline (`max_duration_ms` = `calibration_timeout` + settle_timeout + 15 s, since a start calibrates when the guider holds no calibration it can use) when a settle timeout is resolved |
 | `guide_settled` | rms_ra_px, rms_dec_px, total_rms_px, sample_count | Post-start settle complete |
 | `guide_failed` | error | Guiding start or settle failed |
 | `guide_stopped` | reason (`requested` \| `safety` \| `guider`), stop_reason | Guiding stopped (point event). `guider` is a run that ended without `rp` asking, which the [Guide Run Watch](#guide-run-watch) reports with `stop_reason`: the guider's own reason, `restarted` or `unreachable` (`null` for the other two reasons). A stop of `rp`'s that the guider answers `stop_timeout` has no `guide_stopped`: the caller reports the error |
 | `guide_star_lost` | lost_for_ms | The guider has been in `star_lost` for `star_lost_after` (point event from the [Guide Run Watch](#guide-run-watch); repeats every `star_lost_after` while the loss lasts) |
-| `guide_focus_degraded` | train_id, baseline_hfd, current_hfd, window | The [Guide Focus Watch](#guide-focus-watch)'s trailing HFD median exceeded `baseline × degrade_ratio` (point event; held by `cooldown`). `train_id` names the guiding train (null when the watch runs without one), so a workflow trigger can address the guide-only sweep without knowing the rig |
-| `guide_focus_escalation` | train_id, baseline_hfd, current_hfd | A degradation episode is still degraded `escalation_deadline` after `guide_focus_degraded` — the full refocus of the guiding train's plan is indicated (point event; once per episode). `train_id` names the guiding train (null when the watch runs without one, same as `guide_focus_degraded`) |
+| `guide_focus_degraded` | train_id, baseline_hfd, current_hfd, window | The [Guide Focus Watch](#guide-focus-watch)'s trailing HFD median exceeded `baseline × degrade_ratio` (point event; held by `cooldown`). `train_id` names the guiding train (null when the watch runs without one), so a workflow trigger can address the guiding train's refocus without knowing the rig |
 | `dither_started` | amount_px, amount_arcsec, ra_only, settle_pixels, settle_time, settle_timeout | Dither request sent. The amount is the one sent to the guider: one of `amount_px` and `amount_arcsec`, the other `null`. Carries `max_duration_ms` = settle_timeout + 15 s when a settle timeout is resolved |
 | `dither_settled` | rms_ra_px, rms_dec_px, total_rms_px, sample_count | Post-dither settle complete |
 | `dither_failed` | error | Dither or its settle failed |
@@ -1481,9 +1492,8 @@ identical to MCP clients:
 1. **Built-in tools** — implemented directly in `rp` (hardware primitives,
    image analysis, planner, V-curve auto-focus, iterative centering).
 2. **rp-managed service tools** — built-in tool surface that proxies to a
-   separate process Sentinel supervises: the plate solver, and the guider,
-   whose service is designed and not built (§ [Guider
-   Service](#guider-service)). The MCP tool itself lives in `rp`; the
+   separate process Sentinel supervises: the plate solver, and the guider
+   (§ [Guider Service](#guider-service)). The MCP tool itself lives in `rp`; the
    wrapped logic runs in the supervised service.
 3. **Third-party plugin tools** — aggregated from plugins running their own
    MCP servers. Discovered at startup via `tools/list` and proxied through
@@ -1513,50 +1523,52 @@ Operators can move any tool across the line with `safety.gate`
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared for the whole pipeline (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot and gate permit instead; without it, a capture through a camera a [train lease](#train-lease) reserves waits for the lease to end |
-| `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read once at connect time with the other invariant sensor properties, and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at |
-| `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) reserves, waits for the lease to end |
+| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the gain and the offset when the call names them. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared for the whole pipeline (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
+| `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read once at connect time with the other invariant sensor properties, and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on) |
+| `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
 | `get_focuser_temperature` | Ungated | focuser_id | temperature_c | Read focuser temperature sensor. `temperature_c` is null for a focuser without a probe (its driver answers `Temperature` with `NOT_IMPLEMENTED`); any other failed read is a tool error. An id rp does not know is the tool error `focuser not found: <id>`, which focus-model reads as a mistyped stand-in sensor ([focus-model.md § The temperature source](focus-model.md#the-temperature-source)) |
-| `move_rotator` | Ungated | rotator_id *or* train_id (exactly one), angle | rotator_id, angle, mechanical_angle, moved_trains | Move the rotator to an absolute **sky** angle in degrees (`0.0 ≤ angle < 360.0`, the ASCOM `Position` frame), blocking on `IsMoving` until idle (fixed 120 s ceiling; no predictive deadline — the rotator config has no rate to size one from). `train_id` resolves the train's sole rotator. `moved_trains` lists every train containing the rotator. Moves through one rotator run one at a time, and one of a rotator a [train lease](#train-lease) holds still waits for the lease to end. See [Rotator Tool Details](#rotator-tool-details) |
+| `move_rotator` | Ungated | rotator_id *or* train_id (exactly one), angle, lease_id (optional, a held [train lease](#train-lease)) | rotator_id, angle, mechanical_angle, moved_trains | Move the rotator to an absolute **sky** angle in degrees (`0.0 ≤ angle < 360.0`, the ASCOM `Position` frame), blocking on `IsMoving` until idle (fixed 120 s ceiling; no predictive deadline — the rotator config has no rate to size one from). `train_id` resolves the train's sole rotator. `moved_trains` lists every train containing the rotator. Moves through one rotator run one at a time, and one that names no lease, of a rotator a [train lease](#train-lease) holds, is refused at once, naming the lease. See [Rotator Tool Details](#rotator-tool-details) |
 | `get_rotator_position` | Ungated | rotator_id *or* train_id (exactly one) | rotator_id, angle, mechanical_angle, is_moving | Read the rotator's sky angle, mechanical angle, and motion state |
-| `slew` | Gated | ra, dec, settle_after (optional) | actual_ra, actual_dec | Slew the singular mount to coordinates (blocks until `Slewing == false` plus configured / per-call settle). Tracking must be on; ASCOM error propagates otherwise. Bounded by a **predicted deadline**: `predicted = great-circle(current, target) / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)`. The current pointing is read before the slew to size the deadline; if that read fails it falls back to a 300 s ceiling. On timeout `slew` best-effort aborts (unlike `park`); `predicted`/`max` ride the `slew_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
-| `sync_mount` | Ungated | ra, dec | — | Sync mount position to given coordinates |
+| `slew` | Gated | ra, dec, settle_after (optional), lease_id (optional, a held [train lease](#train-lease)) | actual_ra, actual_dec | Slew the singular mount to coordinates (blocks until `Slewing == false` plus configured / per-call settle). Tracking must be on; ASCOM error propagates otherwise. Bounded by a **predicted deadline**: `predicted = great-circle(current, target) / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)`. The current pointing is read before the slew to size the deadline; if that read fails it falls back to a 300 s ceiling. On timeout `slew` best-effort aborts (unlike `park`); `predicted`/`max` ride the `slew_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
+| `sync_mount` | Ungated | ra, dec, lease_id (optional, a held [train lease](#train-lease)) | — | Sync mount position to given coordinates |
 | `get_mount_position` | Ungated | — | ra, dec | Read the mount's current pointing |
 | `get_tracking` | Ungated | — | tracking, can_set_tracking | Read tracking state and `CanSetTracking` capability; fails loud on read error |
-| `set_tracking` | Gated | enabled | — | Enable or disable sidereal tracking |
-| `park` | Ungated | — | — | Park the mount (blocks polling `AtPark` every 100 ms until it returns `true`). Bounded by a **predicted deadline**: rp can't read the park position via Alpaca, so it sizes a worst-case full-axis traverse — `predicted = 180° / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 2, MIN_PARK_DEADLINE = 60 s)` (falls back to a 300 s ceiling with no mount configured); `predicted`/`max` ride the `park_started` envelope. `AtPark` is the ASCOM-canonical completion signal — `Slewing` is sticky on `MoveAxis` rate state and unrelated `SlewState` activity, so polling it would be over-conservative. Per ASCOM, a successful park clears `Tracking`. Unlike `slew`, does NOT auto-abort on timeout — call `abort_slew` to interrupt a stuck park. Exempt from the [mount motion gate](#mount-motion-gate): a terminal/emergency action must never queue behind an exposure |
-| `unpark` | Gated | — | — | Clear the mount's `AtPark` flag. Returns immediately. Does NOT auto-enable `Tracking`; call `set_tracking` before slewing |
-| `get_park_state` | Ungated | — | at_park, can_park, can_unpark | Read park state and capabilities; fails loud on `AtPark` read error |
-| `abort_slew` | Ungated | — | — | Abort an in-progress mount slew or park. Per ASCOM, only valid while `Slewing == true`; the natural Alpaca error propagates otherwise |
-| `set_filter` | Ungated | filter_wheel_id *or* train_id (exactly one), filter_name, lease_id (optional, a held [train lease](#train-lease)) | filter_wheel_id, filter_name, position | Change filter wheel position: waits out a move already under way, writes the slot, and blocks until the wheel names it, each wait bounded at 60 s (see [Filter Wheel Tool Details](#filter-wheel-tool-details)). `train_id` requires the train to contain exactly one filter wheel — none is an error naming the train, several is ambiguous and also an error (the sole-rotator rule of `move_rotator`, applied to wheels); the result and `filter_switch` event carry the resolved `filter_wheel_id`. Filter changes through one wheel run one at a time; one that names no lease, of a wheel a [train lease](#train-lease) reserves, waits for the lease to end |
+| `set_tracking` | Gated | enabled, lease_id (optional, a held [train lease](#train-lease)) | — | Enable or disable sidereal tracking |
+| `park` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | — | Park the mount (blocks polling `AtPark` every 100 ms until it returns `true`). Bounded by a **predicted deadline**: rp can't read the park position via Alpaca, so it sizes a worst-case full-axis traverse — `predicted = 180° / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 2, MIN_PARK_DEADLINE = 60 s)` (falls back to a 300 s ceiling with no mount configured); `predicted`/`max` ride the `park_started` envelope. `AtPark` is the ASCOM-canonical completion signal — `Slewing` is sticky on `MoveAxis` rate state and unrelated `SlewState` activity, so polling it would be over-conservative. Per ASCOM, a successful park clears `Tracking`. Unlike `slew`, does NOT auto-abort on timeout — call `abort_slew` to interrupt a stuck park. Exempt from the [mount motion gate](#mount-motion-gate): a terminal/emergency action must never queue behind an exposure |
+| `unpark` | Gated | lease_id (optional, a held [train lease](#train-lease)) | — | Clear the mount's `AtPark` flag. Returns immediately. Does NOT auto-enable `Tracking`; call `set_tracking` before slewing |
+| `get_park_state` | Ungated | — | at_park, can_park, can_unpark, park_matches_power_up_pose | Read park state and capabilities; fails loud on `AtPark` read error. `park_matches_power_up_pose` is the mount driver's answer to the read-only `ParkMatchesPowerUpPose` Action when its `SupportedActions` lists it (`star-adventurer-gti`: whether a power cut and power-up seed the mount where it parks); for a mount whose driver does not, it is the mount entry's `power_cut_keeps_pose` when the config sets it, and `null` when it does not. A failed Action read is a tool error ([Power Switching](#power-switching)) |
+| `abort_slew` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | — | Abort an in-progress mount slew or park. Per ASCOM, only valid while `Slewing == true`; the natural Alpaca error propagates otherwise |
+| `set_filter` | Ungated | filter_wheel_id *or* train_id (exactly one), filter_name, lease_id (optional, a held [train lease](#train-lease)) | filter_wheel_id, filter_name, position | Change filter wheel position: waits out a move already under way, writes the slot, and blocks until the wheel names it, each wait bounded at 60 s (see [Filter Wheel Tool Details](#filter-wheel-tool-details)). `train_id` requires the train to contain exactly one filter wheel — none is an error naming the train, several is ambiguous and also an error (the sole-rotator rule of `move_rotator`, applied to wheels); the result and `filter_switch` event carry the resolved `filter_wheel_id`. Filter changes through one wheel run one at a time; one that names no lease, of a wheel a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_filter` | Ungated | filter_wheel_id | filter_name, position | Read current filter |
 | `get_cover_state` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, cover_state | Read the cover state (`NotPresent` \| `Closed` \| `Moving` \| `Open` \| `Unknown` \| `Error`) without actuating anything — e.g. so an orchestrator can restore the state it found. `train_id` resolves the train's cover calibrator; `trains` lists every train containing it. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
-| `close_cover` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, status | Close the dust cover (blocks until closed) |
-| `open_cover` | Gated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, status | Open the dust cover (blocks until open) |
-| `calibrator_on` | Ungated | calibrator_id *or* train_id (exactly one), brightness (optional) | calibrator_id, trains, status, brightness | Turn on flat panel at brightness (0..max_brightness, default max). Blocks until ready |
-| `calibrator_off` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, status | Turn off flat panel. Blocks until off |
-| `get_train_info` | Ungated | train_id | train_id, purpose, focal_length_mm, camera_id, filter_wheel_id, filters, filter_wavelengths_nm, calibrator_id, focusers, terminal_focuser_id, terminal_focuser_shared_with, rotator_id, devices, optics | Describe an optical train without touching any device: the terminal camera, the sole filter wheel with its configured filter names in position order (`filter_wheel_id`, `filters` and `filter_wavelengths_nm` all `null` when the train has none or several; `filter_wavelengths_nm` maps each name to its configured wavelength or `null`), the cover calibrator (`null` when none), the focusers in optical order plus `terminal_focuser_id`, the last of them — the one a focus sweep of the train moves and whose probe a `temperature_changed` names for this train (`null` when the train has no focuser), `terminal_focuser_shared_with`, the ids of the other trains that terminal focuser is a member of, in config order (empty when no other train has it, or the train has no focuser; a focus provider refuses a guiding train's training run on a focuser an imaging train has), the sole rotator (`null` when none or several), the ordered `devices` list as `{id, kind}`, and `optics` — `{focal_length_mm, aperture_mm, obstruction_mm, obstruction_ratio, focal_ratio, pixel_size_um, pixel_scale_arcsec_per_pixel, microns_per_step}`, each `null` when unknown, `obstruction_ratio` being `0.0` on a train with an aperture and no obstruction (see [Train optics](#train-optics)). An unknown train is an error naming it. See [Optical Trains](#optical-trains) |
-| `get_refocus_plan` | Ungated | train_id | train_id, guide_coupled, steps | The dependency-ordered refocus sequence of a train, as a read: `steps` lists `{focuser_id, run_train_id, camera_id, metric}` in run order — the train's shared focusers upstream-first, each run in the train where it is terminal, then the train's own focuser, a guiding-train step last with `metric` `"guide"` and a `null` `camera_id`; `guide_coupled` says whether a capture step moves a focuser the guiding train shares. Nothing moves. An unknown train, or one without focusers, is an error naming it. See the [`get_refocus_plan` Contract](#get_refocus_plan-contract) |
-| `acquire_train_lease` | Ungated | train_id, lease_id, max_duration (optional humantime, default `5m`, at most `10m`) | lease_id, train_id, focuser_id, filter_wheel_ids, held_focuser_ids, held_rotator_ids, cameras, ends_by | Take a train lease for a training run, under an id the caller names: the train's camera slots, the slots of the devices the run moves or holds still, the [guide camera guard](#the-guide-camera-guard) for a guiding train (refused unless the guider is `idle`), and the mount motion gate shared, held until `release_train_lease`, 60 s idle, `ends_by`, the safety transition or shutdown. An overlapping lease or `auto_focus` sweep is refused at once. See [Train Lease](#train-lease) |
-| `release_train_lease` | Ungated | lease_id | released | End a train lease, or the acquire still waiting for it. Never an error: `released` is `false` for an id that holds nothing, and an id rp has not seen is recorded so a later acquire under it is refused. See [Train Lease](#train-lease) |
+| `close_cover` | Ungated | calibrator_id *or* train_id (exactly one), lease_id (optional; a securing call passes every [train lease](#train-lease)) | calibrator_id, trains, status | Close the dust cover (blocks until closed). Emits the `close_cover_started` / `close_cover_complete` / `close_cover_failed` triple. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
+| `open_cover` | Gated | calibrator_id *or* train_id (exactly one), lease_id (optional, a held [train lease](#train-lease)) | calibrator_id, trains, status | Open the dust cover (blocks until open). Emits the `open_cover_started` / `open_cover_complete` / `open_cover_failed` triple. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
+| `calibrator_on` | Ungated | calibrator_id *or* train_id (exactly one), brightness (optional), lease_id (optional, a held [train lease](#train-lease)) | calibrator_id, trains, status, brightness | Turn on flat panel at brightness (0..max_brightness, default max). Blocks until ready |
+| `calibrator_off` | Ungated | calibrator_id *or* train_id (exactly one), lease_id (optional; a securing call passes every [train lease](#train-lease)) | calibrator_id, trains, status | Turn off flat panel. Blocks until off |
+| `get_train_info` | Ungated | train_id | train_id, purpose, focal_length_mm, camera_id, filter_wheel_id, filters, filter_wavelengths_nm, calibrator_id, focusers, terminal_focuser_id, terminal_focuser_shared_with, rotator_id, devices, optics | Describe an optical train without touching any device: the terminal camera, the sole filter wheel with its configured filter names in position order (`filter_wheel_id`, `filters` and `filter_wavelengths_nm` all `null` when the train has none or several; `filter_wavelengths_nm` maps each name to its configured wavelength or `null`), the cover calibrator (`null` when none), the focusers in optical order plus `terminal_focuser_id`, the last of them — the one a focus sweep of the train moves and whose probe a `temperature_changed` names for this train (`null` when the train has no focuser), `terminal_focuser_shared_with`, the ids of the other trains that terminal focuser is a member of, in config order (empty when no other train has it, or the train has no focuser; the focus provider's `determine_filter_offsets` refuses a guiding train whose terminal focuser an imaging train has), the sole rotator (`null` when none or several), the ordered `devices` list as `{id, kind}`, and `optics` — `{focal_length_mm, aperture_mm, obstruction_mm, obstruction_ratio, focal_ratio, pixel_size_um, pixel_scale_arcsec_per_pixel, microns_per_step}`, each `null` when unknown, `obstruction_ratio` being `0.0` on a train with an aperture and no obstruction (see [Train optics](#train-optics)). An unknown train is an error naming it. See [Optical Trains](#optical-trains) |
+| `get_refocus_plan` | Ungated | train_id | train_id, guide_coupled, steps | The dependency-ordered refocus sequence of a train, as a read: `steps` lists `{focuser_id, run_train_id, camera_id}` in run order, each a capture sweep through `camera_id` — the train's shared focusers upstream-first, each run in the train where it is terminal, then the train's own focuser, a guiding-train step last through the guide camera; `guide_coupled` says whether a capture step moves a focuser the guiding train shares. Nothing moves. An unknown train, or one without focusers, is an error naming it. See the [`get_refocus_plan` Contract](#get_refocus_plan-contract) |
+| `acquire_train_lease` | Ungated | lease_id, train_ids, claim_mount (optional, default `false`), idle (optional humantime, default `60s`, at most `1h`), holder (optional label) | lease_id, handle, trains, devices, cameras, mount, idle, holder | Take a workflow's lease on the trains it works with, under an id the caller names: every device of those trains, the cameras behind them, and the mount when `claim_mount` is set, all or none. Held until `release_train_lease`, `idle` with no call under it in flight, the unsafe transition or shutdown. An acquire that shares a device or the mount claim with another lease is refused at once, naming that lease's handle and holder. See [Train Lease](#train-lease) |
+| `renew_train_lease` | Ungated | lease_id | lease_id, idle | Start a held lease's idle window again without a call under it. A lease that is not held is refused with `lease '<lease_id>' is not held: <why>`. See [Train Lease](#train-lease) |
+| `release_train_lease` | Ungated | lease_id *or* handle (exactly one) | released | End a train lease, or the acquire still waiting for it: by its id, as its holder does, or by its handle, an operator's force release. A call that names both or neither is a tool error; otherwise it is never one: `released` is `false` for an id or a handle that holds nothing, and an id rp has not seen is recorded so a later acquire under it is refused. See [Train Lease](#train-lease) |
+| `list_train_leases` | Ungated | — | leases: [{handle, trains, mount, holder, granted_at, last_call_at, in_flight}] | Every live train lease, by its handle, never by its id. See [Train Lease](#train-lease) |
 
 **Cooling** (see [Camera Cooling](#camera-cooling))
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `start_cooldown` | Ungated | — | cameras | Run the setpoint-ladder cooldown pass for every camera with a `cooler_targets_c` ladder, in the background; returns the camera ids it is driving (empty when no camera has a ladder). Idempotent: a running pass is left alone, a cooler already regulating at a ladder rung is adopted without re-selection, a running warm-up is cancelled and superseded |
-| `start_warmup` | Ungated | — | cameras | Ramp every camera `rp` is cooling warm (+5 °C steps, then cooler off), in the background; returns the camera ids it is warming (empty when `rp` commands none). Idempotent: a running ramp is left alone |
+| `start_cooldown` | Ungated | lease_id (optional, a held [train lease](#train-lease)) | cameras | Run the setpoint-ladder cooldown pass for every camera with a `cooler_targets_c` ladder, in the background; returns the camera ids it is driving (empty when no camera has a ladder). Idempotent: a running pass is left alone, a cooler already regulating at a ladder rung is adopted without re-selection, a running warm-up is cancelled and superseded |
+| `start_warmup` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | cameras | Ramp every camera `rp` is cooling warm (+5 °C steps, then cooler off), and every camera with a setpoint ladder whose cooler reads running (`CoolerOn`, or `CoolerPower` above 0) though `rp` holds no record of cooling it, in the background; returns the camera ids it is warming (empty when there are none). Idempotent: a running ramp is left alone |
 
 **Guider**
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `start_guiding` | Gated | recalibrate (optional), settle_pixels / settle_time / settle_timeout (optional; per-call > `equipment.mount.guiding` config > service default, field by field) | state, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, sample_count | Start guiding and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use; what a start keeps of a run it finds is in [guider.md § `guiding/start`](guider.md#post-apiv1guidingstart). Refused when the guider's camera or mount is not the one `rp` holds (§ [Guider Service](#guider-service)), and at once while a capture through the guide camera or a guiding train's lease holds the [guide camera guard](#the-guide-camera-guard) |
-| `stop_guiding` | Ungated | — | state | Stop the guider's run or loop and block until its exposure has ended and no pulse is in flight (idempotent) |
-| `dither` | Gated | pixels (optional; falls back to the guiding config's `dither_pixels`), unit (optional: `guide_px` default \| `main_px` \| `arcsec`), ra_only (optional), settle_* as in `start_guiding` | as `start_guiding` | Move the guider's lock and block until re-settled. `unit` says how the per-call `pixels` amount is read — see the note below. The guider refuses a dither outside `guiding`, a paused or star-lost run included. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
-| `pause_guiding` | Ungated | full (optional) | state | Pause guide corrections (e.g., during readout); `full` also stops the guide frames |
-| `resume_guiding` | Gated | — | state | Resume paused guiding; `state` is `guiding`, or `star_lost` when the run is in it |
+| `start_guiding` | Gated | recalibrate (optional), settle_pixels / settle_time / settle_timeout (optional; per-call > `equipment.mount.guiding` config > service default, field by field), lease_id (optional, a held [train lease](#train-lease)) | state, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, sample_count | Start guiding and block until settled. The guider selects its guide stars, and calibrates first when it holds no calibration it can use; what a start keeps of a run it finds is in [guider.md § `guiding/start`](guider.md#post-apiv1guidingstart). Refused when the guider's camera or mount is not the one `rp` holds (§ [Guider Service](#guider-service)), at once without the lease when a [train lease](#train-lease) holds the guiding train or claims the mount, and at once while a capture through the guide camera holds the [guide camera guard](#the-guide-camera-guard), until stage L6 retires it |
+| `stop_guiding` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | state | Stop the guider's run or loop and block until its exposure has ended and no pulse is in flight (idempotent) |
+| `dither` | Gated | pixels (optional; falls back to the guiding config's `dither_pixels`), unit (optional: `guide_px` default \| `main_px` \| `arcsec`), ra_only (optional), settle_* as in `start_guiding`, lease_id (optional, a held [train lease](#train-lease)) | as `start_guiding` | Move the guider's lock and block until re-settled. `unit` says how the per-call `pixels` amount is read — see the note below. The guider refuses a dither outside `guiding`, a paused or star-lost run included. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
+| `pause_guiding` | Ungated | full (optional), lease_id (optional; a securing call passes every [train lease](#train-lease)) | state | Pause guide corrections (e.g., during readout); `full` also stops the guide frames |
+| `resume_guiding` | Gated | lease_id (optional, a held [train lease](#train-lease)) | state | Resume paused guiding; `state` is `guiding`, or `star_lost` when the run is in it |
 | `get_guiding_stats` | Ungated | — | state, guiding, settling, pixel_scale_arcsec, rms_ra_px, rms_dec_px, total_rms_px, rms_ra_arcsec, rms_dec_arcsec, total_rms_arcsec, snr, star_mass, star_count, sample_count, last_stop | Read the guider's current statistics (cheap; safe to poll): the fields of [guider.md § `GET /api/v1/guiding/stats`](guider.md#get-apiv1guidingstats) without the running totals |
 
 The settle thresholds `rp` sends, and the RMS its events report, are
@@ -1596,11 +1608,15 @@ block is absent.
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `disconnect_device` | Ungated | device_id (a roster id, or `mount`) | device_id, kind, close (`closed` \| `timed_out` \| `failed` \| `no_session`), error (when `failed`) | Hold the device out of the reconnect supervisor, then send its driver `Connected = false` within a 10 s deadline; the hold-out stands whatever the close does |
-| `connect_device` | Ungated | device_id (a roster id, or `mount`) | device_id, kind, connected | Release the hold-out and connect the device now with the full connect budget; a live session is confirmed and left as it is, never cycled |
-| `get_switch` | Ungated | switch_id, output (optional) | switch_id, outputs: \[{name, index, can_write, on, value, mapped, protected, devices: \[{device_id, kind, connected, held_out}\]}\], unmatched | Read one output of a power box, or all of them, with the power map's devices and protection beside each |
-| `set_switch` | Ungated | switch_id, output, on | switch_id, output, on | Switch a mapped output on or off; off is refused on a protected output and while a device on it is not held out |
-| `restart_service` | Ungated | device_id (a roster id, or `mount`) | device_id, service, devices, restart (`restarted` \| `timed_out`) | Have the driver service that serves the device restart, once every device `rp` has on it is held out, and wait up to 60 s for its new process to answer |
+| `disconnect_device` | Ungated | device_id (a roster id, or `mount`), lease_id (optional, a held [train lease](#train-lease)) | device_id, kind, close (`closed` \| `timed_out` \| `failed` \| `no_session`), error (when `failed`) | Hold the device out of the reconnect supervisor, then send its driver `Connected = false` within a 10 s deadline; the hold-out stands whatever the close does |
+| `connect_device` | Ungated | device_id (a roster id, or `mount`), lease_id (optional, a held [train lease](#train-lease)) | device_id, kind, connected | Release the hold-out and connect the device now with the full connect budget; a live session is confirmed and left as it is, never cycled |
+| `get_switch` | Ungated | switch_id, output (optional) | switch_id, outputs: \[{name, index, can_write, on, value, mapped, protected, daily, devices: \[{device_id, kind, connected, held_out}\]}\], unmatched | Read one output of a power box, or all of them, with the power map's devices, protection and `daily` mark beside each |
+| `set_switch` | Ungated | switch_id, output, on, lease_id (optional, a held [train lease](#train-lease)) | switch_id, output, on | Switch a mapped output on or off; off is refused on a protected output and while a device on it is not held out |
+| `restart_service` | Ungated | device_id (a roster id, or `mount`), lease_id (optional, a held [train lease](#train-lease)) | device_id, service, devices, restart (`restarted` \| `timed_out`) | Have the driver service that serves the device restart, once every device `rp` has on it is held out, and wait up to 60 s for its new process to answer |
+| `get_power_map` | Ungated | — | outputs: \[{switch_id, output, daily, protected, on, devices: \[{device_id, kind, connected, held_out}\]}\] | Read every mapped output of every power box; `on` is `null` for a box `rp` cannot read or one that reports no switch for the output |
+| `power_up` | Ungated | outputs (optional: \[{switch_id, output}\]; absent, every `daily` output; `[]`, none), settle (optional humantime, default `30s`, at most `5m`), lease_id (optional, a held [train lease](#train-lease)) | outputs: \[{switch_id, output, on, switched, error}\], services: \[{service, devices, restart, error}\], devices: \[{device_id, kind, connected, error}\] | Switch the outputs on, wait `settle`, restart once each service with a device on them and connect every device on those services; a failed step is reported and the call goes on |
+| `power_down` | Ungated | outputs (optional: \[{switch_id, output}\]; absent, every `daily` output; `[]`, none), lease_id (optional, a held [train lease](#train-lease)) | outputs: \[{switch_id, output, on, error}\], devices: \[{device_id, kind, close}\] | Hold out every device on the outputs, then switch them off; reads no cooler and no park state |
+| `check_camera` | Ungated | camera_id, duration (optional humantime, default `1s`), lease_id (optional, a held [train lease](#train-lease)) | camera_id, verdict (`ok` \| `wedged` \| `unavailable`), elapsed_s, error (when `unavailable`) | Take one dark test exposure, keep nothing, and say whether the camera is wedged: late past `capture`'s advisory maximum, not ready by its readout backstop, or all zero |
 
 **Compute (image analysis)**
 
@@ -1632,8 +1648,7 @@ boundary — but expose the same MCP tool surface as any other tool.
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `auto_focus` | Ungated | train_id (the guiding train); step_size, half_width, min_fit_points, confirmation_tolerance (all optional, each falling back to the guiding train's `auto_focus` config block) | best_position, best_hfd, fit_r_squared, confirmation, confirmed, final_position, final_hfd, samples_used, curve_points, temperature_c | The guiding train's guide-metric V-curve sweep: the median HFD of fresh guide frames per position, the hyperbola fitted, the fitted position confirmed with one more sample set and the best measured sample taken when the confirmation fails. Requires active guiding; never captures through the guide camera; refuses an imaging train, which the focus-model provider's `focus_train` focuses, and a focuser an imaging train holds. The sweep enters the [train lease](#train-lease) reservation table for its length, so it is refused at once when a lease holds its camera or focuser. See [`auto_focus` Contract](#auto_focus-contract). |
-| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. `train_id` resolves the train's terminal camera. Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
+| `center_on_target` | Gated | camera_id *or* train_id (exactly one), ra, dec, duration, tolerance_arcsec, max_attempts, binning (optional), lease_id (optional, a held [train lease](#train-lease)) | final_error_arcsec, attempts, final_ra, final_dec, iterations | Iterative `capture` + `plate_solve` + `sync_mount` + `slew` loop until residual ≤ `tolerance_arcsec`. A frame the solver finds no solution for uses up an attempt and the loop takes the next one; an error the loop ends with carries the iterations so far. `train_id` resolves the train's terminal camera. Carries an **advisory outer-loop deadline** on `centering_started`: `per_iter = duration + centering.solve_time_estimate + centering.slew_overhead_estimate`, `predicted = per_iter`, `max = max_attempts × per_iter`. The watchdog tracks only this outer loop; each inner `slew`/`capture` carries its own deadline, and each takes the [mount motion gate](#mount-motion-gate) in its own mode (slews exclusive, imaging-train captures shared). See [`center_on_target` Contract](#center_on_target-contract). |
 
 **Planner — Ephemeris primitives**
 
@@ -1652,7 +1667,7 @@ hours, `dec` is degrees. See
 | `compute_meridian_flip` | ra, dec, time, side_of_pier | time_to_flip_seconds | Time-to-flip from current side of pier (seconds) |
 | `get_sun_position` | time (optional) | ra_hours, dec_degrees, altitude_degrees, azimuth_degrees | Sun position |
 | `get_twilight` | date (UTC), kind | kind, begin_utc, end_utc | Civil / nautical / astronomical twilight window |
-| `get_moon_position` | time (optional) | ra_hours, dec_degrees, altitude_degrees, azimuth_degrees, phase_degrees, illumination_fraction | Moon position + Sun-Moon elongation (phase) |
+| `get_moon_position` | time (optional) | ra_hours, dec_degrees, altitude_degrees, azimuth_degrees, phase_degrees, illumination_fraction | Geocentric Moon position + topocentric alt/az + Sun-Moon elongation (phase) |
 | `compute_moon_separation` | ra, dec, time (optional) | separation_degrees | Angular separation between target and Moon |
 | `get_local_sidereal_time` | time (optional) | lst_hours | Local sidereal time at the configured site |
 | `get_site` | — | latitude_degrees, longitude_degrees | The configured observer site (cross-checked against the mount on connect when the mount reports one); lets a plugin source coordinates instead of duplicating them |
@@ -1809,11 +1824,37 @@ filename token record.
 
 The phase is raced against cancellation the same way the motion-gate
 acquire is ([In-Flight Tool Calls](#in-flight-tool-calls)). These are
-up to nine device round-trips, and a camera slow to answer them would
-otherwise let a cancelled call go on to start a real exposure and
-notice only at its first readout poll. Abandoning the writes half-done
-is safe: nothing has been exposed, and the next capture writes all four
-properties again from scratch.
+up to nine device round-trips, thirteen with a gain and an offset, and a
+camera slow to answer them would otherwise let a cancelled call go on to
+start a real exposure and notice only at its first readout poll.
+Abandoning the writes half-done is safe: nothing has been exposed, and
+the next capture writes all four geometry properties again from scratch.
+A gain or an offset written before the cancel stays on the camera, as
+another client's would, and the next capture records what it reads.
+
+**Gain and offset.** `capture` takes an optional `gain` and an optional
+`offset`, integers written to the camera's `Gain` and `Offset` as the
+driver takes them: the value, or, for a driver in ASCOM's gain-index
+mode, the index into its `Gains` list. When the call names them, two
+steps follow the four above:
+
+5. `Gain`, then `Offset`, each that the call names.
+6. Read each back. A read that fails, or reads back another value,
+   fails the capture here, before anything is exposed, as a binning
+   read back does: a frame at a gain nobody asked for would be recorded
+   as the one asked for.
+
+A driver that does not implement the property fails a capture that
+names it, with a tool error naming the property. A value the driver
+refuses fails the capture with the driver's error. A call that names
+neither writes neither: the camera keeps what the last client left on
+it, and the document records what was read
+([Core Fields](#core-fields-owned-by-rp)). A client whose frames must
+match frames taken at known settings names both. The guide camera's
+dark library is one: its darks must be at the gain and offset of the
+guider's frames ([guide-darks.md](guide-darks.md)). The writes are part
+of the geometry phase, before `exposure_started`, and are raced against
+cancellation with it.
 
 `center_on_target` takes the same optional `binning` and captures
 through this same path; see its contract. It validates it against the
@@ -1860,6 +1901,10 @@ Captures through different cameras never wait for each other.
   anything is written to the camera. A guider that restarts mid-exposure does
   not end the capture: a guider starts idle and exposes only when
   asked. With no guider configured the capture runs as any other.
+  Stage L6 retires the guard ([Train Lease](#train-lease)): a lease
+  keeps other workflows off the guiding train, and a workflow that
+  captures through the guide camera while it guides stops guiding
+  first.
 - **Cancel-aware.** The wait is raced against the call's cancellation,
   like the motion-gate acquire ([In-Flight Tool
   Calls](#in-flight-tool-calls)). A call cancelled while it waits — its
@@ -1886,10 +1931,10 @@ Captures through different cameras never wait for each other.
   exposure started, or after the frame was ready, has nothing to wind
   down and gives the slot back at once.
 - **Under a train lease.** A capture that names a held
-  [train lease](#train-lease) runs under the lease's slot and gate
-  permit instead of taking them. One that names no lease, through a
-  camera a lease reserves, waits for the lease to end before it takes
-  the slot.
+  [train lease](#train-lease) runs under the lease's slot instead of
+  taking one, and takes the motion gate shared as any capture does. One
+  that names no lease, through a camera a lease holds or drains, is
+  refused at once, naming the lease, before it takes the slot.
 - **Session read after the wait.** The camera's handle and its
   connect-time metadata are read once the capture holds the camera, so
   one queued across a reconnect exposes on the re-established session
@@ -1904,10 +1949,10 @@ Captures through different cameras never wait for each other.
   the queue.
 - **Bounded.** The wait adds no timeout of its own, and needs none:
   the capture ahead holds the slot for at most its `duration` plus the
-  readout backstop and its download, and a train lease holding the
-  camera for at most its `max_duration` plus its last call's own
-  deadline. A wedged exposure therefore holds up its camera's next
-  capture for that long, and no other camera's.
+  readout backstop and its download. A train lease holding the camera
+  is no wait: a capture without it is refused. A wedged exposure
+  therefore holds up its camera's next capture for that long, and no
+  other camera's.
 
 The slot serializes `rp`'s own captures; it cannot hold a client
 outside `rp`. A NINA session, a ConformU run or a probe exposing
@@ -1956,6 +2001,16 @@ template). The slug is resolved against the target store (an unknown
 slug or an absent store both error); `capture` denormalizes
 `slug`/`display_name`/`ra_hours`/`dec_degrees` onto the document's
 `target` field (§ Exposure Document).
+
+`capture` resolves the target **before** it claims the camera, so
+before any frame geometry write, `exposure_started` or
+`StartExposure`. An invalid slug, an unknown slug, an absent store and
+a `Light` frame with no target are all known from the request and the
+store alone, so each is refused before the shutter opens, with no
+`exposure_started`/`exposure_failed` pair, rather than at the end of an
+exposure it would cost — on a 1-hour sub, the hour. The document
+carries the row as it read at that moment: a target edited or removed
+while the frame exposes changes nothing about the frame.
 
 When `frame_type` is `Dark`/`Flat`/`Bias` (calibration frames —
 `calibrator-flats`' `take_flats` and any future dark/bias capture
@@ -2139,8 +2194,8 @@ the move. A second `set_filter` through the wheel waits its turn, raced
 against its own cancellation. A cancelled call gives the slot back at
 once, and the wheel finishes its move on its own; the next call's wait
 before its write covers that move. A [train lease](#train-lease) takes
-the slot of every wheel in its train: a call that names the lease runs
-under it, and one that names none waits for the lease to end.
+the slot of every wheel in its trains: a call that names the lease runs
+under it, and one that names none is refused at once, naming the lease.
 
 #### CoverCalibrator Tool Details
 
@@ -2188,18 +2243,37 @@ OAG guide train went dark too (the `moved_trains` precedent of
 exposes the optics); the other four are ungated — reads, protective
 or indoor — whichever way they are addressed.
 
+**A cover move is an operation.** `open_cover` and `close_cover` each
+emit a lifecycle triple ([Events](#events)): `open_cover_started`, then
+`open_cover_complete` or `open_cover_failed`, under one `operation_id`,
+and the same for `close_cover`. Every event of the triple names the
+resolved `calibrator_id`, whichever way the call addressed it, so a
+client that did not make the move learns that the cover moved: a caller
+retrying a cover that failed to open can stop once a run has moved that
+cover itself, closed for darks or panel flats, rather than reopen it
+mid-frame. A call refused before the device is touched — addressing
+that does not resolve, an unknown calibrator, one not connected, or a
+gated `open_cover` refused as `SafetyUnsafe` — emits no event: nothing
+moved. `open_cover_started` and `close_cover_started` carry no deadline
+fields, because a move's only bound is the fixed 60 s ceiling, not a
+prediction ([Event Envelope](#event-envelope)); the Sentinel watchdog
+tracks the move open with no timer, and the ceiling ends it.
+
 #### Rotator Tool Details
 
 `move_rotator` moves the rotator to an absolute **sky** angle — the
 ASCOM `Position` frame, which honors any sync offset the driver
 holds — in degrees, `0.0 ≤ angle < 360.0`. The angle is validated
 before any motion; a non-finite or out-of-range value errors without
-touching the device. The tool then polls `IsMoving` every 100 ms
+touching the device. The range admits `-0.0`, which the tool takes as
+`0.0`, so neither the device nor the `move_rotator_started` event is
+handed a negative zero. The tool then polls `IsMoving` every 100 ms
 until idle, bounded by a fixed 120 s ceiling: the rotator config has
 no rate to size a prediction from, so the `move_rotator_started`
 envelope carries no `predicted_duration_ms`/`max_duration_ms`.
 On idle it reads back `Position` and `MechanicalPosition` for the
-result.
+result. A rotator still moving at the ceiling is halted, and the call
+is the timeout error.
 
 `moved_trains` on the result lists every optical train containing
 the rotator — the trains whose field orientation the move changed.
@@ -2220,9 +2294,12 @@ knows the angle has changed
 2. Read the pre-move sky angle, then run the move as usual.
 3. **Calibration decision.** At or below
    `equipment.mount.guiding.recalibrate_above_deg` (default 5°) of
-   |Δθ| (the sky-angle change, folded to [0°, 180°]) the guider's
-   calibrations are kept: the cross-axis leak (sin Δθ) sits inside
-   guiding's noise floor. Above it `rp` empties the guider's
+   |Δθ| (the sky-angle change, folded to [0°, 180°] and rounded to
+   0.01°) the guider's calibrations are kept: the cross-axis leak
+   (sin Δθ) sits inside guiding's noise floor. The rounding keeps the
+   binary residue of a difference out of the decision: unrounded, a
+   turn from 3.05° to 8.05° computes as 5.000000000000001° and would
+   count as above a 5° threshold. Above it `rp` empties the guider's
    calibration store, whether the guider guides or not: the guider
    keeps its records from run to run. The guider refuses the clear
    in a run state, so `rp` stops a run first.
@@ -2236,6 +2313,12 @@ knows the angle has changed
    [check of the guider's devices](#guider-service) runs first, and a
    capture through the guide camera that holds the
    [guide camera guard](#the-guide-camera-guard) refuses it at once.
+   A ladder that will bring a run back to guiding, the resume or the
+   start, meets the [train lease](#train-lease)'s rule for guiding
+   before step 1 pauses anything: while a lease other than the one the
+   call carries holds or drains the guide camera or claims the mount,
+   the call is refused at once, naming that lease, and nothing is
+   paused or moved.
 
 A run that step 1 finds paused, star-lost or calibrating is not
 paused, and step 4 leaves it alone: above the threshold it is stopped
@@ -2254,7 +2337,8 @@ above the threshold is such a failed clear. With no guider configured
 the move runs bare. The result gains `guiding_ladder`: `null` when
 the guiding train did not turn or no guider is configured, else
 `{ "delta_deg": number, "calibration_cleared": bool,
-"guiding_restarted": bool }`.
+"guiding_restarted": bool }`, where `delta_deg` is the |Δθ| the
+decision was made on, to 0.01°.
 
 Both rotator tools address the device as `rotator_id` *or*
 `train_id` — exactly one; passing both or neither is an error.
@@ -2266,9 +2350,28 @@ the caller for the explicit `rotator_id`.
 **One rotation at a time.** Each rotator has a slot, and `move_rotator`
 holds it for the whole call, the rotate-while-guiding ladder included.
 A second `move_rotator` through the rotator waits its turn, raced
-against its own cancellation. A [train lease](#train-lease) holds every
-rotator in its train still: `move_rotator` takes no `lease_id`, and a
-rotation of a rotator a lease reserves waits for the lease to end.
+against its own cancellation. A [train lease](#train-lease) takes the
+slot of every rotator in its trains: a rotation that names the lease
+runs under it, and one that names none is refused at once, naming the
+lease.
+
+**Kept while a move that may still be moving winds down.** As with a
+focuser (§ [Focuser Tool Details](#focuser-tool-details)), three ends
+leave the rotator possibly moving: a cancellation and the 120 s
+ceiling, both of which send `Halt`, and an `IsMoving` read that fails.
+Such a move answers its caller as any failed move does, after the
+ladder's re-selection and resume. It keeps the rotator's slot until
+the rotator reads not moving, reading `IsMoving` every 100 ms, and at
+most until the later of the 120 s ceiling, counted from its
+`MoveAbsolute`, and 5 s after its answer. A rotator does not stop the
+moment its `Halt` returns, and one that does not implement `Halt`
+goes on to its target. A rotation queued behind the move therefore
+starts only once the rotator has stopped. A `Halt` that fails is
+logged as a warning. At the bound the slot is released with a
+warning. `move_rotator_failed` is emitted just before the slot goes
+back and carries `angle` and `mechanical_angle`, where the rotator
+came to rest: `null` when it still read moving, or could not be read,
+at the bound, or its angles could not be read once it stopped.
 
 #### Focuser Tool Details
 
@@ -2287,20 +2390,48 @@ expires while
 the device is idle but short of the target, the call succeeds with
 the position the device actually reports (`actual_position` is
 always the read-back, never the request) and the shortfall is
-logged; a device still moving at the deadline is the timeout error.
-The same settle rule governs every focuser move rp makes on its own
-behalf: the guide-train `auto_focus` sweep's steps and final move.
+logged; a device still moving at the deadline is halted, and the call
+is the timeout error (below).
 
 **One move through a focuser at a time.** Each focuser has a slot, and
 a move holds it from its plan (the pre-move position read) to its last
-leg's settle. A second `move_focuser`, or a step of `auto_focus`,
-through a focuser whose slot is held waits its turn,
+leg's settle. A second `move_focuser` through a focuser whose slot is held waits its
+turn,
 raced against its own cancellation as a capture's wait for its camera
-is. A cancelled move halts the focuser and gives the slot back once the
-halt has been sent, so a put-back queued behind it starts from where
-the focuser stopped. A [train lease](#train-lease) takes the slot of
-every focuser it moves or holds still: a move that names the lease runs
-under it, and one that names none waits for the lease to end.
+is. A [train lease](#train-lease) takes the slot of every focuser in
+its trains: a move that names the lease runs under it, and one that
+names none is refused at once, naming the lease.
+
+**Kept while a move that may still be moving winds down.** Three ends
+leave the focuser possibly moving: a cancellation, which sends `Halt`;
+a leg still moving at its deadline, which sends `Halt` too, as a
+slew's timeout sends `AbortSlew`; and an `IsMoving` read that fails,
+which leaves the focuser's state unknown. Such a move answers its
+caller at once, with `cancelled: <reason>` or its error. It keeps the
+focuser's slot until the focuser reads not moving, reading `IsMoving`
+every 100 ms, and at most until the later of two bounds: the move's
+ceiling, and 5 s after its answer. The ceiling is the legs' deadlines
+summed from the start of the first leg, which is the
+`max_duration_ms` of its `move_focuser_started`, or the 120 s
+fallback ceiling when that envelope carries none. The 5 s gives a
+`Halt` sent at a deadline time to land. A focuser does not stop the
+moment its `Halt` returns. A ZWO EAF reads moving for about 165 ms
+afterwards, and refuses a `Move` sent in that window, or, sent at
+once, answers it without an error and never makes it. So a put-back
+queued behind such a move starts only once the focuser has stopped,
+and from where it stopped. A focuser that does not implement `Halt`,
+which ASCOM permits, goes on to the leg's target, and the ceiling
+covers that travel. A `Halt` that fails is logged as a warning, since
+the motion may not have stopped. At the bound the slot is released
+with a warning, so every wait behind it stays bounded. A move under a train lease keeps its call
+under the lease as long, so the lease keeps the focuser too.
+`move_focuser_failed` is emitted just before the slot goes back, so it
+precedes the `move_focuser_started` of a move queued behind it, and it
+carries `position`, where the focuser came to rest: `null` when the
+focuser still read moving, or could not be read, at the bound, or its
+position could not be read once it stopped. A move cancelled before its first `Move`, or between its legs,
+has nothing in flight: the focuser reads idle at the first read, and
+the event carries where it stands.
 
 **Travel bounds.** Every move rp makes through a focuser stays inside
 its travel bounds. ASCOM fixes an absolute focuser's travel: "The
@@ -2382,9 +2513,7 @@ beside `actual_position`. Without the block every move is
 single-leg and the flag is `false`.
 
 The compensation applies wherever rp moves a focuser, and the
-guide-train `auto_focus` orders its sweep grid to match `approach`
-(see the [`auto_focus` Contract](#auto_focus-contract)), as the
-focus-model provider's sweep does: every sample and the final move
+focus-model provider orders its sweep grid to match `approach`: every sample and the final move
 then arrive from the same side, and the sweep's own steps never
 trigger the overshoot. Enable a focuser hub's firmware
 compensation *or* this block, not both — stacked overshoots double
@@ -2512,7 +2641,17 @@ neighbours.
    of a window's pixels above `background_mean + 2 × background_stddev`,
    capped at the threshold: at least five in a window on the pixel grid
    (in a full window, its median), and at least six in a window on every
-   second row and column. Windows are clipped at the frame's edge. A hot
+   second row and column. Windows are clipped at the frame's edge. The
+   same test is made against the sky around the pixel, and a pixel it
+   finds hot is hot too. That sky is the median of the 80 pixels on the
+   square ring 10 px from the pixel along a row or a column, those inside
+   the frame. Its noise is the median absolute deviation of the sums of
+   the ring's 40 pairs of opposite pixels × 1.4826 / √2, and at least
+   `background_stddev`; where part of the ring lies outside the frame, it
+   is `background_stddev`. Against it a pixel above the detection
+   threshold is hot when it is also above that sky by `threshold_sigma` ×
+   its noise and no window holds a body above that sky plus 2 × its
+   noise, capped likewise. A hot
    pixel is replaced by the median of the pixels of the grid window
    centred on it that are not hot (the lower of the two middle values
    for an even count), or by `background_mean` when all of them are.
@@ -2602,7 +2741,8 @@ at best focus. PixInsight's star detector and Hocus Focus also remove
 hot pixels before they blur, for the same reason.
 
 A structure of up to four bright pixels holds no body, so single hot
-pixels, pairs and 2×2 clusters are removed. A star with at least five
+pixels, pairs and 2×2 clusters are removed, whatever the light elsewhere
+in the frame. A star with at least five
 pixels above the body level in one 3×3 window, or six in one on every
 second row and column, keeps every pixel: a window around its core holds
 its body, and so does a window around the core side of every pixel of
@@ -2638,20 +2778,60 @@ on that spacing completes a body and is kept. Measured on rig2's mono
 frames (18 frames, three parameter sets, 16,514 stars), six adds, drops
 or changes the measurement of 0.4% of the stars, five of 1%.
 
-**Why the HFR floor.** The body level is measured from the frame's
-global background, so where the sky is brighter than the frame's mean,
-in a gradient, a hot pixel's windows can reach the body level and the
-pixel survives suppression. It survives as a single bright pixel whose
-HFR is close to 0, and the floor removes it. A window built on the local
-background instead does not let it through, but on rig2's frames it
-keeps only 23–57% of the stars on a frame of defocused donuts, whose
-annulus raises the local background. On rig2's frames the floor removes 14–103 such
-detections per frame. In a frame taken hours or days later, 96–100% of
-them are bright at the same sensor pixel, as a hot pixel is; for the
-stars that rate is 0–5%. The floor also catches a cosmic-ray hit.
+**Why the sky around a pixel.** The frame's background describes the
+sky only where the frame is lit evenly. Where the sky is more than 2σ
+above the frame's mean (a gradient, amp glow, moonlight, or the edge of
+a cover or a dome in the light path), every window around a hot pixel
+holds a body against the frame's background, and that test keeps the
+pixel. A single one carries half its component's flux and the HFR floor
+would remove it, but a pair measures an HFR near 0.5 px, which the
+floor passes: on a frame where it is the only detection, a guider would
+select it as a guide star, and on a defocused star's wing an aperture
+would measure it as part of the star. Against the sky around it such a
+structure holds no body. The ring lies beyond every window that
+contains the pixel, which reach 4 px, and beyond the core of a star a
+few pixels across. The noise is the ring's own, at least the frame's,
+read from sums of opposite pixels, in each of which a plane's slope
+cancels: the ring's pixels themselves spread about their median by
+14.8 × a gradient's slope per pixel, which on a steep gradient would
+lift the threshold above a hot pair. Its own, because brighter sky is
+noisier: on rig2's guide frames with a patch
+lit 3–4σ above the rest around a hot pair and over twice as noisy, the
+pair is detected in 59–88% of the frames against the frame's background
+alone, in 32–41% with the frame's σ above the ring's median, and in
+2–4% with the ring's own noise. Only a pixel above the threshold
+measured from the sky around it is judged against that sky:
+where a defocused star's annulus fills the ring, the annulus holds no
+body above the ring's median, but its pixels are not above that
+threshold either. Judging the body against the ring while the frame's
+threshold picks the pixels removes them instead: on rig2's 2026-09-08
+coarse sweep at `threshold_sigma 8`, `min_area 6` and `max_area 5000`,
+the frame 800 steps outside focus then measures none of its three stars,
+and the defocused samples' HFR reads up to 15% high.
+
+**Measured on rig2, the sky around a pixel.** On rig2's QHY600M frames
+at bin 1 (79 from 2026-09-08 and 2026-09-26, 66 from 2026-11-05), at
+`threshold_sigma` 5, 8 and 10, the test against the sky around a pixel
+drops 0.03–0.4% of the stars that the test against the frame's
+background admits. They are hot pixels on sky above the frame's mean,
+and apertures that a hot pixel seeded on a glow below the threshold.
+It moves no frame's aggregate HFR by more than 1.7%, except at
+`threshold_sigma 5` and `max_area 500` on defocused frames whose stars
+at that size were hot pixels, and no sweep's fitted vertex by more than
+a step. On 1,441 bin-2 frames of rig2's QHY5III678M guide camera from
+one night, the guider selects the same guide stars in every frame.
+
+**Why the HFR floor.** The floor removes what suppression keeps that
+carries its light in one pixel: a hot pixel beside a star's body or
+where the sky changes within 10 px of it, a cluster of five or more
+whose flux sits in one pixel, and a cosmic-ray hit. On rig2's bin-1
+frames at `threshold_sigma` 5 and 8 it removes 0–56 detections per
+frame. In a frame taken on another night, 98–100% of them are bright at
+the same sensor pixel, as a hot pixel is; for the stars that rate is
+0.3–1.8%.
 
 **Measured on rig2's QHY600M** (uncooled, 530 mm). The nine sweep frames of one
-2026-09-26 `auto_focus` run plus its confirmation frame were measured at
+2026-09-26 focus run plus its confirmation frame were measured at
 `threshold_sigma 8`, `min_area 6`, `max_area 2000`, over their
 components (steps 1–8). Without step 3 and the HFR floor, every frame
 reported 566–747 detections with a median component HFR of
@@ -2711,8 +2891,8 @@ measure its HFR within 0.01 px. The fragments whose
 aperture does not grow are spots on the flat disc, where the annulus
 lies on the star itself and the aperture flux is a few hundred ADU;
 they settle inside the star's aperture and are dropped with the
-others. The frame reports 83 detections, at a median component HFR of
-1.43 px, and 7 stars, at 37.2–38.9 px; the threshold keeps the other
+others. The frame reports 79 detections, at a median component HFR of
+1.48 px, and 7 stars, at 37.2–38.9 px; the threshold keeps the other
 four whole. Counting each star once is also
 what gives `star_count` its meaning for a focus sweep's star floor.
 
@@ -2739,7 +2919,7 @@ who sizes `max_area` to the largest blur disc a sweep reaches gets it
 measured. The cap is the only size bound: step 7 does not also drop a
 component above `max_area`, because whether a star is one component or
 many depends on the threshold. The defocused fixture's star is one
-component at `threshold_sigma` 4 to 6 and 32 at 8, and measures
+component at `threshold_sigma` 4 to 6 and 31 at 8, and measures
 38.10–38.17 px at each; with components above `max_area` dropped, it
 would measure nothing below 8. At focus-model's default `max_area` of
 500, the rig2 frames whose stars measure 8–10 px would lose about half
@@ -2770,8 +2950,8 @@ small:
 
 | Position | 29066 | 29366 | 29666 | 29966 | 30266 | 30566 | 30866 |
 |---|---|---|---|---|---|---|---|
-| Component HFR (detections) | 5.29 (12) | 16.67 (40) | 4.01 (370) | 7.95 (159) | 7.59 (33) | 4.09 (7) | 4.45 (5) |
-| Aperture HFR (stars) | 33.82 (7) | 19.33 (32) | 4.96 (369) | 9.03 (155) | 23.40 (19) | 37.77 (4) | none (0) |
+| Component HFR (detections) | 5.29 (12) | 16.67 (40) | 4.01 (370) | 7.98 (159) | 8.34 (32) | 4.09 (7) | 4.23 (6) |
+| Aperture HFR (stars) | 33.84 (7) | 19.33 (32) | 4.96 (369) | 8.95 (155) | 23.41 (19) | 37.74 (4) | none (0) |
 
 In apertures, the samples 400 and 700 steps inside focus lie on the
 line from the fine sweep's vertex at 4.6–4.7 px per 100 steps, the
@@ -2784,14 +2964,14 @@ slope that sweep's own V-curve rises at.
   onto itself, so the star measures under the HFR floor and is dropped.
   Removing it needs a defect map built from dark frames, which `rp` does
   not have.
-- Where the sky is more than 2σ above the frame's mean (a gradient, amp
-  glow), a hot pixel's windows can hold a body and it survives
-  suppression. The HFR floor removes it when it carries half its
-  component's flux; otherwise it counts as a star. On rig2's frames, the
-  stars sitting on a pixel that is also bright in a frame taken hours or
-  days later exceed the chance rate by 1–2% at bin 2 and
-  `threshold_sigma` 5 (at most 1% at 8), and not at all at bin 1.
-- A star whose only pixels more than 2σ above the background are its
+- Where the sky changes within 10 px of a hot pixel (at a sharp edge of
+  light, such as a cover's or a dome's, or across the structure of a
+  nebula or a galaxy), neither the frame's background nor the ring's
+  median is the sky beside it, and its windows can hold a body. The HFR
+  floor removes it when it carries half its component's flux; otherwise
+  it counts as a star.
+- A star whose only pixels more than 2σ above the background, or above
+  the sky around it, are its
   brightest one to four looks like a hot structure and is removed: a
   faint star, or a bright one undersampled to a FWHM under about 1 px
   and centred near a pixel corner, whose four core pixels hold nearly
@@ -2823,10 +3003,10 @@ slope that sweep's own V-curve rises at.
   otherwise it is counted as a star.
 - A star measures under the HFR floor when it is centred near a pixel's
   centre and undersampled: FWHM under about 1.1 px, or about 1.3 px for
-  a faint star whose component is only its core and four neighbours. On
-  rig2's bin-2 frames, with stars at a FWHM of about 1.5 px, 96–100% of
-  what the floor removed were hot pixels; a setup that samples its stars
-  more coarsely at best focus loses some of them there.
+  a faint star whose component is only its core and four neighbours. A
+  setup that samples its stars that coarsely at best focus loses some of
+  them there; on rig2's bin-2 frames, with stars at a FWHM of about
+  1.5 px, the floor removes few stars.
 - Neither step needs a large `min_area`. A value large enough to
   exclude hot pixels excludes only faint and compact stars. A
   `min_area` in the single digits admits every star the threshold finds.
@@ -3471,7 +3651,10 @@ a first-party tool provider: it serves `train_flats`, `take_flats` and
 `rp` back — [calibrator-flats.md](calibrator-flats.md). `focus-model`
 is another: it serves `focus_train` and its seven companion tools the
 same way, and owns knowing how to focus a train —
-[focus-model.md](focus-model.md).)
+[focus-model.md](focus-model.md). `guide-darks` is a third: it serves
+`build_guide_darks` and `get_guide_darks`, takes the guide camera's
+darks through `rp` with the guiding train's cover closed, and sends
+each master dark to the guider — [guide-darks.md](guide-darks.md).)
 
 ```
 ┌─────────────────┐  tools/list   ┌──────────────────┐
@@ -3508,7 +3691,8 @@ caller (below), and `rp` writes nothing for it.
 `rp` dials each provider at startup through the standard client
 (`rp-mcp-client`, with the credential policy every first-party client
 follows: the registration's `auth` is presented as HTTP Basic over
-verified HTTPS only, trusting the top-level `ca_cert`), runs
+verified HTTPS only, trusting the top-level `ca_cert` when it is set and
+the platform roots when it is not), runs
 `tools/list`, and adds
 one proxy route per discovered tool under the provider's own `Tool`
 record (name, description, input and output schemas, annotations),
@@ -3647,16 +3831,20 @@ entry has no flats tools; one without the `gate` map has them gated:
   "requires_tools": [
     "get_train_info", "get_camera_info", "capture",
     "compute_image_stats", "set_filter", "get_cover_state",
-    "close_cover", "open_cover", "calibrator_on", "calibrator_off"
+    "close_cover", "open_cover", "calibrator_on", "calibrator_off",
+    "acquire_train_lease", "renew_train_lease", "release_train_lease"
   ]
 }
 ```
 
 The shipped provider `focus-model`
-([focus-model.md](focus-model.md)) registers the same way: all eight
-of its tools opted out — `rp`'s line is "moves the mount or exposes the
-optics", and none of them does — plus the `focus_tools` declaration
-(below) that makes `rp` bracket `focus_train` with the focus events:
+([focus-model.md](focus-model.md)) registers the same way: six of its
+eight tools opted out — `rp`'s line is "moves the mount or exposes the
+optics", and none of them does — and `focus_train` and
+`determine_filter_offsets` left gated, because on a guiding train they
+stop guiding, re-centre the target with `center_on_target` and start
+guiding again; plus the `focus_tools` declaration (below) that makes
+`rp` bracket `focus_train` with the focus events:
 
 ```json
 {
@@ -3665,7 +3853,6 @@ optics", and none of them does — plus the `focus_tools` declaration
   "mcp_server_url": "https://localhost:11173/mcp",
   "auth": { "username": "observatory", "password": "secret" },
   "gate": {
-    "focus_train": "none", "determine_filter_offsets": "none",
     "calibrate_temperature": "none", "get_sweep_plan": "none",
     "get_focus_model": "none", "get_focus_runs": "none",
     "set_focus_offsets": "none", "reset_focus_model": "none"
@@ -3675,15 +3862,15 @@ optics", and none of them does — plus the `focus_tools` declaration
     "get_train_info", "get_refocus_plan", "get_focuser_position",
     "get_focuser_temperature", "move_focuser", "get_filter", "set_filter",
     "capture", "measure_stars", "get_guiding_stats", "pause_guiding",
-    "resume_guiding", "auto_focus", "acquire_train_lease",
-    "release_train_lease"
+    "resume_guiding", "stop_guiding", "start_guiding", "center_on_target",
+    "acquire_train_lease", "release_train_lease"
   ]
 }
 ```
 
 The packaged `rusty-photon-rp.service` orders itself `After=` the units
-of the two shipped providers, `calibrator-flats` and `focus-model`, so a
-cold boot finds them up before `rp` dials them. It is ordering only,
+of the three shipped providers, `calibrator-flats`, `focus-model` and
+`guide-darks`, so a cold boot finds them up before `rp` dials them. It is ordering only,
 not a requirement: a config that registers no provider starts either
 way.
 
@@ -3706,8 +3893,9 @@ operations**, and which argument carries the train they focus:
 ```
 
 Around a call to a tool named here `rp` emits the `focus_started` /
-`focus_complete` / `focus_failed` triple (§ [Events](#events)) exactly
-as its own sweeps do, so the stream page, the
+`focus_complete` / `focus_failed` triple (§ [Events](#events)), each
+carrying the train the argument names as `train_id`, so the
+stream page, the
 [Guide Focus Watch](#guide-focus-watch) and a session document see one
 focus vocabulary whoever ran the sweep. Before forwarding, `rp`
 resolves the train the argument names to its terminal camera and
@@ -4232,11 +4420,33 @@ tools carry it: `disconnect_device` and
 `connect_device`, which hold a device out of the reconnect supervisor
 and give it back, `get_switch` and `set_switch`, which read and switch
 a power box's outputs through the power map, and `restart_service`,
-which has a held-out device's driver service restart. The tools are
-built; the `session-runner` dusk and dawn documents that drive them,
-which this section names as their callers, are designed in the
-[daily power cycle plan](../plans/daily-power-cycle.md) and not written
-yet.
+which has a held-out device's driver service restart. Four more carry
+a step of the night over every device it touches: `power_up` and
+`power_down`, which power a set of outputs up or down with every device
+on them, `check_camera`, which tests a camera for a wedge, and
+`get_power_map`, which reads the whole map. `session-runner`'s night
+schedule calls the last four at dusk and at dawn
+([session-runner.md § Night Schedule](session-runner.md#night-schedule);
+[daily power cycle plan](../plans/daily-power-cycle.md)).
+
+**Under a train lease.** `disconnect_device`, `connect_device`,
+`set_switch`, `restart_service`, `power_up` and `power_down` take an
+optional `lease_id` and count as actuating on every device they reach
+(§ [Train Lease](#train-lease)): `disconnect_device` and
+`connect_device` the device they name, `set_switch` the devices the map
+puts on the output, switching on or off, `restart_service` every device
+on the service, `power_down` every device on its outputs, and
+`power_up` every device on its outputs and every device on the services
+it restarts. The mount counts as held by a lease that claims it. A call
+is refused at once, before anything is switched, held out or
+restarted, when a lease other than the one it carries holds a device it
+reaches, drains a camera it reaches or claims the mount it reaches,
+naming that lease's handle and holder: *"power_down: camera 'main-cam'
+in train 'main' is held by lease lease-3fa2c1d0 (session-runner night
+2026-12-02)"*. A device no lease holds is free to them. Powering a
+device off is not securing: an operator who must power-cycle a wedged
+device during a night releases the night's lease by its handle first.
+`get_switch` and `get_power_map` are reads.
 
 #### The power map
 
@@ -4248,8 +4458,8 @@ A `switches[]` entry lists its power box's outputs under `outputs`:
   "alpaca_url": "https://127.0.0.1:11112",
   "device_number": 0,
   "outputs": [
-    { "name": "Quad 12V Output", "devices": ["main-cam", "main-focuser", "mount"] },
-    { "name": "USB Hub", "devices": ["guide-cam"] },
+    { "name": "Quad 12V Output", "devices": ["main-cam", "main-focuser", "mount"], "daily": true },
+    { "name": "USB Hub", "devices": ["guide-cam"], "daily": true },
     { "name": "Dew Heater A" },
     { "name": "Adjustable Output", "protected": "the host runs off it" }
   ]
@@ -4275,6 +4485,11 @@ A `switches[]` entry lists its power box's outputs under `outputs`:
   off its PPBA's Adjustable Output. A safety
   monitor stays powered and connected because dusk waits for it to read
   safe.
+- **`daily`** (default `false`) marks an output the night switches: on
+  at dusk and off at dawn. `power_up` and `power_down` called without
+  an `outputs` list switch exactly the outputs marked `daily`. An output that
+  lists no devices may be `daily`, a dew heater's among them, and is then
+  switched on to whatever its driver's `SetSwitch` makes of on.
 
 `rp` checks the map when it loads its configuration, and the setup
 page's save checks it with the same rules:
@@ -4283,6 +4498,8 @@ page's save checks it with the same rules:
 - an output that lists a safety monitor or a switch carries `protected`.
   `rp` knows those kinds, so a map that leaves one unprotected is a
   mistake it can name;
+- an output is never both `daily` and `protected`: the night would cut
+  an output nothing may cut;
 - output names do not repeat within an entry.
 
 The map's ids are why roster ids are unique across every kind, map or
@@ -4345,7 +4562,7 @@ returns:
 - **Any other session** is established as the supervisor would establish
   it: the identity pin, `Connected = true`, a fresh read of the
   connect-time cache, and an `equipment_changed` event with
-  `connected: true`, the event a dusk document waits on.
+  `connected: true`.
 
 The result is `{device_id, kind, connected: true}`. A failure is a tool
 error that carries the reason. The hold-out is gone either way, so the
@@ -4368,7 +4585,8 @@ named `output`, or every switch the box reports when `output` is
 omitted. Each comes back as `name`, `index` (its Alpaca switch id),
 `can_write`, `on` (`GetSwitch`) and `value` (`GetSwitchValue`), with
 the power map's view beside them: `mapped`, `protected` (the reason, or
-`null`), and `devices`, each `{device_id, kind, connected, held_out}`.
+`null`), `daily`, and `devices`, each `{device_id, kind, connected,
+held_out}`.
 Map outputs the box reports no switch for are listed under `unmatched`,
 so a name the driver no longer reports shows. A switch that is not
 connected, or an `output` the box reports no switch for, is a tool
@@ -4400,9 +4618,9 @@ no device can be connected between the two.
 
 `restart_service {device_id}` has the driver service that serves the
 device restart, so the service meets its device in a fresh process.
-The dusk document asks for it once the device's output is
-back on and the device has settled, before `connect_device`, and its
-wedge retry asks for it again after the second cut.
+`power_up` asks for it once the device's output is
+back on and the device has settled, before `connect_device`, and so
+does the second `power_up` of dusk's wedge retry.
 
 - **The service is the device's `alpaca_url`**: its scheme, host and
   port. Every roster entry whose `alpaca_url` has the same three is a
@@ -4435,13 +4653,130 @@ restart requests) are tool errors. The devices stay held out whatever
 the outcome; the next step is `connect_device` for each.
 
 One call restarts the service for every device on it, and a second call
-restarts the new process again. A document that has power-cycled
-several devices on one service restarts that service once: the first
-call's `devices` names every device the restart covered.
+restarts the new process again. A caller that has power-cycled
+several devices on one service restarts that service once, as
+`power_up` does: the first call's `devices` names every device the
+restart covered.
 
 `restart_service` actuates nothing (tenet 3): the restarted service's
 start runs the handshake every start runs, and its devices stay held
 out of `rp` until `connect_device`.
+
+#### Powering outputs up and down
+
+`power_up` and `power_down` carry the night's two power steps over
+every device they touch, so that their caller, `session-runner`'s night
+schedule or an operator, makes one call per step. Both take `outputs`, a
+list of `{switch_id, output}`. Without `outputs` they take every output
+the power map marks `daily`, across every `switches[]` entry; an empty
+list is no output, never the default, so a caller whose own rules leave
+nothing to switch switches nothing. An output the
+map does not list refuses the whole call with a tool error before
+anything is switched, as does an output marked `protected` given to
+`power_down`: both are the caller's mistake. An output whose box `rp`
+cannot read, one its box reports read-only, and one its box reports no
+switch for are skipped, each reported with an `error`, and the call goes
+on with the rest, so that one box that is down costs only its own
+outputs. A call that comes to no output returns at once with empty
+lists. The two run one at a time: a second call waits for the first to
+end.
+
+`power_up {outputs?, settle?}` brings the outputs' devices up in fresh
+service processes:
+
+1. **Switch on.** Each output that reads off is switched on. One that
+   already reads on is left as it is.
+2. **Settle.** Once the last output has gone on, `power_up` waits
+   `settle` (a humantime duration, default `30s`, at most `5m`), so that
+   a QHY camera is back through its firmware loader and a wheel has
+   finished homing before its service starts afresh: a service starts
+   with its devices present
+   ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+   decision 2). No output switched on, no wait.
+3. **Restart.** The services are every service with a device on the
+   outputs. One after another, `power_up` holds out every device `rp`
+   has on the service and has it restart, as `disconnect_device` and
+   `restart_service` would. Every such service restarts, not only those
+   whose devices were off: a service restarted with its devices powered
+   loses nothing at dusk, and `power_up` needs no record of what was
+   off, so a second call after a crash restarts the same services as the
+   first.
+4. **Connect.** Every device on those services, the mount among them,
+   is connected as `connect_device` connects it, with the connect
+   routine's full budget.
+
+The result is `{outputs, services, devices}`. `outputs` lists each
+output as `{switch_id, output, on, switched}`, `on` read back after any
+write and `switched` true for an output this call switched on, with an
+`error` where the write failed. A write that went through and failed
+only its read-back is still `switched`, with `on` `null`, so the settle
+wait follows it all the same. `services` lists each restart
+as `{service, devices, restart}`, `restart` being `restarted`,
+`timed_out` or `failed` with an `error`. `devices` lists each device as
+`{device_id, kind, connected}`, with an `error` where its connect
+failed. A failure at one step is reported and the call goes on with the
+rest: a device whose service did not restart is still connected, to the
+process that serves it, and a device that failed to connect is no
+longer held out, so the reconnect supervisor goes on trying it every
+pass. The call can last minutes: the settle, up to 60 s per restart,
+and the connects.
+
+`power_down {outputs?}` takes the outputs' devices out of `rp`'s hands
+and cuts the outputs:
+
+1. **Hold out.** Every device the map puts on the outputs is held out,
+   as `disconnect_device` holds it out, each close within its 10 s
+   deadline. A close that hangs holds the device out all the same.
+2. **Cut.** Each output that reads on is switched off, as `set_switch`
+   switches it: the hold-out check and the write are one step against
+   `connect_device`'s release, so a device given back to `rp` in between
+   keeps its output on, and the output is reported with an `error`.
+
+The result is `{outputs, devices}`: each output as `{switch_id, output,
+on}`, with an `error` where the write failed, and each device as
+`{device_id, kind, close}`, `close` as `disconnect_device` reports it.
+A device stays held out until `connect_device` or a `power_up` connects
+it. `power_down` reads no cooler and no park state. Which outputs may
+go is its caller's decision: the night schedule leaves on the outputs
+of a camera whose cooler is still running and of a mount that would
+lose its pose
+([session-runner.md § Night Schedule](session-runner.md#night-schedule)),
+and an operator who calls it by hand owns the same checks.
+
+`get_power_map` reads the map whole, for a caller that does not know
+the power boxes' ids: every mapped output of every `switches[]` entry
+as `{switch_id, output, daily, protected, on, devices}`, `devices` as
+`get_switch` gives them. `on` is `null` for an output whose box `rp`
+cannot read or reports no switch for, and the call answers for the
+other boxes.
+
+#### Checking a camera for a wedge
+
+`check_camera {camera_id, duration?}` takes one dark exposure of
+`duration` (default `1s`) and says whether the camera is wedged: a
+camera whose first exposure after a power cycle under a live SDK reads
+out for a minute or more and returns an all-zero frame
+([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+decision 11). It takes the camera's capture slot and the guide camera
+guard as `capture` does, and keeps nothing: it writes no FITS file and
+no exposure document, and emits no exposure events, because a test
+frame is no data and would land among the night's darks.
+
+The result is `{camera_id, verdict, elapsed_s}`, with an `error` where
+the verdict is `unavailable`. `elapsed_s` runs from the camera
+accepting the exposure to the frame ready, and is `null` when the
+exposure never started.
+
+- **`ok`**: the frame was ready within `duration` plus the camera's
+  `readout_time_estimate` plus 30 s, `capture`'s advisory maximum, and
+  at least one pixel is not 0.
+- **`wedged`**: the frame was ready later than that, it was not ready
+  by `capture`'s readout backstop (`duration` + 120 s), or every pixel
+  reads 0. At the backstop `check_camera` aborts the exposure and gives
+  the slot back.
+- **`unavailable`**: anything else. The camera is not connected or is
+  held out, the exposure is refused or fails (a camera that reads
+  `Error`), or the download fails.
 
 #### The guider across a power cycle
 
@@ -4452,13 +4787,14 @@ A guide camera on a switched output is held out, has its driver service
 restarted and is connected again like any other camera, and the guider
 reads the fresh driver at its next request.
 
-All five tools are ungated (§ [In-Flight Tool
-Calls](#in-flight-tool-calls)). A dawn document cuts power whatever the
-weather, and a dusk document powers devices up only once `rp`'s safety
+Every tool in this section is ungated (§ [In-Flight Tool
+Calls](#in-flight-tool-calls)). Dawn cuts power whatever the
+weather, and dusk powers devices up only once `rp`'s safety
 monitors read safe with the roof open, a check that belongs
-to the document. `set_switch` is the one tool here that actuates, and it
-does so only on a tool call: power is switched by a workflow or an
-operator, never by a connect path or the supervisor (tenet 3).
+to the night schedule. `set_switch`, `power_up` and `power_down` are
+the tools here that switch power, and they do so only on a tool call:
+power is switched by a workflow or an operator, never by a connect path
+or the supervisor (tenet 3).
 
 ### Optical Trains
 
@@ -4478,9 +4814,7 @@ each pairing per workflow.
     "devices": ["flat-panel", "main-focuser", "main-fw", "falcon", "main-cam"] },
   { "id": "guide", "purpose": "guiding", "focal_length_mm": 200.0,
     "aperture_mm": 50.0,
-    "devices": ["main-focuser", "guide-focuser", "guide-cam"],
-    "auto_focus": { "step_size": 50, "half_width": 500,
-                    "frames_per_step": 3 } }
+    "devices": ["main-focuser", "guide-focuser", "guide-cam"] }
 ]
 ```
 
@@ -4522,7 +4856,7 @@ Semantics:
   camera carry it as the FITS `TELESCOP` card and the sidecar's
   `telescope`; omitted, they carry neither — the train id is not
   substituted, since it names a light path, not an instrument. Once its
-  typographic dashes, quotes and spaces fold to ASCII (as every
+  typographic dashes, quotes, spaces and accents fold to ASCII (as every
   free-text card's do — [FITS header](#fits-header)), it must fit one
   FITS string card: 1 to 68 printable ASCII characters, an apostrophe
   counting twice. Anything else is rejected at load, so the card can
@@ -4557,8 +4891,8 @@ Semantics:
 - `default_position_angle_degrees` is the train's default framing
   angle in degrees east of north, sky frame — the same domain as
   `move_rotator`'s `angle` (`0.0 ≤ angle < 360.0`, finite), rejected
-  at load otherwise. Optional. It is layer two of the three-layer
-  effective position angle (target value → this default → `0.0`
+  at load otherwise; a `-0.0` loads as `0.0`. Optional. It is layer
+  two of the three-layer effective position angle (target value → this default → `0.0`
   north-up; [Target Store → Position angle](#position-angle)): for a
   rotator-less train it documents the camera's
   fixed mounting angle as a physical fact of that light path — set it
@@ -4567,29 +4901,12 @@ Semantics:
   re-mounting the camera (and updating this value) deliberately
   reinterprets every target that inherits the default; per-target
   explicit angles freeze framing and are never reinterpreted.
-- `auto_focus` is an optional block on the **guiding** train holding
-  its guide-metric sweep's parameters: `step_size` and `half_width`
-  (required when the block is present) plus optional `frames_per_step`
-  (default `3`), `min_fit_points` (default `5`), and
-  `confirmation_tolerance` (default `0.25`). `step_size`, `half_width`,
-  and `frames_per_step` must be positive integers and
-  `confirmation_tolerance` a finite number `≥ 0`, all rejected at load
-  otherwise (`frames_per_step` also at most 50, the guider's metrics
-  window). Any other field — the capture fields (`duration`,
-  `min_area`, `max_area`, `binning`, `threshold_sigma`,
-  `min_star_fraction`, `max_attempts`) among them — is rejected in it,
-  by name: a knob that cannot influence the metric sweep must not
-  pretend to. The block backs `auto_focus` on the guiding
-  train (per-call parameters override it field by field): sweep
-  geometry is per-train, which is why it lives here and not in the
-  tool call.
-
-  An **imaging** train carries no `auto_focus` block. The focus-model
-  provider focuses it, with the train's sweep settings in its own
-  `focus-model.json` (`trains.<id>`, [focus-model.md](focus-model.md)),
-  so rp refuses a block on an imaging train at load and on a
-  setup-page save, naming the train and `focus-model.json`; the
-  operator removes it by hand.
+- A train carries no `auto_focus` block, imaging or guiding. The
+  focus-model provider focuses every train, with the train's sweep
+  settings in its own `focus-model.json` (`trains.<id>`,
+  [focus-model.md](focus-model.md)), so rp refuses a block on any train
+  at load and on a setup-page save, naming the train and
+  `focus-model.json`; the operator removes it by hand.
 - Trains attach implicitly to the singular `equipment.mount`. Devices
   left out of every train stay legal and behave as on a rig with no
   trains — trains are enrichment, not a gate.
@@ -4621,19 +4938,18 @@ the offending entry:
   train holds is always that train's terminal focuser, and the AF
   sequence below focuses it through the imaging camera, the guide
   camera taken as parfocal;
-- an imaging train carries no `auto_focus` block (the error names the
-  train and `focus-model.json`, at its `auto_focus`), and a guiding
-  train's block holds only the metric sweep's fields.
+- no train carries an `auto_focus` block (the error names the train
+  and `focus-model.json`, at its `auto_focus`).
 
 Derivation rules — the questions the derived train model answers:
 
 | Question | Rule |
 |---|---|
 | Which focuser focuses camera C? | Last focuser in C's train list |
-| AF sequence after a refocus trigger on train T | Shared focusers of T upstream-first, then T's terminal focuser, each run in its *run train*: a focuser an imaging train holds runs in that imaging train, through its camera (an imaging T's sequence is its own focuser alone), and only a focuser no imaging train holds runs in the guiding train, as its metric step — `get_refocus_plan` returns it as a read, and the focus-model provider's `focus_train {shared: true}` walks it |
+| AF sequence after a refocus trigger on train T | Shared focusers of T upstream-first, then T's terminal focuser, each run in its *run train*: a focuser an imaging train holds runs in that imaging train, through its camera (an imaging T's sequence is its own focuser alone), and only a focuser no imaging train holds runs in the guiding train, through the guide camera; every step is a capture sweep — `get_refocus_plan` returns it as a read, and the focus-model provider's `focus_train` walks it |
 | What does moving focuser F invalidate? | Focus of every train containing F |
 | What does rotator R rotate? | Every train containing R (when one is the guiding train and a guider is configured, `move_rotator` runs the rotate-while-guiding ladder — see [Rotator Tool Details](#rotator-tool-details)) |
-| What does a filter change on wheel W invalidate? | Focus offset of trains containing W — the guiding train too, whenever the wheel is in the guide path: upstream of an OAG pick-off (a pick-off in front of the wheel is the normal case and leaves the wheel imaging-only), or in front of a shared-aperture guide sensor as on a duo camera. The per-filter offsets themselves belong to the `focus-model` provider, which measures and stores them per train (on imaging trains, and on a guiding train that focuses independently of the imaging train and has the wheel in its light path, which has an offset table of its own. Any guiding train `rp` can address can hold offsets entered by hand through `set_focus_offsets`, invalidated by this row like any other, but `determine_filter_offsets` measures them only under a [train lease](#train-lease), granted with the guider idle and holding off `rp`'s starts of guiding, and refuses one whose terminal focuser belongs to an imaging train ([focus-model.md § Training runs on a guiding train](focus-model.md#training-runs-on-a-guiding-train)); a guide camera in no `rp` train has no offset path of either kind) |
+| What does a filter change on wheel W invalidate? | Focus offset of trains containing W — the guiding train too, whenever the wheel is in the guide path: upstream of an OAG pick-off (a pick-off in front of the wheel is the normal case and leaves the wheel imaging-only), or in front of a shared-aperture guide sensor as on a duo camera. The per-filter offsets themselves belong to the `focus-model` provider, which measures and stores them per train (on imaging trains, and on a guiding train that focuses independently of the imaging train and has the wheel in its light path, which has an offset table of its own. Any guiding train `rp` can address can hold offsets entered by hand through `set_focus_offsets`, invalidated by this row like any other, but `determine_filter_offsets` measures them only under a [train lease](#train-lease), which keeps every other workflow's start of guiding off the train (the provider stops a guiding run first, and re-centres and starts guiding again after the procedure), and refuses one whose terminal focuser belongs to an imaging train ([focus-model.md § Sweeps through the guide camera](focus-model.md#sweeps-through-the-guide-camera)); a guide camera in no `rp` train has no offset path of either kind) |
 | What does cover calibrator C cover or light? | Every train containing C — reported as `trains` on every calibrator tool result |
 | What is in train T? | `get_train_info`: the terminal camera, the sole filter wheel with its filter names and wavelengths, the calibrator, the focusers, the sole rotator |
 | What are train T's optics? | `get_train_info.optics`: the train's `focal_length_mm`, `aperture_mm` and `obstruction_mm`, the terminal camera's pixel size, the terminal focuser's `microns_per_step` (configured, else the driver's `StepSize`), and the derived focal ratio, obstruction ratio and pixel scale — see [Train optics](#train-optics) |
@@ -4647,10 +4963,6 @@ Consumers of the derived model:
   `telescope` and `devices`, and into the `optics` block its
   `focal_length_mm`, `aperture_mm`, `obstruction_mm` and terminal
   focuser's `microns_per_step`.
-- `auto_focus` on the guiding train sweeps its terminal focuser
-  against the guider's HFD, falling back to the train's `auto_focus` block
-  for sweep parameters — see the
-  [`auto_focus` Contract](#auto_focus-contract).
 - `capture` and `center_on_target` accept `train_id` as an
   alternative to `camera_id` (the train's terminal camera), and
   `set_filter` as an alternative to `filter_wheel_id` (the train's
@@ -4663,8 +4975,7 @@ Consumers of the derived model:
   tool's input schema publishes its alternatives as a top-level
   `oneOf` of **presence-only** branches (each carrying nothing but
   `required`, e.g. `[{"required": ["camera_id"]}, {"required":
-  ["train_id"]}]`; `auto_focus` simply marks `train_id` required)
-  so schema-driven validators — session-runner's layer-2 catalog
+  ["train_id"]}]`) so schema-driven validators — session-runner's layer-2 catalog
   validation — can fail a call that names no alternative, or
   several, before anything moves.
 - The rotator tools (`move_rotator`, `get_rotator_position`) accept
@@ -4694,24 +5005,22 @@ Consumers of the derived model:
   camera terminating any train contend with mount motion, and only a
   camera outside every train is exempt.
 
-rp's own auto-focus is the **guiding train's** alone, and it never
-captures through the guide camera, on which the guider exposes for as
-long as it guides: `auto_focus` on the guiding train is the
-guide-metric sweep — moving the focuser and reading the guider's
-per-frame HFD — and requires active guiding. An imaging train is
-focused by the focus-model provider, which captures through rp's tools.
-The metric sweep moves only a
-focuser no imaging train holds: a focuser an imaging train holds is
-focused through the imaging camera alone, the guide camera being taken
-as parfocal with it. So the AF sequence runs such a focuser in
-an imaging train, and `auto_focus` on a guiding train whose terminal
-focuser an imaging train holds is refused, naming that imaging train. A
+rp has no auto-focus of its own: every train, the guiding train
+included, is focused by the focus-model provider's `focus_train`, which
+captures through rp's tools, and a rig without the provider has no
+focus tool. A focuser an imaging train holds is focused through the
+imaging camera alone, the guide camera being taken as parfocal with it,
+so the AF sequence runs such a focuser in an imaging train; only a
+focuser no imaging train holds is swept through the guide camera. A
 client's capture through a guiding train's camera holds the
 [guide camera guard](#the-guide-camera-guard) and goes ahead only with
-the guider `idle`, under a [train lease](#train-lease) or not: a focus
-provider's training run on a guiding train samples it under a train
-lease, which holds the guard for the whole run. See the
-[`auto_focus` Contract](#auto_focus-contract), the rotate-while-guiding ladder under
+the guider `idle`, under a [train lease](#train-lease) or not, until
+stage L6 retires the guard. A focus provider's sweep through the guide
+camera stops a guiding run before it, and re-centres the target and
+starts guiding again after it, all under the run's lease, which keeps
+every other workflow off the train
+([train-leases.md](../plans/train-leases.md) D11). See the
+rotate-while-guiding ladder under
 [Rotator Tool Details](#rotator-tool-details), and the
 [Guide Focus Watch](#guide-focus-watch).
 
@@ -4812,8 +5121,13 @@ Acquisition rules:
 |---|---|---|
 | `slew` — including `center_on_target`'s inner slews and orchestrator-driven meridian flips, which reach the mount as slews | Exclusive | Acquired before the pre-slew pointing read, so the predictive deadline never includes gate wait |
 | `dither` | Exclusive | Acquired after parameter and unit resolution (invalid calls fail fast without waiting), before the request to the guider; held through settle. A dither cancelled mid-settle sends the guider `dither/abort`, which puts the lock where the stars are and ends the move, and answers its caller at once. The permit goes to a detached holder that keeps the gate exclusive until the guider has answered the dither request — bounded by the dither's own deadline (§ [Guider Service](#guider-service)) — so no capture starts into the tail of guide pulses |
-| `capture` through a camera terminating **any** train, imaging or guiding — including the internal captures of `center_on_target` | Shared | Held for the full exposure-to-persistence pipeline; concurrent captures share freely. A capture takes its camera's slot first and the gate second, so one queued behind another capture through the same camera holds no permit while it waits ([Capture Tool Details](#capture-tool-details), Concurrency). A capture cancelled mid-exposure gives its permit back as soon as its abort is sent. A capture under a [train lease](#train-lease) takes no permit of its own: it runs under the lease's |
-| A granted [train lease](#train-lease) | Shared | Taken after the lease's slots, held from the grant until the lease ends and no capture under it that was not cancelled is in flight. Slews, dithers and flips wait for it, so none lands between two samples of a training run |
+| `capture` through a camera terminating **any** train, imaging or guiding — including the internal captures of `center_on_target` | Shared | Held for the full exposure-to-persistence pipeline; concurrent captures share freely. A capture takes its camera's slot first and the gate second, so one queued behind another capture through the same camera holds no permit while it waits ([Capture Tool Details](#capture-tool-details), Concurrency). A capture cancelled mid-exposure gives its permit back as soon as its abort is sent. A capture under a [train lease](#train-lease) takes its permit as any capture does |
+
+A [train lease](#train-lease) holds no permit of its own. A lease that
+claims the mount refuses every other caller's slews, dithers and starts
+of guiding instead, and its holder's own motions take the gate
+exclusively as any motion does; a lease that claims no mount leaves
+slews free while it runs.
 
 Queueing semantics:
 
@@ -4825,9 +5139,8 @@ Queueing semantics:
 - Waits are **transitively bounded** and the gate adds no timeout of
   its own: every holder is already deadline-bounded (captures by
   `duration` plus the readout backstop, slews and dithers by their
-  own predictive deadlines and settle timeouts, a train lease by its
-  `max_duration` plus its last capture's own deadline), so the
-  longest possible wait is the sum of the holders' own ceilings. A
+  own predictive deadlines and settle timeouts), so the longest
+  possible wait is the sum of the holders' own ceilings. A
   **cancelled** capture gives its permit back as soon as its abort
   is sent, whatever its camera then does (Capture Tool Details,
   Concurrency). An **aborted** exposure releases much sooner than the backstop: the
@@ -4873,8 +5186,8 @@ Exemptions — operations that deliberately bypass the gate:
 Focuser and rotator moves are not mount motion and take no part in
 the gate: they perturb only the trains containing them, and a focus
 sweep sequences its own samples around its moves. A
-[train lease](#train-lease) holds them off a training run's light
-path. Otherwise, coordinating a manual `move_rotator` against
+[train lease](#train-lease) refuses every other caller's moves of the
+devices it holds. Otherwise, coordinating a manual `move_rotator` against
 another train's exposure is the orchestrator's concern; the
 rotate-while-guiding ladder ([Rotator Tool
 Details](#rotator-tool-details)) coordinates a rotation with the
@@ -4895,25 +5208,29 @@ auto-flip.
 
 ### Train Lease
 
-A training run on a train is many frames with focuser moves between
-them, and three things can corrupt it in the gaps between two samples:
-the guider starting to guide or loop on the guide camera, rp's own work
-on the same light path (a main-camera exposure while the shared focuser moves,
-another move of a focuser the sweep relies on staying put), and a slew
-or dither between samples. The motion gate and the capture slots each
-cover one call. A **train lease** holds all three off for the whole run,
-the first as far as `rp` can: a guiding train's lease is granted only
-with the guider `idle`, and keeps `rp` from starting it
-([the guide camera guard](#the-guide-camera-guard)). The caller takes
-it before the first move, passes its id on every call of the run, and
-releases it after the put-back. rp takes no lease on its own: it
-cannot tell a training run from the in-session walk a focus provider
-also makes through it, and that walk runs while the guider guides.
+The lease below is designed in
+[`docs/plans/train-leases.md`](../plans/train-leases.md)
+([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md))
+and built. Stage L6 retires the guide camera guard.
+
+A **train lease** is a workflow's claim on the trains it works with. At
+most one workflow holds a train at a time. A workflow takes one lease
+for every train it needs, passes the lease's id on every call it makes
+on them, the provider tools it calls included, and releases it when it
+ends: a night of `session-runner`'s, a `focus-model` run, a flats run, a
+dark build, a polar alignment. Between two of a workflow's calls, nothing
+else acts on its trains: a start of guiding cannot land between two
+darks, two builds cannot undo each other's cover moves, and a dusk
+document cannot open a cover in the middle of a dark build. The capture
+slots, the device slots and the motion gate still order the calls one at
+a time. rp takes no lease on its own.
 
 | Action | Class | Parameters | Returns |
 |---|---|---|---|
-| `acquire_train_lease` | Ungated | train_id, lease_id, max_duration (optional humantime, default `5m`, at most `10m`) | lease_id, train_id, focuser_id, filter_wheel_ids, held_focuser_ids, held_rotator_ids, cameras, ends_by |
-| `release_train_lease` | Ungated | lease_id | released |
+| `acquire_train_lease` | Ungated | lease_id, train_ids, claim_mount (optional, default `false`), idle (optional humantime, default `60s`, at most `1h`), holder (optional label) | lease_id, handle, trains, devices, cameras, mount, idle, holder |
+| `renew_train_lease` | Ungated | lease_id | lease_id, idle |
+| `release_train_lease` | Ungated | lease_id *or* handle (exactly one) | released |
+| `list_train_leases` | Ungated | — | leases: [{handle, trains, mount, holder, granted_at, last_call_at, in_flight}] |
 
 **The caller names the lease.** `lease_id` is a fresh id of the caller's
 choosing, 1 to 128 printable ASCII characters without spaces; a UUID
@@ -4921,8 +5238,13 @@ will do. Naming it before asking means a caller that gave up on its
 acquire (cancelled, or timed out waiting for the answer) still knows the
 id and can release what it may have been granted.
 
+- The id is what makes a call the holder's: a call that carries it acts
+  as the holder. Only the taker and the providers it passes the id to
+  know it. Refusals and the listing name a lease by its `handle`, never
+  by its id.
 - An id this rp process has seen before, granted or named in a release,
   is refused, so an old holder's call can never land inside a new lease.
+  A taker that acquires again takes a fresh id.
 - A release that arrives before rp has seen the acquire records the id,
   so the acquire, when it arrives, is refused.
 - rp remembers an id while its lease lives and for an hour after it
@@ -4937,167 +5259,240 @@ id and can release what it may have been granted.
   still guards a lease be granted again.
 - A restart forgets every id and every lease.
 
-**What the lease covers.** A train without a focuser is refused (every
-train has a camera). The lease **moves** what a training run on the
-train may move: its terminal focuser (`focuser_id`) and every filter
-wheel in it (`filter_wheel_ids`). It **holds still** every other focuser
-in the train (`held_focuser_ids`), such as an upstream focuser the train
-shares with an imaging train, since moving one shifts the focus the
-sweep measures. It holds still every rotator in the train too
-(`held_rotator_ids`): behind an off-axis guider a rotation moves the
-pick-off's field onto other stars, so the samples would stop measuring
-one field. `cameras` lists the cameras whose capture slots it holds:
-the train's own first, then every other camera in a train that contains
-a device the lease moves, in camera-id order. A camera behind a device
-the lease only holds still is not held: nothing in its light path moves.
+**What the lease holds.** `train_ids` names one train or more, and the
+lease holds them all or none.
+
+- `devices` lists every device of those trains: their cameras,
+  focusers, filter wheels, rotators and cover calibrators.
+- `cameras` lists the trains' cameras first, then every other camera in
+  a train that contains a device the lease holds, in camera-id order.
+  The lease drains those: a cover first in two trains darkens both, and
+  a shared upstream focuser moves the focus of both.
+- `trains` lists the trains in the order `train_ids` named them, each
+  once. `devices` lists every device of those trains, each once, train
+  by train in optical order.
+- `mount` is `true` when the acquire set `claim_mount` (below).
+- `idle` is the lease's idle window (below), as a humantime string.
+- `holder` is the caller's label for messages and the listing, such as
+  `session-runner night 2026-12-02` or `guide-darks`. An acquire that
+  names none reads `unnamed`.
+- `handle` is rp's name for the lease in every refusal and in the
+  listing, and what an operator's force release names: `lease-` and
+  eight hex digits, drawn at random and never one another live lease
+  carries, so a handle an operator read before a restart of rp does not
+  name a lease granted after it. A call that carries it acts as
+  nobody's holder.
+- `train_ids` naming no train is refused, and so is a train rp does
+  not know (`train not found: <id>`). A train needs no focuser and no
+  camera: the lease holds whatever devices it has.
+
+**Two leases conflict when they share a device, or both claim the
+mount.** The flat panel's cover over the main telescope and the
+off-axis guider is first in both trains, so a lease on the main train
+and a lease on the guiding train conflict.
 
 **The acquire reserves at once.** Before it waits on anything, the
-acquire records its train's own camera, the cameras it will hold, and
-the devices it moves or holds still. An acquire whose reservation shares
-a camera or a device with another lease's, granted or still waiting, is
-refused at once, naming that lease, rather than waiting out a sweep. So
-two leases never share a camera or a device, neither waits on a slot the
-other holds, and the order in which one takes its slots cannot deadlock.
-From the reservation on, an ordinary capture through a reserved camera,
-and an ordinary move, rotation or filter change of a reserved device,
-waits for the lease to end (below).
+acquire records the devices and cameras it will hold, and the mount
+when it claims it. An acquire whose reservation shares any of them with
+another lease's, granted or still waiting, is refused at once with a
+tool error that contains `is held by lease <handle> (<holder>)`, naming
+the train and the device it shares. So two leases never share a device,
+neither waits on a slot the other holds, and the order in which one
+takes its slots cannot deadlock. From the reservation on, a call without
+the lease on a reserved device is refused (below).
 
-It then takes five things, in this order. A refusal at any step, a
-cancellation, a release or the safety transition gives back what was
-already taken and fails the acquire:
+It then takes the capture slot of every camera in `cameras` and the
+slot of every focuser, filter wheel and rotator in `devices`, in id
+order. A cover calibrator has no slot in rp: the lease holds it by its
+reservation alone, which refuses every other caller's `open_cover` and
+`calibrator_on` (below), and the acquire does not wait for a cover move
+already under way. A workflow that reads the cover before it acts reads
+`Moving` then. Taking a slot waits for
+the call in flight on it, if any, to finish, so a capture or a move
+already under way ends before the lease is granted; the wait is bounded
+by that call's own deadline, and can be cancelled. A cancellation or a
+release gives back what was already taken and fails the acquire. The
+lease takes no motion gate permit and no guide camera guard, and reads
+no guider.
 
-1. **The train's own camera's slot.** Taking it waits for rp's capture
-   in flight through that camera, if any, to finish, as a second capture
-   through it does. That includes a cancelled capture whose camera is
-   still exposing ([Capture Tool Details](#capture-tool-details),
-   Concurrency).
-2. **The [guide camera guard](#the-guide-camera-guard)**, before any
-   wait on another camera or device or on the gate, because it is the
-   step that refuses at once (a start of guiding in flight, the guider
-   not `idle`) and so should cost little to learn.
-   - A **guiding** train's lease takes it when a guider is configured,
-     and then reads the guider's state as a capture through the guide
-     camera does. A start of guiding that holds the guard, a guider
-     that is not `idle` and a guider whose state cannot be read each
-     refuse the acquire, with the guard's errors. With no guider
-     configured nothing but `rp` exposes on the train's camera, and the
-     step is skipped.
-   - An **imaging** train's lease takes no guard.
-   - The lease holds the guard until it has given everything back,
-     whatever ended it, so `rp` starts no guiding while a training run
-     on the guiding train lasts.
-3. **The devices' slots.** A move, rotation or filter change holds its
-   device's slot for as long as it runs, as a capture holds its
-   camera's (see [Focuser](#focuser-tool-details),
-   [Filter Wheel](#filter-wheel-tool-details) and
-   [Rotator](#rotator-tool-details) Tool Details). The acquire takes the
-   slot of every device it moves or holds still, in device-id order, so
-   one already under way finishes before the lease is granted.
-4. **The drain.** The capture slot of every other camera in `cameras`,
-   in camera-id order. Taking a slot waits for that camera's capture in
-   flight to finish, and then holds new ones off until the lease ends.
-5. **The mount-motion lease.** The [motion gate](#mount-motion-gate),
-   shared, taken after the slots, which is the order a capture takes
-   them in. Slews, dithers and flips then wait for the lease to end, and
-   one already queued delays the lease as it delays a capture.
+**The lease's life.** A lease has no fixed duration.
 
-The waits before the grant are bounded by the holders being waited on,
-as every gate wait is. A `release_train_lease` naming an acquire still
-waiting ends it: the acquire fails, saying it was released, and the
-release answers `{released: true}`.
-
-**`max_duration`** is the lease's life, counted from the grant: 5
-minutes by default, at most 10. `ends_by` is the grant plus
-`max_duration`, an RFC 3339 UTC time. A call under the lease is admitted
-until `ends_by`, and then runs to its own end, bounded by its own
-deadline: a capture's readout backstop, a focuser move's leg deadlines,
-a filter change's wait for the wheel to rest. The lease's slots are
-therefore held at most `max_duration` plus the last call's own deadline,
-and its gate permit at most `max_duration` plus the last capture's.
-Starting a training run no closer to the meridian flip than that is the
-session's job, as the flip's timing is.
-
-**Calls under the lease.** `capture`, `move_focuser` and `set_filter`
-take an optional `lease_id`.
-
-- A capture that carries the held lease's id through a camera in
-  `cameras` runs under the lease's slot and gate permit, and takes
-  neither again. A second shared acquire of the gate queued behind a
-  slew would deadlock on the fair gate. Captures under one lease through
-  one camera still run one at a time, as captures through a camera do.
-- A capture that carries the held lease's id through a camera not in
-  `cameras` is refused, naming the camera. Taking the gate for it would
-  be that same deadlock.
-- A move or filter change carrying the held lease's id is admitted only
-  for a device the lease moves, and runs under the lease's slot for it.
-  One that names a device the lease holds still is refused, naming the
-  device, and so is one that names a device outside the lease. Moves
-  and filter changes under one lease through one device still run one
-  at a time, so a put-back sent while a cancelled move is still being
-  halted waits for that move to end.
-- Without the id, a capture through a camera the lease reserves, and a
-  move, rotation or filter change of a device it moves or holds still,
-  waits for the lease to end, as a capture waits behind another capture
-  through its camera. The wait can be cancelled. Once the lease is
-  granted it is bounded by the lease's `max_duration` plus its last
-  call's own deadline.
-- A call whose id is not held is refused, saying why, with an error
-  that contains `lease '<lease_id>' is not held: <why>`: the lease was
-  released, ended idle, reached its `max_duration`, was ended by the
-  safety transition or rp's shutdown, is still being acquired, or was
-  never granted by this process (a restart forgets every lease). A
-  caller tells this refusal from the others by that phrase. That is
-  how a run learns its lease broke, and no call slips past the drain
-  on an ended lease. A put-back refused
-  that way is sent again without the id, as an ordinary call that waits
-  its turn like any other.
-
-**rp's own sweeps.** `auto_focus` and `center_on_target` capture or
-move through the internal paths, and meet a lease as a call without an
-id does. An `auto_focus` sweep, the guiding train's metric sweep,
-enters the reservation table for its length, put-back included: its
-train's camera and its focuser. It takes its slots per call and holds none across
-calls: a sweep that held slots across calls would take them in another
-order than a lease and could deadlock with one. An acquire whose
-reservation overlaps a running sweep's is refused at once, naming the
-sweep, and a sweep that overlaps a lease's reservation is refused at
-once, naming the lease, before it moves anything. Neither waits on the
-other, so a lease is never granted between two of a sweep's moves with
-the focuser at a sample position. Two of rp's own sweeps never refuse
-each other. A sweep that another client drives move by move has no such
-guard: while a guiding train's training run holds a shared upstream
-focuser still, sole control of that focuser is an operator
-precondition.
-
-**The lease's lifetime.** It ends:
-
-- on release;
-- after 60 s with no call under it in flight, counted from the grant or
-  the last call's end;
-- at `ends_by`;
-- on the safety transition (§ [SafetyMonitor
-  Polling](#safetymonitor-polling)), which must not leave the gate held
-  in front of a recovery slew;
-- at rp shutdown.
+- **A call in flight under the lease keeps it alive** until that call
+  ends, bounded by the call's own deadline: a capture's readout
+  backstop, a move's leg deadlines, a slew's predicted deadline. An
+  exposure of an hour holds its trains for that hour and its readout.
+- **The idle window.** Once no call under the lease is in flight, the
+  lease ends after `idle` (`60s` unless the acquire named another
+  window, more than `0s` and at most `1h`) unless it is renewed. A call
+  under the lease renews it when it ends, and `renew_train_lease`
+  renews it without a call. A workflow that waits between steps renews; a workflow that died
+  frees its trains one window after its last call ended.
+- **The unsafe transition ends every lease**
+  (§ [SafetyMonitor Polling](#safetymonitor-polling), step 2), and
+  acquiring stays allowed while conditions are unsafe. Its taker
+  acquires again with a fresh id and goes on: a dark build re-acquires
+  at once, and a night when it resumes. A provider running under its
+  caller's lease does not re-acquire it: its next call is refused, it
+  puts back what it can and answers with the refusal. After an
+  operator's force release no workflow puts anything back.
+- **A release** by the lease's id is its holder's; by its `handle` it is
+  an operator's force release, and the holder's next call is refused,
+  naming the release.
+- **rp's shutdown** ends every lease, and a restart forgets them. A
+  taker whose next call reads `never granted by this process`
+  re-acquires with a fresh id, as after the unsafe transition.
 
 An ending lease admits no further call at once. It keeps its slots until
-the last call under it has finished, and its gate permit only while a
-capture under it that was not cancelled is in flight: moves, rotations
-and filter changes are ungated and need no permit to finish. A capture
-under it therefore never loses its slot or the gate mid-exposure,
-whatever ended the lease, and the gate's longest hold is `max_duration`
-plus the last capture's own deadline. A cancelled capture under an
-ending lease gives the gate back at once, and keeps only its camera's
-slot until the camera is idle, as a cancelled capture outside a lease
-does ([Capture Tool Details](#capture-tool-details), Concurrency). Once
-everything is given back, rp gives the guide camera guard back and
-removes the reservation. A release of a lease with no call under it in
-flight gives everything back before it answers, so a `start_guiding`
-sent after the answer finds the guard free. If rp crashes, the lease
-and its guard end with the process.
+the last call under it has finished. A release of a lease with no call
+in flight gives everything back before it answers. A force release of a
+lease with a call in flight answers at once, and the call's slots come
+back when it ends. A call in flight runs to its own end: a dark, a bias
+or a panel flat in flight at the unsafe transition goes on exposing, as
+any does (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
 
-The lease emits no events of its own. A run learns that its lease ended
-from the refusal of its next call.
+**Calls under the lease.** Every actuating tool takes an optional
+`lease_id`:
+
+| Group | Tools |
+|---|---|
+| A train's devices | `capture`, `check_camera`, `move_focuser`, `move_rotator`, `set_filter`, `open_cover`, `calibrator_on` |
+| The mount | `slew`, `sync_mount`, `set_tracking`, `unpark`, `center_on_target` (its captures through the train's camera too) |
+| Guiding | `start_guiding`, `dither`, `resume_guiding` |
+| Devices reached without a train | `start_cooldown`, `set_switch`, `power_up`, `power_down`, `connect_device`, `disconnect_device`, `restart_service` |
+
+- A call that carries the held lease's id on a device in `devices` or a
+  camera in `cameras` runs under the lease's slot, and takes none of
+  its own. Calls under one lease through one device still run one at a
+  time, so a put-back sent while a cancelled move is still being halted
+  waits for that move to end.
+- A call that names a device or a train, a capture, a move, a filter
+  change, a rotation or a cover call, and carries the held lease's id on
+  a device outside the lease is refused, naming the device: a workflow
+  acts on the trains it leased. The refusal names the lease by its
+  handle, as *"move_focuser: focuser 'guide-focuser' is not in lease
+  lease-3fa2c1d0 (focus-model)"*: a refusal can reach event subscribers
+  and the log, and the id of a held lease makes a call its holder's.
+  The tools that reach devices without
+  naming a train, and the mount and guiding tools, are refused only
+  where another lease holds what they reach: a device no lease holds,
+  in a train or in none, is free to them, under a lease or without one.
+- A call whose id is not held is refused with a tool error that leads
+  with the call's tool and contains
+  `lease '<lease_id>' is not held: <why>`, as *"capture: lease
+  '<lease_id>' is not held: ended at the unsafe transition"*. A caller
+  tells this refusal from the others by that phrase, and a refusal of
+  the call itself from one relayed out of a call that ran by its lead:
+  a provider tool, or `center_on_target`, that meets the refusal in one
+  of its own calls answers an error that leads with something else.
+  The why tells the caller whether to acquire again: its taker does after the unsafe transition, a restart
+  or an idle end, and not after a release, which ends the workflow.
+  After an operator's force release the workflow puts nothing back: the
+  operator holds the devices now. Every why that begins `released` is a
+  release, and only an operator's force release reads
+  `released by an operator`:
+
+  | The lease | `<why>` |
+  |---|---|
+  | was released by its id | `released by its holder` |
+  | was released by its handle | `released by an operator, by its handle` |
+  | had its id named by a release before any acquire | `released before an acquire named it` |
+  | sat idle for its window | `ended idle after <idle> with no call under it` |
+  | met the unsafe transition | `ended at the unsafe transition` |
+  | met rp's shutdown | `ended at rp's shutdown` |
+  | is still being acquired | `its acquire is still waiting` |
+  | ended before its acquire completed | `its acquire did not complete` |
+  | is unknown to this process | `never granted by this process (a restart forgets every lease)` |
+- A mount tool, while a lease claims the mount, needs that lease, and a
+  capture or a move through a device a lease holds needs that lease;
+  with no claim, or on a device no lease holds, the call runs under a
+  lease or without one. A capture still takes the motion gate shared, and a slew or a dither
+  takes it exclusively, as without a lease
+  (§ [Mount Motion Gate](#mount-motion-gate)).
+
+**Calls without the lease.** An actuating call without the lease's id,
+on a device the lease holds, a camera it drains or the mount it claims,
+is refused at once, before anything is written to the device, with a
+tool error that contains `is held by lease <handle> (<holder>)`, naming
+the train and the device. It does not wait: a lease can last a night.
+The refusal reads, for a capture through a camera a lease on the
+guiding train drains,
+*"capture: camera 'main-cam' in train 'main' is held by lease
+lease-3fa2c1d0 (guide-darks)"*, and for a slew while a lease claims the
+mount, *"slew: the mount is held by lease lease-3fa2c1d0 (focus-model)"*.
+A lease refuses from its reservation until it ends. One that has ended
+refuses nothing more: a call without its id waits for the slot the
+ended lease keeps until its last call finishes, as any call waits for
+a slot.
+
+- **Reads are always allowed:** every `get_*` tool, image analysis, the
+  equipment and image API.
+- **Securing calls are always allowed,** and wait for no lease's slot:
+  `park`, `abort_slew`, `stop_guiding`, `pause_guiding`, `close_cover`,
+  `calibrator_off` and `start_warmup`, each a move towards the safe
+  state, and the abort of an exposure that rp's safety response sends.
+  A securing call may carry its workflow's `lease_id`: one that carries
+  a held lease's id counts as a call under that lease, so it keeps the
+  lease alive and renews it, and one that carries an id no longer held
+  is still admitted. rp's safety response is never refused.
+- **The tools that reach devices without naming a train** count as
+  actuating on every device they reach: `start_cooldown` on every camera
+  with a setpoint ladder, `set_switch`, `power_up`, `power_down`,
+  `connect_device` and `disconnect_device` on the devices their outputs
+  and sessions carry, and `restart_service` on the devices its service
+  serves. Each is refused where another lease holds a device it
+  reaches, unless it carries that lease, and is free on a device no
+  lease holds. Powering a device off is not securing.
+- **A train no lease holds is free.** A call on it runs as it would with
+  no lease anywhere.
+
+**The mount claim.** With no mount configured, `claim_mount` claims
+nothing, and `mount` reads `false`. Otherwise a lease that sets
+`claim_mount` holds mount motion against every other caller: `slew`, `sync_mount`, `set_tracking`,
+`unpark`, `center_on_target`, `start_guiding`, `dither` and
+`resume_guiding` without its id are refused. A night, a polar alignment
+and a focus run claim the mount; a dark build and a flats run leave it
+out, so slews stay free while they run. `park` and `abort_slew` are
+securing, and pass every claim.
+
+**Guiding under the lease.** `start_guiding`, `dither` and
+`resume_guiding` act on the guiding train's camera and on the mount. Each
+is refused when a lease other than the one it carries holds the guiding
+train, drains its camera or claims the mount, and runs otherwise: the
+workflow that holds them carries its lease's id, and the guider exposes
+on the guide camera under it. A night
+takes one lease for the main and the guiding train and the mount, and
+calls `start_guiding` with it. Until stage L6, the
+[guide camera guard](#the-guide-camera-guard) still keeps a capture
+through the guide camera and a start of guiding apart, call by call, and
+no lease holds it. From L6 there is no guard: a workflow that captures
+through the guide camera while it guides stops guiding first.
+
+**The listing and the force release.** `list_train_leases` lists every
+live lease: its `handle`, its trains, whether it claims the mount, its
+holder's label, when it was granted, when its last call ended, and
+whether a call under it is in flight. `granted_at` and `last_call_at`
+are RFC 3339 times; `granted_at` is `null` for a lease whose acquire is
+still waiting, and `last_call_at` is `null` until a call under the lease
+has ended. A lease that has ended is not listed, even while a call
+under it runs to its end. An operator who must recover a
+device a lease holds, a wedged camera's power cycle say, releases the
+lease by its handle first; an acquire still waiting is released by its
+handle too, which fails it.
+
+`release_train_lease` names `lease_id` or `handle`, exactly one, and a
+call that names both or neither is a tool error. Otherwise it is never
+an error. A handle that names no live lease
+answers `{released: false}` and is not recorded, since a handle is not
+an id.
+
+**rp's own compound tool.** `center_on_target` captures and slews
+through the internal paths. One that carries a held lease's id runs its
+captures and slews under that lease. One without it, through a camera a
+lease holds or drains, or while a lease claims the mount, is refused at
+once, naming the lease, before it captures anything.
+
+The lease emits no events of its own. A workflow learns that its lease
+ended from the refusal of its next call.
 
 ### Guider Service
 
@@ -5123,16 +5518,17 @@ credentials to an auth-enabled guider; `doctor --fix` wires it from
 the observatory credential once the guider's own `server.auth` is on
 (`joins.client-auth`, `docs/services/doctor.md` §Client-target joins).
 
-**The guider service is designed and not yet built**
-([`guider.md`](guider.md)), so no rig guides under `rp` yet. `rp`'s
-side of its contract is built: the guider tools, the check and the
+**The guider service is built** ([`guider.md`](guider.md)) and has not
+yet guided on sky, so no rig guides under `rp` yet. `rp`'s side of its
+contract is built: the guider tools, the check and the
 watch below, the [guide camera guard](#the-guide-camera-guard) that a
-capture through the guide camera, a guiding train's
-[train lease](#train-lease) and a start of guiding hold, the
+capture through the guide camera and a start of guiding hold until
+stage L6 of the [train leases plan](../plans/train-leases.md), the
 rotate-while-guiding ladder
 ([Rotator Tool Details](#rotator-tool-details)) and the sidecar's
 `guiding` block ([Rig state](#rig-state)). Its scenarios run against
-`bdd-infra`'s double of the contract
+`bdd-infra`'s double of the contract, and `guider_service.feature`
+runs `rp` against the guider service itself and simulated devices
 (§ [BDD Tests](#bdd-tests-cucumber)). `rp` speaks one guider contract
 and has no backend selector.
 
@@ -5165,8 +5561,9 @@ device poll of its own has read the server's device list, and `rp` has
 none for a device it holds no session with. An identity that cannot be
 checked never passes. The check reads and compares, and sends no
 device anything. A capture and a train lease run no such check: every
-run `rp` starts is on the guiding train's camera by it, and the guard's
-read of the guider's state refuses whatever run the guider has.
+run `rp` starts is on the guiding train's camera by it, and, until
+stage L6, the guard's read of the guider's state refuses whatever run
+the guider has.
 
 **Deadlines.** `timeout` (default `"90s"`) bounds a request the guider
 answers at once: a stop, a pause, a resume, a read. The
@@ -5185,12 +5582,12 @@ in the block, the guider's own applies, which `rp` cannot see: a
 Beyond the tools, rp consumes more of the guider's API internally
 ([guider.md § HTTP API](guider.md#http-api)):
 
-- the per-frame **metrics** window, for the guide-train sweep and the
+- the per-frame **metrics** window, for the
   [Guide Focus Watch](#guide-focus-watch);
 - **stats**, which every capture reads at both ends of its exposure
   for the sidecar's `guiding` block ([Rig state](#rig-state)), which
   the [guide camera guard](#the-guide-camera-guard) reads before a
-  capture through the guide camera and a guiding train's lease, and
+  capture through the guide camera until stage L6, and
   which the [Guide Run Watch](#guide-run-watch) reads while it watches
   a run;
 - **devices**, for the check above;
@@ -5200,6 +5597,14 @@ Beyond the tools, rp consumes more of the guider's API internally
   (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
 
 #### The guide camera guard
+
+The guard retires at stage L6 of
+[`docs/plans/train-leases.md`](../plans/train-leases.md)
+([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)):
+a [train lease](#train-lease) keeps every other workflow off the
+guiding train, and a workflow that captures through the guide camera
+while it guides stops guiding first. Until then it stands as below,
+and from stage L2 no train lease holds it.
 
 The guider and `rp` are both Alpaca clients of the guiding train's
 camera, **the guide camera**, through the one driver that serves it.
@@ -5211,8 +5616,7 @@ apart on its own, with the guide camera guard, which lives in its
 memory; the guider serves nothing for it.
 The guard exists while `equipment.mount.guiding` is configured, on the
 guiding train's camera. With no guider configured, or no guiding train,
-there is no guard, and nothing reads the guider for a capture or a
-train lease.
+there is no guard, and nothing reads the guider for a capture.
 
 **Its holders.**
 
@@ -5225,10 +5629,6 @@ train lease.
   once its image is downloaded or, for a cancelled capture, once the
   camera has stopped exposing
   ([Capture Tool Details](#capture-tool-details), Concurrency).
-- A **guiding train's train lease**, from step 2 of its acquire until
-  it has given everything back, whatever ended it
-  (§ [Train Lease](#train-lease)). An imaging train's lease takes no
-  guard, even when it drains the guide camera's slot.
 - A **start of guiding**: `start_guiding`, and the start of the
   rotate-while-guiding ladder
   ([Rotator Tool Details](#rotator-tool-details)). It takes the guard
@@ -5237,27 +5637,25 @@ train lease.
   it until the call ends, the stop that undoes a cancelled start
   included.
 
-Captures and a guiding train's lease are `rp`'s own users of the
-camera, and hold the guard together: they already take turns on the
-camera's capture slot and on the lease's reservation. A start holds it
-alone.
+Captures are `rp`'s own users of the camera, and hold the guard
+together: they already take turns on the camera's capture slot. A start
+holds it alone. No train lease holds it: a lease takes no guard and
+reads no guider.
 
 **Nobody waits on the guard.** Whichever finds it held by the other
 kind is refused at once, naming the holder:
 
-- A start that finds a capture or a guiding train's lease:
-  *"the guide camera '<camera_id>' is in use by a capture"*, or
-  *"the guide camera '<camera_id>' is in use by train lease
-  '<lease_id>'"* when a lease holds it. The start's tool leads the
-  error, as it leads the device check's: `start_guiding: …`,
-  `move_rotator: …`.
-- A capture, a lease or a second start that finds a start:
+- A start that finds a capture:
+  *"the guide camera '<camera_id>' is in use by a capture"*. The
+  start's tool leads the error, as it leads the device check's:
+  `start_guiding: …`, `move_rotator: …`.
+- A capture or a second start that finds a start:
   *"the guide camera '<camera_id>' is in use by start_guiding"*, or
   *"… by move_rotator"* for the ladder's start. Two starts are never
   in flight at once.
 
-**The guider idle.** Having taken the guard, a capture or a guiding
-train's lease reads the guider's
+**The guider idle.** Having taken the guard, a capture reads the
+guider's
 [`GET /api/v1/guiding/stats`](guider.md#get-apiv1guidingstats) and is
 refused unless the state is `idle`: *"the guider is <state>; rp uses
 the guide camera '<camera_id>' only while the guider is idle"*. A read
@@ -5265,20 +5663,18 @@ that fails refuses it too: *"could not read the guider's state before
 using the guide camera '<camera_id>': <error>"*. The read is bounded by
 `timeout` (Deadlines, above), and it is the only request the guard
 sends the guider. Every capture through the guide camera reads, one
-under a train lease included: the lease's own read says nothing of a
-start another client of the guider's has sent since. A refused capture
-has written nothing to the camera and emits no `exposure_started`; a
-refused acquire gives back what it had taken.
+under a train lease included. A refused capture has written nothing to
+the camera and emits no `exposure_started`.
 
 Within `rp` this leaves no window: a start cannot take the guard while
-a capture or a lease holds it, so no start of `rp`'s lands between the
-read and the exposure, nor between two captures of a training run.
+a capture holds it, so no start of `rp`'s lands between the read and
+the exposure. Between two captures, another workflow's start is
+refused by the lease that holds the guiding train.
 
 **What takes no guard.** `dither`, `pause_guiding`, `resume_guiding`
 and the ladder's re-selection and resume act on a run or a loop, which
 an idle guider does not have. The ladder's `calibration/clear` exposes
-nothing, and neither does `auto_focus`, which reads the guider's
-metrics while it guides. `stop_guiding`, the ladder's stop and the
+nothing. `stop_guiding`, the ladder's stop and the
 safety enforcer's stop are stop-class commands, which nothing holds
 back. Reads take none.
 
@@ -5358,22 +5754,37 @@ When `equipment.mount.guiding.focus_watch` is present, rp runs a
 background watch over the guider's per-frame star metrics
 and turns a degrading HFD trend into **events, not actions**: the
 orchestrator owns sequencing (§ Orchestration), so it decides when a
-refocus fits between exposures. Both events carry the guiding
+refocus fits between exposures. The event carries the guiding
 train's `train_id`, and the shipped `deep_sky.json` wires the
-responses as triggers (session-runner.md § `deep_sky.json`): a
-guide-only `auto_focus` on `guide_focus_degraded`, and on
-`guide_focus_escalation` focus-model's `focus_train {shared: true}`
-over the guiding train's plan, or the guide-only `auto_focus` when
-that plan holds no capture step. rp never moves a
-focuser on its own initiative.
+response as a trigger (session-runner.md § `deep_sky.json`):
+focus-model's `focus_train` on the guiding train, which walks its
+refocus plan. rp never moves a focuser on its own initiative.
 
 Mechanics — the watch polls `GET /api/v1/guiding/metrics` every
 `poll_interval` (default `"5s"`) while the guider reports the state
-`guiding`, and is idle otherwise. A new `epoch` in the answer is a
-guider that has restarted and counts its frames anew. What the watch
-holds was measured on the old run's frames, so it re-arms: it forgets
-the highest frame number it has seen, and drops the baseline, any open
-episode and the cooldown, as a `focus_complete` does (below):
+`guiding`, and is idle otherwise. A guider that stops guiding re-arms
+it, as a `focus_complete` does (below): the next run may guide on
+other stars, on another target or another night, so what the watch
+holds is no reference for it. A focus of the guiding train is the
+exception. From a `focus_started` whose `train_id` is the guiding
+train, or whose `focuser_id` is one of its focusers, until the
+`focus_complete` or `focus_failed` of the same `train_id`, a pause or
+a stop of guiding leaves the watch as it is, idle: the walk stops
+guiding for its sweep through the guide camera and starts it again on
+the same target. A `focus_complete` then re-arms it. A `focus_failed`
+of a call that was cancelled re-arms it: a cancelled walk leaves
+guiding stopped, and whatever starts it again — a resume, perhaps on
+another target — guides on stars the baseline was not measured on.
+Any other `focus_failed` keeps the baseline, the reference from
+before the degradation, whichever of the walk's steps moved before
+it failed, closes the episode and starts the cooldown again from the
+failure, since a walk can outlast it: a trend still degraded against that baseline when
+the cooldown has passed opens a new episode and fires
+again. A new `epoch` in the answer is a guider that has restarted and
+counts its frames anew. What the watch holds was measured on the old
+run's frames, so it re-arms too: it forgets the highest frame number
+it has seen, and drops the baseline, any open episode and the
+cooldown:
 
 - **Baseline**: the median HFD of the first `window` (default 10)
   valid frames after guiding becomes active. The watch subscribes
@@ -5389,24 +5800,16 @@ episode and the cooldown, as a `focus_complete` does (below):
   `guide_focus_degraded {train_id, baseline_hfd, current_hfd, window}` once,
   then hold for `cooldown` (default `"10m"`) before the watch may
   fire again.
-- **Escalation**: if the same degradation episode is still degraded
-  `escalation_deadline` (default `"10m"`) after
-  `guide_focus_degraded` fired — the guide-only AF the orchestrator
-  ran did not recover the trend, or none ran — emit
-  `guide_focus_escalation {train_id, baseline_hfd, current_hfd}` once per
-  episode. The full refocus of the guiding train's plan is the
-  indicated response (`deep_sky.json` walks it with focus-model's
-  `focus_train {shared: true}`): it covers the shared-focuser drift the
-  guide-only sweep cannot fix.
 - **Recovery** (trailing median back within the threshold) ends the
   episode silently; frames flagged `star_lost` or with a null HFD
   never enter a median.
 
 All `focus_watch` fields are optional —
 `{ "window": 10, "degrade_ratio": 1.25, "cooldown": "10m",
-"escalation_deadline": "10m", "poll_interval": "5s" }` are the
+"poll_interval": "5s" }` are the
 defaults; `window` must be between 3 and 50 and `degrade_ratio` a
-finite number > 1.0, rejected at load otherwise. The upper bound is the
+finite number > 1.0, rejected at load otherwise, and any other field
+is rejected at load, by name. The upper bound is the
 guider's per-frame metrics window — 50 frames is the whole supply
 the watch draws medians from, so a larger window could never be filled
 and the watch would silently never fire. Omitting the block disables the
@@ -5447,7 +5850,12 @@ is then compared against its focuser's **baseline**:
   becomes the new baseline. A drift below the delta leaves the
   baseline where it was, so the delta is measured from the **last
   emission**, not from the previous poll: a probe creeping 0.3 °C per
-  poll still emits once it has moved 0.5 °C in total.
+  poll still emits once it has moved 0.5 °C in total. The difference
+  and the delta are compared to 0.001 °C
+  ([Temperature comparisons](#temperature-comparisons)), so a move of
+  exactly the delta emits: 15.9 → 16.4 °C from a tenth-degree probe,
+  and 15.8 → 16.3 °C from a probe that reports an `f32`, like a ZWO
+  EAF.
 - **No probe**: a focuser whose `Temperature` property answers
   `NOT_IMPLEMENTED` is noted once at `debug!` per session, never
   emits, and is still read every interval — one cheap request, and a
@@ -5560,6 +5968,13 @@ stabilization record their actual sensor temperature (see
 afterwards. The shipped workflow documents call it right after
 `unpark`.
 
+`start_cooldown` takes an optional `lease_id` and counts as actuating on
+every camera with a non-empty ladder (§ [Train Lease](#train-lease)): a
+call is refused at once, before any cooler is commanded, when a lease
+other than the one it carries holds or drains one of those cameras,
+naming that lease's handle and holder. `start_warmup` is a securing
+call and passes every lease.
+
 The tool is idempotent, so a document re-issues it freely — on every
 start, on every resume after a crash or an `rp` restart:
 
@@ -5611,8 +6026,14 @@ The task runs a **single cooldown pass**:
    temperature. Failing the tool instead is deliberately *not* the
    default — an unattended rig keeps imaging and the operator decides
    in the morning; an opt-in abort knob is a future consideration.
-5. `cooling.max_cooldown` bounds the whole pass: on expiry the current
-   temperature is treated as the floor and step 3/4 decides.
+5. `cooling.max_cooldown` bounds each rung, from when it is commanded:
+   on expiry the current temperature is treated as the floor and step
+   3/4 decides. A rung snapped up to starts its own `max_cooldown`, so
+   it has the time step 3 gives it to settle; a backstop that ran from
+   the start of the pass would treat each later poll as another floor
+   and climb the ladder every `poll_interval` until no rung was left.
+   The pass is bounded all the same, by one `max_cooldown` per rung of
+   the ladder.
 
 The chosen rung is **held until `start_warmup`** — re-selecting
 mid-night would split one night's lights across dark libraries, and
@@ -5620,6 +6041,28 @@ selecting at dusk is conservative because ambient only falls until
 dawn. Transient `CCDTemperature`/`CoolerPower` read failures during the
 pass are retried like any idempotent Alpaca read and otherwise skip a
 sample; they never abort the pass.
+
+### Temperature comparisons
+
+Each threshold a temperature is held against — the cooling tolerance,
+plateau threshold and regulation margin, and the
+[Focuser Temperature Watch](#focuser-temperature-watch)'s event delta —
+is compared with a difference between two temperatures, both rounded
+to 0.001 °C. The readings and the thresholds are decimals, but their
+binary difference misses the decimal one by a residue: −19.7 − (−20)
+computes as 0.3000000000000007, 16.4 − 15.9 as 0.4999999999999982, and
+a probe value reported as an `f32` and widened to `f64` carries about
+10⁻⁶. 0.001 °C is far below any sensor's resolution and far above that
+residue, so a reading of exactly a threshold falls on the side the
+threshold's wording puts it:
+
+| Comparison | At exactly the threshold |
+|------------|--------------------------|
+| At the rung: within `tolerance_c` of it (stabilization, adoption) | At the rung: −19.7 °C, a ZWO camera's tenth-degree reading, is at a −20 °C rung with a 0.3 °C tolerance |
+| Floor: warmer than rung + `tolerance_c` | Not warmer. Every sample is exactly one of at the rung, warmer than rung + tolerance, or colder than rung − tolerance |
+| Plateau: movement below `plateau_threshold_c` | No plateau: a window from −7.7 to −8.2 °C has moved 0.5 °C |
+| Snap: the lowest rung at or above floor + `regulation_margin_c` | The rung qualifies: −30 °C clears a −32.3 °C floor by a 2.3 °C margin |
+| `temperature_changed`: moved by at least `temperature_event_delta_c` | Emits |
 
 ### Across an rp restart
 
@@ -5641,16 +6084,30 @@ path — startup, a safety transition, a config reload — calls them.
 ### Warm-up: `start_warmup`
 
 `start_warmup` (ungated — it secures, like `park`) starts a warm-up ramp
-per camera `rp` is cooling and returns at once with those cameras
-(`{"cameras": [...]}` — empty when `rp` commands none): the rung is
+per camera `rp` is cooling, and per camera with a setpoint ladder whose
+cooler reads running (`CoolerOn` true, or `CoolerPower` above 0) though
+`rp` holds no record of cooling it. It starts the ramps it holds a
+record for first, then reads the cooler of each laddered camera it
+holds none for, and returns with those cameras (`{"cameras": [...]}` — empty when
+there are none). The second kind is a camera whose cooling an `rp`
+restart in the night left without a record, or whose driver's own
+restart left `CoolerOn` reading false while the TEC regulated on: dawn
+warms it all the same
+([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+decision 15). For such a camera the ramp starts from the setpoint the
+driver reports (`SetCCDTemperature`), or from its sensor temperature
+when the driver reports none. The rung is
 cleared immediately (frames captured during the ramp are off the grid),
 `cooler_warmup_started` is emitted, the setpoint rises +5 °C every
 `cooling.warmup_step_interval` until it reaches the warm target
 (`HeatSinkTemperature` when the camera implements it, else
-`cooling.warm_target_c`), then the cooler switches off and
+`cooling.warm_target_c`), each setpoint sent rounded to 0.01 °C (a
+ramp from −9.7 °C sends −4.7, 0.3 and 5.3 °C, never the
+−4.699999999999999 a bare `f64` sum gives), then the cooler switches off and
 `cooler_warmup_complete` is emitted. The ramp avoids thermal shock and
-condensation/frost on the sensor window. Cameras `rp` never commanded
-are untouched. Idempotent: a ramp already running is left to finish.
+condensation/frost on the sensor window. A camera without a ladder is
+never touched, nor one with a ladder whose cooler reads stopped. Idempotent:
+a ramp already running is left to finish.
 
 The shipped workflow documents call it in their `finally` blocks, so a
 run that ends any way — complete, failed, or terminated for safety —
@@ -5664,7 +6121,7 @@ commanded setpoint is recorded before the first mutating call, so the
 cooler is never left regulating with nobody driving. `rp` shutting down
 mid-ramp simply leaves the cooler at its last commanded setpoint — the
 driver keeps regulating, and the next `start_cooldown` adopts or
-re-selects.
+re-selects, or the next `start_warmup` warms it.
 
 ### Per-frame recording
 
@@ -5704,7 +6161,7 @@ field has a default and the block is normally omitted:
 | `tolerance_c` | `1.0` | "At the rung" means within this of the setpoint |
 | `max_cooler_power_pct` | `90` | Stabilization requires power at or below this (regulation headroom) |
 | `regulation_margin_c` | `3.0` | Chosen rung must sit at least this far above the measured floor |
-| `max_cooldown` | `"20m"` | Hard bound on the whole selection pass |
+| `max_cooldown` | `"20m"` | Bound on each rung of the selection pass, from when the rung is commanded |
 | `warmup_step_interval` | `"2m"` | Time between +5 °C warm-up steps |
 | `warm_target_c` | `10.0` | Warm-up endpoint when `HeatSinkTemperature` is unavailable |
 
@@ -5862,7 +6319,9 @@ Loop:
     → check if dither needed → tools/call dither {pixels: 5}
     → check if temperature drifted → tools/call focus_train {...}
     → check if meridian flip needed → stop guide, flip, re-center, re-focus, start guide
-    → tools/call get_next_target → if target changed, break capture loop
+    → tools/call get_next_target → if target changed, break capture loop;
+      if only the plan's filter changed, set_filter, then focus_train
+      (set_filter moves no focuser, so the new filter's offset needs a focus run)
 
   → tools/call stop_guiding {}
   → continue outer loop with new target
@@ -5870,12 +6329,11 @@ Loop:
 
 ### Compound Tools
 
-Sub-workflows like `center_on_target` and the guiding train's
-`auto_focus` are **built-in compound tools** — they live in `rp`'s
-process, drive a multi-step loop using primitive built-in tools, and
-expose a single high-level tool to the orchestrator. The orchestrator
-does not need to know the centering algorithm or the metric sweep; it
-calls one tool and gets a result.
+Sub-workflows like `center_on_target` are **built-in compound
+tools** — they live in `rp`'s process, drive a multi-step loop using
+primitive built-in tools, and expose a single high-level tool to the
+orchestrator. The orchestrator does not need to know the centering
+algorithm; it calls one tool and gets a result.
 
 ```
 Orchestrator                    rp (single process)
@@ -5896,223 +6354,19 @@ Orchestrator                    rp (single process)
 No MCP-over-HTTP hop: each step is an in-process call into the
 primitive's own path.
 
-#### `auto_focus` Contract
-
-The guiding train's focus sweep. A built-in compound tool that sweeps
-the guiding train's terminal focuser and samples each position with
-the **median HFD of fresh guide frames**, read from the guider's
-per-frame metrics window
-([guider.md § `GET /api/v1/guiding/metrics`](guider.md#get-apiv1guidingmetrics)).
-It never captures through the guide camera, on which the guider
-exposes for as long as it guides. A client's training run that
-captures through the guide camera is a different operation, under a
-[train lease](#train-lease).
-
-An imaging train has no sweep in `rp`: the focus-model provider's
-`focus_train` focuses it, capturing through `capture` and measuring
-with `measure_stars` ([focus-model.md](focus-model.md)), and walks a
-refocus plan's guide step by calling this tool. `auto_focus` refuses
-an imaging train.
-
-**Input**:
-- `train_id` — required, the guiding train's
-  `equipment.optical_trains[]` id.
-- `step_size` — positive integer focuser steps between grid points.
-- `half_width` — positive integer. The sweep covers
-  `[current_position − half_width, current_position + half_width]` in
-  `step_size` increments, clamped to the focuser's travel bounds
-  `min_position`/`max_position` — the configured bounds narrowed to
-  the driver's `0` to `MaxStep`, which stand in where the config sets
-  none (see [Focuser Tool Details](#focuser-tool-details)).
-- Optional `min_fit_points` (default `5`) — minimum number of valid
-  samples the fit needs. Also enforced on the clamped grid's size
-  before any motion: a sweep that cannot produce this many positions
-  errors before moving the focuser.
-- Optional `confirmation_tolerance` (default `0.25`; finite, `≥ 0`)
-  — how much worse than the lowest valid sweep sample the
-  confirmation sample may measure before the fitted position is
-  rejected (algorithm step 4). `0.25` admits seeing jitter; the
-  failure this guards against measures about twice the best sample.
-
-Each parameter falls back, field by field, to the guiding train's
-`auto_focus` config block ([Optical Trains](#optical-trains)) before
-the "missing required parameter" check; a per-call value wins. The
-block also carries `frames_per_step` (default `3`), the fresh frames
-collected per grid position — a positive integer at most 50, the
-guider's metrics window, since a larger value could never be
-satisfied.
-
-Requirements, checked before any motion:
-
-- The train is the guiding train. An imaging train is refused,
-  naming the train and `focus_train`.
-- The guiding train's terminal focuser is one no imaging train
-  holds. A focuser an imaging train holds is focused through the
-  imaging camera alone, with the guide camera taken as parfocal
-  ([Optical Trains](#optical-trains)), so sweeping it against the
-  guider's HFD would move the main camera's focus by the worse camera's
-  measure. Error: "guide-train auto_focus: focuser 'main-focuser' is
-  in imaging train 'main', which focuses it; the guide camera is taken
-  as parfocal with that train's camera". `deep_sky.json`'s
-  `guide_focus_degraded` trigger logs this and goes on, and the
-  escalation's `focus_train {shared: true}` sweeps the focuser through
-  the imaging camera.
-- No [train lease](#train-lease) reserves the train's camera or its
-  focuser. A sweep that overlaps a lease's reservation is refused,
-  naming the lease (§ Train Lease, *rp's own sweeps*). This comes
-  before the guider's state is read: a guiding train's lease is granted
-  only with the guider `idle` and keeps `rp` from starting it
-  ([the guide camera guard](#the-guide-camera-guard)), so the lease is
-  the reason to name, not the idle guider.
-- `equipment.mount.guiding` is configured, and the guider's stats
-  report the state `guiding`. Error: "guide-train auto_focus requires
-  active guiding". The sweep is an in-session refocus, and guide
-  **corrections stay active for the whole sweep**: a defocusing star
-  drifts little, and a run stopped for the sweep would have to select
-  its stars and settle again after it.
-
-**Algorithm**:
-1. Read the focuser's current position and temperature once each.
-   Compute the grid: `start = current_position − half_width`;
-   positions are `start, start + step_size, start + 2·step_size, …`,
-   continuing while `≤ current_position + half_width`. Clamp it to
-   `[min_position, max_position]` (a point outside is dropped, not
-   coerced — coercion would create duplicate positions at the bound),
-   and reject before any motion if fewer than `min_fit_points`
-   positions remain. Walk the grid ascending, or descending when the
-   focuser's `backlash.approach` is `"in"`, so every sample is reached
-   from the same side as the final move (see
-   [Focuser Tool Details](#focuser-tool-details)). Emit
-   `focus_started` with `{camera_id: null, focuser_id, train_id,
-   position, temperature, method: "guider_hfd"}`.
-2. At each grid position: `move_focuser` (the settle rule and backlash
-   compensation of the primitive tool), then refresh the freshness
-   watermark from the metrics window — frames exposed *during* the
-   focuser motion, at a stale focus, never count. A refresh read that
-   fails errors the run: without a fresh watermark, frames exposed
-   during the motion (or, at the first position, before the sweep)
-   would pass as fresh. Then poll until `frames_per_step` frames above
-   it arrive, bounded by a fixed 30 s-per-frame ceiling — guide
-   exposures are seconds; expiry errors the run. A metrics response
-   whose state is neither `guiding` nor `star_lost`, a run that ended
-   or was paused and sends no fresh frame, fails it immediately; a
-   star-lost frame moves the guider to `star_lost`
-   ([guider.md § States](guider.md#states)) and is one of the invalid
-   frames below, so the sweep goes on through it. The
-   **earliest** `frames_per_step` fresh frames form the position's
-   sample set, so a slow poll cannot inflate it; the sample is the
-   median HFD of the valid ones among them. Frames flagged
-   `star_lost` or with a null HFD are **invalid**: a sample set with
-   no valid frame records a null sample — at deep defocus the star
-   genuinely vanishes, so null samples at the sweep edges are the
-   expected bracket shape.
-3. Fit the hyperbola `hfd = a·√(1 + ((x − x₀)/b)²)`, the defocus
-   curve of a star, to the valid samples, each weighted by its
-   valid-frame count, with
-   [`rp-focus-curve`](../crates/rp-focus-curve.md) — the fit the
-   focus-model provider's capture sweep uses
-   ([focus-model.md § The sweep](focus-model.md#the-sweep), step 4,
-   which covers what it does with three samples). Fewer than
-   `min_fit_points` valid samples is `not_enough_stars`.
-   `best_position` is `x₀` rounded to a step and `best_hfd` is `a`,
-   which is 0 when the fit is the nearest V: the samples never reached
-   the floor near focus, and `final_hfd` is the measured value to read.
-   A centre past the positions that produced an HFD is
-   `monotonic_curve`: the samples bound it, as they do in the
-   provider's sweep, rather than the grid, whose null edges are where
-   the star was lost. On either failure the focuser is moved back to
-   the starting position, best effort — a failed restore is logged and
-   the fit error is still the one returned.
-4. Move the focuser to `best_position` (approach-corrected, so it
-   arrives from the same side as every sample) and collect one more
-   sample set there — the confirmation. It is accepted when it is
-   valid and its HFD is at most `(1 + confirmation_tolerance) ×
-   lowest`, where `lowest` is the smallest valid sweep sample.
-   Accepted → `final_position = best_position` and `final_hfd` is the
-   confirmation HFD. Rejected → move the focuser to that lowest
-   sample's position; `final_position` is that position and
-   `final_hfd` that sample's HFD. The run still succeeds, with
-   `confirmed: false` telling the caller the fit was not trusted.
-5. Emit `focus_complete` with `{camera_id: null, focuser_id,
-   train_id, position: final_position, hfd: final_hfd, best_position,
-   best_hfd, confirmed, fit_r_squared, samples_used, method:
-   "guider_hfd"}`.
-
-**Output**:
-- `best_position` (i32) and `best_hfd` (f64) — the fit's centre and
-  minimum (step 3). `best_hfd` is a fit value, not a measurement — see
-  `final_hfd`.
-- `fit_r_squared` (f64) — weighted coefficient of determination of
-  the hyperbola over the valid samples, clamped to `[0, 1]`. Reported,
-  not enforced: the threshold is the focus-model provider's
-  `min_fit_r_squared`, and this sweep has no knob for one.
-- `confirmation` — `{hfd: f64 | null, frames_used: u32, accepted: bool}`,
-  the sample set collected at `best_position` and its verdict.
-- `confirmed` (bool) — `confirmation.accepted`, hoisted for callers.
-- `final_position` (i32) and `final_hfd` (f64) — where the focuser was
-  left and the HFD measured there (step 4). HFD is the guider's
-  half-flux **diameter**, in guide-camera pixels.
-- `samples_used` (usize) — valid samples that entered the fit.
-- `curve_points` — `[{position: i32, hfd: f64 | null, frames_used: u32}]`,
-  one per grid position in walk order. There are no `document_id`s,
-  because nothing was captured.
-- `temperature_c` (f64 | null) — focuser temperature read once at the
-  start of the run; `null` when the focuser does not implement
-  temperature readout or the read fails for any other reason.
-  Informational: a failed read never aborts the run.
-
-**Error cases**:
-- `train_id` missing → MCP error naming it.
-- `train_id` unknown → MCP error naming the train.
-- An imaging train → MCP error naming the train and `focus_train`.
-- The guiding train has no focuser → MCP error naming the train.
-- Its terminal focuser is one an imaging train holds → the error
-  above, before anything moves.
-- `step_size` or `half_width` set neither per call nor in the block →
-  MCP error naming the missing parameter.
-- `confirmation_tolerance` negative or non-finite → MCP error naming
-  the parameter.
-- Guiding not configured, not active, or its stats unreadable → the
-  "requires active guiding" error, with the reason.
-- Focuser not found or not connected → MCP error.
-- A [train lease](#train-lease) reserves the guiding train's camera or
-  the focuser → refused at once, naming the lease, before anything
-  moves.
-- The clamped grid has fewer than `min_fit_points` positions → MCP
-  error naming `min_fit_points`, before any motion.
-- A focuser move or a metrics read fails, guiding stops, or the frames
-  stop arriving within the ceiling (step 2) → the run errors and the
-  focuser is left where it is: the device that failed may be the
-  focuser, and a cancelled run must stop motion, not start more.
-- `not_enough_stars` / `monotonic_curve` → the starting position is
-  restored (step 3) and the run errors with the reason.
-
-**Caveats**:
-- The sweep makes **one attempt**. A position's frame count is
-  nearly constant, so there is no sparse gate to starve the fit, and
-  the star-lost bracket at deep defocus is the expected curve edge;
-  every extra sweep would defocus the guide star under active
-  corrections for another full grid.
-- The confirmation sample costs `frames_per_step` guide frames per run
-  and is always collected. It catches a fit that landed away from the
-  measured minimum.
-- `auto_focus` is a built-in compound tool; a tool-provider plugin
-  advertising the same `auto_focus` name fails startup per
-  Config-Time Validation. An alternative ships under its own name.
-
 #### `get_refocus_plan` Contract
 
 The train model's AF sequence, as a read: which focusers a refocus of
 a train touches, in what order, and through which camera each one is
 measured. A focus provider walks the plan without learning the train
-model — the focus-model provider's `focus_train {shared: true}` does
-([focus-model.md § `focus_train`](focus-model.md#focus_train-train_id-filter-shared))
+model — the focus-model provider's `focus_train` does
+([focus-model.md § `focus_train`](focus-model.md#focus_train-train_id-filter-center-lease_id))
 — and `rp` moves nothing in answering.
 
 **Input**: `train_id` — required, an `equipment.optical_trains[]` id.
 
 **Output**: `train_id`, `guide_coupled`, and `steps` in run order,
-each `{focuser_id, run_train_id, camera_id, metric}`:
+each `{focuser_id, run_train_id, camera_id}`:
 
 - the train's shared focusers upstream-first, then the train's own
   terminal focuser, each with its run train (`run_train_id`) — the AF
@@ -6121,19 +6375,21 @@ each `{focuser_id, run_train_id, camera_id, metric}`:
   and so the terminal one; a focuser no imaging train holds runs in the
   guiding train. So an imaging train's plan is its own focuser alone,
   and a guiding train whose only focuser is the imaging train's plans
-  that focuser's capture step in the imaging train, and no guide step;
-- `metric` is `"capture"` — measure through `camera_id`, the run
-  train's terminal camera — or `"guide"` for a step whose run train
-  is the guiding train: the guide-metric sweep, with a `null`
-  `camera_id` because nothing is captured through the guide camera,
-  and always last, since only the guiding train's own terminal
-  focuser runs there. A capture step's focuser is always its run
-  train's terminal focuser, since an imaging train holds one;
-- `guide_coupled` is `true` when a capture step moves a focuser that
-  is a member of the guiding train. A walker pauses guide corrections
-  around such steps (`pause_guiding` / `resume_guiding`) and resumes
-  before a guide step; whether guiding is active is its runtime check,
-  not this read's.
+  that focuser's step in the imaging train alone;
+- every step is a capture sweep: its focuser is measured through
+  `camera_id`, the run train's terminal camera. A step run in the
+  guiding train names the guide camera and is always last, since only
+  the guiding train's own terminal focuser runs there. A step's
+  focuser is always its run train's terminal focuser, since an imaging
+  train holds one;
+- `guide_coupled` is `true` when a step run in an imaging train moves
+  a focuser that is a member of the guiding train. A walker pauses
+  guide corrections around such steps (`pause_guiding` /
+  `resume_guiding`), since the guide camera keeps exposing while the
+  focuser moves, and stops guiding before a step through the guide
+  camera, which captures only with the guider `idle`
+  ([the guide camera guard](#the-guide-camera-guard)); whether guiding
+  is active is its runtime check, not this read's.
 
 ```json
 {
@@ -6141,9 +6397,9 @@ each `{focuser_id, run_train_id, camera_id, metric}`:
   "guide_coupled": true,
   "steps": [
     { "focuser_id": "main-focuser", "run_train_id": "main",
-      "camera_id": "main-cam", "metric": "capture" },
+      "camera_id": "main-cam" },
     { "focuser_id": "guide-focuser", "run_train_id": "guide",
-      "camera_id": null, "metric": "guide" }
+      "camera_id": "guide-cam" }
   ]
 }
 ```
@@ -6349,8 +6605,8 @@ implement its own centering loop.
   `"500ms"`). Per-iteration exposure. No default: the right value
   depends on focal ratio, sky brightness, and target field, none
   of which `center_on_target` can infer. Every iteration uses the
-  same `duration`; if low star count blocks a solve, the caller
-  re-runs with a longer duration.
+  same `duration`; if too few stars block every solve, the loop ends
+  with `no_solution` and the caller re-runs with a longer duration.
 - `tolerance_arcsec` — required, positive `f64`. Convergence
   threshold on the great-circle residual between the solved center
   and `(ra, dec)`. No default: the right value depends on rig
@@ -6384,28 +6640,35 @@ exactly one mount.
 - `final_error_arcsec` (f64) — great-circle residual at the
   iteration where convergence fired (i.e. the iteration whose
   `action` is `"converged"`).
-- `attempts` (usize) — number of iterations executed. `≥ 1` and
-  `≤ max_attempts` on success.
+- `attempts` (usize) — number of iterations executed, unsolved
+  frames included. `≥ 1` and `≤ max_attempts` on success.
 - `final_ra` (f64) — solved RA at the converged iteration, in
   decimal degrees (matches `plate_solve`'s output unit, **not**
   the input's hours).
 - `final_dec` (f64) — solved Dec at the converged iteration, in
   decimal degrees.
-- `iterations` — array of
-  `{document_id: string, residual_arcsec: f64, solved_ra: f64,
-  solved_dec: f64, action: "sync" | "slew" | "converged"}`,
-  one entry per iteration in execution order. Each
+- `iterations` — array, one entry per iteration in execution
+  order. A solved frame's entry is
+  `{document_id: string, action: "sync" | "slew" | "converged",
+  residual_arcsec: f64, solved_ra: f64, solved_dec: f64}`; an
+  unsolved frame's is `{document_id: string, action: "unsolved",
+  error: string}`, `error` being the `plate_solve` error the frame
+  met, as that tool returns it (see
+  [`plate_solve` Contract](#plate_solve-contract)). Each solved
   `document_id` carries the per-iteration capture's `wcs` section
   (written by the embedded `plate_solve`); the
   [`/api/documents/{id}`](#document-resolution) endpoint gives
-  callers per-step provenance. `action` is the *terminal* action
-  for that iteration: `"sync"` only ever appears on iter 1 (and
-  only if iter 1 also slewed — i.e. `iterations[0].action ==
-  "sync"` means iter 1 fired sync followed by slew); `"converged"`
-  appears at most once and is always the last entry; every other
-  entry is `"slew"`. The iter-1-converged-after-sync case
-  collapses to `action: "converged"` on the single record (sync
-  fired, residual was already inside tolerance, no slew issued).
+  callers per-step provenance, for the unsolved frames too.
+  `action` is the *terminal* action for that iteration:
+  `"sync"` only ever appears on the first solved iteration (and
+  only if it also slewed — i.e. `action == "sync"` means that
+  iteration fired sync followed by slew); `"unsolved"` marks a
+  frame the solver found no solution for, after which the loop
+  neither synced nor slewed; `"converged"` appears at most once
+  and is always the last entry; every other entry is `"slew"`.
+  The first-solve-converged-after-sync case collapses to
+  `action: "converged"` on that record (sync fired, residual was
+  already inside tolerance, no slew issued).
 
 **Algorithm**:
 1. Resolve the camera (`camera_id`, or the terminal camera of
@@ -6429,17 +6692,33 @@ exactly one mount.
       [`plate_solve` Contract](#plate_solve-contract)). Yields
       `(solved_ra_deg, solved_dec_deg)` and writes a `wcs` section
       to the document as a side effect.
-   3. If `iter == 0`: `sync_mount(solved_ra_deg, solved_dec_deg)`.
-      The first solve is the absolute pointing reference;
-      subsequent iterations rely on the mount honouring relative
-      slews instead of re-syncing on every pass. Repeated syncs
-      interact badly with model-building drivers (each sync gets
-      treated as a new pointing-model entry, polluting the model)
-      and are unnecessary once the absolute position is
-      established. Sync fires *unconditionally* on iter 1, even if
-      the residual is already inside tolerance — the mount's
-      pointing model is calibrated for any caller that follows
-      centering with further targeted slews.
+
+      A solve that ends in the wrapper's `solve_failed` — the
+      solver ran and the frame gave it no usable solution
+      ([plate-solver.md § HTTP API](plate-solver.md#http-api)) —
+      makes this an unsolved frame: record an `iterations[iter]`
+      entry with `action = "unsolved"` and the solve's error, emit
+      `centering_iteration`, and go on to the next iteration
+      without syncing or slewing. One frame thinned by passing
+      cloud or smeared by a gust then costs an attempt, not the
+      whole centering; the mount still points where the last slew
+      left it, so the next frame is taken from there. Every other
+      solve failure — no solver configured, the document or its
+      file not found, the solver unreachable, its `solve_timeout`
+      or `internal`, the call cancelled — ends the loop (see Error
+      cases).
+   3. If no earlier frame solved: `sync_mount(solved_ra_deg,
+      solved_dec_deg)`. The first solve is the absolute pointing
+      reference, whichever iteration it comes on; later iterations
+      rely on the mount honouring relative slews instead of
+      re-syncing on every pass. Repeated syncs interact badly with
+      model-building drivers (each sync gets treated as a new
+      pointing-model entry, polluting the model) and are
+      unnecessary once the absolute position is established. Sync
+      fires *unconditionally* on the first solve, even if the
+      residual is already inside tolerance — the mount's pointing
+      model is calibrated for any caller that follows centering
+      with further targeted slews.
    4. Compute `residual_arcsec = haversine(solved_ra_deg,
       solved_dec_deg, ra·15.0, dec)` (the input `ra` is hours; the
       solved values are degrees, so convert the input to degrees
@@ -6450,12 +6729,15 @@ exactly one mount.
       return.
    6. Otherwise: `slew(ra, dec)` honouring the mount's
       `settle_after_slew` config; record an `iterations[iter]`
-      entry with `action = "slew"` (or `action = "sync"` on
-      iter 1 if the slew was preceded by a sync — see Output's
-      collapse rule); emit `centering_iteration` and continue.
+      entry with `action = "slew"` (or `action = "sync"` on the
+      first solved iteration, whose slew was preceded by a sync —
+      see Output's collapse rule); emit `centering_iteration` and
+      continue.
 3. If the loop exits without firing `"converged"`, return a
-   `tolerance_not_reached` error carrying the last residual and
-   `max_attempts`. The mount is left at its last commanded
+   `tolerance_not_reached` error carrying the last solved frame's
+   residual and `max_attempts` — or, when no frame solved at all,
+   a `no_solution` error carrying `max_attempts` and the last
+   frame's solve error. The mount is left at its last commanded
    position; `center_on_target` does not auto-recover.
 
 **Error cases**:
@@ -6473,11 +6755,12 @@ exactly one mount.
 - `max_attempts > MAX_ATTEMPTS` (50) → MCP error before any
   motion or exposure.
 - No mount configured / mount not connected → MCP error.
-- Mid-loop `capture`, `plate_solve`, `sync_mount`, or `slew`
-  failure → propagates the underlying error and aborts the loop.
-  The mount is left where the failed step left it; partial
-  `iterations[]` entries are not returned (the failure surfaces as
-  an MCP error, not a partial success).
+- Mid-loop `capture`, `sync_mount`, or `slew` failure, or a
+  `plate_solve` failure other than `solve_failed` (Algorithm
+  step 2.2) → propagates the underlying error and aborts the loop.
+  The mount is left where the failed step left it. The failure
+  surfaces as an MCP error, not a partial success, and carries the
+  iterations recorded before it (below).
 - Unresponsive device → bounded, never an indefinite hang. Every
   Alpaca request `rp` sends carries a 5 s connect timeout and a 10 s
   read timeout (`equipment::alpaca`), so a device that accepts the
@@ -6505,7 +6788,22 @@ exactly one mount.
   still running, and cancelling it, belong to the in-flight registry
   (§ [In-Flight Tool Calls](#in-flight-tool-calls)).
 - Loop exits without convergence → `tolerance_not_reached` error
-  citing the last residual and `max_attempts`.
+  citing the last solved frame's residual and `max_attempts`, or
+  `no_solution` citing `max_attempts` and the last frame's solve
+  error when no frame solved.
+
+**Errors carry the iterations.** An error the loop ends with —
+`tolerance_not_reached`, `no_solution`, or a mid-loop failure — is
+a tool error whose text is as above and whose structured content
+is `{"iterations": [...]}`: every iteration the loop recorded
+before it stopped, in the Output's shape and order. The iteration
+in progress when a failure struck is not among them, so a capture
+that fails on the first frame carries `[]`. A caller sees whether
+the loop was converging when it stopped — the residuals falling,
+the frames that did not solve — and can decide whether calling
+again is worth the night time. A parameter or device-resolution
+error, refused before the loop starts, carries no structured
+content.
 
 **Persistence**: `center_on_target` does **not** write a section
 on any single exposure document. Each per-iteration capture gets
@@ -6527,36 +6825,22 @@ sections.
   improving but keeps barely missing tolerance burns through
   `max_attempts` before erroring. The parameter is added when a
   workflow needs it.
-- There is no per-iteration exposure scaling. If the first solve
-  fails for star-count reasons, the caller re-runs with a longer
-  `duration` rather than letting the tool widen automatically.
+- There is no per-iteration exposure scaling. An unsolved frame
+  is retried at the same `duration`, which rides out a passing
+  cloud but not an exposure too short for the field; when no frame
+  solves, the caller re-runs with a longer `duration` rather than
+  letting the tool widen automatically.
+- `solve_failed` covers every way the solver can run and return no
+  usable solution, a non-zero exit among them, so a fault of the
+  solver's own that shows only as a non-zero exit also yields
+  unsolved frames, `max_attempts` of them, before the loop ends
+  with `no_solution` naming the solver's error. The wrapper's
+  `/health` reports a missing binary or star database before any
+  solve ([plate-solver.md § `GET /health`](plate-solver.md#get-health)).
 - `center_on_target` is a built-in compound tool; a tool-provider
   plugin advertising the same `center_on_target` name fails startup
   per [Config-Time Validation](#config-time-validation). An
   alternative ships under its own name.
-
-#### Example: `auto_focus` (guide-train V-curve)
-
-See [`auto_focus` Contract](#auto_focus-contract) for the full parameter
-set and error policy. The pseudo-code below illustrates the loop shape
-only.
-
-```
-Orchestrator: tools/call auto_focus { train_id: "guide" }
-  the guiding train's auto_focus block: step_size 50, half_width 250,
-                                        frames_per_step 3
-  rp's auto_focus implementation (current_position = 11000):
-    move_focuser(position=10750) → 10750
-    the next 3 fresh guide frames → HFD 4.1, 4.3, 4.2 → sample 4.2
-    move_focuser(position=10800) → 10800
-    ... 9 more grid points (11 total) ...
-    fit hyperbola → best_position = 11012
-    move_focuser(position=11012) → 11012   # final move to the fitted centre
-    the next 3 fresh guide frames → confirmation 2.3 (accepted)
-  ← {best_position: 11012, best_hfd: 2.2, final_position: 11012,
-     final_hfd: 2.3, confirmed: true, samples_used: 11,
-     curve_points: [...], temperature_c: 4.3}
-```
 
 #### Example: `center_on_target`
 
@@ -6578,20 +6862,30 @@ Orchestrator: tools/call center_on_target {
       residual_arcsec = haversine(...)               → 45.0    (> tolerance)
       slew(ra=10.6847, dec=41.2689)                  # iter-1 action: "sync"
     iter 1:
-      capture → {document_id: "doc-c02"}
+      capture → {document_id: "doc-c02"}             # cloud passing
       plate_solve(document_id="doc-c02")
+                                                     → solve_failed
+                                                     # action: "unsolved"; no sync, no slew
+    iter 2:
+      capture → {document_id: "doc-c03"}
+      plate_solve(document_id="doc-c03")
                                                      → {ra_center: 160.270°, dec_center: 41.2685°}
       residual_arcsec                                → 2.1     (≤ tolerance)
                                                      # action: "converged"
-  ← {final_error_arcsec: 2.1, attempts: 2,
+  ← {final_error_arcsec: 2.1, attempts: 3,
      final_ra: 160.270, final_dec: 41.2685,
      iterations: [
        {document_id: "doc-c01", residual_arcsec: 45.0, solved_ra: 160.230,
         solved_dec: 41.265,  action: "sync"},
-       {document_id: "doc-c02", residual_arcsec: 2.1,  solved_ra: 160.270,
+       {document_id: "doc-c02", action: "unsolved",
+        error: "plate_solve: solve_failed: solve failed: ASTAP exited with code 1 (details: …)"},
+       {document_id: "doc-c03", residual_arcsec: 2.1,  solved_ra: 160.270,
         solved_dec: 41.2685, action: "converged"},
      ]}
 ```
+
+Had the run ended without converging, the tool error's structured
+content would carry the same `iterations` array.
 
 #### Third-party alternatives
 
@@ -6652,8 +6946,8 @@ specifically and has no practical effect on this workspace's use).
 
 **No elevation.** Sidereal time depends only on longitude, the
 mount's refraction model handles pressure/temperature, and elevation
-matters only for solar-system parallax (≤1° for the Moon, sub-arcsec
-for planets) and horizon-dip in twilight (≈1° at 4000 m). Adding
+matters only for the Moon's parallax, which a site at 4000 m changes
+by about 2″, and horizon-dip in twilight (≈1° at 4000 m). Adding
 `elevation_meters` later is a backwards-compatible config addition.
 
 **No horizon profile.** A single `min_altitude_degrees` (per target,
@@ -6831,13 +7125,23 @@ of the same object — the protection applies to every writer, not only
 the bridge.
 
 Every base — `catalog_ref` or `display_name`, add form or import form —
-goes through the one derivation, `TargetSlug::from_display_name`:
-whitespace runs collapse to a hyphen and the result is lower-cased, so
-`"Comet Test"` → `comet-test` and `"NGC 7000"` → `ngc-7000`. Tools that
-take a `slug` parameter parse it with `TargetSlug::new`, which rejects
-whitespace rather than normalizing it and names the derived form in the
-error. See [rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)
-for why the lossy step is deliberately confined to one function.
+goes through the one derivation, `TargetSlug::from_display_name`. The
+name folds to ASCII by the fold the FITS cards are written with
+([FITS header](#fits-header)), apostrophes are dropped, and a `+`
+before a digit (a declination's sign) becomes `p`. Whitespace and every
+other character outside `[A-Za-z0-9-]` break words, and the lower-cased
+words join with a hyphen. So `"Comet Test"` → `comet-test`,
+`"NGC 7000"` → `ngc-7000`, `"Pleiades (M45)"` → `pleiades-m45`,
+`"Barnard's Loop"` → `barnards-loop` and `"J2059+4432"` → `j2059p4432`.
+The display name keeps its punctuation for the targets inbox and the
+`OBJECT` header. A name that
+leaves nothing to derive a slug from, such as `"(?)"`, fails the add.
+Tools that take a `slug` parameter parse it with `TargetSlug::new`,
+which rejects whitespace and punctuation rather than normalizing them,
+and names the derived form in the error. See
+[rp-targets.md § Identity](../crates/rp-targets.md#identity-the-slug)
+for the full derivation and for why the lossy step is deliberately
+confined to one function.
 
 ### Writer identity
 
@@ -6908,8 +7212,12 @@ Semantics that differ from an operator add:
   (East = Δα·cos δ, North = Δδ, each component rendered to 0.1′ with a
   trailing `.0` stripped and a component under 0.05′ omitted) — reads
   as *how this framing differs*. No hit falls back to the IAU-style
-  truncated coordinate form `"J2059+4432"` (`Jhhmm±ddmm`), whose slug
-  (`j2059p4432`, `p`/`m` for the sign) matches by construction. Names
+  truncated coordinate form `"J2059+4432"` (`Jhhmm±ddmm`). Its slug
+  comes from the same derivation as every other name's (`j2059p4432`,
+  and `j0530-0045` for a southern `"J0530-0045"`), so an operator who
+  adds the name the inbox shows lands on the imported row. Its RA
+  part runs from `J0000` to `J2359`: an RA a hair below 24 h, which
+  rounding to the micro-minute carries to 24h00m, names as `J2359`. Names
   are initial values only: `display_name` stays freely editable, and
   existing rows are never retroactively renamed when a second framing
   or a wider catalog arrives. Catalog coverage bounds naming quality,
@@ -6921,8 +7229,9 @@ Semantics that differ from an operator add:
 `Target` carries `position_angle_degrees` — the sky position angle
 this target should be framed at, in degrees east of north
 (`0.0 ≤ angle < 360.0`, finite; the same sky frame as
-`move_rotator`'s `angle`). The **effective** angle is a three-layer
-fallback resolved at read time, homed per optical train:
+`move_rotator`'s `angle`; a `-0.0` is stored as `0.0`). The
+**effective** angle is a three-layer fallback resolved at read time,
+homed per optical train:
 
 1. the target's own `position_angle_degrees` — an explicit angle
    freezes framing and is never reinterpreted;
@@ -6973,7 +7282,7 @@ Document).
 | `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session |
 | `get_target` | slug | target, progress | Fetch one target with derived progress (below) |
 | `list_targets` | active_only (optional) | targets: [{...target fields, progress}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses) |
-| `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `priority` / `scheduling` / `notes` / `position_angle_degrees` / `grading` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)) |
+| `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)) |
 | `delete_target` | slug | deleted | Remove the target's plan row (`false` for an absent slug). Frames already captured under the slug are left untouched on disk — re-adding the same slug later silently re-adopts them for progress purposes; deleting a target with captured frames should generally prefer `update_target { active: false }` instead, to retire it without orphaning |
 | `set_goals` | slug, goals[] | target | Replace the goal set atomically; same filter-roster validation as `add_target` |
 | `get_target_context` | — | filters, trains: [{train_id, purpose, default_position_angle_degrees}] | What a target is checked against and inherits, read from the config and touching no device and not the store: `filters` is the filter roster `add_target` and `set_goals` validate goal filters against, each name in `equipment.filter_wheels[].filters` once, in config order (empty when no wheel names its filters, and then any filter is accepted); `trains` lists every optical train with its `default_position_angle_degrees` (null when unset), the angle a target without its own inherits on that train ([Position angle](#position-angle)). The ui-htmx targets inbox reads it for its stale-filter badge and its position-angle hint |
@@ -6995,7 +7304,7 @@ rather than overriding it.
 
 The plan-data analogue of what a service's setup pages do for its
 configuration — describe its shape and check a candidate
-([rp-vocabulary.md § Schema + validate protocol](../crates/rp-vocabulary.md#schema--validate-protocol-the-decision-1-role)):
+([rp-vocabulary.md § Schema + validate protocol](../crates/rp-vocabulary.md#schema--validate-protocol)):
 two read-only MCP tools that let any surface discover the shape of plan
 data and check a candidate against **the same rules the write tools
 enforce**, without writing anything.
@@ -7375,7 +7684,9 @@ after each exposure, after each target switch, or when conditions change.
 > `exposure.duration_secs` are the recommended target's first
 > **incomplete** plan entry in plan order (`exposure` is null when the
 > target defines none) — 40 completed Luminance frames rotate the
-> recommendation to the plan's Red entry.
+> recommendation to the plan's Red entry. `duration_secs` is the
+> goal's `exposure_duration` as the nearest `f64`, so a `4.56s` goal
+> reads `4.56`.
 > Not implemented:
 >
 > - **Bullet 1 set-time elimination** — `get_next_target` does *not*
@@ -7491,10 +7802,9 @@ On the overall safe → unsafe transition:
    waits for the safe transition, keeping its persisted state
    ([session-runner.md § Safety Behavior](session-runner.md#safety-behavior)).
 2. End every [train lease](#train-lease), granted or still being
-   acquired, so none holds the gate in front of the recovery slew
-   that follows: no further call under it is admitted, and it gives
-   its gate permit back once no capture under it that was not
-   cancelled is in flight. Then cancel every in-flight **gated** tool
+   acquired: no further call under it is admitted, and its taker
+   acquires again with a fresh id, which stays allowed while
+   conditions are unsafe (§ Train Lease). Then cancel every in-flight **gated** tool
    call, a `capture` of a frame that needs the sky among them, through
    the in-flight registry (§ [In-Flight Tool
    Calls](#in-flight-tool-calls)): each cancelled body issues its
@@ -7526,7 +7836,14 @@ On the overall safe → unsafe transition:
    is issued and logged, but `rp` does not block on `AtPark` —
    Sentinel's watchdog owns escalation if the mount never gets
    there). A mount held out through `disconnect_device` is skipped
-   with a warning (§ [Power Switching](#power-switching)).
+   (§ [Power Switching](#power-switching)), and so is one with no
+   device session. The step's outcome is in the log at the default
+   level, because that log is where an operator rules out a roof
+   closed over an unparked mount: a commanded park logs at `info!`,
+   and a park that failed or was skipped logs at `warn!`. Steps 3 and
+   4 log their outcomes at `debug!`: an abort's usual failure is a
+   camera with no exposure to abort, and the park follows a failed
+   guiding stop regardless.
 
 The hardware steps run in that order deliberately: the mount must not
 move under a sky frame or an active guide loop, and a cancelled body's
@@ -7567,10 +7884,11 @@ when it moves the mount towards the sky or exposes the optics to it. A
 tool that stops or secures — `park`, `abort_slew`, `stop_guiding`,
 `pause_guiding`, `close_cover`, `calibrator_off`, `start_warmup` — is
 never gated, even where it moves the mount, because it is what the
-transition itself does. Everything else is **ungated**: every read, the
+transition itself does, and passes every
+[train lease](#train-lease) for the same reason. Everything else is **ungated**: every read, the
 target-store writes, `plate_solve`, and the indoor actuators (`capture`,
 `set_filter`, `move_focuser`, `move_rotator`, `calibrator_on`,
-`start_cooldown`, `sync_mount`, `auto_focus`) — darks,
+`start_cooldown`, `sync_mount`) — darks,
 bias, panel flats and cooling are what an unsafe hour is for (tenet 1). `unpark` and
 `set_tracking` move nothing by themselves but are the door to motion,
 so the sequence fails at its first step.
@@ -7632,14 +7950,14 @@ Registration](#tool-provider-registration)).
 
 **Operator overrides.** The built-in table is a default, not a verdict:
 a rig with a sealed dome may want `open_cover` ungated, a rig with a
-fragile focuser may want `auto_focus` gated. `safety.gate` in the
+fragile focuser may want `move_focuser` gated. `safety.gate` in the
 config carries two lists (§ Configuration):
 
 ```json
 "safety": {
   "poll_interval": "10s",
   "gate": {
-    "gated": ["auto_focus"],
+    "gated": ["move_focuser"],
     "ungated": ["open_cover"]
   }
 }
@@ -7693,11 +8011,11 @@ returns without moving anything.
 |---|---|
 | `slew`, and the slews inside `center_on_target` | `AbortSlew` |
 | `capture`, and the captures inside `center_on_target` | `AbortExposure` while the exposure runs. Once the image is ready, a cancel stops nothing physical: the frame's own reads (gain, offset, temperature, filter, the mount's pointing grace) finish — a bounded one gives up at its 3 s deadline as usual — and the frame is downloaded and kept. Only a read that deadline does not bound, still out at it (a wedged wheel a templated capture is waiting out), makes the capture answer `cancelled: <reason>` and release the camera at the deadline |
-| `move_focuser`, and the moves inside `auto_focus` | focuser `Halt` on the leg in flight. A backlash-compensated move checks the handle before each leg, so a cancellation that lands as the overshoot leg settles commands no return leg and halts nothing |
-| `move_rotator` | rotator `Halt` |
+| `move_focuser` | focuser `Halt` on the leg in flight; the move keeps the focuser's slot until the focuser reads idle, within the bound [Focuser Tool Details](#focuser-tool-details) gives. A backlash-compensated move checks the handle before each leg, so a cancellation that lands as the overshoot leg settles commands no return leg and halts nothing |
+| `move_rotator` | rotator `Halt`; the move keeps the rotator's slot until the rotator reads idle ([Rotator Tool Details](#rotator-tool-details)) |
 | `open_cover` | `HaltCover` |
 | `start_guiding` | stop guiding — the half-started loop is undone |
-| `set_filter`, `close_cover`, `calibrator_on`, `calibrator_off`, `park`, the guide-metric waits inside `auto_focus` | none: the wait ends and the device finishes on its own. A park is never aborted — a mount half-way to its park position is safer left going there, the same reasoning as `park`'s timeout |
+| `set_filter`, `close_cover`, `calibrator_on`, `calibrator_off`, `park` | none: the wait ends and the device finishes on its own. A park is never aborted — a mount half-way to its park position is safer left going there, the same reasoning as `park`'s timeout |
 | `dither` | the guider's `dither/abort`, which puts the lock where the stars are and ends the move. The body's [motion-gate](#mount-motion-gate) permit moves to a detached holder that releases it when the guider has answered the dither request (bounded by the dither's own deadline, § [Guider Service](#guider-service)) |
 | `unpark`, `set_tracking` | none: each is a single driver call raced against the handle. A handle already cancelled when the body runs means the call is never issued; a cancel landing mid-call drops the request, and the transition's own park re-secures the mount either way |
 
@@ -8123,6 +8441,14 @@ when the config sets a non-zero default). `mount.slew_rate_arcsec_per_sec`
 (default `7200` = 2°/s, a conservative slow-stepper rate) feeds the
 predictive slew deadline; set it per-rig for a tighter bound. It must be a
 finite positive number — a bad value is rejected at config load.
+`mount.power_cut_keeps_pose` (optional boolean) is the operator's word
+that a power cut and the next power-up leave the mount where it parks,
+for a mount whose driver answers no `ParkMatchesPowerUpPose` Action;
+`get_park_state` reports it as `park_matches_power_up_pose`, and the
+night schedule cuts the mount's output at dawn only when that reads
+`true`. A driver that lists the Action answers for itself, and the key is
+then not read. Absent, a mount without the Action keeps its power
+through the day.
 `focuser.steps_per_sec` (default `500`, a conservative slow rate) feeds the
 predictive `move_focuser` deadline the same way — likewise a finite
 positive number rejected at load otherwise. The optional
@@ -8260,9 +8586,7 @@ return a structured "site not configured" error.
         "id": "guide",
         "purpose": "guiding",
         "focal_length_mm": 200.0,
-        "devices": ["main-focuser", "guide-focuser", "guide-cam"],
-        "auto_focus": { "step_size": 50, "half_width": 500,
-                        "frames_per_step": 3 }
+        "devices": ["main-focuser", "guide-focuser", "guide-cam"]
       }
     ],
     "mount": {
@@ -8281,8 +8605,7 @@ return a structured "site not configured" error.
         "recalibrate_above_deg": 5.0,
         "star_lost_after": "60s",
         "focus_watch": { "window": 10, "degrade_ratio": 1.25,
-                         "cooldown": "10m",
-                         "escalation_deadline": "10m" },
+                         "cooldown": "10m" },
         "auth": {
           "username": "observatory",
           "password": "secret"
@@ -8342,8 +8665,8 @@ return a structured "site not configured" error.
         "alpaca_url": "http://localhost:11112",
         "device_number": 0,
         "outputs": [
-          { "name": "Quad 12V Output", "devices": ["main-cam", "main-fw", "main-focuser", "mount"] },
-          { "name": "USB Hub", "devices": ["guide-cam", "guide-focuser"] },
+          { "name": "Quad 12V Output", "devices": ["main-cam", "main-fw", "main-focuser", "mount"], "daily": true },
+          { "name": "USB Hub", "devices": ["guide-cam", "guide-focuser"], "daily": true },
           { "name": "Adjustable Output", "protected": "the host runs off it" }
         ]
       }
@@ -8420,7 +8743,8 @@ return a structured "site not configured" error.
       "requires_tools": [
         "get_train_info", "get_camera_info", "capture", "compute_image_stats",
         "set_filter", "get_cover_state", "close_cover", "open_cover",
-        "calibrator_on", "calibrator_off"
+        "calibrator_on", "calibrator_off",
+        "acquire_train_lease", "renew_train_lease", "release_train_lease"
       ]
     },
     {
@@ -8429,7 +8753,6 @@ return a structured "site not configured" error.
       "mcp_server_url": "https://localhost:11173/mcp",
       "auth": { "username": "observatory", "password": "secret" },
       "gate": {
-        "focus_train": "none", "determine_filter_offsets": "none",
         "calibrate_temperature": "none", "get_sweep_plan": "none",
         "get_focus_model": "none", "get_focus_runs": "none",
         "set_focus_offsets": "none", "reset_focus_model": "none"
@@ -8439,8 +8762,8 @@ return a structured "site not configured" error.
         "get_train_info", "get_refocus_plan", "get_focuser_position",
         "get_focuser_temperature", "move_focuser", "get_filter", "set_filter",
         "capture", "measure_stars", "get_guiding_stats", "pause_guiding",
-        "resume_guiding", "auto_focus", "acquire_train_lease",
-        "release_train_lease"
+        "resume_guiding", "stop_guiding", "start_guiding", "center_on_target",
+        "acquire_train_lease", "release_train_lease"
       ]
     }
   ],
@@ -8514,27 +8837,26 @@ services/rp/src/
   motion_gate.rs        MotionGate: the mount readers-writer gate
                         (§ Mount Motion Gate) — exclusive for
                         slew/dither, shared for captures through a
-                        train's camera and for a train lease,
-                        mount_motion_pending emission
+                        train's camera, mount_motion_pending
+                        emission
   train_lease.rs        TrainLeases (§ Train Lease): the seen-id
-                        memory, the reservation table leases and rp's
-                        own sweeps share, each lease's holdings and its
-                        keeper task (idle and max_duration ends, the
-                        give-back)
+                        memory, the leases' reservation table, each
+                        lease's holdings, its handle and its keeper
+                        task (the idle window, the give-back)
   guide_camera.rs       The guide camera guard (§ The guide camera
                         guard): its holders, the refusals naming them,
                         and the read of the guider's state before a
-                        capture through the guide camera and a
-                        guiding train's lease
+                        capture through the guide camera (retired at
+                        stage L6)
   guide_run_watch.rs    Guide Run Watch (§ Guide Run Watch): reads the
                         guider's stats while a settled run lasts,
                         guide_stopped / guide_star_lost emission —
                         events only, never actions
   guiding_watch.rs      Guide Focus Watch (§ Guide Focus Watch):
                         polls the guider's metrics window while
-                        guiding, baseline/degrade/escalation state,
-                        guide_focus_degraded / guide_focus_escalation
-                        emission — events only, never actions
+                        guiding, baseline/degrade state,
+                        guide_focus_degraded emission — events only,
+                        never actions
   temperature_watch.rs  Focuser Temperature Watch (§ Focuser
                         Temperature Watch): polls every connected
                         focuser's probe, a baseline per focuser
@@ -8542,6 +8864,11 @@ services/rp/src/
                         by the next one's first reading),
                         temperature_changed emission on a delta —
                         events only, never actions
+  temperature_delta.rs  TemperatureDelta: a difference between two
+                        temperatures rounded to 0.001 °C, the one
+                        comparison the cooling controller and the
+                        temperature watch hold thresholds against
+                        (§ Temperature comparisons)
 
   # Equipment layer
   equipment/
@@ -8713,9 +9040,10 @@ services/rp/src/
                           get_train_info (with the optics block),
                           get_refocus_plan (reads over the train model;
                           no device touched).
-      train_lease.rs    AcquireTrainLeaseParams, ReleaseTrainLeaseParams +
-                          acquire_train_lease (the five steps of
-                          § Train Lease), release_train_lease.
+      train_lease.rs    AcquireTrainLeaseParams, RenewTrainLeaseParams,
+                          ReleaseTrainLeaseParams + acquire_train_lease,
+                          renew_train_lease, release_train_lease,
+                          list_train_leases (§ Train Lease).
       focuser.rs        FocuserIdParams, MoveFocuserParams +
                           move_focuser, get_focuser_position,
                           get_focuser_temperature.
@@ -8723,10 +9051,6 @@ services/rp/src/
                           GetTrackingParams, GetMountPositionParams,
                           ParkParams, UnparkParams, GetParkStateParams,
                           AbortSlewParams + the 9 mount tools.
-      auto_focus.rs     AutoFocusToolParams + the auto_focus tool:
-                          the guiding train's guide-metric sweep
-                          (median HFD per position over the guider
-                          metrics window).
       center_on_target.rs The center_on_target tool: the live
                           capture, plate-solve and mount adapters for
                           the loop in imaging/tools/.
@@ -8794,9 +9118,6 @@ services/rp/src/
                           slew loop, over CaptureOps, PlateSolveOps and
                           MountOps
       ops.rs            CaptureOps, the capture a compound tool drives
-      auto_focus.rs     The pure parts of the guiding train's
-                          auto_focus: the grid and its walk order, the
-                          lowest-sample choice, the confirmation verdict
 
   # Persistence (FITS I/O, image+document cache, exposure-document storage)
   persistence/
@@ -8857,9 +9178,9 @@ Testing follows the conventions in `docs/skills/testing.md`.
 - **Configuration**: Deserialization, validation, defaults.
 - **Config-time validation**: a required tool missing from the merged
   catalog, a tool name offered twice.
-- **Sky calculations**: covered by `rp-ephemeris`'s own
-  reference-value tests against Astropy-generated values
-  (alt/az / transit / rise/set / sun / moon / twilight). `rp`'s
+- **Sky calculations**: covered by `rp-ephemeris`'s own tests,
+  its alt/az among them checked against Astropy-generated reference
+  values. `rp`'s
   unit tests don't re-test the math; they assert the MCP wrappers
   deserialise inputs, dispatch through the trait, and serialise
   outputs correctly. `planner/decision.rs` is unit-tested with a
@@ -8885,6 +9206,18 @@ Behavioral specifications for `rp`'s responsibilities:
   answering an error with the catalog unchanged and the supervisor
   bringing the provider back, and the registration's `gate` opt-out
 - MCP tool validation and safety guardrails
+- Train leases (`train_lease.feature`, § Train Lease): a grant naming
+  its handle, trains, devices and cameras; calls under the lease; a
+  call without it refused at once on a device, a cover, the mount
+  claim or the guiding train, naming the handle and holder and never
+  the id; a free device; a second lease refused; securing calls let
+  through; the id rules; a holder's release, an operator's release by
+  the handle, an idle end and a renewal, each saying why; the
+  listing; `start_cooldown` refused on a laddered camera a lease holds;
+  and a rotation that would bring guiding back refused, before
+  anything is paused, while another lease claims the mount. The power
+  tools' refusals of a device a lease holds, and their runs under it,
+  are in `power_switching.feature`
 - Device identity pins (`device_identity.feature`): every device kind
   binds only the device that reports its pinned `UniqueID`, the
   equipment status names the bound device, a pinned camera whose
@@ -8903,14 +9236,38 @@ Behavioral specifications for `rp`'s responsibilities:
   guider's camera and mount are `rp`'s; `guiding_dither.feature` the dither and its
   refusals; `guide_run_watch.feature` the watch's `guide_stopped` and
   `guide_star_lost`; `guide_camera_guard.feature` the guide camera
-  guard: a capture through the guide camera, a guiding train's lease
-  and a start refusing each other at once, the read of the guider's
-  state before a capture or a lease, and an imaging train's lease and
-  another camera's capture that take no guard;
+  guard until stage L6: a capture through the guide camera and a start
+  refusing each other at once, the read of the guider's state before a
+  capture, and a train lease and another camera's capture that take no
+  guard;
   `rotate_while_guiding.feature` the
-  ladder; `guide_metric_focus.feature` the metric `auto_focus` and the
-  guide focus watch; and `guide_focus.feature` what the sweep refuses
-  before it reads the guider, and a steady guide focus watch
+  ladder; and `guide_focus.feature` the guide focus watch, over a
+  degrading guide focus and a steady one
+- Guiding against the guider service itself (`guider_service.feature`):
+  the `guider` binary guiding `guide-simulator-alpaca`'s camera and
+  mount ([guider.md § Testing](guider.md#testing)), with `rp`'s mount
+  the simulated mount and its guiding train's camera the simulated
+  camera, which `rp` connects as on a rig. A start calibrates, settles
+  and answers the guider's own figures; the check refuses a guider
+  that guides on a camera other than the guiding train's;
+  `get_guiding_stats`, pause and resume, a dither and a stop reach the
+  guider's run; the watch reports the guider's own stop when the mount
+  slews and a loss when the stars leave the frame; the guide camera
+  guard refuses a capture through the guide camera while the guider
+  guides; a frame of another camera records the guide error over its
+  exposure; the safety stop ends the guider's run and parks the mount;
+  and a start the guider refuses reaches the caller with its code.
+  These scenarios hold the guider's figures to how they relate, not to
+  values. The stub stays for what the service cannot be made to give
+  on demand: a refusal of each code, a guider that stops answering or
+  times out, the requests it received, and the figures it settles with
+- Capture's gain and offset (`capture_gain_offset.feature`), against
+  `guide-simulator-alpaca`'s camera, which keeps a gain and an offset,
+  in `rp`'s roster as a plain camera: a capture at a named gain and
+  offset exposes at them and records them, one that names neither keeps
+  what the last capture left, and a value the driver refuses exposes
+  nothing. Against OmniSim's camera, which has neither, a capture that
+  names one fails, naming the property
 - Power failure recovery (`startup_recovery.feature`: derived
   progress survives an rp restart on disk — see § What Survives an rp
   Restart; the end-to-end restart of a run against a real engine lives
@@ -8946,9 +9303,13 @@ variable, which give every test process — a parallel suite, an `rp:bdd`
 shard — a private simulator on its own port with a private profile store;
 upstream `v0.5.0` has neither. The fork's telescope also finishes the
 slews `center_on_target`'s scenarios make, where upstream's can leave
-`IsSlewing` true for good. [omnisim.md](../references/omnisim.md) says
+`IsSlewing` true for good, and its camera reads a cooler switched off as
+off at 0 % power, where upstream's can go on reading `CoolerPower` 100
+(`get_camera_info`'s `cooler_running` true). [omnisim.md](../references/omnisim.md) says
 what the fork changes and why, the telescope under
-[§ The fork's slew engine](../references/omnisim.md#the-forks-slew-engine).
+[§ The fork's slew engine](../references/omnisim.md#the-forks-slew-engine)
+and the camera under
+[§ The fork's camera cooler](../references/omnisim.md#the-forks-camera-cooler).
 
 #### Graceful Shutdown and Coverage
 
@@ -9040,7 +9401,9 @@ Out of scope, and not built:
 - **Automated dark-library capture per rung** — a cloudy-night
   orchestrator job, sibling of calibrator-flats.
 
-Calibration-frame automation needs no change to `rp`: it is a plugin
-driving `rp`'s tools, as the calibrator-flats tool provider does for
-flats ([calibrator-flats.md](calibrator-flats.md)), and the dark-library
-job above would be one too.
+Calibration-frame automation is a plugin driving `rp`'s tools, as the
+calibrator-flats tool provider does for flats
+([calibrator-flats.md](calibrator-flats.md)) and the guide-darks tool
+provider does for the guider's dark library
+([guide-darks.md](guide-darks.md)), and the dark-library job above
+would be one too.

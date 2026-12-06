@@ -481,9 +481,15 @@ async fn stop_guiding(guider: Option<&Arc<dyn rp_guider::GuiderClient>>, event_b
 /// the enforcer does not block on `AtPark` (Sentinel's watchdog owns
 /// escalation if the mount never gets there).
 ///
+/// Every outcome reaches the log at the service's default level, since
+/// this log is where an operator rules out a roof closed over an
+/// unparked mount: the commanded park at `info!`, and each way the park
+/// does not reach the mount at `warn!`.
+///
 /// A mount held out through `disconnect_device` hands out no handle, so
-/// it is skipped with a warning: a workflow parks the mount before it
-/// holds it out (rp.md § Power Switching).
+/// it is skipped: a workflow parks the mount before it holds it out
+/// (rp.md § Power Switching). A mount with no device session is skipped
+/// too.
 async fn park_mount(equipment: &EquipmentRegistry) {
     let Some(mount) = &equipment.mount else {
         return;
@@ -495,13 +501,13 @@ async fn park_mount(equipment: &EquipmentRegistry) {
                  not park it"
             );
         } else {
-            debug!("mount not connected; skipping park on unsafe transition");
+            warn!("the mount is not connected, so the unsafe transition does not park it");
         }
         return;
     };
     match device.park().await {
-        Ok(()) => debug!("mount park commanded on unsafe transition"),
-        Err(e) => debug!(error = %e, "mount park failed during unsafe transition"),
+        Ok(()) => info!("mount park commanded on unsafe transition"),
+        Err(e) => warn!(error = %e, "mount park failed during unsafe transition"),
     }
 }
 
@@ -981,18 +987,22 @@ mod tests {
     #[tokio::test]
     async fn unsafe_transition_ends_every_train_lease() {
         let enforcer = enforcer_with(vec![ScriptedProbe::new("sm", vec![Ok(false)])]);
+        let trains = crate::equipment::trains::TrainModel::default();
         let plan = crate::train_lease::LeasePlan {
-            train_id: "main".into(),
-            guiding: false,
-            camera_id: "main-cam".into(),
-            focuser_id: "eaf".into(),
-            filter_wheel_ids: vec![],
-            held_focuser_ids: vec![],
-            held_rotator_ids: vec![],
-            drained_camera_ids: vec![],
+            train_ids: vec!["main".into()],
+            devices: vec![crate::train_lease::LeasedDevice {
+                kind: crate::equipment::trains::TrainDeviceKind::Camera,
+                id: "main-cam".into(),
+            }],
+            cameras: vec!["main-cam".into()],
+            mount: false,
         };
-        let acquiring = enforcer.leases.reserve("a", plan).unwrap();
-        acquiring.lease().grant(Duration::from_mins(5)).unwrap();
+        let terms = crate::train_lease::Terms {
+            holder: "night".into(),
+            idle: crate::train_lease::DEFAULT_IDLE,
+        };
+        let acquiring = enforcer.leases.reserve("a", plan, terms, &trains).unwrap();
+        acquiring.lease().grant().unwrap();
         drop(acquiring);
 
         enforcer.poll_once(&mut HashMap::new(), true).await;
@@ -1000,14 +1010,16 @@ mod tests {
         let err = enforcer
             .leases
             .admit(
-                "a",
-                crate::train_lease::CallKind::Capture {
-                    camera_id: "main-cam",
+                Some("a"),
+                crate::train_lease::Reach::Device {
+                    kind: crate::train_lease::CAMERA,
+                    id: "main-cam",
                 },
+                &trains,
             )
             .err()
             .unwrap();
-        assert_eq!(err, "lease 'a' is not held: the safety transition ended it");
+        assert_eq!(err, "lease 'a' is not held: ended at the unsafe transition");
     }
 
     #[tokio::test]
@@ -1139,6 +1151,7 @@ mod tests {
                 slew_rate_arcsec_per_sec: crate::config::mount::SlewRateArcsecPerSec::default(),
                 guiding: None,
                 auth: None,
+                power_cut_keeps_pose: None,
             }),
             ..Default::default()
         };
@@ -1212,6 +1225,7 @@ mod tests {
                 slew_rate_arcsec_per_sec: crate::config::mount::SlewRateArcsecPerSec::default(),
                 guiding: None,
                 auth: None,
+                power_cut_keeps_pose: None,
             }),
             ..Default::default()
         };

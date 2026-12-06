@@ -170,6 +170,9 @@
       <Feature Id="StarAdventurerGti" Title="star-adventurer-gti (SW GTi mount)" Description="Sky-Watcher Star Adventurer GTi mount (port 11117)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="StarAdventurerGtiComponents" />
       </Feature>
+      <Feature Id="ApMount" Title="ap-mount (Astro-Physics GTO mount)" Description="Astro-Physics GTO mount (GTOCP4/5/6) over TCP or serial; needs a hand-written config (port 11133)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="ApMountComponents" />
+      </Feature>
       <Feature Id="PaFalconRotator" Title="pa-falcon-rotator (Pegasus Falcon)" Description="Pegasus Astro Falcon Rotator (port 11118)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="PaFalconRotatorComponents" />
       </Feature>
@@ -199,6 +202,9 @@
       <Feature Id="Rp" Title="rp (orchestrator)" Description="Equipment gateway, event bus, and safety enforcer (port 11115)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="RpComponents" />
       </Feature>
+      <Feature Id="Guider" Title="guider (native guider)" Description="Keeps the mount on its target from a guide camera's frames with PulseGuide, commanded by rp; its /health answers 503 while its camera, mount and focal length are not set; its setup page sets them (port 11129)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="GuiderComponents" />
+      </Feature>
       <Feature Id="SessionRunner" Title="session-runner (workflow runner)" Description="Executes declarative JSON imaging workflows against rp; needs a hand-written config (port 11171)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="SessionRunnerComponents" />
       </Feature>
@@ -210,6 +216,9 @@
       </Feature>
       <Feature Id="FocusModel" Title="focus-model (focus tool provider)" Description="Focus tool provider aggregated by rp; sizes, predicts and runs V-curve sweeps per optical train; needs a hand-written config (port 11173)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="FocusModelComponents" />
+      </Feature>
+      <Feature Id="GuideDarks" Title="guide-darks (guide-camera darks)" Description="Dark library tool provider aggregated by rp; builds the guider's master darks behind the guiding train's closed cover; needs a hand-written config (port 11174)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="GuideDarksComponents" />
       </Feature>
       <Feature Id="PolarAlign" Title="polar-align (polar alignment)" Description="Plate-solving polar alignment orchestrator; needs a hand-written config (port 11172)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="PolarAlignComponents" />

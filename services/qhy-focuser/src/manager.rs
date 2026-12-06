@@ -118,8 +118,8 @@ impl FocuserManager {
         &self.transport
     }
 
-    /// Cheap, non-blocking snapshot — true between handshake completion
-    /// and the start of teardown.
+    /// Cheap, non-blocking snapshot — true from a successful open to the
+    /// start of a teardown or a reconnect.
     #[must_use]
     pub fn is_available(&self) -> bool {
         self.transport.is_available()
@@ -246,6 +246,7 @@ fn build_hooks(
             // client is attached, so the answer is trivially yes.
             Box::pin(async { StateAssertion::Asserted })
         }),
+        on_cold_start: None,
         shutdown: Box::new(|_| Box::pin(async {})),
         while_open: Some(Box::new(move |ctx| {
             let cs = Arc::clone(&cs_poll);

@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Both crates require Rust 1.99.0 (`zwo-rs` was 1.87.0, `libzwo-sys` 1.71.0):
+- Both crates require Rust 1.100.0 (`zwo-rs` was 1.87.0, `libzwo-sys` 1.71.0):
   they now declare the rusty-photon workspace's MSRV.
 - `Sdk::cameras` and every call that reads or rebuilds the SDK's camera list
   (`camera_count`, `open_camera`, `open_uninitialised`, `still_connected`,
@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the default `Formatter::Rustfmt`, so the feature only pulled a second
   formatter that `bindgen` cannot build when `prettyplease` and `syn` resolve to
   mismatched majors.
+- Simulation: the simulated EAF's `temperature` reads 24.54 °C (was 20.0), a
+  reading a real EAF gave and one a C `float` holds only approximately, so a
+  driver that widens the `float` bit for bit instead of reporting the decimal it
+  stands for is caught by its tests.
 
 ### Fixed
 

@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::catalog;
 use crate::checks::Context;
 use crate::facts::{Platform, PlatformFacts};
-use crate::report::{Check, Mode};
+use crate::report::{Absent, Check, Mode};
 use crate::scan::ServiceScan;
 
 /// The user every packaged unit runs as.
@@ -141,7 +141,7 @@ fn svc(scan: &ServiceScan) -> String {
 /// service has no serial metadata or its transport gate points elsewhere.
 fn effective_serial_path(scan: &ServiceScan, platform: Platform) -> Option<String> {
     let meta = scan.entry.serial.as_ref()?;
-    if !gate_open(meta, scan.value()) {
+    if !gate_open(scan, meta) {
         return None;
     }
     let configured = scan
@@ -158,17 +158,20 @@ fn effective_serial_path(scan: &ServiceScan, platform: Platform) -> Option<Strin
     )
 }
 
-/// A gated service participates unless its config explicitly selects
-/// another transport — an absent config or gate key means the default
-/// (usb) transport.
-fn gate_open(meta: &SerialMeta, value: Option<&Value>) -> bool {
+/// A service with a transport gate participates unless its config
+/// explicitly selects another transport: an absent config or gate key means
+/// the default transport (star-adventurer-gti's `usb`). A `config_gated`
+/// service has no default transport, and without a config it opens no
+/// device at all, so for it only a config that selects the gated transport
+/// opens the gate (ap-mount's `serial`).
+fn gate_open(scan: &ServiceScan, meta: &SerialMeta) -> bool {
     let Some((pointer, wanted)) = &meta.gate else {
         return true;
     };
-    value
+    scan.value()
         .and_then(|v| v.pointer(pointer))
         .and_then(Value::as_str)
-        .is_none_or(|actual| actual == wanted)
+        .map_or(!scan.entry.config_gated, |actual| actual == wanted)
 }
 
 // ---- hardware.serial-node / hardware.serial-access ----
@@ -182,19 +185,22 @@ fn serial_node(ctx: &Context, hw: &HardwareFacts, scan: &ServiceScan, checks: &m
         return;
     }
     match hw.paths.get(&path) {
-        None => checks.push(fail_or_warn(
-            ctx,
-            scan,
-            "hardware.serial-node",
-            format!(
-                "serial device {path} does not exist — the device is unplugged, \
-                 powered down, or the path is wrong"
-            ),
-            Some(format!(
-                "plug the device in, or point {} at the right node",
-                pointer_hint(scan)
-            )),
-        )),
+        None => checks.push(
+            fail_or_warn(
+                ctx,
+                scan,
+                "hardware.serial-node",
+                format!(
+                    "serial device {path} does not exist — the device is unplugged, \
+                     powered down, or the path is wrong"
+                ),
+                Some(format!(
+                    "plug the device in, or point {} at the right node",
+                    pointer_hint(scan)
+                )),
+            )
+            .with_absent(Absent::service()),
+        ),
         Some(facts) if facts.kind != PathKind::CharDevice => checks.push(fail_or_warn(
             ctx,
             scan,
@@ -371,6 +377,7 @@ fn com_port_node(ctx: &Context, hw: &HardwareFacts, scan: &ServiceScan, path: &s
             pointer_hint(scan)
         )),
     )
+    .with_absent(Absent::service())
 }
 
 fn pointer_hint(scan: &ServiceScan) -> String {
@@ -389,7 +396,7 @@ fn usb_device(ctx: &Context, hw: &HardwareFacts, scan: &ServiceScan, checks: &mu
     // A serial service whose transport gate points elsewhere has no USB
     // device to expect either.
     if let Some(meta) = &scan.entry.serial {
-        if !gate_open(meta, scan.value()) {
+        if !gate_open(scan, meta) {
             return;
         }
     }
@@ -434,16 +441,19 @@ fn usb_device(ctx: &Context, hw: &HardwareFacts, scan: &ServiceScan, checks: &mu
             Some(USB_FAULT_REMEDY.to_string()),
         ));
     } else {
-        checks.push(fail_or_warn(
-            ctx,
-            scan,
-            "hardware.usb-device",
-            format!(
-                "no USB device matching {identity} is on the bus — the device is \
-                 unplugged, unpowered, or behind a hub that dropped it"
-            ),
-            Some("check the cable, power, and hub; then re-run doctor".to_string()),
-        ));
+        checks.push(
+            fail_or_warn(
+                ctx,
+                scan,
+                "hardware.usb-device",
+                format!(
+                    "no USB device matching {identity} is on the bus — the device is \
+                     unplugged, unpowered, or behind a hub that dropped it"
+                ),
+                Some("check the cable, power, and hub; then re-run doctor".to_string()),
+            )
+            .with_absent(Absent::service()),
+        );
     }
 }
 
@@ -710,6 +720,35 @@ mod tests {
         assert_eq!(
             effective_serial_path(&usb, Platform::Linux).as_deref(),
             Some("/dev/mount")
+        );
+    }
+
+    #[test]
+    fn test_a_config_gated_transport_gate_opens_only_on_the_serial_transport() {
+        let absent = scan_with("ap-mount", None);
+        assert_eq!(
+            effective_serial_path(&absent, Platform::Linux),
+            None,
+            "an absent config of a config-gated service opens no device"
+        );
+        let no_kind = scan_with("ap-mount", Some("{}"));
+        assert_eq!(effective_serial_path(&no_kind, Platform::Linux), None);
+        let tcp = scan_with(
+            "ap-mount",
+            Some(r#"{ "transport": { "kind": "tcp", "host": "mount.lan", "port": 23 } }"#),
+        );
+        assert_eq!(
+            effective_serial_path(&tcp, Platform::Linux),
+            None,
+            "a tcp transport has no serial device: /transport/port is a TCP port there"
+        );
+        let serial = scan_with(
+            "ap-mount",
+            Some(r#"{ "transport": { "kind": "serial", "port": "/dev/ttyUSB3" } }"#),
+        );
+        assert_eq!(
+            effective_serial_path(&serial, Platform::Linux).as_deref(),
+            Some("/dev/ttyUSB3")
         );
     }
 

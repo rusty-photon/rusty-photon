@@ -26,10 +26,8 @@ thiserror = { workspace = true }
 reqwest = { workspace = true }
 axum = { workspace = true }
 async-trait = { workspace = true }
-# The one service-local crates.io dep: only the preview endpoint
-# encodes PNGs (workspace Cargo.toml is for deps shared by 2+
-# services, AGENTS.md rule 10).
-png = "0.18"
+# The preview endpoint encodes PNGs.
+png = { workspace = true }
 rp-auth = { workspace = true }
 rp-ephemeris = { workspace = true }
 rp-fits = { workspace = true }
@@ -41,7 +39,7 @@ rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 
 # Enable the Windows Service Control Manager dispatch only on Windows;
-# on Unix the `scm` feature would pull in `windows-service` for no
+# on Unix the `scm` feature would pull in `tracing-appender` for no
 # runtime benefit.
 [target.'cfg(windows)'.dependencies]
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }

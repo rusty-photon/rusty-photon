@@ -33,7 +33,7 @@ use crate::error::Result as FocusResult;
 use crate::mcp_client::McpClient;
 use crate::offsets::{self, OffsetsParams};
 use crate::store::FocusStore;
-use crate::workflow::{self, FocusTrainParams, NoProgress, Progress, Rig};
+use crate::workflow::{self, Center, FocusTrainParams, NoProgress, Progress, Rig};
 
 /// The default number of runs `get_focus_runs` answers with.
 const DEFAULT_RUN_LIMIT: usize = 20;
@@ -89,11 +89,18 @@ pub struct FocusTrainArgs {
     /// be absent on a train without a wheel.
     #[serde(default)]
     pub filter: Option<String>,
-    /// Walk the train's whole refocus plan — its shared focusers
-    /// upstream-first, the guiding step last — instead of its own
-    /// focuser alone.
+    /// The target to re-centre after a sweep through the guide camera,
+    /// before guiding starts again: `rp`'s `center_on_target`
+    /// arguments. Unused when the call stops no guide run.
     #[serde(default)]
-    pub shared: Option<bool>,
+    pub center: Option<Center>,
+    /// The caller's `rp` train lease: every call of the run carries
+    /// it, and the run takes and releases no lease of its own. Without
+    /// one the run takes a lease of its own on every train it reaches,
+    /// claiming the mount, before anything moves, and releases it when
+    /// it has ended.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -112,6 +119,18 @@ pub struct DetermineFilterOffsetsArgs {
     /// How many times to walk the list; default 2, at most 5.
     #[serde(default)]
     pub rounds: Option<u32>,
+    /// The target to re-centre after the procedure on a guiding train,
+    /// before guiding starts again: `rp`'s `center_on_target`
+    /// arguments. Unused when the call stops no guide run.
+    #[serde(default)]
+    pub center: Option<Center>,
+    /// The caller's `rp` train lease: every call of the run carries
+    /// it, and the run takes and releases no lease of its own. Without
+    /// one the run takes a lease of its own on every train it reaches,
+    /// claiming the mount, before anything moves, and releases it when
+    /// it has ended.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -262,7 +281,7 @@ where
 #[tool_router]
 impl FocusHandler {
     #[tool(
-        description = "Focus an optical train: sizes the V-curve sweep from the train's optics and the filter's wavelength, predicts the start from the remembered focus, filter offset and temperature model, moves there, walks the sweep through rp's move_focuser / capture / measure_stars, gates sparse samples, fits, confirms the vertex with a fresh frame and retries a failed fit — the grid shifted toward focus when the samples say it lies past one end of them (a monotonic curve that lost no frames past the end its lowest sample sits nearer, or stars that ran out on one side only while the samples that kept them fall strictly toward the other), centred on the vertex the fit extrapolated past that end, at most three half widths from the centre that failed, or half a width when the fit placed none there; the same grid otherwise. Pauses guide corrections around a guide-coupled focuser and resumes after. A sweep that fails after every attempt puts the focuser back where the call found it. Every run — confirmed, fallback or failed — is recorded with its curve points and an attempts log naming why each failed attempt failed and what the sweep did next. With shared true it walks rp's whole refocus plan for the train, the guiding step last. Without it, on the guiding train it is a training run: it captures through the guide camera under rp's train lease, which rp grants only with the guider idle and under which it starts no guiding, sized from the sweep, taken before anything pauses or moves and released after the put-back, and a guiding train whose terminal focuser an imaging train has is refused, that train's sweep focusing it. Ungated: nothing here moves the mount or exposes the optics."
+        description = "Focus an optical train: sizes the V-curve sweep from the train's optics and the filter's wavelength, predicts the start from the remembered focus, filter offset and temperature model, moves there, walks the sweep through rp's move_focuser / capture / measure_stars, gates sparse samples, fits, confirms the vertex with a fresh frame and retries a failed fit — the grid shifted toward focus when the samples say it lies past one end of them (a monotonic curve that lost no frames past the end its lowest sample sits nearer, or stars that ran out on one side only while the samples that kept them fall strictly toward the other), centred on the vertex the fit extrapolated past that end, at most three half widths from the centre that failed, or half a width when the fit placed none there; the same grid otherwise. Pauses guide corrections around a guide-coupled focuser and resumes after. A sweep that fails after every attempt puts the focuser back where the call found it. Every run — confirmed, fallback or failed — is recorded with its curve points and an attempts log naming why each failed attempt failed and what the sweep did next. Every call walks rp's refocus plan for the train, each step a capture sweep of its focuser through its run train's camera: an imaging train's own focuser; on a guiding train, a focuser it shares with the imaging train through the imaging camera, then its own through the guide camera. The result is the imaging step's when the walk has one, with steps listing every sweep. Before a sweep through the guide camera it stops whatever the guider runs (a stats read that fails refuses the call before that sweep moves anything); after the walk, when it stopped a guide run, it re-centres the target with center (rp's center_on_target arguments) and starts guiding again, on a walk that focused and on one that failed, but not on a cancelled one; a re-centre that fails leaves guiding stopped. Every run runs under one rp train lease: lease_id, the caller's, which every call carries, or else a lease of its own on every train the run reaches, the guiding train when the run may pause or stop guiding, and center's train, claiming the mount, taken before anything pauses or moves and released after the re-centre and the start; another workflow's lease refuses that acquire before anything moves. Gated: the re-centre moves the mount."
     )]
     async fn focus_train(
         &self,
@@ -278,7 +297,8 @@ impl FocusHandler {
         let params = FocusTrainParams {
             train_id: args.train_id,
             filter: args.filter,
-            shared: args.shared.unwrap_or(false),
+            center: args.center,
+            lease_id: args.lease_id,
         };
         detached("focus_train", async move {
             // Dropped with the task, so the next call waits for the
@@ -292,20 +312,16 @@ impl FocusHandler {
                 active: &active,
                 cleanup: &cleanup,
             };
-            let outcome = if params.shared {
-                workflow::focus_shared(rig, &run.store, &run.config, &params, run.progress.as_ref())
-                    .await
-            } else {
+            let outcome =
                 workflow::focus_train(rig, &run.store, &run.config, &params, run.progress.as_ref())
-                    .await
-            };
+                    .await;
             finish("focus_train", outcome)
         })
         .await
     }
 
     #[tool(
-        description = "Measure a train's per-filter focus offsets: walks the filter list in rounds, focusing the reference filter and then each other filter with the same sweep focus_train runs, and focuses the reference once more after the last round. Each filter's offset is the median of its confirmed positions minus where the reference stood when each was measured, interpolated in time between the confirmed reference sweeps either side, so focus that drifts steadily while the wheel turns does not reach the offsets; the result gives each sweep's time and each difference's drift correction. Every sweep is recorded as a run. Refuses to write an offset it never measured. A temperature coefficient fitted with offsets this run moves is dropped with them, the runs staying for a re-fit. Puts the wheel back on the filter the call found in the path and the focuser on that filter's own measured focus from this run, falling back to the position the call started at when that filter was not swept; a rig that will not go back is reported rather than raised, in the result when the call answers and beside the failure when it does not. Holds the provider's one-focus-run-at-a-time claim for the whole procedure. On the guiding train each sweep takes and releases its own rp train lease, and a guiding train whose terminal focuser an imaging train has is refused. Ungated: nothing here moves the mount or exposes the optics."
+        description = "Measure a train's per-filter focus offsets: walks the filter list in rounds, focusing the reference filter and then each other filter with the same sweep focus_train runs, and focuses the reference once more after the last round. Each filter's offset is the median of its confirmed positions minus where the reference stood when each was measured, interpolated in time between the confirmed reference sweeps either side, so focus that drifts steadily while the wheel turns does not reach the offsets; the result gives each sweep's time and each difference's drift correction. Every sweep is recorded as a run. Refuses to write an offset it never measured. A temperature coefficient fitted with offsets this run moves is dropped with them, the runs staying for a re-fit. Puts the wheel back on the filter the call found in the path and the focuser on that filter's own measured focus from this run, falling back to the position the call started at when that filter was not swept; a rig that will not go back is reported rather than raised, in the result when the call answers and beside the failure when it does not. Holds the provider's one-focus-run-at-a-time claim for the whole procedure. On a guiding train every sweep runs through the guide camera: the procedure stops whatever the guider runs before its first sweep, keeps it stopped across every sweep, and after the restore, when it stopped a guide run, re-centres the target with center (rp's center_on_target arguments) and starts guiding again, except on a cancelled call. The whole procedure runs under one rp train lease: lease_id, the caller's, or else a lease of its own on the train and center's train, claiming the mount, taken before the first sweep and released after the restore, the re-centre and the start. A guiding train whose terminal focuser an imaging train has is refused. Gated: the re-centre moves the mount."
     )]
     async fn determine_filter_offsets(
         &self,
@@ -323,6 +339,8 @@ impl FocusHandler {
             filters: args.filters,
             reference: args.reference,
             rounds: args.rounds,
+            center: args.center,
+            lease_id: args.lease_id,
         };
         detached("determine_filter_offsets", async move {
             // Dropped with the task, so the next call waits for the
@@ -390,7 +408,7 @@ impl FocusHandler {
     }
 
     #[tool(
-        description = "The sweep focus_train would run for a train and filter, without running it: step_size, half_width, points, end_ratio and source (derived, configured or mixed), the optics the derivation used, the critical focus zone in steps, the focused HFR it was sized from, and the predicted and last measured wing slopes side by side, both in pixels per 100 steps. Writes nothing, moves nothing. Ungated."
+        description = "The sweep focus_train would run for a train and filter, without running it: step_size, half_width, points, end_ratio and source (derived, configured or mixed), the optics the derivation used, the critical focus zone in steps, the focused HFR it was sized from, and the predicted and last measured wing slopes side by side, both in pixels per 100 steps. With no filter it reads the wheel for the one in the path, and a wheel that cannot be read refuses the call; a named filter is planned without reading the wheel. Writes nothing, moves nothing. Ungated."
     )]
     async fn get_sweep_plan(
         &self,
@@ -581,22 +599,19 @@ mod tests {
     use super::*;
     use crate::error::FocusModelError;
 
-    async fn handler() -> (FocusHandler, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
+    fn handler() -> FocusHandler {
         let config = crate::config::parse_config(
             r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#,
             "test",
         )
         .unwrap();
-        let store = FocusStore::open(dir.path().join("focus.redb"))
-            .await
-            .unwrap();
-        (FocusHandler::new(Arc::new(config), Arc::new(store)), dir)
+        let store = FocusStore::in_memory();
+        FocusHandler::new(Arc::new(config), Arc::new(store))
     }
 
     #[tokio::test]
     async fn the_catalog_is_the_eight_focus_tools() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let mut names = handler.tool_names();
         names.sort();
         assert_eq!(
@@ -622,7 +637,7 @@ mod tests {
     async fn the_instructions_name_every_tool_the_provider_serves() {
         use rmcp::handler::server::ServerHandler as _;
 
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let instructions = handler
             .get_info()
             .instructions
@@ -640,7 +655,7 @@ mod tests {
     /// second call is refused while the first holds the claim.
     #[tokio::test]
     async fn only_one_focus_run_is_claimed_at_a_time() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let first = handler.claim_focus().expect("the first claim");
         assert!(handler.claim_focus().is_none(), "a second run is refused");
         drop(first);
@@ -648,22 +663,67 @@ mod tests {
     }
 
     /// A misspelled argument is a different call, not a default one:
-    /// `"sharedd": true` would sweep one focuser where the caller
-    /// asked for the whole plan, so the call is refused instead.
+    /// `"filtr": "Ha"` would focus through the filter in the path where
+    /// the caller asked for Ha, so the call is refused instead. So is
+    /// `shared`, an argument the tool does not take.
     #[test]
-    fn a_misspelled_argument_is_refused_rather_than_ignored() {
-        let typo = serde_json::json!({ "train_id": "main", "sharedd": true });
-        let err = serde_json::from_value::<FocusTrainArgs>(typo).unwrap_err();
-        assert!(err.to_string().contains("sharedd"), "{err}");
+    fn a_misspelled_or_unknown_argument_is_refused_rather_than_ignored() {
+        for (name, value) in [
+            ("filtr", serde_json::json!("Ha")),
+            ("shared", serde_json::json!(true)),
+        ] {
+            let call = serde_json::json!({ "train_id": "main", name: value });
+            let err = serde_json::from_value::<FocusTrainArgs>(call).unwrap_err();
+            assert!(err.to_string().contains(name), "{err}");
+        }
+    }
 
-        let good = serde_json::json!({ "train_id": "main", "shared": true });
-        let args = serde_json::from_value::<FocusTrainArgs>(good).unwrap();
-        assert_eq!(args.shared, Some(true));
+    #[test]
+    fn center_carries_center_on_targets_arguments_and_refuses_a_stray_one() {
+        let call = serde_json::json!({
+            "train_id": "guide",
+            "center": { "train_id": "main", "ra": 5.5, "dec": -5.4, "duration": "5s",
+                        "tolerance_arcsec": 30.0, "max_attempts": 3 }
+        });
+        let args = serde_json::from_value::<FocusTrainArgs>(call).unwrap();
+        let center = args.center.unwrap();
+        assert_eq!(center.train_id, "main");
+        assert_eq!(center.max_attempts, 3);
+
+        let stray = serde_json::json!({
+            "train_id": "guide",
+            "center": { "train_id": "main", "ra": 5.5, "dec": -5.4, "duration": "5s",
+                        "tolerance_arcsec": 30.0, "max_attempts": 3, "binning": 2 }
+        });
+        let err = serde_json::from_value::<FocusTrainArgs>(stray).unwrap_err();
+        assert!(err.to_string().contains("binning"), "{err}");
+
+        let offsets = serde_json::json!({
+            "train_id": "guide",
+            "center": { "train_id": "main", "ra": 1.0, "dec": 2.0, "duration": "5s",
+                        "tolerance_arcsec": 30.0, "max_attempts": 3 }
+        });
+        let args = serde_json::from_value::<DetermineFilterOffsetsArgs>(offsets).unwrap();
+        assert_eq!(args.center.unwrap().ra, 1.0);
+    }
+
+    #[test]
+    fn center_without_center_on_targets_required_arguments_is_refused() {
+        for missing in ["duration", "tolerance_arcsec", "max_attempts"] {
+            let mut center = serde_json::json!({ "train_id": "main", "ra": 5.5, "dec": -5.4,
+                "duration": "5s", "tolerance_arcsec": 30.0, "max_attempts": 3 });
+            center.as_object_mut().unwrap().remove(missing);
+            let call = serde_json::json!({ "train_id": "guide", "center": center });
+            let err = serde_json::from_value::<FocusTrainArgs>(call.clone()).unwrap_err();
+            assert!(err.to_string().contains(missing), "{err}");
+            let err = serde_json::from_value::<DetermineFilterOffsetsArgs>(call).unwrap_err();
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     #[tokio::test]
     async fn every_tool_schema_requires_train_id() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         for tool in handler.tool_router.list_all() {
             let required = tool.input_schema["required"]
                 .as_array()
@@ -679,7 +739,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_focus_offsets_requires_the_reference_and_the_offsets() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let tool = handler
             .tool_router
             .list_all()
@@ -722,7 +782,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_info_advertises_tools() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let info = rmcp::handler::server::ServerHandler::get_info(&handler);
         assert!(info.capabilities.tools.is_some());
         assert_eq!(info.server_info.name, "focus-model");

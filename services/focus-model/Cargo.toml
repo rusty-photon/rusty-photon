@@ -39,7 +39,7 @@ hostname = { workspace = true }
 if-addrs = { workspace = true }
 rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
-# The V-curve fit, shared with rp's guide-train sweep (docs/crates/rp-focus-curve.md).
+# The V-curve fit (docs/crates/rp-focus-curve.md).
 rp-focus-curve = { workspace = true }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
@@ -48,7 +48,7 @@ rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 
 # Enable the Windows Service Control Manager dispatch only on Windows;
-# on Unix the `scm` feature would pull in `windows-service` for no
+# on Unix the `scm` feature would pull in `tracing-appender` for no
 # runtime benefit.
 [target.'cfg(windows)'.dependencies]
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }

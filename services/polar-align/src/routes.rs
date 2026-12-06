@@ -1,13 +1,15 @@
 //! HTTP routes: POST /runs to start an alignment and GET /status for
 //! the live alignment state.
 //!
-//! `/runs` is design § Runs; `/status` is where the outcome lands —
-//! nothing is posted back to `rp`, which has no notion of a session
-//! (mcp-sessionless D6).
+//! `/runs` is [§ Runs](../../../docs/services/polar-align.md#runs);
+//! `/status` is where the outcome lands — nothing is posted back to
+//! `rp`, which has no notion of a session.
 //!
 //! The operator-facing rest: POST /measure/continue to confirm a manual
 //! rotation, POST /adjust/finish to end the adjustment loop, and
 //! GET /preview.png for the latest frame rendered for the UI.
+
+use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
@@ -17,6 +19,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::{debug, info, warn};
+
+use rp_mcp_client::lease::RunLease;
 
 use crate::config::PolarAlignConfig;
 use crate::mcp_client::McpClient;
@@ -204,13 +208,21 @@ async fn reserve_slot(state: &AppState, id: &str) -> Result<(), (StatusCode, Jso
     Ok(())
 }
 
+/// The holder a run's lease carries in `rp`'s refusals and listing.
+const LEASE_HOLDER: &str = "polar-align";
+
 /// Spawn the workflow task for `id`; the run reports on `/status`
 /// alone.
 fn launch(state: AppState, mcp_url: String, id: String) {
     tokio::spawn(async move {
         let config = &state.config;
         let mcp = match McpClient::new(&mcp_url, config.rp_auth(), config.rp_ca()).await {
-            Ok(c) => c,
+            // Every run works under a lease of its own on its train,
+            // claiming the mount (docs/services/polar-align.md § The
+            // train lease).
+            Ok(c) => c.with_lease(Arc::new(
+                RunLease::for_call(None, &config.train_id, LEASE_HOLDER).claiming_mount(),
+            )),
             Err(e) => {
                 warn!(run_id = %id, error = %e, "failed to connect MCP client");
                 {

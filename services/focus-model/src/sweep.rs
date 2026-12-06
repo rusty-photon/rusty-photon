@@ -3,9 +3,8 @@
 //! The grid and its clamp, the star list each attempt measures at every
 //! frame, the two-star gate, the hyperbolic fit with its bound and its
 //! threshold, the confirmation frame and the bounded retry, run here
-//! through `rp`'s primitives. The curve itself is
-//! `rp-focus-curve`'s, shared with `rp`'s guide-train sweep. The
-//! measurement side stays `rp`'s: this module talks to it through
+//! through `rp`'s primitives. The curve itself is `rp-focus-curve`'s.
+//! The measurement side stays `rp`'s: this module talks to it through
 //! [`SweepOps`], which `workflow.rs` implements over the MCP client and
 //! the unit tests implement over recorded curves.
 

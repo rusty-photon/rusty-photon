@@ -118,8 +118,8 @@ pub fn effective_thresholds(
 
 /// The grading metrics `rp` reads from a frame's sidecar
 /// `sections.grading`. Every field is optional and unknown keys are
-/// ignored: the section belongs to the grading plugin, and `rp` only
-/// picks out the four metrics its thresholds judge.
+/// ignored: the section belongs to whatever grades the frame, which is
+/// not `rp`, and `rp` only picks out the four metrics its thresholds judge.
 #[derive(Debug, Default, serde::Deserialize)]
 struct GradingMetrics {
     #[serde(default)]
@@ -553,7 +553,6 @@ mod tests {
             size_arcmin: None,
             coord: rp_targets::IcrsCoord::try_new(0.712, 41.269).unwrap(),
             active: true,
-            priority: 0,
             position_angle_degrees: None,
             goals: vec![goal("L", 4)],
             scheduling: None,

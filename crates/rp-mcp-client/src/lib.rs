@@ -1,16 +1,17 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-//! The standard authenticated MCP client for `rp`'s `/mcp` endpoint
-//! ([ADR-017](../../../docs/decisions/017-standard-mcp-client-construction.md)).
+//! The standard authenticated MCP client for `rp`'s `/mcp` endpoint.
 //!
 //! Every first-party MCP consumer connects through this crate. It owns the
-//! three things that must not drift between consumers:
+//! four things that must not drift between consumers:
 //!
 //! - **Transport construction**: rmcp streamable HTTP over a reqwest client
 //!   built by `rusty-photon-tls` (CA-pinned when a CA is configured).
 //! - **The credential policy**: the observatory credential is presented as
-//!   HTTP Basic **only over verified HTTPS** — a configured credential
-//!   without a configured CA, or on a non-HTTPS URL, is not sent; the
-//!   client connects unauthenticated and logs a loud warning.
+//!   HTTP Basic **only over verified HTTPS** — verified against the
+//!   configured CA when one is pinned, against the platform roots
+//!   otherwise (an ACME install's publicly-trusted certificates). A
+//!   configured credential on a non-HTTPS URL is not sent; the client
+//!   connects unauthenticated and logs a loud warning.
 //! - **The result convention**: rp returns tool results as one JSON text
 //!   content block; anything else is a loud error, and request-level
 //!   failures are kept distinct from tool failures — and from rp's
@@ -20,10 +21,14 @@
 //!   bootstrapped with `server/discover` and pinned rather than
 //!   inherited from rmcp's default, so the revision `rp` serves is the
 //!   one our own CI exercises. There are no sessions
-//!   ([ADR-021](../../../docs/decisions/021-session-less-mcp-and-the-safety-contract.md)):
+//!   ([rp.md § MCP Server](../../../docs/services/rp.md#mcp-server)):
 //!   every request is self-contained, nothing is re-established behind
 //!   a consumer's back, and "rp unreachable" surfaces at connect as a
 //!   failed discovery.
+//!
+//! [`lease`] holds the train lease a tool provider's run works under: its
+//! caller's or its own, the id its calls carry, and what `rp`'s refusal
+//! of a lease that is no longer held means for the run.
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
 #![cfg_attr(
@@ -49,6 +54,8 @@
         clippy::struct_excessive_bools,
     )
 )]
+
+pub mod lease;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -282,9 +289,9 @@ impl ClientHandler for RpClientHandler {
 
 /// A connected MCP client for `rp`.
 ///
-/// There is no session behind it (ADR-021): each request is
-/// self-contained, so nothing expires and nothing is re-established
-/// behind the consumer's back. That is a statement about protocol
+/// There is no session behind it: each request is self-contained, so
+/// nothing expires and nothing is re-established behind the consumer's
+/// back. That is a statement about protocol
 /// state, not about cost: a standing client can keep a long-lived HTTP
 /// connection open into `rp`, which stalls `rp`'s graceful stop — the
 /// reason `ui-htmx` and `planetarium-bridge` connect per request or
@@ -515,10 +522,13 @@ impl RpMcpClient {
 /// The credential policy, shared by every connection to an rp.
 ///
 /// An `Authorization: Basic …` header is produced only when a credential
-/// **and** a CA are configured **and** the URL is HTTPS. Any other
-/// combination with a credential present warns loudly and produces
-/// `None` — plaintext credentials never travel over cleartext or
-/// unverified channels.
+/// is configured **and** the URL is HTTPS. The connection is verified
+/// either way: against `ca_cert` when it is pinned, against the platform
+/// roots when it is not (`rusty_photon_tls::client::build_reqwest_client`),
+/// which is how an ACME install's publicly-trusted certificates verify —
+/// a pin there would disable those roots. A credential on a non-HTTPS URL
+/// warns loudly and produces `None`: plaintext credentials never travel
+/// over cleartext.
 ///
 /// Public so a consumer's *other* connections to the same rp (an SSE
 /// subscription, a completion POST) apply the identical policy instead of
@@ -537,14 +547,6 @@ pub fn basic_authorization(
     let Some(auth) = service_auth else {
         return Ok(None);
     };
-    if ca_cert.is_none() {
-        warn!(
-            url = %url,
-            "service_auth is configured without ca_cert; connecting UNAUTHENTICATED \
-             (credentials only ride verified HTTPS — configure ca_cert to send them)"
-        );
-        return Ok(None);
-    }
     if !url.starts_with("https://") {
         warn!(
             url = %url,
@@ -554,6 +556,13 @@ pub fn basic_authorization(
         return Ok(None);
     }
 
+    if ca_cert.is_none() {
+        debug!(
+            url = %url,
+            "service_auth is set with no ca_cert pin; authenticating, verifying the \
+             server against the platform trust roots"
+        );
+    }
     let encoded = base64::engine::general_purpose::STANDARD
         .encode(format!("{}:{}", auth.username, auth.password));
     let mut header = HeaderValue::from_str(&format!("Basic {encoded}"))
@@ -672,8 +681,19 @@ mod tests {
     }
 
     #[test]
-    fn credential_without_ca_is_not_sent() {
-        let header = basic_authorization("https://localhost:1/mcp", Some(&auth()), None).unwrap();
+    fn credential_without_ca_over_https_produces_basic_header() {
+        // No pin: the connection verifies against the platform roots,
+        // as an ACME install's publicly-trusted certificate requires.
+        let header = basic_authorization("https://localhost:1/mcp", Some(&auth()), None)
+            .unwrap()
+            .expect("header expected");
+        assert_eq!(header.to_str().unwrap(), "Basic b2JzZXJ2YXRvcnk6c2VjcmV0");
+        assert!(header.is_sensitive());
+    }
+
+    #[test]
+    fn credential_on_plain_http_without_ca_is_not_sent() {
+        let header = basic_authorization("http://localhost:1/mcp", Some(&auth()), None).unwrap();
         assert!(header.is_none());
     }
 

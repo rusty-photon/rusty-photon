@@ -11,8 +11,7 @@
 //! with ASCII spaces to the next 2880-byte boundary; the data array
 //! is big-endian, then zero-padded to the next 2880-byte boundary.
 //!
-//! Floating-point and i64 BITPIX writes are out of scope per
-//! ADR-001 Amendment A.
+//! Floating-point and i64 BITPIX writes are out of scope.
 
 use std::io::Write;
 
@@ -255,7 +254,7 @@ pub fn write_i32_image<W: Write + ?Sized>(
 /// Internal: shared header+data serializer parameterized by per-pixel
 /// big-endian emit. `managed_pre_user` are reserved keyword cards we
 /// emit ourselves between the mandatory block and user-supplied cards
-/// (currently only BSCALE/BZERO for the u16 path).
+/// (BSCALE/BZERO, for the u16 path).
 fn serialize_image<T, F>(
     bitpix: i8,
     managed_pre_user: &[Card],
@@ -381,10 +380,9 @@ fn pad_key(key: &str) -> [u8; 8] {
 /// Emit one 80-byte card to `out`.
 ///
 /// Returns [`FitsError::InvalidKeyword`] if the value (or value +
-/// comment) cannot fit in a single 80-byte card. The previous version
-/// silently truncated overlong cards via `Vec::resize`, which could
-/// produce malformed FITS headers (e.g. a string value missing its
-/// closing quote) without surfacing any error.
+/// comment) cannot fit in a single 80-byte card. Truncating an overlong
+/// card instead would produce a malformed FITS header (e.g. a string
+/// value missing its closing quote) without surfacing any error.
 fn write_card(out: &mut Vec<u8>, card: &Card) -> Result<(), FitsError> {
     let start = out.len();
     out.extend_from_slice(&card.key);
@@ -397,8 +395,8 @@ fn write_card(out: &mut Vec<u8>, card: &Card) -> Result<(), FitsError> {
         }
         KeywordValue::Int(n) => {
             let s = format!("{n}");
-            // i64 fits comfortably in 20 chars (i64::MIN is 20 chars).
-            // Defensive check anyway in case a future numeric type lands.
+            // i64 fits in 20 chars (i64::MIN is 20 chars); the check is
+            // defensive.
             if s.len() > 20 {
                 return Err(card_overflow(card.key, "integer", s.len()));
             }
@@ -454,9 +452,9 @@ fn write_card(out: &mut Vec<u8>, card: &Card) -> Result<(), FitsError> {
     }
     let written = out.len().saturating_sub(start);
     if written > CARD_SIZE {
-        // Should be unreachable given the per-variant guards above;
-        // defensive net so a future code path can't slip an overflow
-        // past via the resize-truncate gap.
+        // Unreachable given the per-variant guards above. Without this
+        // net, a card longer than 80 bytes would be cut short silently by
+        // the `resize` below.
         return Err(card_overflow(card.key, "card", written));
     }
     // Right-pad the card with spaces to 80 bytes.
@@ -481,31 +479,6 @@ fn push_padded_left(out: &mut Vec<u8>, value: &[u8], width: usize) {
     let pad = width.saturating_sub(value.len());
     out.extend(std::iter::repeat_n(b' ', pad));
     out.extend_from_slice(value);
-}
-
-/// Free text with its typographic look-alikes folded to ASCII.
-///
-/// The form a string card can carry: dashes, quotes (curly, low-9,
-/// guillemets) and spaces become `-`, `'`, `"` and ` ` (`Pleiades – M45` →
-/// `Pleiades - M45`, `„M31“` → `"M31"`), and the invisible characters
-/// copy-paste carries (zero-width space and joiners, word joiner, byte
-/// order mark, soft hyphen) are dropped. Every other character passes
-/// through for [`Keyword::new`] to judge: a value with no ASCII
-/// stand-in (`Hα`), or one longer than a card, is still refused, since
-/// neither a substitute nor a cut would keep it distinct.
-#[must_use]
-pub fn fold_to_ascii(value: &str) -> String {
-    value
-        .chars()
-        .filter_map(|c| match c {
-            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => None,
-            '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' => Some(' '),
-            '\u{2010}'..='\u{2015}' | '\u{2212}' => Some('-'),
-            '\u{2018}'..='\u{201B}' | '\u{2032}' | '\u{2039}' | '\u{203A}' => Some('\''),
-            '\u{201C}'..='\u{201F}' | '\u{2033}' | '\u{00AB}' | '\u{00BB}' => Some('"'),
-            other => Some(other),
-        })
-        .collect()
 }
 
 /// `value` as a real card holds it — rounded to the card's 11
@@ -889,38 +862,8 @@ mod tests {
     }
 
     #[test]
-    fn fold_to_ascii_folds_typographic_look_alikes() {
-        assert_eq!(fold_to_ascii("Bode\u{2019}s Galaxy"), "Bode's Galaxy");
-        assert_eq!(fold_to_ascii("Pleiades \u{2013} M45"), "Pleiades - M45");
-        assert_eq!(fold_to_ascii("\u{201C}M81\u{201D}"), "\"M81\"");
-        assert_eq!(fold_to_ascii("NGC\u{00A0}7000"), "NGC 7000");
-        assert_eq!(
-            fold_to_ascii("\u{201E}Pferdekopf\u{201C}"),
-            "\"Pferdekopf\""
-        );
-        assert_eq!(fold_to_ascii("\u{201A}x\u{2018}"), "'x'");
-        assert_eq!(fold_to_ascii("\u{00AB}M42\u{00BB}"), "\"M42\"");
-        assert_eq!(fold_to_ascii("\u{2039}M42\u{203A}"), "'M42'");
-    }
-
-    #[test]
-    fn fold_to_ascii_drops_invisible_characters() {
-        for pasted in [
-            "M31\u{200B}",
-            "\u{FEFF}M31",
-            "M\u{00AD}31",
-            "M3\u{2060}1",
-            "M\u{200D}31",
-        ] {
-            assert_eq!(fold_to_ascii(pasted), "M31", "{pasted:?}");
-        }
-    }
-
-    #[test]
-    fn fold_to_ascii_leaves_the_rest_for_keyword_new_to_judge() {
-        let folded = fold_to_ascii("H\u{3b1}");
-        assert_eq!(folded, "H\u{3b1}");
-        Keyword::new("FILTER", KeywordValue::Str(folded)).unwrap_err();
+    fn a_string_value_outside_printable_ascii_is_refused() {
+        Keyword::new("FILTER", KeywordValue::Str("H\u{3b1}".to_string())).unwrap_err();
     }
 
     #[test]

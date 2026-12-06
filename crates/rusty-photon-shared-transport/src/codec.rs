@@ -25,6 +25,8 @@
 //! skip to a frame that fails to decode, for the commands a codec names;
 //! by default such a frame is the device's answer and ends the request.
 
+use crate::reply::{Reply, ReplySpec};
+
 /// Translation between typed commands/responses and on-wire frames.
 ///
 /// `Clone` is required because [`crate::SharedTransport`] stamps a fresh
@@ -70,7 +72,9 @@ pub trait Codec: Send + Sync + Clone + 'static {
     /// Decode one whole response frame's bytes into a typed response.
     ///
     /// `bytes` is exactly what [`crate::FrameTransport::recv_frame`]
-    /// returned — including any in-frame terminator the protocol carries.
+    /// returned — including any in-frame terminator the protocol carries
+    /// — or, through the default [`Self::decode_reply`], what a reply of
+    /// another shape read.
     ///
     /// # Errors
     ///
@@ -140,5 +144,45 @@ pub trait Codec: Send + Sync + Clone + 'static {
     fn skip_undecodable(&self, cmd: &Self::Command) -> bool {
         let _ = cmd;
         false
+    }
+
+    /// The shape of `cmd`'s reply, and what no reply means.
+    ///
+    /// Default: [`ReplySpec::FRAME`], one frame whose absence is a
+    /// failure, which is every reply of a device that answers each
+    /// command with one frame. A codec overrides it for a command that
+    /// has no reply, a reply of several frames or of a fixed length
+    /// with no terminator, a reply whose first byte decides the rest,
+    /// or a silence that is an answer
+    /// ([§ Reply shapes](../../../docs/crates/rusty-photon-shared-transport.md#reply-shapes)).
+    fn reply(&self, cmd: &Self::Command) -> ReplySpec {
+        let _ = cmd;
+        ReplySpec::FRAME
+    }
+
+    /// Decode what came back for `cmd`, silence included.
+    ///
+    /// Default: [`Self::decode`] of the bytes read, and of none for
+    /// [`Reply::Nothing`] and [`Reply::Silent`], which a codec that
+    /// declares only [`ReplySpec::FRAME`] never receives. A codec whose
+    /// commands have other replies overrides it to say what each
+    /// outcome means: a [`Reply::Late`] after a silence is the
+    /// protocol's to interpret.
+    ///
+    /// [`Self::matches`], [`Self::max_skip`] and
+    /// [`Self::skip_undecodable`] apply to a [`Reply::Read`] alone; the
+    /// other outcomes end the exchange with what this returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the codec's error type when what came back cannot be
+    /// translated into a typed response.
+    fn decode_reply(
+        &self,
+        cmd: &Self::Command,
+        reply: Reply<'_>,
+    ) -> Result<Self::Response, Self::Error> {
+        let _ = cmd;
+        self.decode(reply.bytes())
     }
 }

@@ -16,7 +16,7 @@
 //! [`blackboard`], triggers included), the SSE event client ([`events`]),
 //! the run lifecycle ([`runs`]: registry, manifest, supervisor), and the
 //! service wiring ([`mcp_client`], [`routes`], [`config`]) behind the
-//! two-phase [`ServerBuilder`].
+//! two-phase [`ServerBuilder`], and the [`doctor`] subcommand.
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
 #![cfg_attr(
@@ -45,12 +45,15 @@
 
 pub mod blackboard;
 pub mod config;
+pub mod doctor;
 pub mod document;
 pub mod engine;
 pub mod error;
 pub mod events;
 pub mod expr;
+pub mod lease;
 pub mod mcp_client;
+pub mod night;
 pub mod routes;
 pub mod runs;
 
@@ -85,7 +88,8 @@ impl ServerBuilder {
     /// # Errors
     ///
     /// Returns [`SessionRunnerError::Config`] if no configuration was
-    /// supplied, or [`SessionRunnerError::Io`] if the listener cannot
+    /// supplied or it fails [`config::check`], or
+    /// [`SessionRunnerError::Io`] if the listener cannot
     /// be bound or its address read.
     pub async fn build(self) -> Result<BoundServer> {
         let config = self.config.ok_or_else(|| {
@@ -94,6 +98,7 @@ impl ServerBuilder {
                     .to_owned(),
             )
         })?;
+        config::check(&config)?;
         let server = config.server.clone();
         let resume_on_start = config.resume_on_start;
         let state = Arc::new(runs::AppState::new(config));
@@ -130,10 +135,20 @@ impl ServerBuilder {
         // (which wait for rp on their own), so awaiting it here costs
         // nothing — and a `POST /runs` can never take the slot before
         // the leftover run has it: the server is not serving yet.
+        // `night.json` first: a night's run resumes under the night's
+        // lease, whose id the file keeps.
+        if state.config.night.is_some() {
+            night::take_up(&state).await;
+        }
         if resume_on_start {
-            runs::resume_on_start(state).await;
+            runs::resume_on_start(state.clone()).await;
         } else {
             debug!("resume_on_start is off; run manifests are left in place");
+        }
+        // The schedule starts after the resume, so a night run the
+        // previous process left is in the registry before it looks.
+        if state.config.night.is_some() {
+            tokio::spawn(night::run(state));
         }
 
         Ok(BoundServer {

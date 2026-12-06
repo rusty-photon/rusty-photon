@@ -1,0 +1,89 @@
+@serial
+Feature: Firmware gate, handshake, start and shutdown
+  The link opens at start, before the HTTP listener binds, and stays open
+  until shutdown. The handshake reads and nothing else: the buffer clear,
+  :V# and the firmware gate, :GR# (and on a short reply :U#, once, then
+  :GR# again), and the reads that fill the state. The gate serves a
+  GTOCP4, GTOCP5 or GTOCP6 on the P02 firmware line and fails the start
+  naming any other reply. Connected acquires and releases a session and
+  sends nothing. A dropped link is retried every 5 s, and each reconnect
+  runs the handshake again, reads only, and judges the controller again.
+
+  Scenario: A GTOCP4 on P02 firmware is served
+    Given the controller is seeded with:
+      | field    | value       |
+      | firmware | VCP4-P02-22 |
+    When the service starts
+    Then Connected reads "false"
+    And the controller received "#" since the note
+    And the controller received ":V#" since the note
+
+  Scenario Outline: A controller off the P02 line fails the start, naming its reply
+    Given the controller is seeded with:
+      | field    | value      |
+      | firmware | <firmware> |
+    When the service starts and fails
+    Then the start fails, naming "<firmware>"
+
+    Examples:
+      | firmware    |
+      | VCP4-P01-14 |
+      | V2          |
+      | VCP3-P02-17 |
+
+  Scenario Outline: A GTOCP5 and a GTOCP6 on P02 firmware are served
+    Given the controller is seeded with:
+      | field    | value      |
+      | firmware | <firmware> |
+    When the service starts
+    Then Connected reads "false"
+
+    Examples:
+      | firmware    |
+      | VCP5-P02-19 |
+      | VCP6-P02-22 |
+
+  Scenario: A connection that answers short is sent one :U# and read again in long format
+    Given the controller is seeded with:
+      | field               | value |
+      | connections_answer  | short |
+    When the service starts
+    Then the controller received, in order, since the note:
+      | frame |
+      | :GR#  |
+      | :U#   |
+      | :GR#  |
+    And the controller received ":U#" once since the note
+
+  Scenario: A connection that answers long is sent no :U#
+    Given the controller is seeded with:
+      | field               | value |
+      | connections_answer  | long  |
+    When the service starts
+    Then the controller did not receive ":U#" since the note
+
+  Scenario: A connect and a disconnect send nothing
+    Given a running ap-mount service
+    And the command log is noted
+    When a client connects
+    And a client disconnects
+    Then the controller received nothing but reads since the note
+
+  Scenario: The reconnect's handshake reads and sends :U# again on its new connection
+    Given the controller is seeded with:
+      | field               | value |
+      | connections_answer  | short |
+    And a running ap-mount service
+    And the command log is noted
+    When the link drops and comes back
+    And 2 polling intervals pass
+    Then the controller received nothing but reads since the note
+    And the controller received ":U#" once since the note
+
+  Scenario: Requests during an outage answer the retryable reconnecting error
+    Given a running ap-mount service
+    And a client is connected
+    When the link drops
+    And a client reads Tracking
+    Then the request fails, naming "reconnecting"
+

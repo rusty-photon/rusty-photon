@@ -4,8 +4,9 @@
 //! session-runner checks every `tool` node of a document against rp's tool
 //! catalog when a run starts, so a document that names `focus_train` needs
 //! the provider registered even on paths that never call it. The provider is
-//! started first, on a config naming rp's MCP URL at a port reserved in
-//! advance, because rp dials it at startup and must find it answering.
+//! started first, on a config naming rp's MCP URL at the port of a
+//! `restart_relay::RestartRelay` rp later binds behind, because rp dials it
+//! at startup and must find it answering.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,8 +20,8 @@ use crate::ServiceHandle;
 /// The name rp knows the provider by.
 pub const FOCUS_MODEL_PROVIDER_NAME: &str = "focus-model";
 
-/// The provider's tools: none is gated, as focus-model.md § Registration
-/// in `rp` gives the registration.
+/// The provider's tools, as focus-model.md § Registration in `rp` gives
+/// the registration.
 pub const FOCUS_MODEL_TOOLS: [&str; 8] = [
     "focus_train",
     "determine_filter_offsets",
@@ -32,8 +33,12 @@ pub const FOCUS_MODEL_TOOLS: [&str; 8] = [
     "reset_focus_model",
 ];
 
+/// The two tools left gated: they re-centre the target after a sweep
+/// through the guide camera, which slews the mount.
+pub const FOCUS_MODEL_GATED_TOOLS: [&str; 2] = ["focus_train", "determine_filter_offsets"];
+
 /// The rp tools the provider calls — the registration's `requires_tools`.
-pub const FOCUS_MODEL_REQUIRED_RP_TOOLS: [&str; 15] = [
+pub const FOCUS_MODEL_REQUIRED_RP_TOOLS: [&str; 17] = [
     "get_train_info",
     "get_refocus_plan",
     "get_focuser_position",
@@ -46,7 +51,9 @@ pub const FOCUS_MODEL_REQUIRED_RP_TOOLS: [&str; 15] = [
     "get_guiding_stats",
     "pause_guiding",
     "resume_guiding",
-    "auto_focus",
+    "stop_guiding",
+    "start_guiding",
+    "center_on_target",
     "acquire_train_lease",
     "release_train_lease",
 ];
@@ -81,8 +88,8 @@ pub struct FocusModelProvider {
 
 impl FocusModelProvider {
     /// Start focus-model with `trains` as its `trains` map, dialling rp at
-    /// `rp_mcp_url`, and build its registration: every tool ungated, and
-    /// `focus_train` declared a focus tool so rp brackets it with the focus
+    /// `rp_mcp_url`, and build its registration: every tool ungated but the
+    /// two that sweep, and `focus_train` declared a focus tool so rp brackets it with the focus
     /// events. Each start gets a store of its own in the harness scratch
     /// directory.
     pub async fn start(rp_mcp_url: &str, trains: Value) -> Self {
@@ -108,6 +115,7 @@ impl FocusModelProvider {
 fn registration(mcp_server_url: &str) -> Value {
     let gate: serde_json::Map<String, Value> = FOCUS_MODEL_TOOLS
         .iter()
+        .filter(|tool| !FOCUS_MODEL_GATED_TOOLS.contains(tool))
         .map(|tool| ((*tool).to_string(), Value::String("none".to_string())))
         .collect();
     serde_json::json!({
@@ -126,15 +134,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_registration_ungates_every_tool_and_brackets_focus_train() {
+    fn the_registration_gates_the_sweeping_tools_and_brackets_focus_train() {
         let reg = registration("http://127.0.0.1:1/mcp");
         assert_eq!(reg["name"], "focus-model");
         assert_eq!(reg["type"], "tool_provider");
         assert_eq!(reg["mcp_server_url"], "http://127.0.0.1:1/mcp");
         assert_eq!(reg["focus_tools"]["focus_train"], "train_id");
         let gate = reg["gate"].as_object().unwrap();
-        assert_eq!(gate.len(), FOCUS_MODEL_TOOLS.len());
+        assert_eq!(gate.len(), FOCUS_MODEL_TOOLS.len() - 2);
         assert!(gate.values().all(|v| v == "none"), "{gate:?}");
+        assert!(gate.get("focus_train").is_none(), "{gate:?}");
+        assert!(gate.get("determine_filter_offsets").is_none(), "{gate:?}");
+        let required = reg["requires_tools"].as_array().unwrap();
+        assert!(!required.iter().any(|t| t == "auto_focus"), "{required:?}");
+        assert!(
+            required.iter().any(|t| t == "center_on_target"),
+            "{required:?}"
+        );
         assert_eq!(
             reg["requires_tools"].as_array().unwrap().len(),
             FOCUS_MODEL_REQUIRED_RP_TOOLS.len()

@@ -124,22 +124,33 @@ pub fn assert_report_clean(state: &DoctorSmokeState) {
 ///
 /// # Panics
 ///
+/// As [`assert_report_fails_naming`].
+pub fn assert_report_names_unknown_key(state: &DoctorSmokeState) {
+    assert_report_fails_naming(state, UNKNOWN_KEY);
+}
+
+/// Exit 1 and a `fail` `config.full-shape` whose detail contains
+/// `needle`: what a suite's own scenarios assert of a config its service
+/// refuses for a reason of its own.
+///
+/// # Panics
+///
 /// Panics if the doctor was not run, if its stdout is not a JSON report
 /// carrying a `config.full-shape` check, or if any of the three expectations
 /// fails.
-pub fn assert_report_names_unknown_key(state: &DoctorSmokeState) {
+pub fn assert_report_fails_naming(state: &DoctorSmokeState, needle: &str) {
     let (report, code) = report(state);
     assert_eq!(
         code,
         Some(1),
-        "doctor exit code on an unknown key\n{report}"
+        "doctor exit code on a config naming `{needle}`\n{report}"
     );
     let check = full_shape_check(&report);
     assert_eq!(check["status"], "fail", "{report}");
     let detail = check["detail"].as_str().unwrap_or_default();
     assert!(
-        detail.contains(UNKNOWN_KEY),
-        "detail does not name the unknown key: {detail}"
+        detail.contains(needle),
+        "detail does not name `{needle}`: {detail}"
     );
 }
 

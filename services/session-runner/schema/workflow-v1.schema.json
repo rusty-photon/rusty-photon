@@ -167,7 +167,7 @@
         },
         "args": {
           "type": "object",
-          "description": "Values are literal JSON by default; a computed value is wrapped as {\"$expr\": \"<expression>\"}. Literal args are type-checked against the tool's parameter schema at catalog-validation time (layer 2); $expr arg types are checked at call time."
+          "description": "Values are literal JSON by default; a computed value is wrapped as {\"$expr\": \"<expression>\"}, as a direct argument value or as a member value of an object written literally as one, and nowhere deeper. Literal args are type-checked against the tool's parameter schema at catalog-validation time (layer 2); $expr arg types are checked at call time."
         },
         "retry": {
           "type": "object",

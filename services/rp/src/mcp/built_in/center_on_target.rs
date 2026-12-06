@@ -14,6 +14,7 @@ use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{resolve_device, tool_error, tool_success};
 use super::camera::DEFAULT_BINNING;
 use crate::imaging;
+use crate::train_lease::{Reach, CAMERA};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["camera_id"]}, {"required": ["train_id"]}]))]
@@ -50,12 +51,19 @@ pub struct CenterOnTargetToolParams {
     /// iteration.
     #[serde(default)]
     pub binning: Option<rp_vocabulary::Binning>,
+    /// The train lease the centering runs under (docs/services/rp.md
+    /// § Train Lease): its captures and slews run under it. Without it,
+    /// through a camera a lease holds or drains, or while a lease
+    /// claims the mount, the call is refused at once, before it
+    /// captures anything.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[tool_router(router = tool_router_center_on_target, vis = "pub")]
 impl McpHandler {
     #[tool(
-        description = "Iteratively capture, plate-solve, sync (iter 1 only), and slew until the great-circle residual between the solved field-center and (ra, dec) is at or below tolerance_arcsec. Singular mount required. See `center_on_target` Contract in rp.md."
+        description = "Iteratively capture, plate-solve, sync (first solved frame only), and slew until the great-circle residual between the solved field-center and (ra, dec) is at or below tolerance_arcsec. A frame the solver finds no solution for is recorded as unsolved and uses up one of max_attempts; an error the loop ends with carries the iterations so far as structured content. Singular mount required. See `center_on_target` Contract in rp.md."
     )]
     pub(crate) async fn center_on_target(
         &self,
@@ -112,6 +120,25 @@ impl McpHandler {
         if let Err(e) = self.resolve_mount() {
             return Ok(tool_error!("{}", e));
         }
+        // rp's own compound tool (rp.md § Train Lease): refused at once,
+        // before it captures anything, on the camera or the mount a
+        // lease other than the one it carries holds. The calls keep the
+        // lease alive while the loop runs; each capture inside it is a
+        // call under the lease of its own.
+        let lease_id = params.lease_id.as_deref();
+        let camera = Reach::Device {
+            kind: CAMERA,
+            id: &camera_id,
+        };
+        let _calls = match self
+            .lease_call("center_on_target", lease_id, camera)
+            .and_then(|camera| {
+                self.lease_call("center_on_target", lease_id, Reach::Mount)
+                    .map(|mount| (camera, mount))
+            }) {
+            Ok(calls) => calls,
+            Err(e) => return Ok(tool_error!("{}", e)),
+        };
 
         let operation_id = uuid::Uuid::new_v4().to_string();
         let started_at = chrono::Utc::now();
@@ -125,6 +152,7 @@ impl McpHandler {
             handler: self,
             camera_id: camera_id.clone(),
             binning,
+            lease_id: params.lease_id.clone(),
             progress: progress_sink,
             cancel,
         };
@@ -172,7 +200,18 @@ impl McpHandler {
                         started_at,
                         &e.to_string(),
                     ));
-                Ok(tool_error!("{}", e))
+                // An error the loop ended with carries the iterations
+                // it recorded, so a caller sees whether it was
+                // converging (rp.md § `center_on_target` Contract,
+                // "Errors carry the iterations").
+                let mut result = tool_error!("{}", e);
+                if let Some(iterations) = e.iterations() {
+                    result.structured_content = Some(serde_json::json!({
+                        "iterations":
+                            serde_json::to_value(iterations).unwrap_or(serde_json::Value::Null),
+                    }));
+                }
+                Ok(result)
             }
         }
     }
@@ -219,18 +258,16 @@ impl McpHandler {
     ) -> impl Fn(&imaging::tools::center_on_target::IterationRecord) {
         let event_bus = self.event_bus.clone();
         move |rec: &imaging::tools::center_on_target::IterationRecord| {
-            let action = serde_json::to_value(rec.action).unwrap_or(serde_json::Value::Null);
-            event_bus.emit(
-                "centering_iteration",
-                serde_json::json!({
-                    "camera_id": camera_id,
-                    "document_id": rec.document_id,
-                    "residual_arcsec": rec.residual_arcsec,
-                    "solved_ra": rec.solved_ra,
-                    "solved_dec": rec.solved_dec,
-                    "action": action,
-                }),
-            );
+            // The record's own fields — those of a solved or of an
+            // unsolved frame — plus the camera.
+            let mut payload = serde_json::to_value(rec).unwrap_or(serde_json::Value::Null);
+            if let Some(fields) = payload.as_object_mut() {
+                fields.insert(
+                    "camera_id".to_string(),
+                    serde_json::Value::String(camera_id.clone()),
+                );
+            }
+            event_bus.emit("centering_iteration", payload);
         }
     }
 }
@@ -290,6 +327,8 @@ pub(crate) struct CenterOnTargetAdapter<'a> {
     /// The binning every iteration's frame is captured at, resolved
     /// once for the loop.
     pub(crate) binning: rp_vocabulary::Binning,
+    /// The train lease every iteration's capture runs under.
+    pub(crate) lease_id: Option<String>,
     /// Per-request progress sink (or `None` when the client did not
     /// supply a `progressToken`). Threaded into every `do_capture` /
     /// `do_slew_blocking` call below so the inner poll loops emit
@@ -317,10 +356,12 @@ impl imaging::tools::center_on_target::CaptureOps for CenterOnTargetAdapter<'_> 
                     camera_id: &self.camera_id,
                     duration,
                     binning: self.binning,
+                    gain: None,
+                    offset: None,
                     target: None,
                     frame_type: None,
                     light_source: None,
-                    lease_id: None,
+                    lease_id: self.lease_id.as_deref(),
                 },
                 self.emitter(),
                 &self.cancel,
@@ -335,7 +376,10 @@ impl imaging::tools::center_on_target::PlateSolveOps for CenterOnTargetAdapter<'
     async fn solve(
         &self,
         document_id: &str,
-    ) -> std::result::Result<imaging::tools::center_on_target::SolveOutcome, String> {
+    ) -> std::result::Result<
+        imaging::tools::center_on_target::SolveOutcome,
+        imaging::tools::center_on_target::SolveFailure,
+    > {
         // Same in-process body the standalone `plate_solve` MCP
         // tool uses (configured-check, document resolution, hint
         // sourcing, request build, error mapping, `wcs`
@@ -358,7 +402,11 @@ impl imaging::tools::center_on_target::PlateSolveOps for CenterOnTargetAdapter<'
         // sit through one before it notices.
         let out = tokio::select! {
             biased;
-            () = self.cancel.cancelled() => return Err(self.cancel.error()),
+            () = self.cancel.cancelled() => {
+                return Err(imaging::tools::center_on_target::SolveFailure::Failed(
+                    self.cancel.error(),
+                ));
+            }
             out = self.handler.do_plate_solve(input) => out?,
         };
         Ok(imaging::tools::center_on_target::SolveOutcome {

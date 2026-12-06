@@ -1,0 +1,180 @@
+The G7 bring-up on rig2: what the configuration holds, what `doctor --fix`
+did, and the checks the stage asks for. Read-only collection; every
+credential is shown as "<set>", and no line held a private address.
+
+== 1. `rusty-photon-doctor.exe --fix` at the bring-up, 2026-11-28, on the
+==    nightly 0.1.0+nightly.202611281404.g3e1700e with the Guider and
+==    SessionRunner features, after configure-guider-and-rp.ps1 had run.
+==    Its FIXED, FAIL and summary lines as captured then, each cut at 230
+==    characters. The four FAILs are the flat panel and the guide camera,
+==    both unpowered then (README).
+
+FAIL hardware.serial-node (dsd-fp2): serial port COM4 is not among the host's COM ports (COM5) — the service cannot open its device
+FAIL hardware.usb-device (dsd-fp2): no USB device matching 2e8a:000a ("FP2") is on the bus — the device is unplugged, unpowered, or behind a hub that dropped it
+FAIL hardware.usb-device (qhy-camera): no USB device matching 1618:* is on the bus — the device is unplugged, unpowered, or behind a hub that dropped it
+FAIL service.devices (dsd-fp2): the unit is active but https://localhost:11119/management/v1/configureddevices does not answer: error sending request: client error (Connect): tcp connect error: No connection could be made because 
+FIXED provisioning — pki: issued a certificate pair for guider
+FIXED provisioning — pki: issued a certificate pair for session-runner
+FIXED tls.absent — guider.json: set /server/tls
+FIXED auth.absent — guider.json: set /server/auth
+FIXED joins.client-transport — guider.json: set /ca_cert to "C:\ProgramData\rusty-photon\pki\ca.pem"
+FIXED joins.client-auth — guider.json: set /devices/camera/auth
+FIXED joins.client-transport — rp.json: set /equipment/mount/guiding/url to "http://127.0.0.1:11129"
+FIXED joins.client-auth — rp.json: set /equipment/cameras/0/auth
+FIXED joins.client-transport — rp.json: set /equipment/mount/guiding/url to "https://127.0.0.1:11129"
+FIXED joins.client-auth — rp.json: set /equipment/mount/guiding/auth
+summary: 43 ok, 5 warn, 4 fail
+
+== 2. guider.json as configured (credentials "<set>"), read 2026-11-29 20:5x UTC
+
+{
+    "ca_cert":  "C:\\ProgramData\\rusty-photon\\pki\\ca.pem",
+    "calibration":  {
+                        "backlash_clear_px":  3.0,
+                        "distance_px":  25.0,
+                        "fallback_step":  "750ms",
+                        "max_steps":  60,
+                        "steps":  12,
+                        "timeout":  "10m"
+                    },
+    "camera":  {
+                   "binning":  2,
+                   "exposure":  "2s",
+                   "frame_timeout":  "10s",
+                   "max_frame_failures":  3
+               },
+    "control":  {
+                    "dec":  {
+                                "aggression":  1.0,
+                                "mode":  "auto",
+                                "reversal_frames":  3
+                            },
+                    "ra":  {
+                               "aggression":  0.7,
+                               "hysteresis":  0.1
+                           },
+                    "runaway":  {
+                                    "frames":  15,
+                                    "min_error_px":  3.0
+                                }
+                },
+    "devices":  {
+                    "camera":  {
+                                   "alpaca_url":  "https://127.0.0.1:11121",
+                                   "auth":  "\u003cset\u003e",
+                                   "device_number":  1
+                               },
+                    "mount":  {
+                                  "alpaca_url":  "http://127.0.0.1:11190",
+                                  "device_number":  0
+                              },
+                    "poll_interval":  "10s"
+                },
+    "guide_log":  {
+                      "enabled":  true,
+                      "retention":  "90d"
+                  },
+    "mount":  {
+                  "max_failures":  3,
+                  "max_pulse":  "2s 500ms",
+                  "min_pulse":  "20ms",
+                  "pulse_timeout":  "2s"
+              },
+    "optics":  {
+                   "focal_length_mm":  530
+               },
+    "server":  {
+                   "auth":  "\u003cset\u003e",
+                   "bind_address":  "0.0.0.0",
+                   "port":  11129,
+                   "tls":  {
+                               "cert":  "C:\\ProgramData\\rusty-photon\\pki\\guider.pem",
+                               "key":  "C:\\ProgramData\\rusty-photon\\pki\\guider-key.pem"
+                           }
+               },
+    "settling":  {
+                     "pixels":  0.5,
+                     "time":  "10s",
+                     "timeout":  "1m"
+                 },
+    "stars":  {
+                  "mass_change":  0.5,
+                  "max":  8,
+                  "min":  1,
+                  "min_snr":  3.0,
+                  "search_region_px":  15.0
+              },
+    "stop_timeout":  "10s"
+}
+
+== 3. rp.json: the guide camera, the guiding train and the mount (credentials "<set>"), read 2026-11-29 20:5x UTC
+
+== rp.json equipment.cameras[id=qhy5iii678m]
+{
+    "alpaca_url":  "https://127.0.0.1:11121",
+    "auth":  "\u003cset\u003e",
+    "device_number":  1,
+    "device_type":  "camera",
+    "id":  "qhy5iii678m",
+    "name":  "QHY5III678M",
+    "unique_id":  "QHY5III678M-4a94be45b27d3aa79"
+}
+== rp.json equipment.optical_trains[id=guide]
+{
+    "aperture_mm":  106.0,
+    "devices":  [
+                    "flat-panel",
+                    "focuslynx",
+                    "qhy5iii678m"
+                ],
+    "focal_length_mm":  530.0,
+    "id":  "guide",
+    "purpose":  "guiding"
+}
+== rp.json equipment.mount (guiding.auth and auth stripped)
+{
+    "alpaca_url":  "http://127.0.0.1:11190",
+    "device_number":  0,
+    "guiding":  {
+                    "auth":  "\u003cset\u003e",
+                    "url":  "https://127.0.0.1:11129"
+                },
+    "unique_id":  "7159159E-BEFF-4370-A997-AF8F43FBCC45"
+}
+
+== 4. The checks, on the nightly installed 2026-11-29 06:51 UTC
+
+== installed
+0.1.0.26333 rusty-photon 0.1.0+nightly.202611290605.g534d682
+== services
+rusty-photon-dsd-fp2         Running  Auto
+rusty-photon-filemonitor     Running  Auto
+rusty-photon-focus-model     Running  Auto
+rusty-photon-guider          Running  Auto
+rusty-photon-qhy-camera      Running  Auto
+rusty-photon-rp              Running  Auto
+rusty-photon-sentinel        Running  Auto
+rusty-photon-session-runner  Stopped  Auto
+rusty-photon-ui-htmx         Running  Auto
+rusty-photon-upbv2-driver    Running  Auto
+== guider doctor (rusty-photon-guider.exe)
+rusty-photon-guider doctor 0.1.0 — config: C:\ProgramData\rusty-photon\guider.json
+summary: 1 ok, 0 warn, 0 fail
+doctor exit: 0
+== guider doctor --json (checks)
+ok : parses under the service's own config shape
+== rusty-photon-doctor.exe (no --fix): its FAIL and WARN lines and summary
+WARN inventory.unit-without-config (session-runner): unit rusty-photon-session-runner is installed but C:\ProgramData\rusty-photon\session-runner.json does not exist — this service has no sensible default config and cannot start without one
+WARN service.devices (qhy-camera): Camera #0 is a placeholder for PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(14)#USB(1), not a camera: run `"C:\Program Files\rusty-photon\rusty-photon-qhy-camera.exe" doctor --devices --config C:\ProgramData\rusty-photon\qhy-camera.json` for the reason
+WARN service.devices (qhy-camera): FilterWheel #0 is a placeholder for PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(14)#USB(1), not a filter wheel: run `"C:\Program Files\rusty-photon\rusty-photon-qhy-camera.exe" doctor --devices --config C:\ProgramData\rusty-photon\qhy-camera.json` for the reason
+WARN service.doctor-probe (session-runner): C:\Program Files\rusty-photon\rusty-photon-session-runner.exe did not produce a doctor report (exit 2; stderr: error: unexpected argument 'doctor' found) — commonly a binary from before the doctor subcommand (update the service package); a crash or non-JSON output on stdout lands here too, and then the exit code and stderr above are the clue
+summary: 47 ok, 4 warn, 0 fail
+== rp's bindings (its log) against the guider's GET /api/v1/devices, and the guider's /health
+== rp bindings
+2026-11-29T04:31:44.363580Z mount mount 7159159E-BEFF-4370-A997-AF8F43FBCC45
+2026-11-29T06:51:07.458517Z camera qhy5iii678m QHY5III678M-4a94be45b27d3aa79
+2026-11-29T06:51:07.765026Z mount mount 7159159E-BEFF-4370-A997-AF8F43FBCC45
+== guider GET /api/v1/devices
+{"camera":{"reachable":true,"connected":true,"unique_id":"QHY5III678M-4a94be45b27d3aa79","sensor_type":"monochrome","pixel_size_um":2.0,"width":3856,"height":2180,"binning":2,"can_abort_exposure":true},"mount":{"reachable":true,"connected":true,"unique_id":"7159159E-BEFF-4370-A997-AF8F43FBCC45","can_pulse_guide":true},"rotator":null}
+== guider GET /health
+{"status":"ok"}  HTTP 200

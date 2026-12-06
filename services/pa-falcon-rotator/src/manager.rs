@@ -146,6 +146,7 @@ impl FalconManager {
                 // client is attached, so the answer is trivially yes.
                 Box::pin(async { StateAssertion::Asserted })
             }),
+            on_cold_start: None,
             shutdown: Box::new(|_| Box::pin(async {})),
             while_open: None,
         };
@@ -208,8 +209,8 @@ impl FalconManager {
         closed.map_err(FalconRotatorError::from)
     }
 
-    /// Cheap, non-blocking snapshot — true between handshake completion
-    /// and the start of teardown.
+    /// Cheap, non-blocking snapshot — true from a successful open to the
+    /// start of a teardown or a reconnect.
     pub fn is_available(&self) -> bool {
         self.transport.is_available()
     }

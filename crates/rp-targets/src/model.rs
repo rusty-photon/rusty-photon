@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use rp_vocabulary::{Binning, IcrsCoord};
+use rp_vocabulary::{fold_to_ascii, Binning, IcrsCoord};
 use serde::{Deserialize, Serialize};
 
 use crate::error::TargetStoreError;
@@ -19,13 +19,15 @@ use crate::error::TargetStoreError;
 /// `Target::display_name` instead.
 ///
 /// Two constructors, one derivation. [`TargetSlug::from_display_name`] is
-/// the **only** way a human-readable name becomes a slug (whitespace runs
-/// collapse to `-`, so `"NGC 7000"` → `ngc-7000`); [`TargetSlug::new`]
-/// parses an already-canonical token and *rejects* whitespace rather than
-/// silently normalizing it. Keeping the lossy step in exactly one place is
-/// deliberate: when both constructors accepted a name and answered
-/// differently, a target stored under one spelling was invisible to a
-/// lookup that used the other.
+/// the **only** way a human-readable name becomes a slug (the name folds
+/// to ASCII, apostrophes drop, a `+` before a digit reads `p`, and
+/// whitespace and punctuation break words, so `"Pleiades (M45)"` →
+/// `pleiades-m45`); [`TargetSlug::new`] parses an
+/// already-canonical token and *rejects* whitespace and punctuation
+/// rather than silently normalizing them. Keeping the lossy step in
+/// exactly one place is deliberate: if both constructors accepted a name
+/// and answered differently, a target stored under one spelling would be
+/// invisible to a lookup that used the other.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, derive_more::Display,
 )]
@@ -36,10 +38,12 @@ impl TargetSlug {
     /// Parses an already-canonical slug token: lower-cases `input` and
     /// validates the result is non-empty and entirely `[a-z0-9-]`.
     ///
-    /// Whitespace is rejected, not stripped — deriving a slug from a
-    /// human-readable name is [`TargetSlug::from_display_name`]'s job, and
-    /// having only one function make that choice is what keeps the stored
-    /// spelling and the looked-up spelling in agreement.
+    /// Whitespace and punctuation are rejected, not stripped — deriving a
+    /// slug from a human-readable name is
+    /// [`TargetSlug::from_display_name`]'s job, and having only one
+    /// function make that choice is what keeps the stored spelling and
+    /// the looked-up spelling in agreement. The error names the slug that
+    /// derivation gives, when it gives one.
     ///
     /// # Errors
     ///
@@ -55,7 +59,7 @@ impl TargetSlug {
         if input.chars().any(char::is_whitespace) {
             return Err(TargetSlugError::Whitespace {
                 input: input.to_string(),
-                suggestion: hyphenate(input),
+                suggestion: suggestion(input),
             });
         }
 
@@ -67,27 +71,47 @@ impl TargetSlug {
         {
             return Err(TargetSlugError::InvalidChars {
                 input: input.to_string(),
+                suggestion: suggestion(input),
             });
         }
 
         Ok(Self(normalized))
     }
 
-    /// Derives a slug from a human-readable display or catalog name:
-    /// whitespace runs collapse to a single `-`, then the result is parsed
-    /// by [`TargetSlug::new`]. `"NGC 7000"` → `ngc-7000`, `"Comet Test"` →
-    /// `comet-test`.
+    /// Derives a slug from a human-readable display or catalog name.
+    /// The name folds to ASCII by [`rp_vocabulary::fold_to_ascii`]
+    /// (accents, typographic dashes and quotes, invisible characters),
+    /// apostrophes drop, a `+` directly before a digit — a declination's
+    /// sign — reads `p`, every run of whitespace or of any other
+    /// character outside `[A-Za-z0-9-]` is a word break, and the
+    /// lower-cased words join with a single `-`: `"NGC 7000"` →
+    /// `ngc-7000`, `"Pleiades (M45)"` → `pleiades-m45`, `"Barnard's
+    /// Loop"` → `barnards-loop`, `"Hélix"` → `helix`, `"J2059+4432"` →
+    /// `j2059p4432`.
     ///
-    /// Idempotent — an already-valid slug contains no whitespace, so
-    /// re-deriving one is a no-op. This is the single lossy name→slug step
-    /// in the system; every caller that starts from a name uses it.
+    /// Idempotent — a valid slug is a single word of `[a-z0-9-]`, so
+    /// re-deriving one is a no-op, which is also why a hyphen is kept as
+    /// written rather than collapsed or trimmed. This is the single lossy
+    /// name→slug step in the system; every caller that starts from a name
+    /// uses it.
     ///
     /// # Errors
     ///
-    /// Same as [`TargetSlug::new`], less [`TargetSlugError::Whitespace`]
-    /// (which hyphenation has already resolved).
+    /// Returns [`TargetSlugError::Empty`] if `display_name` is blank, or
+    /// [`TargetSlugError::NothingToDerive`] if it leaves nothing to join
+    /// — no ASCII letter, digit or hyphen once accents fold and
+    /// punctuation drops, as in `"(?)"` or a name in a non-Latin script.
     pub fn from_display_name(display_name: &str) -> Result<Self, TargetSlugError> {
-        Self::new(&hyphenate(display_name))
+        if display_name.trim().is_empty() {
+            return Err(TargetSlugError::Empty);
+        }
+        let derived = derive(display_name);
+        if derived.is_empty() {
+            return Err(TargetSlugError::NothingToDerive {
+                display_name: display_name.to_string(),
+            });
+        }
+        Self::new(&derived)
     }
 
     /// The normalized slug string, e.g. `"ngc7000-2"`.
@@ -97,20 +121,45 @@ impl TargetSlug {
     }
 }
 
-/// Words of `input`, lower-cased and joined with `-`. Shared by
-/// [`TargetSlug::from_display_name`] and the [`TargetSlugError::Whitespace`]
-/// suggestion so the hint always names the slug the caller would actually
-/// get.
-fn hyphenate(input: &str) -> String {
-    input
-        .split_whitespace()
-        .map(|word| {
-            word.chars()
-                .flat_map(char::to_lowercase)
-                .collect::<String>()
-        })
+/// The name→slug derivation behind [`TargetSlug::from_display_name`],
+/// also the hint [`TargetSlugError`] gives, so the hint always names the
+/// slug the caller would actually get. Empty when `input` leaves nothing
+/// to join.
+fn derive(input: &str) -> String {
+    let folded = fold_to_ascii(input);
+    let mut signed = String::with_capacity(folded.len());
+    let mut chars = folded.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // An apostrophe joins the letters around it rather than
+            // breaking them, so a possessive stays one word:
+            // `"Barnard's"` → `barnards`. The fold has already turned
+            // every typographic apostrophe into this one.
+            '\'' => {}
+            // A declination's sign, as in `"J2059+4432"` or `"BD+60"`,
+            // keeps north and south apart. A minus cannot do the same:
+            // `-` is the slug's own separator, kept as written.
+            '+' if chars.peek().is_some_and(char::is_ascii_digit) => signed.push('p'),
+            other => signed.push(other),
+        }
+    }
+    signed
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// [`derive`], or `None` when it leaves nothing to suggest.
+fn suggestion(input: &str) -> Option<String> {
+    Some(derive(input)).filter(|derived| !derived.is_empty())
+}
+
+/// The ` — use "<slug>"` tail of a [`TargetSlugError`] message, empty when
+/// there is no slug to suggest.
+fn use_hint(suggestion: Option<&str>) -> String {
+    suggestion.map_or_else(String::new, |slug| format!(" — use {slug:?}"))
 }
 
 /// Errors constructing a [`TargetSlug`]. Caller-side (rp) validation before
@@ -123,19 +172,35 @@ pub enum TargetSlugError {
     /// `input` contained whitespace, which a slug token never does. The
     /// error carries the derived form so a caller who passed a display
     /// name by mistake is told the slug to use instead.
-    #[error("target slug {input:?} contains whitespace — use {suggestion:?}")]
+    #[error("target slug {input:?} contains whitespace{}", use_hint(.suggestion.as_deref()))]
     Whitespace {
         /// The original input that failed validation.
         input: String,
-        /// What [`TargetSlug::from_display_name`] would derive from it.
-        suggestion: String,
+        /// What [`TargetSlug::from_display_name`] derives from it, or
+        /// `None` when it derives nothing.
+        suggestion: Option<String>,
     },
     /// `input` contained a character outside `[a-z0-9-]` after
-    /// lower-casing.
-    #[error("target slug {input:?} contains characters outside [a-z0-9-]")]
+    /// lower-casing. Carries the derived form, as
+    /// [`TargetSlugError::Whitespace`] does.
+    #[error(
+        "target slug {input:?} contains characters outside [a-z0-9-]{}",
+        use_hint(.suggestion.as_deref())
+    )]
     InvalidChars {
         /// The original, unnormalized input that failed validation.
         input: String,
+        /// What [`TargetSlug::from_display_name`] derives from it, or
+        /// `None` when it derives nothing.
+        suggestion: Option<String>,
+    },
+    /// `display_name` is not blank, but has no ASCII letter, digit or
+    /// hyphen once accents fold and punctuation drops, so there is no
+    /// slug to derive from it.
+    #[error("display name {display_name:?} has no letter or digit to derive a target slug from")]
+    NothingToDerive {
+        /// The display name the slug was to be derived from.
+        display_name: String,
     },
 }
 
@@ -159,9 +224,12 @@ pub struct AcquisitionGoal {
     pub desired_count: u32,
 }
 
-/// Per-target scheduling constraints. Each `None` field falls back to the
-/// rp-config global default. Storage only — evaluated by rp's planner via
-/// `rp-ephemeris`.
+/// Per-target scheduling constraints.
+///
+/// Each `None` field falls back to the rp-config global default. Storage
+/// only: rp's planner gates selection on `min_altitude_degrees` (through
+/// `rp-ephemeris`); the other three are stored and validated, and no
+/// selection reads them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SchedulingConstraints {
     /// Minimum altitude, in degrees, the target must be above to be
@@ -181,8 +249,10 @@ pub struct SchedulingConstraints {
     pub meridian_window_hours: Option<f64>,
 }
 
-/// Per-target grading thresholds. The grading plugin owns the *meaning* of
-/// these; this crate only stores the overriding values. Each `None` falls
+/// Per-target grading thresholds.
+///
+/// rp's progress derivation applies them to the metrics in each frame's
+/// sidecar; this crate only stores the overriding values. Each `None` falls
 /// back to the rp-config global default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct GradingThresholds {
@@ -210,8 +280,8 @@ pub struct Target {
     /// existing on-disk frames.
     pub display_name: String,
 
-    /// J2000/ICRS pointing, validated by construction ([`IcrsCoord`],
-    /// ADR-019). Serialized as a nested `"coord": { "ra_hours",
+    /// J2000/ICRS pointing, validated by construction ([`IcrsCoord`]).
+    /// Serialized as a nested `"coord": { "ra_hours",
     /// "dec_degrees" }` object — one canonical coordinate shape across the
     /// on-disk store and the MCP wire (no `#[serde(flatten)]`).
     pub coord: IcrsCoord,
@@ -234,14 +304,12 @@ pub struct Target {
     /// north (`docs/services/rp.md` § Target Store → Position angle).
     /// `None` ⇒ inherit the imaging train's configured default angle,
     /// then 0.0 north-up — resolved by rp at read time, never written
-    /// back. Serde default, so pre-P2 rows deserialize as `None` (the
-    /// whole migration story, exactly like the writer-identity fields;
-    /// no schema-version bump).
+    /// back. Serde default, so a row stored without the field
+    /// deserializes as `None`, with no schema-version step, like the
+    /// writer-identity fields.
     #[serde(default)]
     pub position_angle_degrees: Option<f64>,
 
-    /// Scheduling priority; higher values are preferred by the planner.
-    pub priority: i32,
     /// Whether the planner may select this target. Bridge-imported targets
     /// land with `active: false` pending operator review.
     pub active: bool,
@@ -271,8 +339,7 @@ pub struct Target {
     /// [`OPERATOR_WRITER`] for the operator MCP tools, an import's
     /// `source.kind` (e.g. `"planetarium-bridge"`) otherwise. Preserved
     /// across `upsert_target` of an existing slug, like `created_at`.
-    /// Rows written before this field existed deserialize as
-    /// operator-created.
+    /// A row stored without this field deserializes as operator-created.
     #[serde(default = "default_writer")]
     pub created_by: String,
     /// Writer identity of the last write, same domain as `created_by`.
@@ -382,8 +449,51 @@ mod tests {
             err,
             TargetSlugError::Whitespace {
                 input: "NGC 7000".to_string(),
-                suggestion: "ngc-7000".to_string(),
+                suggestion: Some("ngc-7000".to_string()),
             }
+        );
+    }
+
+    /// A caller who passes a display name with punctuation where a slug
+    /// belongs is told the slug `add_target` gave that name.
+    #[test]
+    fn a_display_name_passed_as_a_slug_is_refused_naming_the_derived_slug() {
+        let err = TargetSlug::new("Pleiades (M45)").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"target slug "Pleiades (M45)" contains whitespace — use "pleiades-m45""#
+        );
+    }
+
+    #[test]
+    fn slug_rejects_out_of_charset_characters_and_suggests_the_derived_form() {
+        let err = TargetSlug::new("m33!").unwrap_err();
+        assert_eq!(
+            err,
+            TargetSlugError::InvalidChars {
+                input: "m33!".to_string(),
+                suggestion: Some("m33".to_string()),
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            r#"target slug "m33!" contains characters outside [a-z0-9-] — use "m33""#
+        );
+    }
+
+    #[test]
+    fn a_rejected_slug_with_nothing_to_derive_suggests_nothing() {
+        let err = TargetSlug::new("(?)").unwrap_err();
+        assert_eq!(
+            err,
+            TargetSlugError::InvalidChars {
+                input: "(?)".to_string(),
+                suggestion: None,
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            r#"target slug "(?)" contains characters outside [a-z0-9-]"#
         );
     }
 
@@ -398,6 +508,140 @@ mod tests {
                 .unwrap()
                 .as_str(),
             "comet-test"
+        );
+    }
+
+    #[test]
+    fn punctuation_in_a_display_name_breaks_words_as_whitespace_does() {
+        for (name, slug) in [
+            ("Pleiades (M45)", "pleiades-m45"),
+            ("Andromeda Galaxy (M31)", "andromeda-galaxy-m31"),
+            ("NGC 2264 / Cone", "ngc-2264-cone"),
+            ("Heart & Soul", "heart-soul"),
+            ("M31/M110", "m31-m110"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap().as_str(),
+                slug,
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_apostrophe_keeps_a_possessive_one_word() {
+        for (name, slug) in [
+            ("Barnard's Loop", "barnards-loop"),
+            ("Thor\u{2019}s Helmet", "thors-helmet"),
+            ("Thor\u{2032}s Helmet", "thors-helmet"),
+            ("Thor\u{02BC}s Helmet", "thors-helmet"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap().as_str(),
+                slug,
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_accented_letter_folds_to_its_base_letter() {
+        for (name, slug) in [("Hélix", "helix"), ("Añañuca", "ananuca")] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap().as_str(),
+                slug,
+                "{name:?}"
+            );
+        }
+    }
+
+    /// A `+` before a digit is a declination's sign and reads `p`; a minus
+    /// stays the hyphen it is written as. Any other `+` breaks words.
+    #[test]
+    fn a_plus_before_a_digit_reads_p() {
+        for (name, slug) in [
+            ("J2059+4432", "j2059p4432"),
+            ("J0530-0045", "j0530-0045"),
+            ("BD+60 2522", "bdp60-2522"),
+            ("M 42 + M 43", "m-42-m-43"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap().as_str(),
+                slug,
+                "{name:?}"
+            );
+        }
+    }
+
+    /// The name folds as a FITS card does before the slug is derived, so
+    /// an editor's dash and a pasted invisible character derive what the
+    /// plain spelling does.
+    #[test]
+    fn a_typographic_variant_derives_what_its_plain_spelling_does() {
+        for (variant, plain) in [
+            ("Pleiades \u{2013} M45", "Pleiades - M45"),
+            ("J0530\u{2212}0045", "J0530-0045"),
+            ("M\u{200B}31", "M31"),
+            ("Androm\u{00AD}eda", "Andromeda"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(variant).unwrap(),
+                TargetSlug::from_display_name(plain).unwrap(),
+                "{variant:?}"
+            );
+        }
+    }
+
+    /// Canonical decomposition folds an accent off its letter; a letter
+    /// with no ASCII decomposition at all is not a letter the slug can
+    /// carry, so it breaks words like punctuation does.
+    #[test]
+    fn a_letter_with_no_ascii_decomposition_breaks_words() {
+        assert_eq!(
+            TargetSlug::from_display_name("Mjøsa").unwrap().as_str(),
+            "mj-sa"
+        );
+    }
+
+    /// Re-deriving a valid slug must be a no-op, and `a---b` is a valid
+    /// slug — so a hyphen is kept as written, never collapsed or trimmed.
+    #[test]
+    fn a_hyphen_in_a_display_name_is_kept_as_written() {
+        for (name, slug) in [
+            ("Sh2-155 (Cave)", "sh2-155-cave"),
+            ("NGC 2264 - Cone", "ngc-2264---cone"),
+        ] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap().as_str(),
+                slug,
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_display_name_is_empty() {
+        assert_eq!(
+            TargetSlug::from_display_name(" \t ").unwrap_err(),
+            TargetSlugError::Empty
+        );
+    }
+
+    #[test]
+    fn a_display_name_with_nothing_to_derive_is_refused() {
+        for name in ["(?)", "天关"] {
+            assert_eq!(
+                TargetSlug::from_display_name(name).unwrap_err(),
+                TargetSlugError::NothingToDerive {
+                    display_name: name.to_string()
+                }
+            );
+        }
+        assert_eq!(
+            TargetSlug::from_display_name("(?)")
+                .unwrap_err()
+                .to_string(),
+            r#"display name "(?)" has no letter or digit to derive a target slug from"#
         );
     }
 
@@ -430,24 +674,82 @@ mod tests {
     /// to guess instead of answering differently.
     #[test]
     fn the_parser_never_answers_a_name_differently_than_the_derivation() {
-        let derived = TargetSlug::from_display_name("M 31").unwrap();
-        assert!(TargetSlug::new("M 31").is_err());
-        assert_eq!(TargetSlug::new(derived.as_str()).unwrap(), derived);
+        for name in ["M 31", "Pleiades (M45)"] {
+            let derived = TargetSlug::from_display_name(name).unwrap();
+            assert!(TargetSlug::new(name).is_err(), "{name:?}");
+            assert_eq!(TargetSlug::new(derived.as_str()).unwrap(), derived);
+        }
     }
 
-    #[test]
-    fn slug_rejects_out_of_charset_characters() {
-        let err = TargetSlug::new("m33!").unwrap_err();
-        assert_eq!(
-            err,
-            TargetSlugError::InvalidChars {
-                input: "m33!".to_string()
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: if cfg!(miri) { 4 } else { 1024 },
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// A name of ASCII letters, digits, hyphens and whitespace derives
+        /// exactly its lower-cased words joined with `-`.
+        #[test]
+        fn a_plain_name_derives_its_words_joined_with_hyphens(name in "[A-Za-z0-9 \t-]{0,24}") {
+            let words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+            match TargetSlug::from_display_name(&name) {
+                Ok(slug) => proptest::prop_assert_eq!(slug.as_str(), words.join("-")),
+                Err(err) => {
+                    proptest::prop_assert_eq!(err, TargetSlugError::Empty);
+                    proptest::prop_assert!(words.is_empty());
+                }
             }
-        );
+        }
+
+        /// Any name either derives a canonical slug that re-derives and
+        /// re-parses to itself, or is refused as blank or as having
+        /// nothing to derive — never as a malformed slug.
+        #[test]
+        fn every_derived_slug_is_canonical_and_rederives_to_itself(name in proptest::prelude::any::<String>()) {
+            match TargetSlug::from_display_name(&name) {
+                Ok(slug) => {
+                    proptest::prop_assert!(!slug.as_str().is_empty());
+                    proptest::prop_assert!(slug
+                        .as_str()
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+                    proptest::prop_assert_eq!(&TargetSlug::from_display_name(slug.as_str()).unwrap(), &slug);
+                    proptest::prop_assert_eq!(&TargetSlug::new(slug.as_str()).unwrap(), &slug);
+                }
+                Err(TargetSlugError::Empty) => proptest::prop_assert!(name.trim().is_empty()),
+                Err(TargetSlugError::NothingToDerive { display_name }) => {
+                    proptest::prop_assert!(!name.trim().is_empty());
+                    proptest::prop_assert_eq!(display_name, name);
+                }
+                Err(other) => proptest::prop_assert!(false, "{name:?} refused as {other:?}"),
+            }
+        }
+
+        /// What the parser accepts, the derivation gives too; what it
+        /// refuses, it names the slug the derivation gives instead.
+        #[test]
+        fn the_parser_agrees_with_the_derivation(input in proptest::prelude::any::<String>()) {
+            let derived = TargetSlug::from_display_name(&input).ok();
+            match TargetSlug::new(&input) {
+                Ok(slug) => proptest::prop_assert_eq!(Some(slug), derived),
+                Err(TargetSlugError::Empty) => proptest::prop_assert!(derived.is_none()),
+                Err(
+                    TargetSlugError::Whitespace { suggestion, .. }
+                    | TargetSlugError::InvalidChars { suggestion, .. },
+                ) => proptest::prop_assert_eq!(
+                    suggestion,
+                    derived.map(|slug| slug.as_str().to_string())
+                ),
+                Err(other @ TargetSlugError::NothingToDerive { .. }) => {
+                    proptest::prop_assert!(false, "the parser refused {input:?} as {other:?}");
+                }
+            }
+        }
     }
 
     // `Binning`'s Display/FromStr round-trip is tested in `rp-vocabulary`,
-    // where the type now lives (ADR-019).
+    // where the type lives.
 
     fn goal(filter: &str, x: u8, y: u8, secs: u64, desired_count: u32) -> AcquisitionGoal {
         AcquisitionGoal {
@@ -485,11 +787,10 @@ mod tests {
         assert!(matches!(err, TargetStoreError::InvalidGoals { .. }));
     }
 
-    // A row serialized before the writer-identity fields existed must
-    // deserialize as operator-owned — this is the whole redb migration
-    // story for the additive change (no schema-version step).
+    // A row stored without the writer-identity fields must deserialize as
+    // operator-owned, with no schema-version step.
     #[test]
-    fn pre_writer_identity_row_deserializes_as_operator_owned() {
+    fn a_row_without_writer_identity_deserializes_as_operator_owned() {
         let old_row = serde_json::json!({
             "slug": "m31",
             "display_name": "M 31",
@@ -504,11 +805,11 @@ mod tests {
         assert_eq!(target.updated_by, OPERATOR_WRITER);
     }
 
-    // Same migration story for the P2 framing field: a pre-P2 row has
-    // no `position_angle_degrees` and must deserialize as `None`
-    // (inherit the train default) — no schema-version step.
+    // Likewise a row stored without `position_angle_degrees` must
+    // deserialize as `None` (inherit the train default), with no
+    // schema-version step.
     #[test]
-    fn pre_position_angle_row_deserializes_as_inheriting() {
+    fn a_row_without_position_angle_deserializes_as_inheriting() {
         let old_row = serde_json::json!({
             "slug": "m31",
             "display_name": "M 31",
@@ -520,5 +821,23 @@ mod tests {
         });
         let target: Target = serde_json::from_value(old_row).unwrap();
         assert_eq!(target.position_angle_degrees, None);
+    }
+
+    // A stored row may carry a `priority` key, which no field holds: it is
+    // ignored on read and gone from the row's next write.
+    #[test]
+    fn a_row_with_a_priority_key_deserializes_and_writes_without_it() {
+        let old_row = serde_json::json!({
+            "slug": "m31",
+            "display_name": "M 31",
+            "coord": { "ra_hours": 0.7123, "dec_degrees": 41.2688 },
+            "priority": 3,
+            "active": true,
+            "created_at": "2026-07-22T00:00:00Z",
+            "updated_at": "2026-07-22T00:00:00Z"
+        });
+        let target: Target = serde_json::from_value(old_row).unwrap();
+        let written = serde_json::to_value(&target).unwrap();
+        assert_eq!(written.get("priority"), None, "{written}");
     }
 }

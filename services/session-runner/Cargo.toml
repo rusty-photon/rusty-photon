@@ -13,7 +13,8 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true }
-chrono = { workspace = true }
+# Run records, run manifests and `night.json` carry their times as serde values.
+chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true }
 humantime = { workspace = true }
 # `rp_outage_grace` / `safety_poll_interval` as humantime strings.
@@ -23,12 +24,13 @@ humantime-serde = { workspace = true }
 # reuses it. Layer 1 stays the hand-rolled walk in src/document/validate.rs
 # (precise pointers + messages JSON Schema output cannot produce). Default
 # features off: no external $refs to resolve.
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 reqwest = { workspace = true }
 rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
+rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 serde = { workspace = true }
@@ -44,7 +46,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 # Enable the Windows Service Control Manager dispatch only on Windows;
-# on Unix the `scm` feature would pull in `windows-service` for no
+# on Unix the `scm` feature would pull in `tracing-appender` for no
 # runtime benefit.
 [target.'cfg(windows)'.dependencies]
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }

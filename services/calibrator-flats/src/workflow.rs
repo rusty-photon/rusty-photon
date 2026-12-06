@@ -14,6 +14,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -50,6 +51,10 @@ pub struct TrainInfo {
 
 /// What `get_camera_info` reports: the search bounds and the facts a
 /// record is only valid at.
+///
+/// Not its `bin_x`/`bin_y`: those are what the last capture left, and
+/// every capture here names its own binning
+/// (docs/services/calibrator-flats.md § Binning).
 #[derive(Debug, Clone, Deserialize)]
 pub struct CameraInfo {
     pub max_adu: u32,
@@ -57,8 +62,6 @@ pub struct CameraInfo {
     pub exposure_min: Duration,
     #[serde(with = "humantime_serde")]
     pub exposure_max: Duration,
-    pub bin_x: u32,
-    pub bin_y: u32,
     #[serde(default)]
     pub gain: Option<i32>,
     #[serde(default)]
@@ -95,10 +98,13 @@ pub trait FlatsRig: Send + Sync {
     async fn calibrator_on(&self, calibrator_id: &str, brightness: Option<u32>) -> Result<u32>;
     async fn calibrator_off(&self, calibrator_id: &str) -> Result<()>;
     async fn set_filter(&self, filter_wheel_id: &str, filter: &str) -> Result<()>;
+    /// Capture at `binning`, which `rp` writes to the camera before the
+    /// exposure.
     async fn capture(
         &self,
         camera_id: &str,
         duration: Duration,
+        binning: Binning,
         frame: Frame,
     ) -> Result<CaptureResult>;
     async fn compute_image_stats(&self, image_path: &str, document_id: &str) -> Result<ImageStats>;
@@ -121,7 +127,7 @@ impl Progress for NoProgress {
 
 /// The two views of one connection a tool body works with: `active`,
 /// whose calls the caller's cancellation reaches, and `cleanup`, whose
-/// calls it cannot (plan D9).
+/// calls it cannot.
 #[derive(Clone, Copy)]
 pub struct Rig<'a> {
     pub active: &'a dyn FlatsRig,
@@ -138,7 +144,12 @@ pub struct TrainFlatsParams {
     pub train_id: String,
     pub filters: Option<Vec<String>>,
     pub brightness: Option<u32>,
+    /// The binning every probe is taken at; `None` is 1x1.
+    pub binning: Option<Binning>,
 }
+
+/// The binning `train_flats` trains at when its call names none.
+const DEFAULT_BINNING: Binning = Binning { x: 1, y: 1 };
 
 /// `take_flats` arguments.
 #[derive(Debug, Clone, Default)]
@@ -146,6 +157,9 @@ pub struct TakeFlatsParams {
     pub train_id: String,
     pub count: u32,
     pub filters: Option<Vec<String>>,
+    /// The binning the flats must be at; a filter trained at another is
+    /// refused. `None` takes each filter at its record's binning.
+    pub binning: Option<Binning>,
 }
 
 /// One filter `train_flats` could not converge; nothing was written.
@@ -181,6 +195,8 @@ pub struct FilterFlats {
     #[serde(with = "humantime_serde")]
     pub duration: Duration,
     pub brightness: u32,
+    /// The binning the flats were taken at: the record's.
+    pub binning: Binning,
     pub frames: u32,
     pub out_of_range: Vec<OutOfRange>,
 }
@@ -238,8 +254,6 @@ impl TrainContext {
         CameraFacts {
             camera_id: self.camera_id.clone(),
             max_adu: self.camera.max_adu,
-            bin_x: self.camera.bin_x,
-            bin_y: self.camera.bin_y,
             gain: self.camera.gain,
             offset: self.camera.offset,
         }
@@ -342,14 +356,38 @@ fn target_adu(max_adu: u32) -> Result<u32> {
 }
 
 /// The proportional step: `current * (target / median)`, doubling when
-/// the median is zero. Unclamped — the caller applies the floor and the
-/// ceiling, because a step *below* the floor is information (plan D8).
+/// the median is zero. Unrounded and unclamped — the caller rounds it
+/// and applies the floor and the ceiling, because a step *below* the
+/// floor is information: it ends the pass as over-bright.
 fn proposed_duration(current: Duration, target_adu: u32, last_median: u32) -> Duration {
     if last_median == 0 {
         return current.saturating_mul(2);
     }
     let ratio = f64::from(target_adu) / f64::from(last_median);
     Duration::try_from_secs_f64(current.as_secs_f64() * ratio).unwrap_or(Duration::MAX)
+}
+
+/// A search exposure rounded to the nearest whole millisecond, or below
+/// a millisecond to the nearest whole microsecond, half a step rounding
+/// up. The search converges within `tolerance` (5 % by default), so a
+/// finer duration means nothing for a flat; it would only reach the
+/// record and the flats' file names (docs/services/calibrator-flats.md
+/// § Exposure search).
+fn round_exposure(duration: Duration) -> Duration {
+    let nanos = duration.subsec_nanos();
+    // Both steps divide a second, so what lies under a step is in the
+    // subsecond part.
+    let (step, under) = if duration >= Duration::from_millis(1) {
+        (Duration::from_millis(1), nanos % 1_000_000)
+    } else {
+        (Duration::from_micros(1), nanos % 1_000)
+    };
+    let under = Duration::from_nanos(u64::from(under));
+    let down = duration.saturating_sub(under);
+    if under.saturating_mul(2) < step {
+        return down;
+    }
+    down.checked_add(step).unwrap_or(down)
 }
 
 /// Fractional deviation of a measured median from the target.
@@ -381,6 +419,7 @@ struct SearchOutcome {
 async fn search_pass(
     rig: &dyn FlatsRig,
     camera_id: &str,
+    binning: Binning,
     config: &Config,
     target: u32,
     floor: Duration,
@@ -390,11 +429,13 @@ async fn search_pass(
     ticks: &mut u32,
     label: &str,
 ) -> Result<SearchOutcome> {
-    let mut duration = start.max(floor).min(ceiling);
+    let mut duration = round_exposure(start).max(floor).min(ceiling);
     let mut last_median = 0u32;
 
     for iteration in 1..=config.max_iterations {
-        let captured = rig.capture(camera_id, duration, Frame::Probe).await?;
+        let captured = rig
+            .capture(camera_id, duration, binning, Frame::Probe)
+            .await?;
         let stats = rig
             .compute_image_stats(&captured.image_path, &captured.document_id)
             .await?;
@@ -432,7 +473,7 @@ async fn search_pass(
             });
         }
 
-        let wanted = proposed_duration(duration, target, last_median);
+        let wanted = round_exposure(proposed_duration(duration, target, last_median));
         if wanted < floor {
             debug!(
                 filter = %label,
@@ -478,6 +519,7 @@ const ASCOM_INVALID_VALUE: u16 = 0x401;
 async fn search_with_ladder(
     rig: &dyn FlatsRig,
     ctx: &TrainContext,
+    binning: Binning,
     config: &Config,
     target: u32,
     brightness: &mut u32,
@@ -495,6 +537,7 @@ async fn search_with_ladder(
         let mut pass = search_pass(
             rig,
             &ctx.camera_id,
+            binning,
             config,
             target,
             floor,
@@ -661,9 +704,11 @@ pub async fn train_flats(
     let ctx = resolve_train(rig.active, &params.train_id, params.filters.as_deref()).await?;
     let calibrator_id = ctx.calibrator()?.to_owned();
     let target = target_adu(ctx.camera.max_adu)?;
+    let binning = params.binning.unwrap_or(DEFAULT_BINNING);
     info!(
         train_id = %ctx.train_id,
         camera_id = %ctx.camera_id,
+        %binning,
         target_adu = target,
         groups = ctx.filters.len(),
         "training flats"
@@ -677,6 +722,7 @@ pub async fn train_flats(
             store,
             config,
             &ctx,
+            binning,
             target,
             &mut brightness,
             progress,
@@ -697,11 +743,16 @@ pub async fn train_flats(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the training loop's inputs are the resolved train with its binning and target, the store, the config and the brightness the ladder carries across filters; bundling them adds a struct for one call site"
+)]
 async fn train_body(
     rig: &dyn FlatsRig,
     store: &FlatStore,
     config: &Config,
     ctx: &TrainContext,
+    binning: Binning,
     target: u32,
     brightness: &mut u32,
     progress: &dyn Progress,
@@ -720,6 +771,7 @@ async fn train_body(
         let pass = search_with_ladder(
             rig,
             ctx,
+            binning,
             config,
             target,
             brightness,
@@ -744,9 +796,9 @@ async fn train_body(
                 duration: pass.duration,
                 brightness: *brightness,
                 median_adu: pass.median,
+                bin_x: binning.x,
+                bin_y: binning.y,
                 max_adu: facts.max_adu,
-                bin_x: facts.bin_x,
-                bin_y: facts.bin_y,
                 gain: facts.gain,
                 offset: facts.offset,
                 camera_id: facts.camera_id.clone(),
@@ -785,8 +837,8 @@ async fn train_body(
 ///
 /// Returns the resolution errors of [`resolve_train`], a
 /// [`CalibratorFlatsError::Workflow`] for a zero `count`, a train without
-/// a calibrator, or any untrained / stale filter — all before anything
-/// is actuated — and, after cleanup, any `rp` or cancellation error of
+/// a calibrator, or any untrained, stale or other-binning filter — all
+/// before anything is actuated — and, after cleanup, any `rp` or cancellation error of
 /// the run itself.
 pub async fn take_flats(
     rig: Rig<'_>,
@@ -804,23 +856,31 @@ pub async fn take_flats(
     let calibrator_id = ctx.calibrator()?.to_owned();
     let target = target_adu(ctx.camera.max_adu)?;
 
-    // Pre-flight: every filter trained and current, or nothing moves.
+    // Pre-flight: every filter trained, current and at the binning the
+    // call names, or nothing moves.
     let facts = ctx.camera_facts();
     let mut plan: Vec<(Option<String>, FlatRecord)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     for filter in &ctx.filters {
         let label = filter_label(filter.as_deref());
-        match store.get(&ctx.train_id, filter.as_deref()).await? {
-            None => problems.push(format!("{label} untrained")),
-            Some(record) => {
-                let stale = record.stale_fields(&facts);
-                if stale.is_empty() {
-                    plan.push((filter.clone(), record));
-                } else {
-                    let changes: Vec<String> = stale.iter().map(ToString::to_string).collect();
-                    problems.push(format!("{label} stale ({})", changes.join("; ")));
-                }
-            }
+        let Some(record) = store.get(&ctx.train_id, filter.as_deref()).await? else {
+            problems.push(format!("{label} untrained"));
+            continue;
+        };
+        let stale = record.stale_fields(&facts);
+        let other_binning = params.binning.filter(|wanted| *wanted != record.binning());
+        if !stale.is_empty() {
+            let changes: Vec<String> = stale.iter().map(ToString::to_string).collect();
+            problems.push(format!("{label} stale ({})", changes.join("; ")));
+        }
+        if let Some(wanted) = other_binning {
+            problems.push(format!(
+                "{label} trained at {}, not {wanted}",
+                record.binning()
+            ));
+        }
+        if stale.is_empty() && other_binning.is_none() {
+            plan.push((filter.clone(), record));
         }
     }
     if !problems.is_empty() {
@@ -905,11 +965,16 @@ async fn take_body(
         }
 
         let mut out_of_range = Vec::new();
-        // Frame n's statistics run while frame n + 1 exposes (plan D7).
+        // Frame n's statistics run while frame n + 1 exposes.
         let mut pending: Option<CaptureResult> = None;
         for index in 1..=count {
             debug!(filter = %label, frame = index, total = count, "capturing flat");
-            let capture = rig.capture(&ctx.camera_id, record.duration, Frame::Flat);
+            let capture = rig.capture(
+                &ctx.camera_id,
+                record.duration,
+                record.binning(),
+                Frame::Flat,
+            );
             let captured = match pending.take() {
                 Some(previous) => {
                     let (captured, stats) = tokio::join!(
@@ -956,6 +1021,7 @@ async fn take_body(
             filter: filter.clone(),
             duration: record.duration,
             brightness: record.brightness,
+            binning: record.binning(),
             frames: count,
             out_of_range,
         });
@@ -963,7 +1029,7 @@ async fn take_body(
     Ok((filters, warnings))
 }
 
-/// Judge one captured flat (plan D7): a median outside the band is a
+/// Judge one captured flat: a median outside the band is a
 /// warning and an `out_of_range` entry; a failed measurement is a
 /// warning alone (there is no median to report). Neither is a failure.
 fn verify_frame(
@@ -1069,14 +1135,14 @@ mod tests {
     const MIN: Duration = Duration::from_micros(10);
     const MAX: Duration = Duration::from_hours(1);
     const TARGET: u32 = 32_767;
+    const ONE_BY_ONE: Binning = Binning { x: 1, y: 1 };
+    const TWO_BY_TWO: Binning = Binning { x: 2, y: 2 };
 
     fn camera() -> CameraInfo {
         CameraInfo {
             max_adu: 65_535,
             exposure_min: MIN,
             exposure_max: MAX,
-            bin_x: 1,
-            bin_y: 1,
             gain: Some(100),
             offset: Some(10),
         }
@@ -1123,17 +1189,30 @@ mod tests {
     /// Answer the search's captures and statistics from a queue of
     /// medians (the last one repeats).
     fn expect_measurements(rig: &mut MockFlatsRig, medians: &[u32]) -> Arc<Mutex<Vec<Duration>>> {
+        expect_measurements_at(rig, None, medians)
+    }
+
+    /// [`expect_measurements`], with every capture at `binning` when it
+    /// is given: a capture at another binning matches no expectation and
+    /// panics the mock.
+    fn expect_measurements_at(
+        rig: &mut MockFlatsRig,
+        binning: Option<Binning>,
+        medians: &[u32],
+    ) -> Arc<Mutex<Vec<Duration>>> {
         let durations = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&durations);
-        rig.expect_capture().returning(move |_, duration, _| {
-            seen.lock().unwrap().push(duration);
-            Box::pin(async move {
-                Ok(CaptureResult {
-                    image_path: format!("/tmp/{}.fits", duration.as_millis()),
-                    document_id: "doc".into(),
+        rig.expect_capture()
+            .withf(move |_, _, at, _| binning.is_none_or(|want| *at == want))
+            .returning(move |_, duration, _, _| {
+                seen.lock().unwrap().push(duration);
+                Box::pin(async move {
+                    Ok(CaptureResult {
+                        image_path: format!("/tmp/{}.fits", duration.as_millis()),
+                        document_id: "doc".into(),
+                    })
                 })
-            })
-        });
+            });
         let queue = Arc::new(Mutex::new(
             medians.iter().copied().collect::<VecDeque<u32>>(),
         ));
@@ -1167,14 +1246,6 @@ mod tests {
         rig.expect_close_cover()
             .times(1)
             .returning(|_| Box::pin(async { Ok(()) }));
-    }
-
-    async fn temp_store() -> (FlatStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FlatStore::open(dir.path().join("flats.redb"))
-            .await
-            .unwrap();
-        (store, dir)
     }
 
     fn record(filter: Option<&str>) -> FlatRecord {
@@ -1232,6 +1303,60 @@ mod tests {
     fn proposed_duration_saturates_instead_of_overflowing() {
         assert_eq!(proposed_duration(Duration::MAX, 1, 0), Duration::MAX);
         assert_eq!(proposed_duration(Duration::MAX, 60_000, 1), Duration::MAX);
+    }
+
+    // --- rounding ----------------------------------------------------
+
+    #[test]
+    fn an_exposure_of_a_millisecond_or_more_rounds_to_the_nearest_millisecond() {
+        assert_eq!(
+            round_exposure(Duration::from_nanos(173_040_769)),
+            Duration::from_millis(173)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(666_673_448)),
+            Duration::from_millis(667)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(1_000_499_999)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_millis(1)),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn an_exposure_under_a_millisecond_rounds_to_the_nearest_microsecond() {
+        assert_eq!(
+            round_exposure(Duration::from_nanos(32_400)),
+            Duration::from_micros(32)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(999_600)),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn half_a_step_rounds_up() {
+        assert_eq!(
+            round_exposure(Duration::from_micros(1_500)),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            round_exposure(Duration::from_nanos(32_500)),
+            Duration::from_micros(33)
+        );
+    }
+
+    #[test]
+    fn rounding_the_longest_duration_rounds_down_instead_of_overflowing() {
+        assert_eq!(
+            round_exposure(Duration::MAX),
+            Duration::new(u64::MAX, 999_000_000)
+        );
     }
 
     #[test]
@@ -1343,6 +1468,7 @@ mod tests {
         search_pass(
             rig,
             "main-cam",
+            ONE_BY_ONE,
             cfg,
             TARGET,
             floor,
@@ -1373,9 +1499,55 @@ mod tests {
         let pass = run_pass(&rig, &config("{}"), MIN, Duration::from_secs(1)).await;
         assert!(pass.converged);
         assert_eq!(pass.iterations, 2);
-        // Half the signal doubles the exposure (to the f64 rounding).
-        let second = durations.lock().unwrap()[1];
-        assert!((second.as_secs_f64() - 2.0).abs() < 1e-3, "{second:?}");
+        // Half the signal doubles the exposure, to the millisecond.
+        assert_eq!(durations.lock().unwrap()[1], Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_pass_exposes_and_converges_at_the_rounded_step() {
+        // 1 s reads 49 150 ADU: the step wants 666.673448 ms, and the
+        // search exposes, and settles on, 667 ms.
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[49_150, TARGET]);
+        let pass = run_pass(&rig, &config("{}"), MIN, Duration::from_secs(1)).await;
+        assert!(pass.converged);
+        assert_eq!(durations.lock().unwrap()[1], Duration::from_millis(667));
+        assert_eq!(pass.duration, Duration::from_millis(667));
+    }
+
+    #[tokio::test]
+    async fn a_pass_starts_at_the_rounded_start() {
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[TARGET]);
+        let pass = run_pass(&rig, &config("{}"), MIN, Duration::new(1, 400)).await;
+        assert_eq!(durations.lock().unwrap()[0], Duration::from_secs(1));
+        assert_eq!(pass.duration, Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_step_that_rounds_to_the_floor_is_taken_at_the_floor() {
+        // 300 ms reads 39 383 ADU: the step wants 249.6026 ms, just
+        // under the 250 ms floor, and rounds to it — the pass exposes
+        // the floor instead of ending over-bright.
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[39_383, TARGET]);
+        let floor = Duration::from_millis(250);
+        let pass = run_pass(&rig, &config("{}"), floor, Duration::from_millis(300)).await;
+        assert!(pass.converged);
+        assert!(!pass.over_bright);
+        assert_eq!(
+            *durations.lock().unwrap(),
+            vec![Duration::from_millis(300), floor]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_raised_to_the_floor_exposes_the_floor_unrounded() {
+        let mut rig = MockFlatsRig::new();
+        let durations = expect_measurements(&mut rig, &[TARGET]);
+        let floor = Duration::from_nanos(250_000_400);
+        run_pass(&rig, &config("{}"), floor, Duration::from_millis(100)).await;
+        assert_eq!(durations.lock().unwrap()[0], floor);
     }
 
     #[tokio::test]
@@ -1463,6 +1635,7 @@ mod tests {
         search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1491,6 +1664,7 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1522,6 +1696,7 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1544,6 +1719,7 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1572,6 +1748,7 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1608,6 +1785,7 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1640,6 +1818,7 @@ mod tests {
         let err = search_with_ladder(
             &rig,
             &ctx,
+            ONE_BY_ONE,
             &cfg,
             TARGET,
             &mut brightness,
@@ -1659,7 +1838,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_step_marks_the_filter_unconverged_and_the_run_goes_on() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Closed");
         active
@@ -1696,6 +1875,7 @@ mod tests {
                 train_id: "main".into(),
                 filters: Some(vec!["Luminance".into(), "Red".into()]),
                 brightness: Some(255),
+                binning: None,
             },
             &NoProgress,
         )
@@ -1719,8 +1899,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn train_flats_records_a_converged_filter_with_the_camera_facts_and_restores_the_cover() {
-        let (store, _dir) = temp_store().await;
+    async fn train_flats_records_a_converged_filter_at_1x1_with_the_camera_facts_and_restores_the_cover(
+    ) {
+        let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Open");
         active
@@ -1733,13 +1914,14 @@ mod tests {
             .times(1)
             .withf(|wheel, f| wheel == "main-fw" && f == "Red")
             .returning(|_, _| Box::pin(async { Ok(()) }));
-        expect_measurements(&mut active, &[TARGET]);
+        expect_measurements_at(&mut active, Some(ONE_BY_ONE), &[TARGET]);
         let cleanup = cleanup_rig(true);
 
         let params = TrainFlatsParams {
             train_id: "main".into(),
             filters: Some(vec!["Red".into()]),
             brightness: None,
+            binning: None,
         };
         let outcome = train_flats(
             Rig {
@@ -1761,6 +1943,7 @@ mod tests {
         let stored = store.get("main", Some("Red")).await.unwrap().unwrap();
         assert_eq!(stored, outcome.trained[0]);
         assert_eq!(stored.brightness, 255);
+        assert_eq!(stored.binning(), ONE_BY_ONE);
         assert_eq!(stored.camera_id, "main-cam");
         assert_eq!(stored.gain, Some(100));
         assert_eq!(stored.duration, Duration::from_secs(1));
@@ -1768,8 +1951,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn train_flats_probes_at_the_binning_it_is_given_and_stamps_the_record_with_it() {
+        let store = FlatStore::in_memory();
+        let mut active = rig_resolving(train_info(true, true));
+        expect_guard(&mut active, "Closed");
+        active
+            .expect_calibrator_on()
+            .returning(|_, _| Box::pin(async { Ok(255) }));
+        active
+            .expect_set_filter()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        // Two probes, both at 2x2.
+        let durations =
+            expect_measurements_at(&mut active, Some(TWO_BY_TWO), &[TARGET / 2, TARGET]);
+        let cleanup = cleanup_rig(false);
+
+        let params = TrainFlatsParams {
+            train_id: "main".into(),
+            filters: Some(vec!["Red".into()]),
+            brightness: None,
+            binning: Some(TWO_BY_TWO),
+        };
+        let outcome = train_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &params,
+            &NoProgress,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(durations.lock().unwrap().len(), 2);
+        assert_eq!(outcome.trained.len(), 1);
+        assert_eq!((outcome.trained[0].bin_x, outcome.trained[0].bin_y), (2, 2));
+        let stored = store.get("main", Some("Red")).await.unwrap().unwrap();
+        assert_eq!(stored.binning(), TWO_BY_TWO);
+    }
+
+    #[tokio::test]
     async fn an_unconverged_filter_writes_nothing_and_keeps_an_earlier_record() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(Some("Red"))).await.unwrap();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Closed");
@@ -1786,6 +2011,7 @@ mod tests {
             train_id: "main".into(),
             filters: Some(vec!["Red".into()]),
             brightness: Some(255),
+            binning: None,
         };
         let outcome = train_flats(
             Rig {
@@ -1817,13 +2043,13 @@ mod tests {
 
     #[tokio::test]
     async fn train_flats_cleans_up_on_a_mid_run_error_and_returns_it() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(false, true));
         expect_guard(&mut active, "Open");
         active
             .expect_calibrator_on()
             .returning(|_, _| Box::pin(async { Ok(255) }));
-        active.expect_capture().returning(|_, _, _| {
+        active.expect_capture().returning(|_, _, _, _| {
             Box::pin(async {
                 Err(CalibratorFlatsError::ToolCall(
                     "capture: exposure aborted".into(),
@@ -1853,7 +2079,7 @@ mod tests {
 
     #[tokio::test]
     async fn train_flats_refuses_a_train_without_a_calibrator_before_touching_anything() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let active = rig_resolving(train_info(true, false));
         let cleanup = MockFlatsRig::new();
         let err = train_flats(
@@ -1878,7 +2104,7 @@ mod tests {
 
     #[tokio::test]
     async fn take_flats_refuses_untrained_and_stale_filters_before_actuating() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let mut stale = record(Some("Red"));
         stale.gain = Some(50);
         store.put(stale).await.unwrap();
@@ -1898,6 +2124,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 3,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -1910,8 +2137,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn take_flats_refuses_a_filter_trained_at_another_binning_than_it_names_before_actuating()
+    {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        let mut binned = record(Some("Red"));
+        binned.bin_x = 2;
+        binned.bin_y = 2;
+        store.put(binned).await.unwrap();
+        // No cover, panel, wheel or capture expectations: any actuation
+        // panics the mock.
+        let active = rig_resolving(train_info(true, true));
+        let cleanup = MockFlatsRig::new();
+
+        let err = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &TakeFlatsParams {
+                train_id: "main".into(),
+                count: 1,
+                filters: None,
+                binning: Some(TWO_BY_TWO),
+            },
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.tool_message(),
+            "train 'main' is not ready for take_flats: Luminance trained at 1x1, not 2x2 — run train_flats first"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_record_at_another_binning_is_named_for_both() {
+        let store = FlatStore::in_memory();
+        let mut record = record(Some("Red"));
+        record.gain = Some(50);
+        store.put(record).await.unwrap();
+        let active = rig_resolving(train_info(true, true));
+        let cleanup = MockFlatsRig::new();
+
+        let err = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &TakeFlatsParams {
+                train_id: "main".into(),
+                count: 1,
+                filters: Some(vec!["Red".into()]),
+                binning: Some(TWO_BY_TWO),
+            },
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.tool_message(),
+            "train 'main' is not ready for take_flats: Red stale (gain changed from 50 to 100); Red trained at 1x1, not 2x2 — run train_flats first"
+        );
+    }
+
+    #[tokio::test]
     async fn take_flats_refuses_a_zero_count() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         let active = MockFlatsRig::new();
         let cleanup = MockFlatsRig::new();
         let err = take_flats(
@@ -1925,6 +2221,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 0,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -1946,9 +2243,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn take_flats_captures_at_the_trained_timing_and_flags_out_of_range_frames() {
-        let (store, _dir) = temp_store().await;
-        store.put(record(Some("Red"))).await.unwrap();
+    async fn take_flats_captures_at_the_trained_timing_and_binning_and_flags_out_of_range_frames() {
+        let store = FlatStore::in_memory();
+        let mut trained = record(Some("Red"));
+        trained.bin_x = 2;
+        trained.bin_y = 2;
+        store.put(trained).await.unwrap();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Open");
         active
@@ -1963,10 +2263,12 @@ mod tests {
         active
             .expect_capture()
             .times(3)
-            .withf(|_, duration, frame| {
-                *duration == Duration::from_millis(800) && *frame == Frame::Flat
+            .withf(|_, duration, binning, frame| {
+                *duration == Duration::from_millis(800)
+                    && *binning == TWO_BY_TWO
+                    && *frame == Frame::Flat
             })
-            .returning(|_, _, _| {
+            .returning(|_, _, _, _| {
                 static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async move {
@@ -2001,6 +2303,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 3,
                 filters: Some(vec!["Red".into()]),
+                binning: Some(TWO_BY_TWO),
             },
             &progress,
         )
@@ -2015,6 +2318,7 @@ mod tests {
         assert_eq!(red.frames, 3);
         assert_eq!(red.duration, Duration::from_millis(800));
         assert_eq!(red.brightness, 127);
+        assert_eq!(red.binning, TWO_BY_TWO);
         assert_eq!(
             red.out_of_range,
             vec![OutOfRange {
@@ -2036,14 +2340,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_take_flats_cleans_up_on_the_cleanup_rig_and_reports_the_cancellation() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(None)).await.unwrap();
         let mut active = rig_resolving(train_info(false, true));
         expect_guard(&mut active, "Open");
         active
             .expect_calibrator_on()
             .returning(|_, b| Box::pin(async move { Ok(b.unwrap()) }));
-        active.expect_capture().returning(|_, _, _| {
+        active.expect_capture().returning(|_, _, _, _| {
             Box::pin(async {
                 Err(CalibratorFlatsError::Cancelled(
                     "the caller cancelled the flats run".into(),
@@ -2067,6 +2371,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 5,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -2082,14 +2387,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_reopen_is_a_warning_and_the_flats_still_succeed() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(None)).await.unwrap();
         let mut active = rig_resolving(train_info(false, true));
         expect_guard(&mut active, "Open");
         active
             .expect_calibrator_on()
             .returning(|_, b| Box::pin(async move { Ok(b.unwrap()) }));
-        active.expect_capture().returning(|_, _, _| {
+        active.expect_capture().returning(|_, _, _, _| {
             Box::pin(async {
                 Ok(CaptureResult {
                     image_path: "/flats/a.fits".into(),
@@ -2124,6 +2429,7 @@ mod tests {
                 train_id: "main".into(),
                 count: 1,
                 filters: None,
+                binning: None,
             },
             &NoProgress,
         )
@@ -2173,11 +2479,11 @@ mod tests {
 
     #[tokio::test]
     async fn get_flat_training_judges_each_record_against_the_live_camera() {
-        let (store, _dir) = temp_store().await;
+        let store = FlatStore::in_memory();
         store.put(record(Some("Luminance"))).await.unwrap();
         let mut stale = record(Some("Red"));
         stale.camera_id = "old-cam".into();
-        stale.bin_x = 2;
+        stale.gain = Some(50);
         store.put(stale).await.unwrap();
         let rig = rig_resolving(train_info(true, true));
 
@@ -2195,7 +2501,7 @@ mod tests {
             outcome.records[1].stale,
             vec![
                 "camera_id changed from old-cam to main-cam",
-                "bin_x changed from 2 to 1"
+                "gain changed from 50 to 100"
             ]
         );
 

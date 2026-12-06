@@ -124,6 +124,39 @@ pub enum ArgValue {
     /// travel to the tool as data).
     Literal(Value),
     Expr(Expression),
+    /// An object written literally as the argument, at least one of
+    /// whose members is an `$expr` wrapper. Its members are `Literal`
+    /// or `Expr`, never another `Object`: `$expr` is recognized one
+    /// level inside an argument and no deeper.
+    Object(BTreeMap<String, Self>),
+}
+
+impl ArgValue {
+    /// The JSON value sent to the tool, each expression evaluated by
+    /// `eval`, which is handed the argument's name — `name.member` for a
+    /// member of an object argument.
+    ///
+    /// # Errors
+    ///
+    /// The first error `eval` returns.
+    pub fn resolve<E>(
+        &self,
+        name: &str,
+        eval: &mut impl FnMut(&str, &Expression) -> Result<Value, E>,
+    ) -> Result<Value, E> {
+        match self {
+            Self::Literal(value) => Ok(value.clone()),
+            Self::Expr(expr) => eval(name, expr),
+            Self::Object(members) => {
+                let mut object = serde_json::Map::new();
+                for (member, value) in members {
+                    let value = value.resolve(&format!("{name}.{member}"), eval)?;
+                    object.insert(member.clone(), value);
+                }
+                Ok(Value::Object(object))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

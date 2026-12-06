@@ -16,12 +16,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use rp_vocabulary::Binning;
 use serde::{Deserialize, Serialize};
 
 /// The schema version this build writes for a fresh store.
 ///
 /// Additive record changes need no bump (new fields `#[serde(default)]`);
-/// a breaking re-shape adds a migration step in [`open_and_init`] and
+/// a breaking re-shape adds a migration step in `open_and_init` and
 /// bumps this.
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
@@ -46,8 +47,9 @@ fn check_key_part(field: &'static str, value: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// What a converged search learned for one train and filter, plus the
-/// camera facts it is only valid at.
+/// What a converged search learned for one train and filter: the
+/// timing, the binning it was learned at, and the camera facts it is
+/// only valid at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlatRecord {
     pub train_id: String,
@@ -63,10 +65,13 @@ pub struct FlatRecord {
     pub brightness: u32,
     /// The median the search converged at.
     pub median_adu: u32,
+    /// The binning the search captured at, which `take_flats` captures
+    /// at too: a binning the provider names, never one it read off the
+    /// camera, so it is no camera fact.
+    pub bin_x: u8,
+    pub bin_y: u8,
     // --- the camera facts the record is only valid at ---
     pub max_adu: u32,
-    pub bin_x: u32,
-    pub bin_y: u32,
     #[serde(default)]
     pub gain: Option<i32>,
     #[serde(default)]
@@ -82,8 +87,6 @@ pub struct FlatRecord {
 pub struct CameraFacts {
     pub camera_id: String,
     pub max_adu: u32,
-    pub bin_x: u32,
-    pub bin_y: u32,
     pub gain: Option<i32>,
     pub offset: Option<i32>,
 }
@@ -117,6 +120,15 @@ impl FlatRecord {
         record_key(&self.train_id, self.filter.as_deref())
     }
 
+    /// The binning the search captured at.
+    #[must_use]
+    pub const fn binning(&self) -> Binning {
+        Binning {
+            x: self.bin_x,
+            y: self.bin_y,
+        }
+    }
+
     /// Every camera fact that differs between the record and `facts`,
     /// in a fixed order. Empty means the record is current.
     #[must_use]
@@ -137,8 +149,6 @@ impl FlatRecord {
             self.max_adu.to_string(),
             facts.max_adu.to_string(),
         );
-        check("bin_x", self.bin_x.to_string(), facts.bin_x.to_string());
-        check("bin_y", self.bin_y.to_string(), facts.bin_y.to_string());
         check("gain", fmt_optional(self.gain), fmt_optional(facts.gain));
         check(
             "offset",
@@ -236,6 +246,22 @@ impl FlatStore {
         Ok(Self { db: Arc::new(db) })
     }
 
+    /// A store held in memory, initialized as a fresh file is.
+    ///
+    /// Every redb commit flushes its file to the disk, so a test that
+    /// opens a file pays a flush per write and runs as slowly as the
+    /// disk under it answers. A test whose subject is not the file holds
+    /// its store here; the store's own tests open the file.
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .unwrap();
+        Self {
+            db: Arc::new(init_schema(db).unwrap()),
+        }
+    }
+
     /// Write `record`, overwriting any record for the same train and
     /// filter.
     ///
@@ -301,7 +327,12 @@ fn open_and_init(path: &Path) -> Result<Database, StoreError> {
         redb::DatabaseError::UpgradeRequired(_) => StoreError::RedbUpgradeRequired,
         other => StoreError::Open(other),
     })?;
+    init_schema(db)
+}
 
+/// Give a fresh database its tables and `schema_version`, or check the
+/// version of one that has them.
+fn init_schema(db: Database) -> Result<Database, StoreError> {
     let write_txn = db.begin_write()?;
     {
         // Touch the records table so a fresh file always has both tables.
@@ -327,7 +358,7 @@ fn open_and_init(path: &Path) -> Result<Database, StoreError> {
             }
             Some(found) => {
                 // found < CURRENT_SCHEMA_VERSION would run ordered
-                // migration steps here; none exist yet.
+                // migration steps here; there are none.
                 if found < CURRENT_SCHEMA_VERSION {
                     meta.insert(
                         SCHEMA_VERSION_KEY,
@@ -365,10 +396,11 @@ fn put_sync(db: &Database, record: &FlatRecord) -> Result<(), StoreError> {
 fn get_sync(db: &Database, key: &str) -> Result<Option<FlatRecord>, StoreError> {
     let read_txn = db.begin_read()?;
     let table = read_txn.open_table(RECORDS_TABLE)?;
-    match table.get(key)? {
-        Some(value) => Ok(Some(serde_json::from_slice(value.value())?)),
-        None => Ok(None),
-    }
+    let record = match table.get(key)? {
+        Some(value) => Some(serde_json::from_slice(value.value())?),
+        None => None,
+    };
+    Ok(record)
 }
 
 fn list_sync(db: &Database, train_id: &str) -> Result<Vec<FlatRecord>, StoreError> {
@@ -398,8 +430,6 @@ mod tests {
         CameraFacts {
             camera_id: "main-cam".into(),
             max_adu: 65_535,
-            bin_x: 1,
-            bin_y: 1,
             gain: Some(100),
             offset: Some(10),
         }
@@ -641,19 +671,6 @@ mod tests {
         );
 
         let mut changed = facts();
-        changed.bin_x = 2;
-        changed.bin_y = 2;
-        let stale: Vec<String> = record
-            .stale_fields(&changed)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(
-            stale,
-            vec!["bin_x changed from 1 to 2", "bin_y changed from 1 to 2"]
-        );
-
-        let mut changed = facts();
         changed.gain = Some(120);
         assert_eq!(
             record.stale_fields(&changed)[0].to_string(),
@@ -666,6 +683,16 @@ mod tests {
             record.stale_fields(&changed)[0].to_string(),
             "offset changed from 10 to none"
         );
+    }
+
+    #[test]
+    fn a_record_at_any_binning_is_judged_by_the_camera_facts_alone() {
+        let mut record = record("main", Some("L"));
+        record.bin_x = 2;
+        record.bin_y = 2;
+        assert_eq!(record.binning(), Binning { x: 2, y: 2 });
+        let stale = record.stale_fields(&facts());
+        assert!(stale.is_empty(), "{stale:?}");
     }
 
     #[test]

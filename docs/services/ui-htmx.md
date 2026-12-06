@@ -118,7 +118,7 @@ stub of rp's stream.
 | `GET`  | `/stream/events` | The SSE proxy: rp's event stream rendered as HTML fragments (see [SSE proxy](#the-sse-proxy-streamevents)). |
 | `GET`  | `/stream/equipment` | Fold-panel equipment-LED fragment; the panel re-fetches it on an htmx timer. |
 | `GET`  | `/targets` | The [targets inbox](#targets-inbox-targets): pending targets awaiting review plus the active roster, from rp's `list_targets` MCP tool joined with `get_target_context`'s filter roster and train position-angle defaults. |
-| `GET`  | `/targets/{slug}` | The per-target review form: editable display name, priority, position angle (blank = inherit), notes, and the acquisition-goals editor; coordinates and provenance are display-only. |
+| `GET`  | `/targets/{slug}` | The per-target review form: editable display name, position angle (blank = inherit), notes, and the acquisition-goals editor; coordinates and provenance are display-only. |
 | `POST` | `/targets/{slug}` | Save the review form: `update_target` (scalar fields, with the position angle's blank ⇒ explicit-`null` mapping) then `set_goals` (full replacement); rp-side validation errors re-render field-level with values preserved. |
 | `POST` | `/targets/{slug}/active` | Activate (`active=true` — accept a pending target into the rotation) or pause (`active=false`) via `update_target`. |
 | `POST` | `/targets/{slug}/delete` | Discard the target via `delete_target`. |
@@ -302,7 +302,7 @@ An unknown slug renders a "no such target" card. Otherwise the form:
 
 - **Editable:** `display_name` (must not be empty — it seeds slug
   allocation on other paths and stays the operator's label),
-  `priority` (integer), `position_angle_degrees` (below), `notes`
+  `position_angle_degrees` (below), `notes`
   (textarea; an emptied field persists as an empty note — the PA field
   is deliberately the *only* one with explicit-null semantics), and the
   goals editor.
@@ -334,7 +334,8 @@ north-up" distinguishable (rp.md § Position angle):
 - **Submitted:** blank → `update_target` is sent an **explicit `null`**
   (clear back to inherit — idempotent when already inheriting); a
   parseable number → sent as that number, so `"0"` is an explicit
-  `0.0`, never collapsed with blank; a non-numeric value → a BFF-side
+  `0.0`, never collapsed with blank, and `"-0"` is sent as `0.0`
+  rather than a negative zero; a non-numeric value → a BFF-side
   field error re-rendering the form with the input preserved. Domain
   errors (out of `[0, 360)`, non-finite) come back from rp's validator
   naming the field and re-render the same way — the BFF parses
@@ -359,7 +360,7 @@ field-level on the re-rendered form.
 ### Saving (`POST /targets/{slug}`)
 
 One submit maps to two tool calls on one per-request session:
-`update_target` with the scalar subset (display name, priority, notes,
+`update_target` with the scalar subset (display name, notes,
 and the PA per the tri-state mapping), then `set_goals` with the full
 goal list (atomic replacement per call). A `Tool` error on either
 re-renders the form with the error placed on its field and every
@@ -398,11 +399,13 @@ server-rendered fragments — no hand-written JavaScript.
 - **The feed** (`sse-swap="feed"` with `hx-swap="afterbegin"`): every rp event
   envelope renders as one card — severity dot (`*_failed` and
   `safety_changed:unsafe` are bad; `*_complete`/`*_settled` ok; `*_started`
-  live; `stream_error`, `guide_stopped` and `guide_star_lost` warn), event
+  live; `stream_error`, `guide_stopped`, `guide_star_lost` and a
+  `centering_iteration` whose frame did not solve warn), event
   title, payload-specific detail line (target coordinates, exposure
   duration, HFR, RMS error, error messages, a `guide_stopped`'s `reason`
   and the guider's `stop_reason` beside it, how long a guide star has
-  been lost, …),
+  been lost, …; a fractional number shows at most four decimals, and
+  one that rounds to zero reads `0`, never `-0`),
   monospace timestamp, and the operation duration when `elapsed_ms` is
   present. Unknown event types render a generic card (event name + compact
   payload) so new rp events degrade gracefully rather than vanish.
@@ -536,8 +539,9 @@ combined with the subcommand (the mixed form would silently ignore them).
   browser.
 - **The MCP leg follows `rp-mcp-client`'s credential policy.** The targets inbox's
   `rp-mcp-client` presents `rp.auth` as HTTP Basic **only over verified
-  HTTPS** (a configured `ca_cert_path` and an `https` base URL); any other
-  combination connects unauthenticated with a loud warning — plaintext
+  HTTPS**: an `https` base URL, verified against `ca_cert_path` when it is
+  set and against the platform roots when it is not. A plain `http` base
+  URL connects unauthenticated with a loud warning — plaintext
   credentials never travel over cleartext. On the single-box plain-HTTP
   default this matches rp's own unauthenticated default.
 - **BFF-side TLS/auth is the shared server shape.** `server.tls` serves the UI

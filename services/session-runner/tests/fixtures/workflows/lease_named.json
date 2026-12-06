@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "lease-named",
+  "description": "A document that names lease_id in a tool's arguments: the engine passes the run's lease itself, so validation refuses it.",
+  "parameters": {
+    "train_id": { "type": "string", "required": true }
+  },
+  "estimated_duration": "1s",
+  "max_duration": "1m",
+  "root": {
+    "tool": "capture",
+    "args": {
+      "train_id": { "$expr": "params.train_id" },
+      "duration": "1s",
+      "lease_id": "made-up"
+    }
+  }
+}

@@ -1,9 +1,11 @@
 //! `center_on_target`: iterative capture → plate-solve → sync → slew
 //! compound tool.
 //!
-//! The driving logic — input validation, residual computation, sync-on-
-//! iter-1 invariant, fail-fast loop body — is pure Rust and fully unit-
-//! testable via the [`CaptureOps`], [`PlateSolveOps`], and [`MountOps`]
+//! The driving logic — input validation, residual computation, the
+//! sync-on-first-solve invariant, a frame that does not solve costing
+//! one attempt while every other failure ends the loop — is pure Rust
+//! and fully unit-testable via the [`CaptureOps`], [`PlateSolveOps`],
+//! and [`MountOps`]
 //! traits. The MCP wrapper in `mcp/built_in/center_on_target.rs`
 //! provides concrete adapters that bind to the live capture path,
 //! the in-process `plate_solve` handler, and the singular Alpaca
@@ -61,32 +63,43 @@ pub struct CenterOnTargetParams {
     pub max_attempts: usize,
 }
 
-/// Action taken on a single iteration *after* the per-iter solve.
-/// Serialized as a `snake_case` string in the result JSON.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IterationAction {
-    /// Iter 1 only: solved, synced, residual was outside tolerance,
-    /// and the loop slewed back to the input target. Iter 1's record
-    /// always uses `Sync` *unless* the residual was already inside
-    /// tolerance after sync — in which case it collapses to
+/// The outcome of one iteration, serialized as the record's
+/// `snake_case` `action` and the fields that go with it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum IterationOutcome {
+    /// The first frame that solved: synced, residual outside
+    /// tolerance, and the loop slewed back to the input target. The
+    /// first solved frame's record is `Sync` *unless* the residual was
+    /// already inside tolerance after sync — then it collapses to
     /// `Converged` (sync still happened; the slew was skipped).
-    Sync,
+    Sync(SolvedFrame),
     /// Solved, residual outside tolerance, slewed back to the input
-    /// target. Used on iter 2 onwards when the loop didn't converge.
-    Slew,
+    /// target. Used on every solved frame after the first that didn't
+    /// converge.
+    Slew(SolvedFrame),
     /// Solved, residual inside tolerance — terminal action. Always
     /// the last record; appears at most once.
-    Converged,
+    Converged(SolvedFrame),
+    /// The solver found no solution for the frame; the loop neither
+    /// synced nor slewed. `error` is the solve's, as `plate_solve`
+    /// returns it.
+    Unsolved { error: String },
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct IterationRecord {
-    pub document_id: String,
+/// What a solved frame told the loop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SolvedFrame {
     pub residual_arcsec: f64,
     pub solved_ra: f64,
     pub solved_dec: f64,
-    pub action: IterationAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IterationRecord {
+    pub document_id: String,
+    #[serde(flatten)]
+    pub outcome: IterationOutcome,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +120,22 @@ pub struct SolveOutcome {
     pub dec_center_deg: f64,
 }
 
+/// Why a plate solve returned no solution. Its text is the solve's
+/// error, as `plate_solve` returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SolveFailure {
+    /// The solver ran and found no usable solution for the frame —
+    /// the wrapper's `solve_failed`. The loop records the frame as
+    /// unsolved and takes the next one.
+    #[error("{0}")]
+    NoSolution(String),
+    /// Every other failure: no solver configured, the document
+    /// missing, the solver unreachable, timed out or failing
+    /// internally, the call cancelled. The loop ends.
+    #[error("{0}")]
+    Failed(String),
+}
+
 #[derive(Debug, Error)]
 pub enum CenterOnTargetError {
     #[error("tolerance_arcsec must be positive (got {0})")]
@@ -118,10 +147,11 @@ pub enum CenterOnTargetError {
          is meant to converge in 2–4 iterations)"
     )]
     MaxAttemptsExceedsCap { requested: usize, max: usize },
-    #[error("ra out of range: {0} (must be in [0.0, 24.0))")]
+    #[error("ra {0} is outside [0, 24)")]
     InvalidRa(f64),
-    #[error("dec out of range: {0} (must be in [-90.0, 90.0])")]
+    #[error("dec {0} is outside [-90, 90]")]
     InvalidDec(f64),
+    /// `last_residual_arcsec` is the last *solved* frame's.
     #[error(
         "tolerance_not_reached: residual {last_residual_arcsec:.2}\" after \
          {attempts} attempts (tolerance {tolerance_arcsec:.2}\")"
@@ -130,9 +160,38 @@ pub enum CenterOnTargetError {
         last_residual_arcsec: f64,
         tolerance_arcsec: f64,
         attempts: usize,
+        iterations: Vec<IterationRecord>,
     },
-    #[error("equipment error during centering: {0}")]
-    Equipment(String),
+    #[error("no_solution: no frame solved in {attempts} attempts; the last: {last_error}")]
+    NoSolution {
+        attempts: usize,
+        last_error: String,
+        iterations: Vec<IterationRecord>,
+    },
+    #[error("equipment error during centering: {message}")]
+    Equipment {
+        message: String,
+        iterations: Vec<IterationRecord>,
+    },
+}
+
+impl CenterOnTargetError {
+    /// The iterations the loop recorded before it stopped, in
+    /// execution order, for an error the loop ended with; `None` for a
+    /// parameter error, refused before the loop.
+    #[must_use]
+    pub fn iterations(&self) -> Option<&[IterationRecord]> {
+        match self {
+            Self::ToleranceNotReached { iterations, .. }
+            | Self::NoSolution { iterations, .. }
+            | Self::Equipment { iterations, .. } => Some(iterations),
+            Self::InvalidTolerance(_)
+            | Self::InvalidMaxAttempts(_)
+            | Self::MaxAttemptsExceedsCap { .. }
+            | Self::InvalidRa(_)
+            | Self::InvalidDec(_) => None,
+        }
+    }
 }
 
 #[async_trait]
@@ -141,7 +200,7 @@ pub trait PlateSolveOps {
     /// no hints, so the frame's recorded pointing is the hint, as the
     /// `plate_solve` Contract states. Synthetic adapters ignore the
     /// `document_id` and return canned outcomes.
-    async fn solve(&self, document_id: &str) -> Result<SolveOutcome, String>;
+    async fn solve(&self, document_id: &str) -> Result<SolveOutcome, SolveFailure>;
 }
 
 #[async_trait]
@@ -173,12 +232,14 @@ pub const MAX_ATTEMPTS: usize = 50;
 /// [`CenterOnTargetError::MaxAttemptsExceedsCap`] if `max_attempts`
 /// exceeds [`MAX_ATTEMPTS`].
 pub fn validate_params(params: &CenterOnTargetParams) -> Result<(), CenterOnTargetError> {
-    if !(0.0..24.0).contains(&params.ra) {
-        return Err(CenterOnTargetError::InvalidRa(params.ra));
-    }
-    if !(-90.0..=90.0).contains(&params.dec) {
-        return Err(CenterOnTargetError::InvalidDec(params.dec));
-    }
+    rp_vocabulary::IcrsCoord::try_new(params.ra, params.dec).map_err(|e| match e {
+        rp_vocabulary::CoordError::RaOutOfRange { ra_hours } => {
+            CenterOnTargetError::InvalidRa(ra_hours)
+        }
+        rp_vocabulary::CoordError::DecOutOfRange { dec_degrees } => {
+            CenterOnTargetError::InvalidDec(dec_degrees)
+        }
+    })?;
     if params.tolerance_arcsec <= 0.0 {
         return Err(CenterOnTargetError::InvalidTolerance(
             params.tolerance_arcsec,
@@ -226,18 +287,20 @@ pub fn haversine_arcsec(ra1_deg: f64, dec1_deg: f64, ra2_deg: f64, dec2_deg: f64
 /// See `docs/services/rp.md` → `center_on_target` Contract for the
 /// behavioral spec; this function is the reference implementation.
 ///
-/// `emit_iteration` is called after each iteration's record is built
-/// (whether the action is `Sync`, `Slew`, or `Converged`). The MCP
-/// wrapper plumbs this into a `centering_iteration` event; tests can
-/// no-op the closure.
+/// `emit_iteration` is called after each iteration's record is built,
+/// whatever its outcome. The MCP wrapper plumbs this into a
+/// `centering_iteration` event; tests can no-op the closure.
 ///
 /// # Errors
 ///
 /// Returns [`validate_params`]'s rejection,
-/// [`CenterOnTargetError::Equipment`] if any capture, plate solve,
-/// sync, or slew fails, or [`CenterOnTargetError::ToleranceNotReached`]
+/// [`CenterOnTargetError::Equipment`] if a capture, sync or slew fails
+/// or a plate solve fails other than by finding no solution,
+/// [`CenterOnTargetError::NoSolution`] if no frame of the
+/// `max_attempts` solves, or [`CenterOnTargetError::ToleranceNotReached`]
 /// if `max_attempts` iterations end without the residual dropping to
-/// `tolerance_arcsec`.
+/// `tolerance_arcsec`. Every error but a parameter rejection carries
+/// the iterations recorded before it.
 pub async fn run_center_on_target<C, P, M>(
     capturer: &C,
     solver: &P,
@@ -263,27 +326,52 @@ where
     );
 
     let mut iterations: Vec<IterationRecord> = Vec::new();
-    let mut last_residual: f64 = f64::INFINITY;
+    let mut synced = false;
+    let mut last_residual: Option<f64> = None;
+    let mut last_unsolved_error = String::new();
 
-    for iter in 0..params.max_attempts {
+    for _ in 0..params.max_attempts {
         let document_id = capturer
             .capture(params.duration)
             .await
-            .map_err(CenterOnTargetError::Equipment)?;
-        let outcome = solver
-            .solve(&document_id)
-            .await
-            .map_err(CenterOnTargetError::Equipment)?;
+            .map_err(equipment(&mut iterations))?;
+        let outcome = match solver.solve(&document_id).await {
+            Ok(outcome) => outcome,
+            // One frame thinned by cloud or smeared by a gust costs an
+            // attempt, not the centering: the mount still points where
+            // the last slew left it, so the next frame is taken from
+            // there.
+            Err(SolveFailure::NoSolution(error)) => {
+                debug!(
+                    document_id = %document_id,
+                    error = %error,
+                    "frame did not solve; taking the next"
+                );
+                last_unsolved_error.clone_from(&error);
+                let record = IterationRecord {
+                    document_id,
+                    outcome: IterationOutcome::Unsolved { error },
+                };
+                emit_iteration(&record);
+                iterations.push(record);
+                continue;
+            }
+            Err(SolveFailure::Failed(message)) => {
+                return Err(equipment(&mut iterations)(message));
+            }
+        };
 
-        // Sync on iter 1 unconditionally — the first solve is the
-        // absolute pointing reference. Subsequent iterations rely on
-        // the mount honouring relative slews instead of re-syncing
-        // (repeated syncs interact badly with model-building drivers).
-        if iter == 0 {
+        // Sync on the first solve unconditionally — it is the absolute
+        // pointing reference. Later iterations rely on the mount
+        // honouring relative slews instead of re-syncing (repeated
+        // syncs interact badly with model-building drivers).
+        let first_solve = !synced;
+        if first_solve {
             mounter
                 .sync_to(outcome.ra_center_deg, outcome.dec_center_deg)
                 .await
-                .map_err(CenterOnTargetError::Equipment)?;
+                .map_err(equipment(&mut iterations))?;
+            synced = true;
         }
 
         let residual_arcsec = haversine_arcsec(
@@ -292,50 +380,89 @@ where
             target_ra_deg,
             target_dec_deg,
         );
-        last_residual = residual_arcsec;
-
-        let action = if residual_arcsec <= params.tolerance_arcsec {
-            IterationAction::Converged
-        } else if iter == 0 {
-            // Iter 1 already issued the sync; slew now to relocate.
-            IterationAction::Sync
-        } else {
-            IterationAction::Slew
+        last_residual = Some(residual_arcsec);
+        let frame = SolvedFrame {
+            residual_arcsec,
+            solved_ra: outcome.ra_center_deg,
+            solved_dec: outcome.dec_center_deg,
         };
 
-        if matches!(action, IterationAction::Slew | IterationAction::Sync) {
+        let converged = residual_arcsec <= params.tolerance_arcsec;
+        if !converged {
             mounter
                 .slew_to(params.ra, params.dec)
                 .await
-                .map_err(CenterOnTargetError::Equipment)?;
+                .map_err(equipment(&mut iterations))?;
         }
 
         let record = IterationRecord {
             document_id,
-            residual_arcsec,
-            solved_ra: outcome.ra_center_deg,
-            solved_dec: outcome.dec_center_deg,
-            action,
+            outcome: if converged {
+                IterationOutcome::Converged(frame)
+            } else if first_solve {
+                IterationOutcome::Sync(frame)
+            } else {
+                IterationOutcome::Slew(frame)
+            },
         };
         emit_iteration(&record);
         iterations.push(record);
 
-        if matches!(action, IterationAction::Converged) {
+        if converged {
             return Ok(CenterOnTargetResult {
                 final_error_arcsec: residual_arcsec,
                 attempts: iterations.len(),
-                final_ra: outcome.ra_center_deg,
-                final_dec: outcome.dec_center_deg,
+                final_ra: frame.solved_ra,
+                final_dec: frame.solved_dec,
                 iterations,
             });
         }
     }
 
-    Err(CenterOnTargetError::ToleranceNotReached {
-        last_residual_arcsec: last_residual,
-        tolerance_arcsec: params.tolerance_arcsec,
-        attempts: iterations.len(),
-    })
+    Err(out_of_attempts(
+        last_residual,
+        last_unsolved_error,
+        params.tolerance_arcsec,
+        iterations,
+    ))
+}
+
+/// The error a loop that used every attempt without converging ends
+/// with: `tolerance_not_reached` citing the last solved frame's
+/// residual, or `no_solution` when no frame solved.
+fn out_of_attempts(
+    last_residual: Option<f64>,
+    last_unsolved_error: String,
+    tolerance_arcsec: f64,
+    iterations: Vec<IterationRecord>,
+) -> CenterOnTargetError {
+    let attempts = iterations.len();
+    match last_residual {
+        Some(last_residual_arcsec) => CenterOnTargetError::ToleranceNotReached {
+            last_residual_arcsec,
+            tolerance_arcsec,
+            attempts,
+            iterations,
+        },
+        // No frame solved; `max_attempts` is at least 1, so the last
+        // iteration set the error.
+        None => CenterOnTargetError::NoSolution {
+            attempts,
+            last_error: last_unsolved_error,
+            iterations,
+        },
+    }
+}
+
+/// Map a failed step to the error that ends the loop, carrying the
+/// iterations recorded before it.
+fn equipment(
+    iterations: &mut Vec<IterationRecord>,
+) -> impl FnOnce(String) -> CenterOnTargetError + '_ {
+    move |message| CenterOnTargetError::Equipment {
+        message,
+        iterations: std::mem::take(iterations),
+    }
 }
 
 #[cfg(test)]
@@ -480,6 +607,14 @@ mod tests {
         counter: Mutex<u64>,
     }
 
+    impl StubCapturer {
+        fn new() -> Self {
+            Self {
+                counter: Mutex::new(0),
+            }
+        }
+    }
+
     #[async_trait]
     impl CaptureOps for StubCapturer {
         async fn capture(&self, _: Duration) -> Result<String, String> {
@@ -489,22 +624,44 @@ mod tests {
         }
     }
 
+    /// A frame that solves at `(ra_deg, dec_deg)`.
+    const fn solve_at(ra_deg: f64, dec_deg: f64) -> SolveOutcome {
+        SolveOutcome {
+            ra_center_deg: ra_deg,
+            dec_center_deg: dec_deg,
+        }
+    }
+
+    /// A frame the solver finds no solution for.
+    fn no_solution() -> Result<SolveOutcome, SolveFailure> {
+        Err(SolveFailure::NoSolution(
+            "plate_solve: solve_failed: solve failed: ASTAP exited with code 1".to_string(),
+        ))
+    }
+
+    /// `baseline_params`' target, which converges.
+    const ON_TARGET: Result<SolveOutcome, SolveFailure> = Ok(solve_at(10.6848, 41.269));
+
+    /// 0.04° (≈ 144 arcsec) off in Dec — outside the 60-arcsec
+    /// tolerance.
+    const OFF_TARGET: Result<SolveOutcome, SolveFailure> = Ok(solve_at(10.6848, 41.229));
+
     /// Plate solver that walks a queue of canned outcomes; once the
     /// queue is exhausted, keeps returning the last entry. Mirrors
     /// the BDD `Sequence` stub.
     struct StubSolver {
-        queue: Mutex<Vec<SolveOutcome>>,
+        queue: Vec<Result<SolveOutcome, SolveFailure>>,
         cursor: Mutex<usize>,
     }
 
     impl StubSolver {
-        fn new(outcomes: Vec<SolveOutcome>) -> Self {
+        fn new(outcomes: Vec<Result<SolveOutcome, SolveFailure>>) -> Self {
             assert!(
                 !outcomes.is_empty(),
                 "StubSolver needs at least one outcome"
             );
             Self {
-                queue: Mutex::new(outcomes),
+                queue: outcomes,
                 cursor: Mutex::new(0),
             }
         }
@@ -512,17 +669,16 @@ mod tests {
 
     #[async_trait]
     impl PlateSolveOps for StubSolver {
-        async fn solve(&self, _: &str) -> Result<SolveOutcome, String> {
-            let queue = self.queue.lock().unwrap();
+        async fn solve(&self, _: &str) -> Result<SolveOutcome, SolveFailure> {
             let mut cursor = self.cursor.lock().unwrap();
-            let idx = (*cursor).min(queue.len() - 1);
+            let idx = (*cursor).min(self.queue.len() - 1);
             *cursor += 1;
-            Ok(queue[idx])
+            self.queue[idx].clone()
         }
     }
 
     /// Mount that records every `sync_to` / `slew_to` call. Tests inspect
-    /// the log to verify the sync-on-iter-1-only invariant.
+    /// the log to verify the sync-on-first-solve-only invariant.
     #[derive(Default)]
     struct StubMounter {
         sync_calls: Mutex<Vec<(f64, f64)>>,
@@ -541,54 +697,48 @@ mod tests {
         }
     }
 
+    /// Each record's `action`, as the result JSON names it.
+    fn actions(iterations: &[IterationRecord]) -> Vec<&'static str> {
+        iterations
+            .iter()
+            .map(|rec| match rec.outcome {
+                IterationOutcome::Sync(_) => "sync",
+                IterationOutcome::Slew(_) => "slew",
+                IterationOutcome::Converged(_) => "converged",
+                IterationOutcome::Unsolved { .. } => "unsolved",
+            })
+            .collect()
+    }
+
+    async fn run(
+        solver: &StubSolver,
+        mounter: &StubMounter,
+        params: CenterOnTargetParams,
+    ) -> Result<CenterOnTargetResult, CenterOnTargetError> {
+        run_center_on_target(&StubCapturer::new(), solver, mounter, params, |_| {}).await
+    }
+
     #[tokio::test]
     async fn run_converges_on_iteration_1() {
-        let cap = StubCapturer {
-            counter: Mutex::new(0),
-        };
-        let solver = StubSolver::new(vec![SolveOutcome {
-            ra_center_deg: 10.6848,
-            dec_center_deg: 41.269,
-        }]);
+        let solver = StubSolver::new(vec![ON_TARGET]);
         let mounter = StubMounter::default();
-        let result = run_center_on_target(&cap, &solver, &mounter, baseline_params(), |_| {})
-            .await
-            .unwrap();
+        let result = run(&solver, &mounter, baseline_params()).await.unwrap();
         assert_eq!(result.attempts, 1);
-        assert_eq!(result.iterations.len(), 1);
-        assert_eq!(result.iterations[0].action, IterationAction::Converged);
-        // sync fires unconditionally on iter 1 even when converged.
+        assert_eq!(actions(&result.iterations), vec!["converged"]);
+        // sync fires unconditionally on the first solve even when converged.
         assert_eq!(mounter.sync_calls.lock().unwrap().len(), 1);
-        // converged ⇒ no slew issued for iter 1.
+        // converged ⇒ no slew issued.
         assert_eq!(mounter.slew_calls.lock().unwrap().len(), 0);
     }
 
     #[tokio::test]
     async fn run_converges_on_iteration_2_records_sync_then_converged() {
-        let cap = StubCapturer {
-            counter: Mutex::new(0),
-        };
-        let solver = StubSolver::new(vec![
-            // iter 1: 0.04° (≈ 144 arcsec) off in Dec — outside the
-            // 60-arcsec tolerance.
-            SolveOutcome {
-                ra_center_deg: 10.6848,
-                dec_center_deg: 41.229,
-            },
-            // iter 2: spot on.
-            SolveOutcome {
-                ra_center_deg: 10.6848,
-                dec_center_deg: 41.269,
-            },
-        ]);
+        let solver = StubSolver::new(vec![OFF_TARGET, ON_TARGET]);
         let mounter = StubMounter::default();
-        let result = run_center_on_target(&cap, &solver, &mounter, baseline_params(), |_| {})
-            .await
-            .unwrap();
+        let result = run(&solver, &mounter, baseline_params()).await.unwrap();
         assert_eq!(result.attempts, 2);
-        assert_eq!(result.iterations[0].action, IterationAction::Sync);
-        assert_eq!(result.iterations[1].action, IterationAction::Converged);
-        // Sync-on-iter-1-only invariant: exactly one sync, even
+        assert_eq!(actions(&result.iterations), vec!["sync", "converged"]);
+        // Sync-on-first-solve-only invariant: exactly one sync, even
         // though the loop ran twice.
         assert_eq!(mounter.sync_calls.lock().unwrap().len(), 1);
         // One slew on iter 1 (after sync, residual outside tolerance);
@@ -597,29 +747,122 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_errors_tolerance_not_reached_after_max_attempts() {
-        let cap = StubCapturer {
-            counter: Mutex::new(0),
-        };
-        // Solver always returns the same off-target point — residual
-        // never improves.
-        let solver = StubSolver::new(vec![SolveOutcome {
-            ra_center_deg: 9.9,
-            dec_center_deg: 41.0,
-        }]);
+    async fn run_records_an_unsolved_frame_and_takes_the_next() {
+        let solver = StubSolver::new(vec![OFF_TARGET, no_solution(), ON_TARGET]);
+        let mounter = StubMounter::default();
+        let result = run(&solver, &mounter, baseline_params()).await.unwrap();
+        assert_eq!(result.attempts, 3);
+        assert_eq!(
+            actions(&result.iterations),
+            vec!["sync", "unsolved", "converged"]
+        );
+        // The unsolved frame neither synced nor slewed.
+        assert_eq!(mounter.sync_calls.lock().unwrap().len(), 1);
+        assert_eq!(mounter.slew_calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_unsolved_record_carries_the_solve_error() {
+        let solver = StubSolver::new(vec![no_solution(), ON_TARGET]);
+        let result = run(&solver, &StubMounter::default(), baseline_params())
+            .await
+            .unwrap();
+        assert_eq!(
+            result.iterations[0],
+            IterationRecord {
+                document_id: "doc-0001".to_string(),
+                outcome: IterationOutcome::Unsolved {
+                    error: "plate_solve: solve_failed: solve failed: ASTAP exited with code 1"
+                        .to_string(),
+                },
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn run_syncs_on_the_first_frame_that_solves() {
+        let solver = StubSolver::new(vec![no_solution(), OFF_TARGET, ON_TARGET]);
+        let mounter = StubMounter::default();
+        let result = run(&solver, &mounter, baseline_params()).await.unwrap();
+        assert_eq!(
+            actions(&result.iterations),
+            vec!["unsolved", "sync", "converged"]
+        );
+        // The one sync is to the second frame's solve.
+        assert_eq!(*mounter.sync_calls.lock().unwrap(), vec![(10.6848, 41.229)]);
+    }
+
+    #[tokio::test]
+    async fn run_errors_no_solution_when_no_frame_solves() {
+        let solver = StubSolver::new(vec![no_solution()]);
         let mounter = StubMounter::default();
         let mut params = baseline_params();
         params.max_attempts = 3;
-        let err = run_center_on_target(&cap, &solver, &mounter, params, |_| {}).await;
-        match err {
-            Err(CenterOnTargetError::ToleranceNotReached { attempts, .. }) => {
+        match run(&solver, &mounter, params).await {
+            Err(CenterOnTargetError::NoSolution {
+                attempts,
+                last_error,
+                iterations,
+            }) => {
                 assert_eq!(attempts, 3);
+                assert!(
+                    last_error.contains("solve_failed"),
+                    "expected the solve's error, got: {last_error}"
+                );
+                assert_eq!(
+                    actions(&iterations),
+                    vec!["unsolved", "unsolved", "unsolved"]
+                );
+            }
+            other => panic!("expected NoSolution, got {other:?}"),
+        }
+        assert_eq!(mounter.sync_calls.lock().unwrap().len(), 0);
+        assert_eq!(mounter.slew_calls.lock().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn run_errors_tolerance_not_reached_after_max_attempts() {
+        // Solver always returns the same off-target point — residual
+        // never improves.
+        let solver = StubSolver::new(vec![Ok(solve_at(9.9, 41.0))]);
+        let mounter = StubMounter::default();
+        let mut params = baseline_params();
+        params.max_attempts = 3;
+        match run(&solver, &mounter, params).await {
+            Err(CenterOnTargetError::ToleranceNotReached {
+                attempts,
+                iterations,
+                ..
+            }) => {
+                assert_eq!(attempts, 3);
+                assert_eq!(actions(&iterations), vec!["sync", "slew", "slew"]);
             }
             other => panic!("expected ToleranceNotReached, got {other:?}"),
         }
         // The loop ran 3 iterations, each ending with a slew (since
         // residual stayed > tolerance every time).
         assert_eq!(mounter.slew_calls.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn run_tolerance_not_reached_cites_the_last_solved_residual() {
+        let solver = StubSolver::new(vec![OFF_TARGET, no_solution()]);
+        let mut params = baseline_params();
+        params.max_attempts = 2;
+        match run(&solver, &StubMounter::default(), params).await {
+            Err(CenterOnTargetError::ToleranceNotReached {
+                last_residual_arcsec,
+                iterations,
+                ..
+            }) => {
+                assert!(
+                    (last_residual_arcsec - 144.0).abs() < 0.1,
+                    "expected the first frame's ~144″, got {last_residual_arcsec}"
+                );
+                assert_eq!(actions(&iterations), vec!["sync", "unsolved"]);
+            }
+            other => panic!("expected ToleranceNotReached, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -631,10 +874,7 @@ mod tests {
                 Err("camera offline".to_string())
             }
         }
-        let solver = StubSolver::new(vec![SolveOutcome {
-            ra_center_deg: 10.6848,
-            dec_center_deg: 41.269,
-        }]);
+        let solver = StubSolver::new(vec![ON_TARGET]);
         let mounter = StubMounter::default();
         let err = run_center_on_target(
             &FailingCapturer,
@@ -645,34 +885,41 @@ mod tests {
         )
         .await;
         match err {
-            Err(CenterOnTargetError::Equipment(msg)) => assert!(
-                msg.contains("camera offline"),
-                "expected propagated message, got: {msg}"
-            ),
+            Err(CenterOnTargetError::Equipment {
+                message,
+                iterations,
+            }) => {
+                assert!(
+                    message.contains("camera offline"),
+                    "expected propagated message, got: {message}"
+                );
+                assert_eq!(iterations, vec![]);
+            }
             other => panic!("expected Equipment, got {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn run_propagates_solve_error() {
-        struct FailingSolver;
-        #[async_trait]
-        impl PlateSolveOps for FailingSolver {
-            async fn solve(&self, _: &str) -> Result<SolveOutcome, String> {
-                Err("plate_solve: solve_failed: ASTAP exited with code 1".to_string())
-            }
-        }
-        let cap = StubCapturer {
-            counter: Mutex::new(0),
-        };
+    async fn run_ends_on_a_solve_failure_other_than_no_solution() {
+        let solver = StubSolver::new(vec![
+            OFF_TARGET,
+            Err(SolveFailure::Failed(
+                "plate_solve: solve_timeout: solve timed out (terminated)".to_string(),
+            )),
+        ]);
         let mounter = StubMounter::default();
-        let err =
-            run_center_on_target(&cap, &FailingSolver, &mounter, baseline_params(), |_| {}).await;
-        match err {
-            Err(CenterOnTargetError::Equipment(msg)) => assert!(
-                msg.contains("solve_failed"),
-                "expected propagated message, got: {msg}"
-            ),
+        match run(&solver, &mounter, baseline_params()).await {
+            Err(CenterOnTargetError::Equipment {
+                message,
+                iterations,
+            }) => {
+                assert!(
+                    message.contains("solve_timeout"),
+                    "expected propagated message, got: {message}"
+                );
+                // The iteration before the failure comes back with it.
+                assert_eq!(actions(&iterations), vec!["sync"]);
+            }
             other => panic!("expected Equipment, got {other:?}"),
         }
     }
@@ -689,16 +936,10 @@ mod tests {
                 Err("failed to slew: tracking is off".to_string())
             }
         }
-        let cap = StubCapturer {
-            counter: Mutex::new(0),
-        };
-        let solver = StubSolver::new(vec![SolveOutcome {
-            // Solved point far from target → slew fires after sync.
-            ra_center_deg: 9.0,
-            dec_center_deg: 30.0,
-        }]);
+        // Solved point far from target → slew fires after sync.
+        let solver = StubSolver::new(vec![Ok(solve_at(9.0, 30.0))]);
         let err = run_center_on_target(
-            &cap,
+            &StubCapturer::new(),
             &solver,
             &FailingSlewMounter,
             baseline_params(),
@@ -706,42 +947,99 @@ mod tests {
         )
         .await;
         match err {
-            Err(CenterOnTargetError::Equipment(msg)) => assert!(
-                msg.contains("tracking is off"),
-                "expected propagated message, got: {msg}"
-            ),
+            Err(CenterOnTargetError::Equipment {
+                message,
+                iterations,
+            }) => {
+                assert!(
+                    message.contains("tracking is off"),
+                    "expected propagated message, got: {message}"
+                );
+                // The iteration in progress is not recorded.
+                assert_eq!(iterations, vec![]);
+            }
             other => panic!("expected Equipment, got {other:?}"),
         }
     }
 
     #[tokio::test]
     async fn run_invokes_emit_iteration_callback_per_record() {
-        let cap = StubCapturer {
-            counter: Mutex::new(0),
-        };
-        let solver = StubSolver::new(vec![
-            SolveOutcome {
-                ra_center_deg: 10.6848,
-                dec_center_deg: 41.229,
-            },
-            SolveOutcome {
-                ra_center_deg: 10.6848,
-                dec_center_deg: 41.269,
-            },
-        ]);
-        let mounter = StubMounter::default();
-        let actions = std::sync::Mutex::new(Vec::new());
-        let result = run_center_on_target(&cap, &solver, &mounter, baseline_params(), |rec| {
-            actions.lock().unwrap().push(rec.action);
-        })
+        let solver = StubSolver::new(vec![OFF_TARGET, no_solution(), ON_TARGET]);
+        let emitted = Mutex::new(Vec::new());
+        let result = run_center_on_target(
+            &StubCapturer::new(),
+            &solver,
+            &StubMounter::default(),
+            baseline_params(),
+            |rec| emitted.lock().unwrap().push(rec.clone()),
+        )
         .await
         .unwrap();
-        let logged = actions.into_inner().unwrap();
-        assert_eq!(logged.len(), 2);
+        assert_eq!(emitted.into_inner().unwrap(), result.iterations);
+    }
+
+    // ---- error iterations ----
+
+    #[test]
+    fn parameter_error_carries_no_iterations() {
+        assert_eq!(CenterOnTargetError::InvalidRa(24.0).iterations(), None);
+    }
+
+    #[test]
+    fn loop_error_carries_its_iterations() {
+        let iterations = vec![IterationRecord {
+            document_id: "doc-0001".to_string(),
+            outcome: IterationOutcome::Unsolved {
+                error: "no stars".to_string(),
+            },
+        }];
+        let err = CenterOnTargetError::NoSolution {
+            attempts: 1,
+            last_error: "no stars".to_string(),
+            iterations: iterations.clone(),
+        };
+        assert_eq!(err.iterations(), Some(iterations.as_slice()));
+    }
+
+    // ---- wire shape of a record ----
+
+    #[test]
+    fn solved_record_serializes_its_action_and_solve() {
+        let rec = IterationRecord {
+            document_id: "doc-0001".to_string(),
+            outcome: IterationOutcome::Sync(SolvedFrame {
+                residual_arcsec: 45.0,
+                solved_ra: 160.23,
+                solved_dec: 41.265,
+            }),
+        };
         assert_eq!(
-            logged,
-            vec![IterationAction::Sync, IterationAction::Converged]
+            serde_json::to_value(&rec).unwrap(),
+            serde_json::json!({
+                "document_id": "doc-0001",
+                "action": "sync",
+                "residual_arcsec": 45.0,
+                "solved_ra": 160.23,
+                "solved_dec": 41.265,
+            })
         );
-        assert_eq!(result.iterations.len(), 2);
+    }
+
+    #[test]
+    fn unsolved_record_serializes_its_action_and_error() {
+        let rec = IterationRecord {
+            document_id: "doc-0002".to_string(),
+            outcome: IterationOutcome::Unsolved {
+                error: "plate_solve: solve_failed: no stars".to_string(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&rec).unwrap(),
+            serde_json::json!({
+                "document_id": "doc-0002",
+                "action": "unsolved",
+                "error": "plate_solve: solve_failed: no stars",
+            })
+        );
     }
 }

@@ -154,7 +154,6 @@ async fn rp_with_camera_and_two_imaging_trains(world: &mut RpWorld) {
             focal_length_mm: Some(500.0),
             default_position_angle_degrees: None,
             devices: vec![format!("{id}-cam")],
-            auto_focus: None,
         });
     }
     start_rp(world).await;
@@ -181,7 +180,6 @@ async fn rp_with_mount_and_offline_guiding_camera(world: &mut RpWorld) {
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices: vec!["guide-cam".to_string()],
-        auto_focus: None,
     });
     start_rp(world).await;
 }
@@ -226,7 +224,6 @@ fn push_imaging_train(world: &mut RpWorld, focal_length_mm: f64) {
         focal_length_mm: Some(focal_length_mm),
         default_position_angle_degrees: None,
         devices: vec!["main-cam".to_string()],
-        auto_focus: None,
     });
 }
 
@@ -676,7 +673,7 @@ async fn mount_unparked_on_simulator(world: &mut RpWorld) {
 
 // --- Helpers --------------------------------------------------------
 
-async fn call_guider_tool(world: &mut RpWorld, tool: &str, params: Map<String, Value>) {
+pub async fn call_guider_tool(world: &mut RpWorld, tool: &str, params: Map<String, Value>) {
     ensure_mcp_client(world).await;
 
     let result = world.mcp().call_tool(tool, Value::Object(params)).await;
@@ -688,7 +685,7 @@ async fn call_guider_tool(world: &mut RpWorld, tool: &str, params: Map<String, V
     world.last_tool_result = Some(result);
 }
 
-const fn last_guider_result(world: &RpWorld) -> &Value {
+pub const fn last_guider_result(world: &RpWorld) -> &Value {
     world
         .last_guider_result
         .as_ref()

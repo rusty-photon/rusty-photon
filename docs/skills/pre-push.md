@@ -18,14 +18,18 @@
 | Docker | [docs.docker.com](https://docs.docker.com/get-docker/) | act-based workflow execution |
 | act | `curl -s https://raw.githubusercontent.com/nektos/act/master/install.sh \| sudo bash` | Local CI runner |
 
-**Keep stable current: the clippy gate requires clippy ≥ 1.99.** CI installs
-whatever stable is current (`dtolnay/rust-toolchain@stable`). That is
+**Keep stable current: the clippy gate runs on current stable.** Cargo
+refuses a toolchain older than the workspace MSRV (the root `Cargo.toml`'s
+`rust-version`), and CI installs whatever stable is current
+(`dtolnay/rust-toolchain@stable`). That is
 deliberate: Cargo's toolchain is not pinned, so each release's new lints
 reach the tree on the first run after it ships, without waiting on a bump.
 The workspace's lint attributes track it: an older clippy rejects the tree under
-`-D warnings` — 1.97 does not know `clippy::unused_async_trait_impl`, and 1.98
-reports the `#[expect(clippy::suboptimal_flops)]`s that only 1.99's widened
-detection fulfils as unfulfilled. Run `rustup update stable` when a new stable
+`-D warnings`, since it does not know a lint a newer one added, and reports as
+unfulfilled an `#[expect]` that only the newer one's detection fulfils: 1.97
+does not know `clippy::unused_async_trait_impl`, and 1.98 reports the
+`#[expect(clippy::suboptimal_flops)]`s that only 1.99's widened detection
+fulfils as unfulfilled. Run `rustup update stable` when a new stable
 ships, before the clippy passes below. Bazel's own Rust pin (`MODULE.bazel`)
 moves with it, so Bazel's rustc knows the lints the tree is written against
 (*Bazel's Rust pin*, below). Each stable bump can add newly-denied
@@ -111,8 +115,8 @@ act -W .github/workflows/scheduled.yml -j beta &
 act -W .github/workflows/scheduled.yml -j update &
 wait
 act -W .github/workflows/scheduled.yml -j discover-miri -j miri  # slow
-# conformu.yml only triggers on schedule/workflow_dispatch, so act needs
-# the workflow_dispatch event explicitly:
+# conformu.yml runs on a PR only when the PR changes conformu.yml itself,
+# so act needs the workflow_dispatch event explicitly:
 act workflow_dispatch -W .github/workflows/conformu.yml -j plan -j conformu  # nightly + on-demand
 ```
 
@@ -427,9 +431,9 @@ together are what let the qhyccd-rs sim doctest target run on Windows.
 manifest.** windows-latest intermittently leaves a runfiles-tree entry as a
 *dangling symlink* (`file=false symlink=true len=0` with a real parent
 directory), which no open-retry can outlast. The manifest's
-execroot target is a real file — `build:windows --remote_download_outputs=all`
-outranks `build:ci`'s `toplevel` because platform config appends last — so
-RF() substitutes it and sidesteps the tree. That covers the `--arg-file`
+execroot target is a real file, since Windows CI downloads every output
+(`ci-windows`'s `--remote_download_outputs=all` in `.bazelrc`), so RF()
+substitutes it and sidesteps the tree. That covers the `--arg-file`
 values in both spellings: `external/…/_bs.linksearchpaths` for a crates.io
 build script, and bare workspace-relative
 `crates/…/build_script.linksearchpaths` for a first-party path dependency's
@@ -535,10 +539,11 @@ Build such fixtures as `static` items instead.
 
 ### conformu.yml (rolling)
 
-ConformU runs on a nightly cron (05:30 UTC) and `workflow_dispatch` --
-**not on PRs or push**. Conformance regressions are real but rare, and
+ConformU runs on a nightly cron (05:30 UTC) and `workflow_dispatch`, and
+on a PR or push to `main` only when it changes `conformu.yml` itself --
+**not on other PRs or pushes**. Conformance regressions are real but rare, and
 the matrix is the most expensive workflow we have, so paying for it on
-every PR is overkill. The faster `check`/`test` workflows already gate
+every PR is overkill. The faster `check`/`bazel` workflows already gate
 the unit-level changes that would most often break conformance; the
 nightly catches drift, and `workflow_dispatch` covers the "I just
 touched the Alpaca interface, run it now" case. A `notify-on-failure`
@@ -771,7 +776,7 @@ check.yml section above). What Bazel's own build needs from you:
     cargo +<msrv> check --target aarch64-apple-darwin -p <crate> --all-targets --all-features
     cargo +<msrv> check --target aarch64-apple-darwin -p <crate> --lib --bins
     ```
-  - A point release of the pin (1.99.1) needs no MSRV bump.
+  - A point release of the pin (1.100.1) needs no MSRV bump.
 - **Bump them together in the first PR after each stable release**:
   - the pin, with its `sha256s` (`cargo ci rust-toolchain-sha256s <version>`
     prints them from the release's GPG-signed channel manifest; it runs `curl`

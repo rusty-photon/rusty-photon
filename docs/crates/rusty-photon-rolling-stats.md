@@ -91,6 +91,16 @@ number. This is project tenet 2.
 It stays a **read-side filter**: `get_mean` takes `&self` and the buffer is
 unchanged until the next insert.
 
+## A steady reading averages to itself
+
+`get_mean` adds up each sample's offset from the oldest sample inside the
+window and adds the mean offset to that sample: `x₀ + Σ(xᵢ − x₀) / n`. A
+plain sum divided by the count rounds at every partial sum, so sixty samples
+of 27.4 come to 27.400000000000023 and three to 27.399999999999995; at sixty
+samples most one-decimal readings carry such a residue. The offsets of equal
+readings are all zero, so a sensor that holds steady reads back exactly the
+value it reports, which is what a client compares against its own display.
+
 ## `sample_count` counts the buffer, not the window
 
 `sample_count` returns buffer occupancy, which between a sample aging out and
@@ -146,7 +156,7 @@ negative or not finite, which no accumulator reports.
   accumulators, such as two runs of a service, needs its own way to tell them
   apart: the guider service sends an `epoch` beside its readings.
 - **`rms` converts the count through `u32`.** A count past `u32::MAX` answers
-  `None` rather than an approximate root; no caller comes near it.
+  `None`; no caller comes near it.
 
 ## The `observing_conditions` policy module
 
@@ -190,9 +200,8 @@ status frame that carried it and asks at `tokio::time::Instant::now()`, both
 through `into_std`.
 
 `rp` rebuilds two readings of the guider's running totals with `from_parts`
-and subtracts them into the guiding over an exposure. The `guider` service,
-designed and not yet built, keeps the totals as a `SquareSums` per axis of its
-guide error. See [`docs/services/guider.md` §
+and subtracts them into the guiding over an exposure. The `guider` service
+keeps the totals as a `SquareSums` per axis of its guide error. See [`docs/services/guider.md` §
 Statistics](../services/guider.md#statistics) and [`docs/services/rp.md`
 § Rig state](../services/rp.md#rig-state). See
 [`docs/services/ppba-driver.md`](../services/ppba-driver.md),

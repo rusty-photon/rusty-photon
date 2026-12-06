@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ascom_alpaca::api::camera::{CameraState, ImageArray};
-use ascom_alpaca::api::Camera;
+use ascom_alpaca::api::{Camera, Focuser};
 use chrono::{DateTime, TimeDelta, Utc};
 use rp_fits::writer::Keyword;
 use tokio::sync::OwnedRwLockReadGuard;
@@ -29,14 +29,15 @@ use crate::config::naming_template;
 use crate::equipment::camera::{optional_read, CameraInvariants};
 use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
-use crate::events::EventEnvelope;
-use crate::guide_camera::{GuardHold, User};
+use crate::events::{EventBus, EventEnvelope};
+use crate::guide_camera::GuardHold;
+use crate::imaging::tools::center_on_target::SolveFailure;
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
 use crate::persistence::fits_header;
 use crate::persistence::{
     self, CachedImage, CachedPixels, ExposureDocument, MountPointing, ResolvedDocument,
 };
-use crate::train_lease::{CallKind, LeaseCall};
+use crate::train_lease::{Admission, LeaseCall, Reach, CAMERA};
 
 use super::gate;
 use super::handler::McpHandler;
@@ -51,6 +52,17 @@ use super::rig_state::{self, Framing, GuidingStartRead, RigState};
 pub(crate) struct DeviceHold {
     _slot: Option<SlotGuard>,
     _call: Option<LeaseCall>,
+}
+
+/// The tool that moves a device of `kind`, which leads a lease's
+/// refusal of the move.
+fn device_tool(kind: &str) -> &'static str {
+    match kind {
+        "focuser" => "move_focuser",
+        "filter wheel" => "set_filter",
+        "rotator" => "move_rotator",
+        _ => "the call",
+    }
 }
 
 /// Backstop grace added to the requested exposure `duration` to bound
@@ -198,6 +210,18 @@ pub(crate) struct FocuserMovePlan {
     pub(crate) backlash_compensated: bool,
     pub(crate) predicted_ms: u64,
     pub(crate) max_ms: u64,
+}
+
+impl FocuserMovePlan {
+    /// The move's ceiling: its legs' deadlines summed. Each leg runs on
+    /// its own deadline from its own start, so counted from the first
+    /// leg's start this bounds them all.
+    fn ceiling(&self) -> Duration {
+        self.legs
+            .iter()
+            .map(|leg| leg.deadline)
+            .fold(Duration::ZERO, Duration::saturating_add)
+    }
 }
 
 /// One leg of a planned focuser move: the position to command and the
@@ -799,8 +823,7 @@ type Abandoned = (
 /// a start of guiding: the guide camera guard is kept as long as the
 /// slot. `Idle` and `Error` both mean the camera is not exposing.
 /// Under a train lease the call under it is kept too, so the lease
-/// keeps the camera until then, but no longer keeps an ending lease's
-/// permit.
+/// keeps the camera, and lives, until then.
 fn wind_down(
     cam: &Arc<dyn Camera>,
     camera_id: &str,
@@ -808,11 +831,8 @@ fn wind_down(
     started: Instant,
     duration: Duration,
 ) {
-    let (mut hold, permit, mut lease_call) = abandoned;
+    let (mut hold, permit, lease_call) = abandoned;
     drop(permit);
-    if let Some(call) = lease_call.as_mut() {
-        call.mark_cancelled();
-    }
     let backstop = started
         .checked_add(duration.saturating_add(CAPTURE_READOUT_GRACE))
         .unwrap_or(started);
@@ -836,6 +856,232 @@ fn wind_down(
         }
         hold.release();
     });
+}
+
+/// How often a wind-down reads a focuser's or rotator's `IsMoving`.
+const WIND_DOWN_POLL_IS_MOVING: Duration = Duration::from_millis(100);
+
+/// The least a wind-down gives a device after its move answers, so a
+/// `Halt` sent at the move's deadline has time to land.
+pub(crate) const HALT_GRACE: Duration = Duration::from_secs(5);
+
+/// Why a focuser or rotator move ended without settling.
+#[derive(Debug)]
+pub(crate) enum MoveError {
+    /// The device may still be moving: the move was cancelled or ran
+    /// past its deadline, both of which halt it, or `IsMoving` could not
+    /// be read. A wind-down keeps the device until it stops.
+    Unsettled(String),
+    /// The move failed with nothing left moving.
+    Failed(String),
+}
+
+impl From<String> for MoveError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+/// When a wind-down gives its device back at the latest: the move's
+/// `ceiling`, or [`HALT_GRACE`] from now when that is later.
+pub(crate) fn wind_down_bound(ceiling: Instant) -> Instant {
+    let now = Instant::now();
+    ceiling.max(now.checked_add(HALT_GRACE).unwrap_or(now))
+}
+
+/// Read `is_moving` every [`WIND_DOWN_POLL_IS_MOVING`] until it reads
+/// `false`, and say whether it did; at `bound` give up with a warning
+/// naming the last reading. A read that fails counts as not yet idle.
+pub(crate) async fn wait_until_still<F, Fut>(
+    kind: &str,
+    device_id: &str,
+    bound: Instant,
+    mut is_moving: F,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ascom_alpaca::ASCOMResult<bool>>,
+{
+    loop {
+        let state = match is_moving().await {
+            Ok(false) => return true,
+            Ok(true) => "moving".to_string(),
+            Err(e) => format!("unreadable ({e})"),
+        };
+        if Instant::now() >= bound {
+            warn!(kind, device_id, %state, "a move that may have left its device moving still was not idle at its bound; giving the slot back");
+            return false;
+        }
+        tokio::time::sleep(WIND_DOWN_POLL_IS_MOVING).await;
+    }
+}
+
+/// Halt a focuser whose move rp ends on `why`. A failed halt may have
+/// left it moving, which the wind-down then waits out.
+async fn halt_focuser(foc: &dyn Focuser, focuser_id: &str, why: &str) {
+    if let Err(e) = foc.halt().await {
+        warn!(focuser_id, why, error = %e, "focuser halt failed; the focuser may still be moving");
+    }
+}
+
+/// What a focuser move that may have left the focuser moving reports
+/// when its wind-down ends: the `move_focuser_failed` that closes the
+/// move's triple, and the move's ceiling.
+struct UnsettledMove {
+    focuser_id: String,
+    operation_id: String,
+    started_at: DateTime<Utc>,
+    error: String,
+    ceiling: Instant,
+}
+
+/// Wind down a focuser move that may have left the focuser moving
+/// (rp.md § Focuser Tool Details, Kept while a move that may still be
+/// moving winds down): keep the focuser's slot, and under a train lease
+/// the call under it, until the focuser reads not moving, and at most
+/// until [`wind_down_bound`]. Then emit `move_focuser_failed` carrying
+/// where the focuser came to rest, and give the slot back. A focuser
+/// goes on moving for a moment after its `Halt` returns, and one that
+/// does not implement `Halt` goes on to its leg's target; the next move
+/// through it must not be commanded meanwhile, since a ZWO EAF refuses
+/// a `Move` sent then, or answers one sent at once without an error and
+/// never makes it.
+fn wind_down_focuser(
+    foc: Option<Arc<dyn Focuser>>,
+    hold: DeviceHold,
+    event_bus: Arc<EventBus>,
+    unsettled: UnsettledMove,
+) {
+    let bound = wind_down_bound(unsettled.ceiling);
+    tokio::spawn(async move {
+        let position = match foc {
+            Some(foc) => rest_position(&foc, &unsettled.focuser_id, bound).await,
+            None => None,
+        };
+        let mut failed = EventEnvelope::failed(
+            "move_focuser",
+            &unsettled.operation_id,
+            unsettled.started_at,
+            &unsettled.error,
+        );
+        if let Some(payload) = failed.payload.as_object_mut() {
+            payload.insert("position".to_string(), position.into());
+        }
+        // Emitted before the slot goes back, so it precedes the
+        // `move_focuser_started` of a move queued behind this one.
+        event_bus.emit_operation(failed);
+        drop(hold);
+    });
+}
+
+/// Wait for the focuser to stop, at most until `bound`, and read where
+/// it came to rest. `None` when it did not read idle by the bound, or
+/// when its position could not be read once it stopped.
+async fn rest_position(foc: &Arc<dyn Focuser>, focuser_id: &str, bound: Instant) -> Option<i32> {
+    let still = wait_until_still("focuser", focuser_id, bound, || {
+        let foc = foc.clone();
+        async move { foc.is_moving().await }
+    })
+    .await;
+    if !still {
+        return None;
+    }
+    match foc.position().await {
+        Ok(position) => {
+            debug!(
+                focuser_id,
+                position, "the focuser has stopped after its move; its slot is free"
+            );
+            Some(position)
+        }
+        Err(e) => {
+            debug!(focuser_id, error = %e, "the focuser has stopped after its move, but its position could not be read");
+            None
+        }
+    }
+}
+
+/// Why a wait for a frame ended without one.
+enum ReadyWait {
+    /// The frame was not ready by the readout backstop (`duration` plus
+    /// [`CAPTURE_READOUT_GRACE`]).
+    Backstop(String),
+    /// Any other end: a failed or aborted exposure, a read error, a
+    /// cancelled call.
+    Failed(String),
+}
+
+impl ReadyWait {
+    fn into_message(self) -> String {
+        match self {
+            Self::Backstop(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
+/// The margin past `duration` plus the camera's readout estimate that a
+/// test frame may take before `check_camera` counts it late: `capture`'s
+/// advisory maximum (rp.md § Capture Tool Details).
+const CHECK_LATE_MARGIN: Duration = Duration::from_secs(30);
+
+/// What `check_camera` says of a camera (rp.md § Checking a camera for
+/// a wedge).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckVerdict {
+    Ok,
+    Wedged,
+    Unavailable,
+}
+
+impl CheckVerdict {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Wedged => "wedged",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// What a `check_camera` came to: the verdict, the time from the camera
+/// accepting the exposure to the frame ready (`None` when the exposure
+/// never started), and the reason for `unavailable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CameraCheck {
+    pub(crate) verdict: CheckVerdict,
+    pub(crate) elapsed: Option<Duration>,
+    pub(crate) error: Option<String>,
+}
+
+impl CameraCheck {
+    const fn unavailable(error: String) -> Self {
+        Self {
+            verdict: CheckVerdict::Unavailable,
+            elapsed: None,
+            error: Some(error),
+        }
+    }
+}
+
+/// The verdict on a frame that came back: `wedged` when it was ready
+/// later than `duration` plus `readout_estimate` plus
+/// [`CHECK_LATE_MARGIN`], or when every pixel reads 0; `ok` otherwise.
+/// A wedged camera reads out for a minute or more and returns an
+/// all-zero frame.
+pub(crate) fn frame_verdict(
+    elapsed: Duration,
+    duration: Duration,
+    readout_estimate: Duration,
+    all_zero: bool,
+) -> CheckVerdict {
+    let late_after = duration
+        .saturating_add(readout_estimate)
+        .saturating_add(CHECK_LATE_MARGIN);
+    if all_zero || elapsed > late_after {
+        CheckVerdict::Wedged
+    } else {
+        CheckVerdict::Ok
+    }
 }
 
 /// Download the finished frame and give up the camera: the guide camera
@@ -938,6 +1184,17 @@ fn row_major_pixels(
         .copied())
 }
 
+/// A typed capture's frame type and its target resolved against the
+/// store (rp.md § Capture Tool Details, Target linkage): the document's
+/// `target` field, the slug the file-naming template renders, and the
+/// framing the target asks for.
+struct ResolvedTarget {
+    frame_type: FrameType,
+    target: persistence::ExposureTarget,
+    slug: rp_targets::TargetSlug,
+    framing: Framing,
+}
+
 /// What a capture's `frame_type` makes of a frame (rp.md § Capture Tool
 /// Details, Target linkage): the document's `target` and `frame_type`,
 /// and the templated path when the rig names its files.
@@ -977,6 +1234,11 @@ pub(crate) struct CaptureRequest<'a> {
     /// own default; the tools all resolve an omitted parameter to
     /// `1x1` (rp.md § Capture Tool Details, "Binning").
     pub(crate) binning: Binning,
+    /// The `Gain` and `Offset` to write after the geometry and read back;
+    /// `None` leaves the camera's own (rp.md § Capture Tool Details,
+    /// "Gain and offset").
+    pub(crate) gain: Option<i32>,
+    pub(crate) offset: Option<i32>,
     pub(crate) target: Option<&'a str>,
     pub(crate) frame_type: Option<FrameType>,
     /// What lights the frame, recorded on the document verbatim (rp.md
@@ -1063,6 +1325,118 @@ async fn apply_frame_geometry(
 
     debug!(%applied, "applied frame geometry");
     Ok(applied)
+}
+
+/// Write the frame geometry, then the gain and the offset `req` names,
+/// and return the binning the camera reports (rp.md § Capture Tool
+/// Details, "Binning" and "Gain and offset"). These are up to nine
+/// device round-trips, thirteen with a gain and an offset. Abandoning
+/// them half-done is safe: nothing has been exposed, and the next capture
+/// writes all four geometry properties again from scratch; a gain or an
+/// offset written before the abandon stays on the camera, as another
+/// client's would.
+async fn apply_capture_settings(
+    cam: &Arc<dyn Camera>,
+    req: &CaptureRequest<'_>,
+    invariants: &CameraInvariants,
+) -> std::result::Result<Binning, String> {
+    let binning = apply_frame_geometry(cam, req.binning, invariants).await?;
+    apply_exposure_settings(cam, req.gain, req.offset).await?;
+    Ok(binning)
+}
+
+/// One of the two exposure settings a capture may name.
+#[derive(Debug, Clone, Copy)]
+enum ExposureSetting {
+    Gain,
+    Offset,
+}
+
+impl ExposureSetting {
+    /// The ASCOM property's name, as an error names it.
+    const fn property(self) -> &'static str {
+        match self {
+            Self::Gain => "Gain",
+            Self::Offset => "Offset",
+        }
+    }
+
+    /// The parameter's name, as an error names it.
+    const fn parameter(self) -> &'static str {
+        match self {
+            Self::Gain => "gain",
+            Self::Offset => "offset",
+        }
+    }
+
+    async fn write(self, cam: &Arc<dyn Camera>, value: i32) -> ascom_alpaca::ASCOMResult<()> {
+        match self {
+            Self::Gain => cam.set_gain(value).await,
+            Self::Offset => cam.set_offset(value).await,
+        }
+    }
+
+    async fn read(self, cam: &Arc<dyn Camera>) -> ascom_alpaca::ASCOMResult<i32> {
+        match self {
+            Self::Gain => cam.gain().await,
+            Self::Offset => cam.offset().await,
+        }
+    }
+}
+
+/// Write the gain and the offset a capture names, the gain first, then
+/// read each back (rp.md § Capture Tool Details, "Gain and offset"). A
+/// driver without the property, a value it refuses, a read that fails
+/// and a read-back that differs each fail the capture: a frame at a gain
+/// nobody asked for would be recorded as the one asked for. A setting
+/// the capture does not name is neither written nor read here.
+async fn apply_exposure_settings(
+    cam: &Arc<dyn Camera>,
+    gain: Option<i32>,
+    offset: Option<i32>,
+) -> std::result::Result<(), String> {
+    let named: Vec<(ExposureSetting, i32)> = [
+        gain.map(|value| (ExposureSetting::Gain, value)),
+        offset.map(|value| (ExposureSetting::Offset, value)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for &(setting, value) in &named {
+        setting.write(cam, value).await.map_err(|e| {
+            if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED {
+                format!(
+                    "the camera does not implement {}; a capture that names {} needs one",
+                    setting.property(),
+                    setting.parameter()
+                )
+            } else {
+                format!("failed to set {} {value}: {e}", setting.parameter())
+            }
+        })?;
+    }
+    for &(setting, value) in &named {
+        let read_back = setting
+            .read(cam)
+            .await
+            .map_err(|e| format!("failed to read the {} back: {e}", setting.parameter()))?;
+        if read_back != value {
+            return Err(format!(
+                "camera reads {} {read_back} after being set to {value}; refusing to expose a \
+                 frame at a {} that was not asked for",
+                setting.parameter(),
+                setting.parameter()
+            ));
+        }
+    }
+    if !named.is_empty() {
+        debug!(
+            ?gain,
+            ?offset,
+            "applied the exposure settings the capture names"
+        );
+    }
+    Ok(())
 }
 
 /// The unbinned sensor size the full-frame subframe is derived from:
@@ -1603,8 +1977,15 @@ impl McpHandler {
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> std::result::Result<(String, String), String> {
+        // Resolved before the camera is claimed: a bad target costs
+        // no exposure (rp.md § Capture Tool Details, Target linkage).
+        let target = self
+            .resolve_capture_target(req.target, req.frame_type)
+            .await?;
         let mut hold = CameraHold::default();
-        let outcome = self.capture_holding(req, &mut hold, progress, cancel).await;
+        let outcome = self
+            .capture_holding(req, target, &mut hold, progress, cancel)
+            .await;
         // A capture that ends before its download still holds its
         // camera. It goes back before the call answers, so a start of
         // guiding sent right after a failed capture is not refused over
@@ -1614,11 +1995,100 @@ impl McpHandler {
         outcome
     }
 
+    /// The body of `check_camera` (rp.md § Checking a camera for a
+    /// wedge): one dark exposure of `duration` at full frame, through
+    /// the camera's capture slot and the guide camera guard as a capture
+    /// takes them, keeping nothing: no file, no exposure document, no
+    /// exposure events. At the readout backstop the exposure is aborted
+    /// and the slot given back.
+    pub(crate) async fn do_check_camera(
+        &self,
+        camera_id: &str,
+        lease_id: Option<&str>,
+        duration: Duration,
+        cancel: &Cancel,
+    ) -> CameraCheck {
+        let mut hold = CameraHold::default();
+        let check = self
+            .check_holding(camera_id, lease_id, duration, &mut hold, cancel)
+            .await;
+        hold.release();
+        drop(hold);
+        debug!(camera_id, verdict = check.verdict.as_str(), elapsed = ?check.elapsed, "checked a camera for a wedge");
+        check
+    }
+
+    /// [`Self::do_check_camera`], filling `hold` with what the check
+    /// takes of its camera. The caller releases what is left in it.
+    async fn check_holding(
+        &self,
+        camera_id: &str,
+        lease_id: Option<&str>,
+        duration: Duration,
+        hold: &mut CameraHold,
+        cancel: &Cancel,
+    ) -> CameraCheck {
+        let CameraClaim {
+            cam,
+            readout_time_estimate,
+            invariants,
+            motion_permit: _motion_permit,
+            lease_call: _lease_call,
+            indoor_slot: _indoor_slot,
+        } = match self
+            .claim_camera(camera_id, lease_id, false, cancel, hold)
+            .await
+        {
+            Ok(claim) => claim,
+            Err(e) => return CameraCheck::unavailable(e),
+        };
+        if let Err(e) = apply_frame_geometry(
+            &cam,
+            crate::mcp::built_in::camera::DEFAULT_BINNING,
+            &invariants,
+        )
+        .await
+        {
+            return CameraCheck::unavailable(e);
+        }
+        if let Err(e) = cam.start_exposure(duration, false).await {
+            return CameraCheck::unavailable(format!("failed to start exposure: {e}"));
+        }
+        let started = Instant::now();
+        match Self::wait_for_image_ready(&cam, duration, None, cancel).await {
+            Ok(()) => {}
+            Err(ReadyWait::Backstop(message)) => {
+                debug!(camera_id, %message, "test frame not ready by the readout backstop; aborting it");
+                if let Err(e) = cam.abort_exposure().await {
+                    debug!(camera_id, error = %e, "abort_exposure at the backstop failed");
+                }
+                return CameraCheck {
+                    verdict: CheckVerdict::Wedged,
+                    elapsed: Some(started.elapsed()),
+                    error: None,
+                };
+            }
+            Err(ReadyWait::Failed(message)) => return CameraCheck::unavailable(message),
+        }
+        let elapsed = started.elapsed();
+        let image_array = match download_frame(&cam, hold).await {
+            Ok(image_array) => image_array,
+            Err(e) => return CameraCheck::unavailable(e),
+        };
+        let all_zero = image_array.iter().all(|&pixel| pixel == 0);
+        CameraCheck {
+            verdict: frame_verdict(elapsed, duration, readout_time_estimate, all_zero),
+            elapsed: Some(elapsed),
+            error: None,
+        }
+    }
+
     /// [`Self::do_capture`], filling `hold` with what the capture takes
     /// of its camera. The caller releases what is left in it.
     async fn capture_holding(
         &self,
         req: CaptureRequest<'_>,
+        target: Option<ResolvedTarget>,
         hold: &mut CameraHold,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
@@ -1663,16 +2133,14 @@ impl McpHandler {
         // a phantom operation.
         //
         // Raced against cancellation the same way the motion permit is:
-        // these are up to nine device round-trips, and a camera slow to
-        // answer them would otherwise let a cancelled call go on to
-        // start a real exposure and only notice at the first readout
-        // poll. Abandoning the writes half-done is safe — nothing has
-        // been exposed, and the next capture writes all four properties
-        // again from scratch.
+        // up to thirteen device round-trips ([`apply_capture_settings`]),
+        // and a camera slow to answer them would otherwise let a cancelled
+        // call go on to start a real exposure and only notice at the
+        // first readout poll.
         let binning = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(cancel.error()),
-            applied = apply_frame_geometry(&cam, req.binning, &invariants) => applied?,
+            applied = apply_capture_settings(&cam, &req, &invariants) => applied?,
         };
 
         let (document_id, uuid8) = new_document_ids();
@@ -1719,7 +2187,7 @@ impl McpHandler {
                     let abandoned = (hold.take(), motion_permit.take(), lease_call.take());
                     wind_down(&cam, camera_id, abandoned, exposure_start, duration);
                 }
-                return Err(e);
+                return Err(e.into_message());
             }
             let window = ExposureWindow {
                 requested: started_at,
@@ -1740,7 +2208,7 @@ impl McpHandler {
             };
 
             let naming = self
-                .frame_naming(&req, binning, &reads.conditions, &reads.filter_read, &uuid8)
+                .frame_naming(&req, target, binning, &reads, &uuid8)
                 .await?;
             if let Some(rendered) = naming.path {
                 image_path = rendered;
@@ -1783,10 +2251,10 @@ impl McpHandler {
         capture_result.map(|()| (image_path, document_id))
     }
 
-    /// `frame_type` stamps the document's `target`/`frame_type` fields
-    /// (rp.md § Capture Tool Details, Target linkage). `None` leaves
-    /// both unset. The *templated path* is a separate switch —
-    /// `session.file_naming_pattern` — so a rig with no pattern
+    /// `resolved` stamps the document's `target`/`frame_type` fields
+    /// (rp.md § Capture Tool Details, Target linkage); `None`, an
+    /// untyped capture, leaves both unset. The *templated path* is a
+    /// separate switch — `session.file_naming_pattern` — so a rig with no pattern
     /// configured still records what a frame is and what it is of, it
     /// just keeps the flat `<doc_uuid_8>.fits` name (and, having nothing
     /// on disk to attribute, derives no progress; rp.md § Progress
@@ -1794,24 +2262,28 @@ impl McpHandler {
     async fn frame_naming(
         &self,
         req: &CaptureRequest<'_>,
+        resolved: Option<ResolvedTarget>,
         binning: Binning,
-        conditions: &CaptureConditions,
-        filter: &FilterRead,
+        reads: &ReadyReads,
         uuid8: &str,
     ) -> std::result::Result<FrameNaming, String> {
-        let Some(frame_type) = req.frame_type else {
+        let Some(ResolvedTarget {
+            frame_type,
+            target,
+            slug: target_slug,
+            framing,
+        }) = resolved
+        else {
             return Ok(FrameNaming::default());
         };
-        let (target, target_slug, framing) =
-            self.resolve_capture_target(req.target, frame_type).await?;
         let path = if self.names_files(req.frame_type) {
             let ctx = TemplateRenderCtx {
                 frame_type,
                 duration: req.duration,
                 binning,
-                captured_at: conditions.captured_at,
-                sensor_temperature_c: conditions.sensor_temperature_c,
-                filter,
+                captured_at: reads.conditions.captured_at,
+                sensor_temperature_c: reads.conditions.sensor_temperature_c,
+                filter: &reads.filter_read,
                 uuid8,
             };
             self.render_templated_path(target_slug, ctx).await?
@@ -2276,12 +2748,13 @@ impl McpHandler {
     /// cancelled in either returns `Err` without touching the camera. A
     /// camera that has never connected is refused before either wait.
     ///
-    /// Under a train lease (`lease_id`), the call is admitted first —
-    /// refused when the lease is not held or does not hold the camera —
-    /// and then takes the lease's slot for the camera and no permit: the
-    /// lease holds the camera's slot and the gate (rp.md § Train Lease).
-    /// Without one, a capture through a camera a lease reserves waits
-    /// for the lease to end before it takes the slot.
+    /// The lease book decides the call first, at once (rp.md § Train
+    /// Lease): under the train lease it carries (`lease_id`), refused
+    /// when the lease is not held or the camera is not the lease's, the
+    /// capture takes the lease's slot for the camera, since the lease
+    /// holds the camera's own; without one, a capture through a camera
+    /// a lease holds or drains is refused, naming the lease. Either way
+    /// it takes the motion-gate permit as any capture does.
     ///
     /// The slot goes into `hold` as soon as the capture has it, and so
     /// does the guide camera guard, which a capture through the guide
@@ -2322,33 +2795,37 @@ impl McpHandler {
             .equipment
             .find_camera(camera_id)
             .ok_or_else(|| format!("camera not found: {camera_id}"))?;
-        let lease_call = lease_id
-            .map(|lease_id| self.leases.admit(lease_id, CallKind::Capture { camera_id }))
-            .transpose()?;
+        let lease_call = self
+            .leases
+            .admit(
+                lease_id,
+                Reach::Device {
+                    kind: CAMERA,
+                    id: camera_id,
+                },
+                &self.trains,
+            )
+            .map_err(|e| format!("capture: {e}"))?
+            .into_call();
         let not_connected = || format!("camera not connected: {camera_id}");
         if cam_entry.device().is_none() {
             return Err(not_connected());
         }
-        if let Some(call) = &lease_call {
-            hold.slot = Some(tokio::select! {
+        hold.slot = Some(if let Some(call) = &lease_call {
+            tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
-                slot = call.slot() => slot,
-            });
+                slot = call.slot() => slot.ok_or_else(|| format!("camera '{camera_id}' has no slot in its lease"))?,
+            }
         } else {
-            self.wait_out_leases(&[camera_id], cancel).await?;
-            hold.slot = Some(tokio::select! {
+            tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
                 slot = cam_entry.capture_slot() => slot,
-            });
-        }
+            }
+        });
         hold.guard = self.take_guide_camera_guard(camera_id, cancel).await?;
-        let motion_permit = if lease_call.is_some() {
-            None
-        } else {
-            self.train_permit(camera_id, cancel).await?
-        };
+        let motion_permit = self.train_permit(camera_id, cancel).await?;
         let indoor_slot = if needs_the_sky {
             None
         } else {
@@ -2390,7 +2867,6 @@ impl McpHandler {
         debug!(%camera_id, "a capture through the guide camera takes the guide camera guard");
         let taken = self.guide_camera.take_for_use(
             camera_id,
-            User::Capture,
             guider.as_ref(),
             self.guider_defaults.timeout,
         );
@@ -2423,36 +2899,79 @@ impl McpHandler {
             .and_then(|train| train.camera_id())
     }
 
-    /// Wait until no train lease reserves any of `ids` (rp.md § Train
-    /// Lease, "Calls under the lease"): an ordinary call through a
-    /// camera or device a lease reserves waits for the lease to give
-    /// everything back, then takes its slot as usual. The wait is
-    /// raced against `cancel`.
-    pub(crate) async fn wait_out_leases(
+    /// Decide an actuating call that reaches `reach` (rp.md § Train
+    /// Lease): the call under the lease it carries, `None` for one that
+    /// runs free, or the refusal led by `tool`'s name.
+    pub(crate) fn lease_call(
         &self,
-        ids: &[&str],
+        tool: &str,
+        lease_id: Option<&str>,
+        reach: Reach<'_>,
+    ) -> std::result::Result<Option<LeaseCall>, String> {
+        self.leases
+            .admit(lease_id, reach, &self.trains)
+            .map(Admission::into_call)
+            .map_err(|e| format!("{tool}: {e}"))
+    }
+
+    /// What a start of guiding, a dither or a resume reaches (rp.md
+    /// § Train Lease, "Guiding under the lease"): the guiding train's
+    /// camera, when there is one, and the mount.
+    pub(crate) fn guiding_reach(&self) -> Reach<'_> {
+        Reach::Guiding {
+            camera_id: self.trains.guiding_train().and_then(|t| t.camera_id()),
+        }
+    }
+
+    /// A securing call's admission (rp.md § Train Lease, "Calls without
+    /// the lease"): never refused, and under the lease it carries while
+    /// that lease is held, so the call keeps it alive.
+    pub(crate) fn securing_call(&self, lease_id: Option<&str>) -> Option<LeaseCall> {
+        self.leases
+            .admit(lease_id, Reach::Securing, &self.trains)
+            .ok()
+            .and_then(Admission::into_call)
+    }
+
+    /// What `open_cover` or `calibrator_on` holds for its whole run:
+    /// under a held train lease, the lease's slot for the cover and the
+    /// call under the lease; without one, nothing, since a cover
+    /// calibrator has no slot of its own (rp.md § Train Lease, "The
+    /// acquire reserves at once"). One without a lease, on a cover a
+    /// lease holds, is refused at once, naming the lease.
+    pub(crate) async fn cover_hold(
+        &self,
+        tool: &str,
+        calibrator_id: &str,
+        lease_id: Option<&str>,
         cancel: &Cancel,
-    ) -> std::result::Result<(), String> {
-        while let Some((lease_id, released)) = self.leases.reserving(ids) {
-            debug!(
-                ?ids,
-                lease_id, "waiting for the train lease that reserves this device to end"
-            );
-            tokio::select! {
+    ) -> std::result::Result<DeviceHold, String> {
+        let reach = Reach::Device {
+            kind: "cover calibrator",
+            id: calibrator_id,
+        };
+        let call = self.lease_call(tool, lease_id, reach)?;
+        let slot = match &call {
+            Some(call) => tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
-                () = released.cancelled() => {}
-            }
-        }
-        Ok(())
+                slot = call.slot() => slot,
+            },
+            None => None,
+        };
+        Ok(DeviceHold {
+            _slot: slot,
+            _call: call,
+        })
     }
 
     /// What a move, rotation or filter change holds for its whole run:
     /// its device's slot, or, under a held train lease, the lease's
     /// slot for the device and the call under the lease (rp.md § Train
-    /// Lease). Without a lease it first waits out any lease that
-    /// reserves the device. A device rp has no entry for takes no slot:
-    /// the call fails on its own lookup.
+    /// Lease). The lease book decides the call first, at once: one
+    /// without a lease, of a device a lease holds, is refused, naming
+    /// the lease. A device rp has no entry for takes no slot: the call
+    /// fails on its own lookup.
     pub(crate) async fn device_hold(
         &self,
         device: (&'static str, &str),
@@ -2461,20 +2980,25 @@ impl McpHandler {
         cancel: &Cancel,
     ) -> std::result::Result<DeviceHold, String> {
         let (kind, device_id) = device;
-        let call = lease_id
-            .map(|lease_id| {
-                self.leases
-                    .admit(lease_id, CallKind::Move { kind, device_id })
-            })
-            .transpose()?;
+        let call = self
+            .leases
+            .admit(
+                lease_id,
+                Reach::Device {
+                    kind,
+                    id: device_id,
+                },
+                &self.trains,
+            )
+            .map_err(|e| format!("{}: {e}", device_tool(kind)))?
+            .into_call();
         let slot = if let Some(call) = &call {
-            Some(tokio::select! {
+            tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(cancel.error()),
                 slot = call.slot() => slot,
-            })
+            }
         } else {
-            self.wait_out_leases(&[device_id], cancel).await?;
             match slot {
                 Some(slot) => Some(tokio::select! {
                     biased;
@@ -2505,7 +3029,7 @@ impl McpHandler {
         duration: Duration,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), ReadyWait> {
         let started_at = Instant::now();
         let total_budget = duration.saturating_add(CAPTURE_READOUT_GRACE);
         // A budget too large for the clock degrades to an
@@ -2531,7 +3055,7 @@ impl McpHandler {
                     if let Err(e) = cam.abort_exposure().await {
                         debug!(error = %e, "abort_exposure after cancellation failed");
                     }
-                    return Err(cancel.error());
+                    return Err(ReadyWait::Failed(cancel.error()));
                 }
                 () = tokio::time::sleep(Duration::from_millis(100)) => {}
             }
@@ -2547,7 +3071,7 @@ impl McpHandler {
                                 || "camera reported error state".to_string(),
                                 |e| e.to_string(),
                             );
-                            return Err(format!("exposure failed: {detail}"));
+                            return Err(ReadyWait::Failed(format!("exposure failed: {detail}")));
                         }
                         // An aborted exposure (the safety enforcer's
                         // best-effort AbortExposure, an operator abort)
@@ -2565,16 +3089,18 @@ impl McpHandler {
                                 match cam.image_ready().await {
                                     Ok(true) => return Ok(()),
                                     Ok(false) => {
-                                        return Err(
+                                        return Err(ReadyWait::Failed(
                                             "exposure aborted: camera is idle with no image"
                                                 .to_string(),
-                                        )
+                                        ))
                                     }
                                     // A read error is a read error, not
                                     // an abort — same treatment as the
                                     // outer poll's Err arm.
                                     Err(e) => {
-                                        return Err(format!("error checking image ready: {e}"))
+                                        return Err(ReadyWait::Failed(format!(
+                                            "error checking image ready: {e}"
+                                        )))
                                     }
                                 }
                             }
@@ -2583,9 +3109,9 @@ impl McpHandler {
                     }
                     let now = Instant::now();
                     if now >= deadline {
-                        return Err(format!(
+                        return Err(ReadyWait::Backstop(format!(
                             "timeout waiting for image_ready after {total_budget:?}"
-                        ));
+                        )));
                     }
                     if let Some(sink) = progress {
                         if now.duration_since(last_progress_at) >= PROGRESS_INTERVAL {
@@ -2601,7 +3127,11 @@ impl McpHandler {
                         }
                     }
                 }
-                Err(e) => return Err(format!("error checking image ready: {e}")),
+                Err(e) => {
+                    return Err(ReadyWait::Failed(format!(
+                        "error checking image ready: {e}"
+                    )))
+                }
             }
         }
     }
@@ -2686,7 +3216,9 @@ impl McpHandler {
 
     /// Resolves `do_capture`'s `target`/`frame_type` into the exposure
     /// document's `target` field plus the `TargetSlug` `render` needs
-    /// (rp.md § Capture Tool Details, Target linkage). An explicit
+    /// (rp.md § Capture Tool Details, Target linkage), before the
+    /// capture claims its camera. An untyped capture (`frame_type`
+    /// `None`) resolves to `None` and ignores `target`. An explicit
     /// `target` always resolves against the store regardless of
     /// `frame_type` (an unknown slug or an absent store both error).
     /// Absent `target`: `Light` errors (a Light frame always needs a
@@ -2695,9 +3227,11 @@ impl McpHandler {
     async fn resolve_capture_target(
         &self,
         target: Option<&str>,
-        frame_type: FrameType,
-    ) -> std::result::Result<(persistence::ExposureTarget, rp_targets::TargetSlug, Framing), String>
-    {
+        frame_type: Option<FrameType>,
+    ) -> std::result::Result<Option<ResolvedTarget>, String> {
+        let Some(frame_type) = frame_type else {
+            return Ok(None);
+        };
         if let Some(target) = target {
             let slug = rp_targets::TargetSlug::new(target)
                 .map_err(|e| format!("capture: invalid target slug '{target}': {e}"))?;
@@ -2713,7 +3247,12 @@ impl McpHandler {
             let framing = Framing::StoreTarget {
                 position_angle_degrees: found.position_angle_degrees,
             };
-            return Ok((persistence::ExposureTarget::from(&found), slug, framing));
+            return Ok(Some(ResolvedTarget {
+                frame_type,
+                target: persistence::ExposureTarget::from(&found),
+                slug,
+                framing,
+            }));
         }
 
         match frame_type.calibration_slug() {
@@ -2731,7 +3270,12 @@ impl McpHandler {
                     ra_hours: None,
                     dec_degrees: None,
                 };
-                Ok((field, slug, Framing::NoStoreTarget))
+                Ok(Some(ResolvedTarget {
+                    frame_type,
+                    target: field,
+                    slug,
+                    framing: Framing::NoStoreTarget,
+                }))
             }
             None => Err("capture: frame_type Light requires target".to_string()),
         }
@@ -2907,9 +3451,7 @@ impl McpHandler {
     /// [`Self::plan_focuser_move`]), and return the focuser's reported
     /// `position` after settling plus whether the move was compensated.
     ///
-    /// This is the shared body of the `move_focuser` MCP tool and the
-    /// guide-train `auto_focus` sweep's per-step focuser drive — both
-    /// want the same bounds-check + blocking-poll semantics.
+    /// This is the body of the `move_focuser` MCP tool.
     ///
     /// When `progress` is `Some`, the `is_moving` poll loop emits
     /// `notifications/progress` every [`PROGRESS_INTERVAL`] so a
@@ -2917,23 +3459,15 @@ impl McpHandler {
     /// clients without `progressToken`) makes the emission a no-op.
     /// `cancel` halts the focuser and ends the call (rp.md § In-Flight
     /// Tool Calls).
-    pub(crate) async fn do_move_focuser_blocking(
-        &self,
-        focuser_id: &str,
-        position: i32,
-        progress: Option<&dyn ProgressEmitter>,
-        cancel: &Cancel,
-    ) -> std::result::Result<FocuserMoveOutcome, String> {
-        self.do_move_focuser_under(focuser_id, position, None, progress, cancel)
-            .await
-    }
-
-    /// [`Self::do_move_focuser_blocking`], under the train lease
-    /// `lease_id` names when it is `Some` (rp.md § Train Lease). The move
+    ///
+    /// The move runs under the train lease `lease_id` names when it is
+    /// `Some` (rp.md § Train Lease). The move
     /// holds the focuser's slot, or the lease's slot for it, from its
     /// plan to its last leg's settle (§ Focuser Tool Details), so a
     /// lease refusal or a cancelled wait is a plain error before any
-    /// event.
+    /// event. A move that may have left the focuser moving, a
+    /// [`MoveError::Unsettled`] end, answers at once and hands the slot to
+    /// [`wind_down_focuser`], which keeps it until the focuser stops.
     pub(crate) async fn do_move_focuser_under(
         &self,
         focuser_id: &str,
@@ -2946,7 +3480,7 @@ impl McpHandler {
             .equipment
             .find_focuser(focuser_id)
             .map(|entry| &entry.slot);
-        let _hold = self
+        let hold = self
             .device_hold(("focuser", focuser_id), slot, lease_id, cancel)
             .await?;
         let operation_id = Uuid::new_v4().to_string();
@@ -3001,24 +3535,54 @@ impl McpHandler {
         };
         self.event_bus.emit_operation(started_event);
 
+        // A budget too large for the clock degrades to an already-passed
+        // ceiling (the wind-down then keeps only its grace), not a panic.
+        let legs_started = Instant::now();
+        let ceiling = legs_started
+            .checked_add(plan.ceiling())
+            .unwrap_or(legs_started);
         let result = self
             .run_focuser_legs(focuser_id, &plan, progress, cancel)
             .await;
-        match &result {
-            Ok(outcome) => self.event_bus.emit_operation(EventEnvelope::complete(
-                "move_focuser",
-                &operation_id,
-                started_at,
-                serde_json::json!({ "focuser_id": focuser_id, "position": outcome.position }),
-            )),
-            Err(e) => self.event_bus.emit_operation(EventEnvelope::failed(
-                "move_focuser",
-                &operation_id,
-                started_at,
-                e,
-            )),
+        match result {
+            Ok(outcome) => {
+                self.event_bus.emit_operation(EventEnvelope::complete(
+                    "move_focuser",
+                    &operation_id,
+                    started_at,
+                    serde_json::json!({ "focuser_id": focuser_id, "position": outcome.position }),
+                ));
+                drop(hold);
+                Ok(outcome)
+            }
+            Err(MoveError::Unsettled(e)) => {
+                wind_down_focuser(
+                    self.equipment
+                        .find_focuser(focuser_id)
+                        .and_then(crate::equipment::FocuserEntry::device),
+                    hold,
+                    self.event_bus.clone(),
+                    UnsettledMove {
+                        focuser_id: focuser_id.to_string(),
+                        operation_id,
+                        started_at,
+                        error: e.clone(),
+                        ceiling,
+                    },
+                );
+                Err(e)
+            }
+            Err(MoveError::Failed(e)) => {
+                self.event_bus.emit_operation(EventEnvelope::failed(
+                    "move_focuser",
+                    &operation_id,
+                    started_at,
+                    &e,
+                ));
+                drop(hold);
+                Err(e)
+            }
         }
-        result
     }
 
     /// Drive the planned legs in order, each on its own deadline, and
@@ -3026,17 +3590,19 @@ impl McpHandler {
     /// checked before every leg: a cancellation that lands while the
     /// previous leg settles (or before the first) commands no further
     /// `Move`, since the settle loop's own check only fires after one.
+    /// It ends the move as one that may have left the focuser moving, so
+    /// the wind-down reads where it stands.
     async fn run_focuser_legs(
         &self,
         focuser_id: &str,
         plan: &FocuserMovePlan,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
-    ) -> std::result::Result<FocuserMoveOutcome, String> {
+    ) -> std::result::Result<FocuserMoveOutcome, MoveError> {
         let mut position = None;
         for (index, leg) in plan.legs.iter().enumerate() {
             if cancel.is_cancelled() {
-                return Err(cancel.error());
+                return Err(MoveError::Unsettled(cancel.error()));
             }
             if plan.backlash_compensated {
                 debug!(
@@ -3068,7 +3634,7 @@ impl McpHandler {
         })
     }
 
-    /// Inner body of [`Self::do_move_focuser_blocking`]: resolve and
+    /// Inner body of [`Self::do_move_focuser_under`]: resolve and
     /// bounds-check, command one leg, then poll until the device reports
     /// idle *and* reads back the leg's target, or the deadline passes.
     /// Split out so the public method wraps the legs in the
@@ -3082,7 +3648,7 @@ impl McpHandler {
         deadline: Duration,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
-    ) -> std::result::Result<i32, String> {
+    ) -> std::result::Result<i32, MoveError> {
         let foc_entry = self
             .equipment
             .find_focuser(focuser_id)
@@ -3093,16 +3659,16 @@ impl McpHandler {
 
         if let Some(min) = min_position {
             if position < min {
-                return Err(format!(
+                return Err(MoveError::Failed(format!(
                     "position out of range: {position} < min_position {min}"
-                ));
+                )));
             }
         }
         if let Some(max) = max_position {
             if position > max {
-                return Err(format!(
+                return Err(MoveError::Failed(format!(
                     "position out of range: {position} > max_position {max}"
-                ));
+                )));
             }
         }
 
@@ -3124,10 +3690,8 @@ impl McpHandler {
                 () = cancel.cancelled() => {
                     // Stop-class counterpart (rp.md § In-Flight Tool
                     // Calls): halt the move where it is.
-                    if let Err(e) = foc.halt().await {
-                        debug!(error = %e, "focuser halt after cancellation failed");
-                    }
-                    return Err(cancel.error());
+                    halt_focuser(foc.as_ref(), focuser_id, "cancellation").await;
+                    return Err(MoveError::Unsettled(cancel.error()));
                 }
                 () = tokio::time::sleep(Duration::from_millis(100)) => {}
             }
@@ -3169,8 +3733,20 @@ impl McpHandler {
                         }
                     }
                 }
-                Ok(true) => return Err("timeout waiting for focuser to settle".to_string()),
-                Err(e) => return Err(format!("error polling focuser is_moving: {e}")),
+                // Still moving at the deadline: halted, as a slew's
+                // timeout is aborted (rp.md § Focuser Tool Details).
+                Ok(true) => {
+                    halt_focuser(foc.as_ref(), focuser_id, "its deadline").await;
+                    return Err(MoveError::Unsettled(
+                        "timeout waiting for focuser to settle".to_string(),
+                    ));
+                }
+                // Its state is unknown, so it may still be moving.
+                Err(e) => {
+                    return Err(MoveError::Unsettled(format!(
+                        "error polling focuser is_moving: {e}"
+                    )))
+                }
             }
         }
     }
@@ -3265,7 +3841,7 @@ impl McpHandler {
     /// than focuser runaways (cables, hard stops, sun in a flat
     /// workflow).
     ///
-    /// Mirrors `do_move_focuser_blocking`'s shape; same pass-through
+    /// Mirrors `do_move_focuser_under`'s shape; same pass-through
     /// error mapping. Does NOT touch `Tracking` (per `mount.feature`
     /// + ASCOM contract — Tracking must already be on for
     ///   `slew_to_coordinates_async`).
@@ -3666,10 +4242,15 @@ impl McpHandler {
     ///   shape matches what its BDD pins).
     /// - `center_on_target` always supplies only `document_id`, so its
     ///   fresh frame's recorded pointing is the hint.
+    ///
+    /// The error's text is the `plate_solve` tool's error; its
+    /// variant tells a wrapper `solve_failed` — a frame with no
+    /// solution, which `center_on_target` records and moves past —
+    /// from every failure that ends a centering loop.
     pub(crate) async fn do_plate_solve(
         &self,
         input: DoPlateSolveInput<'_>,
-    ) -> Result<DoPlateSolveOutput, String> {
+    ) -> Result<DoPlateSolveOutput, SolveFailure> {
         let operation_id = Uuid::new_v4().to_string();
         let started_at = chrono::Utc::now();
         self.event_bus.emit_operation(EventEnvelope::started(
@@ -3700,7 +4281,7 @@ impl McpHandler {
                 "plate_solve",
                 &operation_id,
                 started_at,
-                e,
+                &e.to_string(),
             )),
         }
         result
@@ -3712,22 +4293,25 @@ impl McpHandler {
     async fn do_plate_solve_inner(
         &self,
         input: DoPlateSolveInput<'_>,
-    ) -> Result<DoPlateSolveOutput, String> {
+    ) -> Result<DoPlateSolveOutput, SolveFailure> {
         // A blind solve has no position, and a search radius bounds a
         // search around one (rp.md § `plate_solve` Contract).
         if input.blind {
             if input.pointing_hint.is_some() {
-                return Err("plate_solve: blind excludes pointing_hint".to_string());
+                return Err(SolveFailure::Failed(
+                    "plate_solve: blind excludes pointing_hint".to_string(),
+                ));
             }
             if input.search_radius_deg.is_some() {
-                return Err("plate_solve: blind excludes search_radius_deg".to_string());
+                return Err(SolveFailure::Failed(
+                    "plate_solve: blind excludes search_radius_deg".to_string(),
+                ));
             }
         }
 
-        let client = self
-            .plate_solver
-            .clone()
-            .ok_or_else(|| "plate_solve: plate solver not configured".to_string())?;
+        let client = self.plate_solver.clone().ok_or_else(|| {
+            SolveFailure::Failed("plate_solve: plate solver not configured".to_string())
+        })?;
 
         // Resolve fits_path and the frame's record: document_id wins when
         // both are supplied, and its file is the one the lookup found, not
@@ -3739,12 +4323,19 @@ impl McpHandler {
                     resolved.fits_path.to_string_lossy().into_owned(),
                     Some(resolved),
                 ),
-                None => return Err(format!("plate_solve: document not found: {doc_id}")),
+                None => {
+                    return Err(SolveFailure::Failed(format!(
+                        "plate_solve: document not found: {doc_id}"
+                    )))
+                }
             }
         } else {
             let path = input.image_path.ok_or_else(|| {
-                "plate_solve: missing required argument: provide either document_id or image_path"
-                    .to_string()
+                SolveFailure::Failed(
+                    "plate_solve: missing required argument: provide either document_id or \
+                     image_path"
+                        .to_string(),
+                )
             })?;
             let record = self.image_cache.resolve_document_by_path(path).await;
             (path.to_string(), record)
@@ -3770,22 +4361,32 @@ impl McpHandler {
         let outcome = match client.solve(request).await {
             Ok(o) => o,
             Err(rp_plate_solver::SolveError::ServiceUnreachable(reason)) => {
-                return Err(format!("plate_solve: service unreachable: {reason}"));
+                return Err(SolveFailure::Failed(format!(
+                    "plate_solve: service unreachable: {reason}"
+                )));
             }
             Err(rp_plate_solver::SolveError::Wrapper {
                 code,
                 message,
                 details,
             }) => {
-                if details.is_null() {
-                    return Err(format!("plate_solve: {code}: {message}"));
-                }
-                return Err(format!(
-                    "plate_solve: {code}: {message} (details: {details})"
-                ));
+                let text = if details.is_null() {
+                    format!("plate_solve: {code}: {message}")
+                } else {
+                    format!("plate_solve: {code}: {message} (details: {details})")
+                };
+                // `solve_failed`: the solver ran and the frame gave it
+                // no usable solution (plate-solver.md § HTTP API).
+                return Err(if code == "solve_failed" {
+                    SolveFailure::NoSolution(text)
+                } else {
+                    SolveFailure::Failed(text)
+                });
             }
             Err(rp_plate_solver::SolveError::Internal(reason)) => {
-                return Err(format!("plate_solve: internal: {reason}"));
+                return Err(SolveFailure::Failed(format!(
+                    "plate_solve: internal: {reason}"
+                )));
             }
         };
 

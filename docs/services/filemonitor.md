@@ -36,13 +36,13 @@ The service uses a JSON configuration file with the following format:
     "rules": [
       {
         "type": "contains",
-        "pattern": "OPEN",
-        "safe": true
-      },
-      {
-        "type": "contains", 
         "pattern": "CLOSED",
         "safe": false
+      },
+      {
+        "type": "regex",
+        "pattern": "Status:\\s*OPEN\\b",
+        "safe": true
       },
       {
         "type": "regex",
@@ -66,7 +66,7 @@ The service uses a JSON configuration file with the following format:
 Configuration sections:
 
 - **device**: ASCOM device metadata (name, unique ID, description)
-- **file**: Path to monitor and polling interval (humantime string, e.g. `"60s"`)
+- **file**: Path to monitor and polling interval (humantime string, e.g. `"60s"`). Twice the interval is how long the content last read stands for the file ([Content that is out of date](#connection-management)). When a read returns, the content it replaces is up to one interval plus that read's time old, so the interval is set longer than the file's slowest read
 - **parsing**: Multiple rule types (contains, regex) with safe/unsafe outcomes
 - **server**: ASCOM Alpaca server configuration (port, bind address, optional TLS/auth)
 - **server.auth**: Optional HTTP Basic Auth credentials (username, Argon2id password_hash).
@@ -76,7 +76,7 @@ The `server` block is the shared `AlpacaServerConfig` from
 (default `0.0.0.0`), optional `discovery_port`, and optional `tls`/`auth`.
 Absent `tls`/`auth` means plain, unauthenticated HTTP.
 
-The parsing rules are evaluated in order, with the first match determining safety status. If no rules match, the device defaults to unsafe (`false`) for safety reasons. With `case_sensitive` false, a `contains` rule compares the lowercased text and a `regex` rule is compiled under `(?i)` (`ParsingConfig::compile_regex`, the one compile behind the evaluation and the rule check below).
+The parsing rules are evaluated in order, with the first match determining safety status. If no rules match, the device defaults to unsafe (`false`) for safety reasons. The rules above are also the default the service writes on first start. They check for CLOSED first and read a roof open only from `Status:` followed by the whole word `OPEN`, so a roof still opening (`Status: OPENING`), an error such as `could not open COM3`, or a line that also says CLOSED reads unsafe. Rule 3 reads `Status: SAFE` and `Status: OK` safe. With `case_sensitive` false, a `contains` rule compares the lowercased text and a `regex` rule is compiled under `(?i)` (`ParsingConfig::compile_regex`, the one compile behind the evaluation and the rule check below).
 
 Every block (`Config` and each nested config struct — `DeviceConfig`, `FileConfig`, `ParsingConfig`, `ParsingRule`, and the shared `AlpacaServerConfig`) rejects unknown keys at deserialize (`deny_unknown_fields`), so a typo or a key removed by a schema change fails loudly at load instead of being silently ignored.
 
@@ -166,7 +166,7 @@ The `set_connected()` method controls the monitoring behavior:
 
 - **When set to `true`**:
   - Immediately reloads the monitored file to get current content
-  - Initiates background polling according to the configured `polling_interval` (humantime string, e.g. `"60s"`)
+  - Initiates background polling according to the configured `polling_interval` (humantime string, e.g. `"60s"`); the first poll comes one interval after this read
   - Caches file content for use by `is_safe()` calls
   - Returns error if file cannot be read
 
@@ -179,7 +179,28 @@ connected, the rebuilt device is connected before the rebuilt server
 serves, which re-reads the file as above
 ([Setup pages](#setup-pages)).
 
-The polling runs in a background task that periodically reads the file and updates the cached content. This ensures `is_safe()` calls are fast and don't block on file I/O.
+The polling runs in a background task that periodically reads the file and updates the cached content, so `is_safe()` answers from the content last read and never waits on file I/O.
+
+**A read that stalls.** Every read of the file, the poll's and the
+connect's, runs on tokio's blocking pool, not on a runtime worker. A
+file on a network share can take seconds to read while the share
+reconnects, and a runtime worker blocked in that read would hold up the
+requests the server answers meanwhile: a client's `is_safe()` would get
+no answer, and a client such as `rp` treats a safety monitor it cannot
+read as unsafe. So while a poll's read is outstanding, `is_safe()`
+answers at once from the content last read, and every other request is
+answered as usual. A connect waits for its own read, and the device
+reads disconnected until that read has returned.
+
+**Content that is out of date.** The content last read stands for the
+file for twice `polling_interval` after the read that returned it
+returned. Older content, from a poll's read that has not returned or
+from polls whose reads fail, no longer says what the file says, and
+`is_safe()` answers `false` (unsafe) until a read returns again. A share
+that reconnects within a poll's interval leaves the monitor reading as
+the file does; a share that stays out longer, or a file that can no
+longer be read, reads unsafe, as a safety monitor nobody can read is
+unsafe to its clients.
 
 **Restart on request.** The service serves `POST /service/v1/restart`
 and `GET /service/v1/instance` beside the Alpaca API, behind the same
@@ -206,7 +227,9 @@ graph TD;
     I[is_safe called] --> J{Connected?};
     J -->|No| K[Return NotConnected error];
     J -->|Yes| L{Cached Content?};
-    L -->|Yes| M[Evaluate Safety Rules];
+    L -->|Yes| P{Read longer ago than twice polling_interval?};
+    P -->|No| M[Evaluate Safety Rules];
+    P -->|Yes| Q[Return false unsafe];
     L -->|No| N[Return false unsafe];
     M --> O[Return Safe/Unsafe];
 ```
@@ -233,9 +256,9 @@ This would cause the safety monitor to evaluate to `false` (unsafe), as the roof
 The filemonitor service is designed to run natively on multiple platforms:
 
 ### Supported Platforms
-- **Linux** (x86_64, ARM64) - Primary development platform
-- **macOS** (Intel, Apple Silicon) - Full compatibility
-- **Windows** (x86_64, ARM64) - Full compatibility
+- **Linux** (x86_64, ARM64) - Primary development platform; `.deb` and `.rpm` for both
+- **macOS** (Apple Silicon) - the Homebrew formula's arm64 build
+- **Windows** (x86_64) - the suite `.msi`, which is x64 only
 
 ### Platform-Specific Considerations
 
@@ -250,7 +273,7 @@ The service uses Rust's `PathBuf` for cross-platform path handling:
 - Windows Firewall may require configuration for network access
 
 #### File Monitoring
-- Uses standard file I/O operations (`std::fs::read_to_string`)
+- Reads the file with `tokio::fs::read_to_string`, the standard read run on tokio's blocking pool ([A read that stalls](#connection-management))
 - Polling-based approach works consistently across all platforms
 - No platform-specific file watching dependencies
 

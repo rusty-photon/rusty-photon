@@ -17,9 +17,12 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 | [sentinel](services/sentinel) | Monitoring service | 11114 | Polls devices, sends notifications, serves web dashboard |
 | [calibrator-flats](services/calibrator-flats) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11170 | `train_flats` / `take_flats` / `get_flat_training` per optical train, flat timing remembered in a redb store |
 | [focus-model](services/focus-model) | Tool provider (MCP server aggregated by rp; MCP client of rp) | 11173 | `focus_train` / `determine_filter_offsets` / `calibrate_temperature` / `get_sweep_plan` / `get_focus_model` / `get_focus_runs` / `set_focus_offsets` / `reset_focus_model` per optical train, sweeps sized from the optics and every run remembered in a redb store |
+| [guide-darks](services/guide-darks) | Tool provider (MCP server aggregated by rp; MCP client of rp, HTTP client of the guider) | 11174 | `build_guide_darks` / `get_guide_darks`: the guider's dark library, a master dark for each exposure taken through rp behind the guiding train's closed cover |
 | [polar-align](services/polar-align) | Orchestrator (MCP client of rp) | 11172 | Plate-solving polar alignment orchestrator for equatorial mounts |
+| [guider](services/guider) | Guider service (Alpaca client of a Camera and a Telescope) | 11129 | rusty-photon's own guider: keeps the mount on target from a guide camera's frames with `PulseGuide`, commanded by rp over HTTP |
 | [sky-survey-camera](services/sky-survey-camera) | ASCOM Camera (simulator) | 11116 | Camera simulator that returns NASA SkyView cutouts for the configured optics |
 | [star-adventurer-gti](services/star-adventurer-gti) | ASCOM Telescope | 11117 | Driver for Sky-Watcher Star Adventurer GTi (USB and WiFi/UDP) |
+| [ap-mount](services/ap-mount) | ASCOM Telescope | 11133 | Driver for Astro-Physics GTO mounts (GTOCP4/5/6), spoken to directly over TCP or serial with no APCC between; config-gated |
 | [pa-falcon-rotator](services/pa-falcon-rotator) | ASCOM Rotator + Switch (status) | 11118 | Driver for Pegasus Astro Falcon Rotator (firmware ≥ 1.3) |
 | [pa-scops-oag](services/pa-scops-oag) | ASCOM Focuser | 11123 | Driver for Pegasus Astro Scops OAG (motorized off-axis guider focuser) |
 | [dsd-fp2](services/dsd-fp2) | ASCOM CoverCalibrator | 11119 | Driver for Deep Sky Dad Flat Panel 2 (motorised flat field panel) |
@@ -35,7 +38,7 @@ Coverage comes from the `bazel coverage` job (`.github/workflows/bazel-coverage.
 
 ### RP (Main Application)
 
-Equipment gateway, event bus, and safety enforcer. Exposes all hardware as MCP tools, emits events for plugins to consume, and enforces safety constraints. Orchestration is handled by separate orchestrators (`session-runner`, `polar-align`) that start their own runs and drive the session by calling tools on `rp`; `rp` registers and supervises none of them. Tool providers (`calibrator-flats`, `focus-model`) extend `rp`'s catalog instead: `rp` dials them at startup and proxies their tools.
+Equipment gateway, event bus, and safety enforcer. Exposes all hardware as MCP tools, emits events for plugins to consume, and enforces safety constraints. Orchestration is handled by separate orchestrators (`session-runner`, `polar-align`) that start their own runs and drive the session by calling tools on `rp`; `rp` registers and supervises none of them. Tool providers (`calibrator-flats`, `focus-model`, `guide-darks`) extend `rp`'s catalog instead: `rp` dials them at startup and proxies their tools.
 
 See [docs/services/rp.md](docs/services/rp.md) for design documentation.
 
@@ -75,11 +78,23 @@ Tool provider that owns knowing how to focus an optical train. Connects to `rp` 
 
 See [docs/services/focus-model.md](docs/services/focus-model.md) for design documentation.
 
+### Guide Darks
+
+Tool provider that builds the guider's dark library. Connects to `rp` as an MCP client and serves `build_guide_darks` back through `rp`'s catalog: it checks the guiding train, the guider and the exposures before anything moves, closes the train's cover and turns its panel off, takes darks at each exposure with `rp`'s `capture` at the binning, gain and offset the guider's frames are taken at, and sends the mean of each exposure's darks to the guider, which subtracts it from its frames and leaves the defects it maps out of star detection. A cover that started open is reopened on every exit. It keeps nothing of its own: `get_guide_darks` reads the library from the guider.
+
+See [docs/services/guide-darks.md](docs/services/guide-darks.md) for design documentation.
+
 ### Polar Align
 
 Orchestrator plugin that measures how far an equatorial mount's RA axis is from the refracted celestial pole and guides the operator through correcting it. Connects to `rp` as an MCP client and slews the mount to three RA positions near the pole, capturing and plate-solving an image at each to compute the axis direction (the N.I.N.A. Three Point Polar Alignment method). It then enters a live adjustment phase: capturing and solving continuously while the operator turns the mount's azimuth/altitude adjusters, publishing the residual error after every solve.
 
 See [docs/services/polar-align.md](docs/services/polar-align.md) for design documentation.
+
+### Guider
+
+rusty-photon's own guider, a headless service that wraps no other program. It takes frames from one Alpaca Camera, measures how far a set of guide stars has moved, and corrects the mount with `PulseGuide` on one Alpaca Telescope. `rp` commands it over an HTTP API: loop, calibrate, guide, dither, pause and stop, with the statistics of the run and the latest frame. It is idle after every start, keeps its calibration for later nights, writes a guide log in PHD2's format, and configures itself on its own setup page, where the camera's address, the mount's and the guide scope's focal length are all a rig has to supply.
+
+See [docs/services/guider.md](docs/services/guider.md) for design documentation.
 
 ### Sky Survey Camera
 
@@ -92,6 +107,12 @@ See [docs/services/sky-survey-camera.md](docs/services/sky-survey-camera.md) for
 ASCOM Alpaca Telescope driver for the Sky-Watcher Star Adventurer GTi, an entry-level GoTo equatorial mount. Speaks the Sky-Watcher motor-controller protocol over USB-CDC serial (115200 baud) and UDP (192.168.4.1:11880 in mount-AP mode). Implements connect/disconnect, RA/Dec reads, sync, async slew, sidereal tracking, software park, abort, pulse guiding and meridian flips; it tracks at the sidereal rate only and has no Alt/Az slew. The shared codec lives in the `skywatcher-motor-protocol` workspace crate so other Sky-Watcher mounts can reuse it.
 
 See [docs/services/star-adventurer-gti.md](docs/services/star-adventurer-gti.md) for design documentation.
+
+### AP Mount
+
+ASCOM Alpaca Telescope driver for Astro-Physics GTO mounts on the GTOCP4/5/6 controllers. Speaks the GTO command language to the controller directly, over its TCP command port or a serial port, with no APCC or vendor driver between. A connect only reads, and a start stops only a move with no end of its own and the blind tracking of a controller that does not know where it points; such a controller is refused motion until the operator initializes it, or, where the configuration lets the rig cut the mount's power, until an `Unpark` resumes it from the park the driver recorded. Parks to Astro-Physics' Park 1–5, syncs as a recalibration, guards tracking against a counterweight-up limit and an altitude floor, chains long guide pulses and translates N.I.N.A.'s Astro-Physics park. Its configuration names the controller and the site and has no default, so the service stays stopped until the operator writes one. The protocol lives in the `ap-gto-protocol` workspace crate.
+
+See [docs/services/ap-mount.md](docs/services/ap-mount.md) for design documentation.
 
 ### Pa Falcon Rotator
 
@@ -141,7 +162,7 @@ One-shot CLI that diagnoses a multi-service install and repairs it: packages put
 
 ### Prerequisites
 
-- **Rust** (edition 2021, MSRV 1.99.0, which tracks current stable — inherited by every workspace member, the six dual-homed FFI crates that publish to crates.io included)
+- **Rust** (edition 2021, MSRV 1.100.0, which tracks current stable — inherited by every workspace member, the six dual-homed FFI crates that publish to crates.io included)
 - **[Bazel](https://bazel.build/)** via bazelisk (version pinned by `.bazelversion`) — the local build/test loop and the per-PR CI gate
 - **[cargo-nextest](https://nexte.st/)** (`cargo install cargo-nextest --locked`) — optional; used by the nightly Cargo safety net (`act` / raw-cargo fallback)
 - **Vendor camera SDKs** (ZWO ASI/EFW/EAF + QHYCCD) — **required**: `bazel build //...` includes the `zwo-camera` / `zwo-focuser` / `qhy-camera` packages, which link the native SDKs (the shared Bazel `zwo-rs` targets build the union of device features, so all three ZWO blobs are needed there; per-service cargo builds link only their own). Install them per [`services/zwo-camera/README.md`](services/zwo-camera/README.md) and [`services/qhy-camera`](services/qhy-camera/) (the same SDKs CI provisions).
@@ -187,9 +208,10 @@ bazel test //...
 bazel test //services/filemonitor/...
 
 # The BDD suites need OmniSim and OMNISIM_PATH: our patched fork, release
-# v0.5.0-467.3 or newer, since the harness spawns it with the fork-only
-# --multi-instance flag + OMNISIM_SETTINGS_DIR. This installs the release CI
-# pins into ~/.local/opt/omnisim and prints the OMNISIM_PATH to export:
+# v0.5.0-467.4 or newer, since the harness spawns it with the fork-only
+# --multi-instance flag + OMNISIM_SETTINGS_DIR and rp's cooler scenarios need
+# its camera's cooler lock. This installs the release CI pins into
+# ~/.local/opt/omnisim and prints the OMNISIM_PATH to export:
 bazel run //.github/actions:install -- omnisim
 bazel test --test_tag_filters=bdd //...
 ```
@@ -231,13 +253,15 @@ rusty-photon/
   CLAUDE.md / AGENTS.md   Operating rules for AI agents and human contributors
   crates/
     bdd-infra/                       Shared BDD test infrastructure (ServiceHandle + rp-harness)
+    guide-replay/                    Recorded guide-camera frames replayed through the guider's measurement
     guide-simulator/                 Mount model + star renderer in simulated time, for the guider's tests
+    guide-simulator-alpaca/          The simulator behind an Alpaca Camera and Telescope, for the guider's scenarios and rp's against it
     rp-auth/                         HTTP Basic Auth utilities (Argon2id + axum + memoised verifier)
     rp-catalog/                      Embedded Messier/NGC/IC catalog with name resolution
     rp-ephemeris/                    Astronomical math (Ephemeris + ERFA wrapper + Site)
     rp-fits/                         FITS reader/writer wrapper
     rp-plate-solver/                 HTTP client for the plate-solver service
-    rp-guiding/                      The guider's core: frames in, offsets and calibration pulses out
+    rp-guiding/                      The guider's core: frames in, guide pulses out
     rusty-photon-tls/                TLS serving for inter-service comms (issuance lives in doctor)
     rusty-photon-config/             Config-path + first-run UniqueID + the ConfigurableDriver trait the setup pages use
     rusty-photon-setup/              The setup pages a service serves for its own configuration
@@ -245,8 +269,9 @@ rusty-photon/
     rusty-photon-i18n/               Workspace Fluent i18n loader + locale resolver
     rusty-photon-i18n-derive/        Proc-macro deriving LocalizedParser for clap structs
     rusty-photon-service-lifecycle/  Unified lifecycle: runtime + signals + optional Windows SCM
-    rusty-photon-shared-transport/   Refcounted multi-client transport scaffolding (serial + UDP)
+    rusty-photon-shared-transport/   Refcounted multi-client transport scaffolding (serial, UDP, TCP)
     skywatcher-motor-protocol/       Sky-Watcher motor-controller wire protocol codec (USB + UDP)
+    ap-gto-protocol/                 Astro-Physics GTO command language: commands, replies, the power-up signature (pure library)
     transport-doubles/               Test doubles for shared-transport: the reply-holding and send-failing factories
     qhyccd-rs/                       Vendored QHYCCD SDK bindings + nested libqhyccd-sys FFI
     zwo-rs/                          Vendored ZWO ASI/EFW/EAF SDK bindings + nested libzwo-sys FFI
@@ -262,6 +287,7 @@ rusty-photon/
     pa-falcon-rotator/     ASCOM Rotator + Switch — Pegasus Falcon (serial)
     pa-scops-oag/          ASCOM Focuser — Pegasus Scops OAG (serial)
     star-adventurer-gti/   ASCOM Telescope — Sky-Watcher GTi (USB + WiFi/UDP)
+    ap-mount/              ASCOM Telescope — Astro-Physics GTO mounts (TCP + serial)
     sky-survey-camera/     ASCOM Camera simulator backed by NASA SkyView
     qhy-camera/            ASCOM Camera + FilterWheel — QHYCCD hardware (vendored qhyccd-rs bindings)
     zwo-camera/            ASCOM Camera — ZWO ASI hardware (vendored zwo-rs bindings, MIT SDK)
@@ -270,7 +296,9 @@ rusty-photon/
     sentinel/              Monitoring service (HTTP consumer)
     calibrator-flats/      Flat-field tool provider (train_flats / take_flats through rp)
     focus-model/           Focus tool provider (focus_train / determine_filter_offsets / calibrate_temperature through rp)
+    guide-darks/           Guide-camera dark library provider (build_guide_darks through rp, masters to the guider)
     polar-align/           Plate-solving polar alignment orchestrator
+    guider/                The guider: guide camera frames in, PulseGuide out, commanded by rp
     plate-solver/          rp-managed HTTP service wrapping the ASTAP CLI
     ui-htmx/               Server-rendered web UI (BFF): activity stream, targets inbox
     doctor/                Install diagnosis and repair CLI

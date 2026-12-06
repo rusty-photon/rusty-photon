@@ -31,10 +31,50 @@ use tracing::{debug, info, warn};
 use crate::config::CoolingConfig;
 use crate::equipment::EquipmentRegistry;
 use crate::events::EventBus;
+use crate::temperature_delta::TemperatureDelta;
 
 /// Warm-up ramp step (rp.md § Camera Cooling): +5 °C per
 /// `cooling.warmup_step_interval`, matching the ladder grid.
 const WARMUP_STEP_C: f64 = 5.0;
+
+/// Hundredths of a degree in one degree Celsius: the resolution of the
+/// setpoints a warm-up ramp sends.
+const WARMUP_SETPOINT_STEPS_PER_DEGREE: f64 = 100.0;
+
+/// A warm-up setpoint rounded to 0.01 °C. The ramp starts wherever the
+/// cooler stands, often off the grid, and the bare sum of such a start
+/// and the step carries binary residue (−9.7 + 5 computes as
+/// −4.699999999999999) that the device would otherwise be sent.
+fn warmup_setpoint(celsius: f64) -> f64 {
+    (celsius * WARMUP_SETPOINT_STEPS_PER_DEGREE).round() / WARMUP_SETPOINT_STEPS_PER_DEGREE
+}
+
+/// Where a temperature sits against a rung (rp.md § Temperature
+/// comparisons): within the tolerance of it either side, warmer than
+/// rung + tolerance, or colder than rung − tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RungPosition {
+    At,
+    Above,
+    Below,
+}
+
+/// The one classification behind the stabilized verdict, the floor
+/// verdict and adoption, all three at the 0.001 °C resolution of
+/// [`TemperatureDelta`]: a sample is exactly one of at, above or below
+/// the rung, so no reading is left neither at it nor above it. A NaN
+/// reading counts as below — neither at the rung nor a floor.
+fn rung_position(temp: f64, rung: f64, tolerance_c: f64) -> RungPosition {
+    let offset = TemperatureDelta::between(temp, rung);
+    let tolerance = TemperatureDelta::of(tolerance_c);
+    if offset > tolerance {
+        RungPosition::Above
+    } else if offset.abs() <= tolerance {
+        RungPosition::At
+    } else {
+        RungPosition::Below
+    }
+}
 
 /// Which background task a camera's handle is running — what makes a
 /// re-issued `start_cooldown` / `start_warmup` idempotent (a running
@@ -73,6 +113,20 @@ impl CameraCooling {
     }
 }
 
+/// Whether a camera's TEC is running.
+///
+/// `CoolerOn` true, or `CoolerPower` above 0; `None` when the driver
+/// reports neither. The drive counts as well as `CoolerOn`, which a
+/// driver can hold in its process alone (`qhy-camera` reads it false in
+/// a process started while its TEC regulates on).
+#[must_use]
+pub fn cooler_running(cooler_on: Option<bool>, cooler_power_pct: Option<f64>) -> Option<bool> {
+    if cooler_on.is_none() && cooler_power_pct.is_none() {
+        return None;
+    }
+    Some(cooler_on == Some(true) || cooler_power_pct.is_some_and(|power| power > 0.0))
+}
+
 pub struct CoolingController {
     equipment: Arc<EquipmentRegistry>,
     event_bus: Arc<EventBus>,
@@ -92,10 +146,10 @@ struct CooldownPhase<'a> {
     /// `cooler_stabilized` payload after a snap-up. `None` when the
     /// lowest rung stabilized directly (no floor was measured).
     floor_c: Option<f64>,
-    /// When the pass started (the `max_cooldown` backstop anchor).
-    pass_start: Instant,
     /// When the current rung was commanded — samples must span the
-    /// plateau window within one rung before any verdict.
+    /// plateau window within one rung before any verdict, and the
+    /// `max_cooldown` backstop runs from it, so a rung snapped up to
+    /// gets its own backstop to settle within.
     phase_start: Instant,
     /// Samples of the current phase within the plateau window:
     /// (when, temperature, power).
@@ -108,14 +162,14 @@ impl<'a> CooldownPhase<'a> {
             config,
             target,
             floor_c: None,
-            pass_start: now,
             phase_start: now,
             samples: Vec::new(),
         }
     }
 
+    /// Whether the current rung has run out its `max_cooldown`.
     fn timed_out(&self, now: Instant) -> bool {
-        now.duration_since(self.pass_start) >= self.config.max_cooldown
+        now.duration_since(self.phase_start) >= self.config.max_cooldown
     }
 
     /// Record a poll sample and drop samples older than the plateau
@@ -142,6 +196,11 @@ impl<'a> CooldownPhase<'a> {
         self.samples.iter().rev().find_map(|(_, _, p)| *p)
     }
 
+    /// Where `temp` sits against the rung currently commanded.
+    fn position(&self, temp: f64) -> RungPosition {
+        rung_position(temp, f64::from(self.target), self.config.tolerance_c)
+    }
+
     /// Stabilized verdict: a full window with every sample at the rung
     /// (within tolerance) and no sample above the power ceiling.
     fn stabilized(&self, now: Instant) -> bool {
@@ -151,7 +210,7 @@ impl<'a> CooldownPhase<'a> {
         let at_rung = self
             .samples
             .iter()
-            .all(|(_, t, _)| (t - f64::from(self.target)).abs() <= self.config.tolerance_c);
+            .all(|(_, t, _)| self.position(*t) == RungPosition::At);
         // `all` on an empty iterator is true: with no readable power the
         // headroom criterion is disabled.
         let power_ok = self
@@ -163,7 +222,9 @@ impl<'a> CooldownPhase<'a> {
     /// Floor verdict: a plateau that sits above the rung, or holds it
     /// only at pegged power — or the backstop expiring — makes `temp`
     /// tonight's floor. Records it for the eventual `cooler_stabilized`
-    /// payload.
+    /// payload. The window's movement is held against the threshold at
+    /// 0.001 °C, so a window that moved exactly the threshold is no
+    /// plateau.
     fn detect_floor(&mut self, now: Instant, temp: f64, timed_out: bool) -> Option<f64> {
         let plateaued = self.window_spanned(now) && {
             let (min, max) = self
@@ -172,9 +233,10 @@ impl<'a> CooldownPhase<'a> {
                 .fold((f64::MAX, f64::MIN), |(lo, hi), (_, t, _)| {
                     (lo.min(*t), hi.max(*t))
                 });
-            max - min < self.config.plateau_threshold_c
+            TemperatureDelta::between(max, min)
+                < TemperatureDelta::of(self.config.plateau_threshold_c)
         };
-        let above_rung = temp > f64::from(self.target) + self.config.tolerance_c;
+        let above_rung = self.position(temp) == RungPosition::Above;
         // Pegged needs at least one readable sample — peek keeps the
         // non-empty check and the all-pass in a single iterator walk,
         // block-scoped so the borrow ends before `floor_c` is written.
@@ -191,12 +253,14 @@ impl<'a> CooldownPhase<'a> {
     }
 
     /// The lowest rung clearing `floor` by the regulation margin, above
-    /// the current one — selection only moves up.
+    /// the current one — selection only moves up. A rung exactly the
+    /// margin above the floor, at 0.001 °C, clears it.
     fn snap_target(&self, ladder: &[i32], floor: f64) -> Option<i32> {
+        let margin = TemperatureDelta::of(self.config.regulation_margin_c);
         ladder
             .iter()
             .copied()
-            .find(|r| f64::from(*r) >= floor + self.config.regulation_margin_c && *r > self.target)
+            .find(|r| TemperatureDelta::between(f64::from(*r), floor) >= margin && *r > self.target)
     }
 
     /// Re-anchor the window on a newly commanded rung.
@@ -258,15 +322,19 @@ impl CoolingController {
 
     /// The `start_warmup` tool (rp.md § Camera Cooling → Warm-up): ramp
     /// every camera rp is cooling warm, then switch its cooler off, and
-    /// return the camera ids being warmed. Cameras rp never commanded
-    /// are untouched (and unlisted). Idempotent: a ramp already running
-    /// is left to finish. rp never calls this on a safety transition —
-    /// the cooler holds its rung through an interruption.
+    /// return the camera ids being warmed. A camera with a ladder whose
+    /// cooler reads running ([`cooler_running`]) though rp holds no
+    /// record of cooling it, as after an rp restart in the night or a
+    /// driver restart that left `CoolerOn` reading false, is warmed too,
+    /// from the setpoint its driver reports. Any other camera is
+    /// untouched (and unlisted). Idempotent: a ramp already running is
+    /// left to finish. rp never calls this on a safety transition — the
+    /// cooler holds its rung through an interruption.
     #[expect(
         clippy::significant_drop_tightening,
         reason = "the guard covers exactly the collection loop and is dropped before any spawn; the block scope is already minimal"
     )]
-    pub fn start_warmup(self: &Arc<Self>) -> Vec<String> {
+    pub async fn start_warmup(self: &Arc<Self>) -> Vec<String> {
         // Collect under the lock, spawn after: a spawned warm-up task
         // re-locks `states` almost immediately (`set_commanded`), and
         // holding the guard across `tokio::spawn` would block a runtime
@@ -293,13 +361,65 @@ impl CoolingController {
             }
             to_spawn
         };
+        // The ramps rp holds a record for start before any device is read
+        // for the cameras it holds none for, so a camera whose reads hang
+        // holds up no other camera's warm-up.
         for (camera_id, from_c) in to_spawn {
-            let ctrl = Arc::clone(self);
-            let id = camera_id.clone();
-            let handle = tokio::spawn(async move { ctrl.run_warmup(&id, from_c).await });
-            self.store_task(&camera_id, TaskKind::Warmup, handle);
+            self.spawn_warmup(&camera_id, from_c);
+        }
+        for (camera_id, _ladder) in self.ladder_cameras() {
+            if warming.contains(&camera_id) {
+                continue;
+            }
+            if let Some(from_c) = self.unrecorded_running_setpoint(&camera_id).await {
+                self.lock_states()
+                    .entry(camera_id.clone())
+                    .or_default()
+                    .rung_c = None;
+                self.spawn_warmup(&camera_id, from_c);
+                warming.push(camera_id);
+            }
         }
         warming
+    }
+
+    fn spawn_warmup(self: &Arc<Self>, camera_id: &str, from_c: f64) {
+        let ctrl = Arc::clone(self);
+        let id = camera_id.to_string();
+        let handle = tokio::spawn(async move { ctrl.run_warmup(&id, from_c).await });
+        self.store_task(camera_id, TaskKind::Warmup, handle);
+    }
+
+    /// The setpoint to ramp a camera warm from when its cooler reads
+    /// running though rp holds no record of cooling it:
+    /// `SetCCDTemperature`, or `CCDTemperature` when the driver reports
+    /// no setpoint. `None` when the cooler is not running, the camera is
+    /// not connected, or neither reads.
+    async fn unrecorded_running_setpoint(&self, camera_id: &str) -> Option<f64> {
+        let cam = self.device(camera_id)?;
+        let cooler_on = cam.cooler_on().await.ok();
+        let cooler_power = cam.cooler_power().await.ok();
+        if cooler_running(cooler_on, cooler_power) != Some(true) {
+            return None;
+        }
+        let from_c = match cam.set_ccd_temperature().await {
+            Ok(setpoint) => setpoint,
+            Err(e) => {
+                debug!(camera_id, error = %e, "no setpoint to warm from; using the sensor temperature");
+                match cam.ccd_temperature().await {
+                    Ok(temperature) => temperature,
+                    Err(e) => {
+                        warn!(camera_id, error = %e, "cooler running with no record and no temperature to warm from; leaving it");
+                        return None;
+                    }
+                }
+            }
+        };
+        debug!(
+            camera_id,
+            from_c, "cooler running with no record of rp's; warming it"
+        );
+        Some(from_c)
     }
 
     /// The ladder rung a cooler is already holding — `CoolerOn` true,
@@ -354,7 +474,7 @@ impl CoolingController {
                 return None;
             }
         };
-        if (temp - setpoint).abs() > self.config.tolerance_c {
+        if rung_position(temp, setpoint, self.config.tolerance_c) != RungPosition::At {
             debug!(
                 camera_id,
                 rung_c = rung,
@@ -475,7 +595,7 @@ impl CoolingController {
                 Ok(t) => t,
                 Err(e) => {
                     // Transient read failures skip a sample — but the
-                    // backstop must still bound the pass: a camera whose
+                    // backstop must still bound the rung: a camera whose
                     // temperature never reads can select nothing, and the
                     // cooler must not be left commanded indefinitely.
                     debug!(camera_id, error = %e, "CCDTemperature read failed; skipping this sample");
@@ -582,7 +702,8 @@ impl CoolingController {
 
     /// Ramp the setpoint from `from_c` up to the warm target
     /// (`HeatSinkTemperature` when readable, else the configured
-    /// endpoint) in +5 °C steps, then switch the cooler off.
+    /// endpoint) in +5 °C steps, each sent rounded to 0.01 °C, then
+    /// switch the cooler off.
     async fn run_warmup(self: &Arc<Self>, camera_id: &str, from_c: f64) {
         let Some(cam) = self.device(camera_id) else {
             debug!(camera_id, "camera not connected; cannot warm up");
@@ -609,10 +730,12 @@ impl CoolingController {
         );
         // Each rung adds +5 °C and clamps to `warm_target`; the clamp lands
         // the last rung exactly on the target, which ends the sequence. A
-        // NaN endpoint on either side yields no rungs. The ticker paces the
-        // rungs on an absolute schedule, so late wakeups under load don't
-        // stretch the ramp, and skips missed ticks rather than bursting
-        // them; its period must be non-zero or `interval` panics.
+        // NaN endpoint on either side yields no rungs. Only the setpoint
+        // sent is rounded: the sequence runs on the unrounded sums, so the
+        // rounding cannot hold a rung short of the target. The ticker paces
+        // the rungs on an absolute schedule, so late wakeups under load
+        // don't stretch the ramp, and skips missed ticks rather than
+        // bursting them; its period must be non-zero or `interval` panics.
         let rungs = successors(Some(from_c), |&prev| {
             (prev < warm_target).then(|| (prev + WARMUP_STEP_C).min(warm_target))
         });
@@ -623,7 +746,7 @@ impl CoolingController {
         );
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         ticker.tick().await;
-        for setpoint in rungs.skip(1) {
+        for setpoint in rungs.skip(1).map(warmup_setpoint) {
             debug!(camera_id, setpoint_c = setpoint, "warm-up step");
             if let Err(e) = cam.set_set_ccd_temperature(setpoint).await {
                 warn!(camera_id, error = %e, "SetCCDTemperature failed during warm-up; switching the cooler off now");
@@ -773,6 +896,8 @@ pub(crate) mod test_support {
         pub(crate) setpoint_c: f64,
         pub(crate) cooler_on: bool,
         pub(crate) set_setpoint_calls: u32,
+        /// Every `SetCCDTemperature` value written, in order.
+        pub(crate) setpoints_written: Vec<f64>,
     }
 
     impl CoolerSim {
@@ -788,6 +913,7 @@ pub(crate) mod test_support {
                 setpoint_c: 0.0,
                 cooler_on: false,
                 set_setpoint_calls: 0,
+                setpoints_written: Vec::new(),
             }
         }
 
@@ -905,6 +1031,7 @@ pub(crate) mod test_support {
                         }
                         sim.setpoint_c = value;
                         sim.set_setpoint_calls += 1;
+                        sim.setpoints_written.push(value);
                         Json(json!({ "ErrorNumber": 0, "ErrorMessage": "" }))
                     },
                 ),
@@ -1242,7 +1369,7 @@ mod tests {
         task.await.unwrap();
         assert_eq!(ctrl.rung_for("main-cam"), Some(-10));
 
-        assert_eq!(ctrl.start_warmup(), vec!["main-cam".to_string()]);
+        assert_eq!(ctrl.start_warmup().await, vec!["main-cam".to_string()]);
         let task = take_task(&ctrl, "main-cam").expect("start_warmup must store the camera's task");
         task.await.unwrap();
         assert_eq!(ctrl.rung_for("main-cam"), None);
@@ -1262,8 +1389,8 @@ mod tests {
     }
 
     /// `start_cooldown` (the spawn wrapper) adopts through a stored
-    /// task, and `start_warmup` on a camera with nothing commanded is a
-    /// no-op that lists no camera.
+    /// task, and `start_warmup` on a camera whose cooler is off with
+    /// nothing commanded is a no-op that lists no camera.
     #[tokio::test]
     async fn spawned_cooldown_adopts_and_uncommanded_warmup_is_a_noop() {
         let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
@@ -1286,12 +1413,14 @@ mod tests {
             "adoption must not command the device"
         );
 
-        // Clear the commanded state to model "nothing commanded yet":
-        // warm-up must skip the camera entirely.
+        // Clear the commanded state and switch the cooler off, to model
+        // "nothing commanded, nothing running": warm-up must skip the
+        // camera entirely.
         ctrl.clear_state("main-cam");
+        sim.lock().unwrap().cooler_on = false;
         assert!(
-            ctrl.start_warmup().is_empty(),
-            "nothing commanded, nothing warming"
+            ctrl.start_warmup().await.is_empty(),
+            "nothing commanded and the cooler off, nothing warming"
         );
         assert!(
             ctrl.lock_states()
@@ -1578,6 +1707,47 @@ mod tests {
         assert!(drain(&mut rx).is_empty(), "adoption announces nothing");
     }
 
+    /// A camera with a ladder whose cooler is running though rp holds no
+    /// record of cooling it (an rp restart in the night) is warmed from
+    /// the setpoint its driver reports, and its cooler ends off.
+    #[tokio::test]
+    async fn an_unrecorded_running_cooler_is_warmed_from_its_setpoint() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        {
+            let mut sim = sim.lock().unwrap();
+            sim.cooler_on = true;
+            sim.setpoint_c = -10.0;
+        }
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) = controller_for(&stub.url(), &[-10, 5]).await;
+        assert_eq!(ctrl.rung_for("main-cam"), None, "rp holds no record yet");
+
+        assert_eq!(ctrl.start_warmup().await, vec!["main-cam".to_string()]);
+        take_task(&ctrl, "main-cam")
+            .expect("start_warmup must store the camera's ramp")
+            .await
+            .unwrap();
+
+        assert!(
+            !sim.lock().unwrap().cooler_on,
+            "the ramp ends with the cooler off"
+        );
+        let events = drain(&mut rx);
+        let started = events
+            .iter()
+            .find(|e| e.event == "cooler_warmup_started")
+            .unwrap_or_else(|| panic!("no cooler_warmup_started: {events:?}"));
+        assert_eq!(
+            started.payload["from_c"],
+            serde_json::json!(-10.0),
+            "{started:?}"
+        );
+        assert!(
+            events.iter().any(|e| e.event == "cooler_warmup_complete"),
+            "no cooler_warmup_complete: {events:?}"
+        );
+    }
+
     /// A re-issued `start_warmup` leaves a running ramp alone (one
     /// `cooler_warmup_started`) while still listing the camera.
     #[tokio::test]
@@ -1588,9 +1758,9 @@ mod tests {
         ctrl.start_cooldown();
         take_task(&ctrl, "main-cam").unwrap().await.unwrap();
 
-        assert_eq!(ctrl.start_warmup(), vec!["main-cam".to_string()]);
+        assert_eq!(ctrl.start_warmup().await, vec!["main-cam".to_string()]);
         assert_eq!(ctrl.running_task("main-cam"), Some(TaskKind::Warmup));
-        assert_eq!(ctrl.start_warmup(), vec!["main-cam".to_string()]);
+        assert_eq!(ctrl.start_warmup().await, vec!["main-cam".to_string()]);
         take_task(&ctrl, "main-cam").unwrap().await.unwrap();
 
         assert_eq!(ctrl.rung_for("main-cam"), None);
@@ -1619,5 +1789,169 @@ mod tests {
             "no task for a ladder-less camera"
         );
         assert!(drain(&mut rx).is_empty());
+    }
+
+    // --- temperatures at exactly a threshold (rp.md § Temperature
+    // comparisons) ----------------------------------------------------
+
+    /// The fast profile with a 0.3 °C tolerance, and a backstop short
+    /// enough that a pass which never decides ends quickly.
+    fn tolerance_0_3_config() -> CoolingConfig {
+        CoolingConfig {
+            tolerance_c: 0.3,
+            max_cooldown: Duration::from_secs(2),
+            ..fast_config()
+        }
+    }
+
+    /// A sim whose cooler bottoms out at `floor_c`, with no readable
+    /// power, so only the temperature decides.
+    fn sim_with_floor(floor_c: f64) -> Sim {
+        let mut sim = CoolerSim::new();
+        sim.floor_c = floor_c;
+        sim.can_get_power = false;
+        Arc::new(Mutex::new(sim))
+    }
+
+    /// A ZWO camera reads tenths of a degree: −19.7 against a −20 rung
+    /// is exactly the 0.3 °C tolerance (0.3000000000000007 as a bare
+    /// double), so it is at the rung, which stabilizes with no floor
+    /// measured.
+    #[tokio::test]
+    async fn a_reading_at_exactly_the_tolerance_stabilizes_at_the_rung() {
+        let sim = sim_with_floor(-19.7);
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) =
+            controller_with_config(&stub.url(), &[-20, -15], tolerance_0_3_config()).await;
+
+        ctrl.run_cooldown("main-cam", &[-20, -15]).await;
+
+        assert_eq!(ctrl.rung_for("main-cam"), Some(-20));
+        assert_eq!(sim.lock().unwrap().setpoints_written, vec![-20.0]);
+        let events = drain(&mut rx);
+        let stabilized = events
+            .iter()
+            .find(|e| e.event == "cooler_stabilized")
+            .expect("cooler_stabilized must be emitted");
+        assert_eq!(stabilized.payload["target_c"], json!(-20));
+        assert!(
+            stabilized.payload.get("floor_c").is_none(),
+            "no floor was measured: {}",
+            stabilized.payload
+        );
+    }
+
+    /// A cooler found holding −20 at −19.7 — exactly the tolerance — is
+    /// adopted as it stands, without a command.
+    #[tokio::test]
+    async fn a_cooler_holding_a_rung_at_exactly_the_tolerance_is_adopted() {
+        let sim = sim_with_floor(-19.7);
+        {
+            let mut sim = sim.lock().unwrap();
+            sim.cooler_on = true;
+            sim.setpoint_c = -20.0;
+        }
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, mut rx) =
+            controller_with_config(&stub.url(), &[-20, -15], tolerance_0_3_config()).await;
+
+        ctrl.run_cooldown("main-cam", &[-20, -15]).await;
+
+        assert_eq!(ctrl.rung_for("main-cam"), Some(-20));
+        assert_eq!(
+            sim.lock().unwrap().set_setpoint_calls,
+            0,
+            "adoption must not command the device"
+        );
+        assert!(drain(&mut rx).is_empty(), "adoption emits no events");
+    }
+
+    /// The backstop runs from the rung being held, not from the start of
+    /// the pass: after it snaps up, the next poll waits for the new rung
+    /// to settle instead of taking that reading as another floor and
+    /// climbing again, and the new rung is still bounded by its own
+    /// `max_cooldown`.
+    #[test]
+    fn after_a_backstop_snap_the_new_rung_gets_its_own_backstop() {
+        let config = fast_config();
+        let ladder = [-20, -15, -10, -5];
+        let start = Instant::now();
+        let expiry = start + config.max_cooldown;
+        let mut phase = CooldownPhase::new(&config, -20, start);
+        phase.record_sample(expiry, -16.0, None);
+        assert!(phase.timed_out(expiry));
+        let floor = phase.detect_floor(expiry, -16.0, true).unwrap();
+        let next = phase.snap_target(&ladder, floor).unwrap();
+        assert_eq!(next, -10);
+        phase.advance(next, expiry);
+
+        let next_poll = expiry + config.poll_interval;
+        assert!(
+            !phase.timed_out(next_poll),
+            "the backstop carried over to the rung just snapped up to"
+        );
+        phase.record_sample(next_poll, -10.0, None);
+        assert_eq!(
+            phase.detect_floor(next_poll, -10.0, phase.timed_out(next_poll)),
+            None
+        );
+        assert!(phase.timed_out(expiry + config.max_cooldown));
+    }
+
+    /// A window from −7.7 to −8.2 has moved exactly the 0.5 °C plateau
+    /// threshold (0.4999999999999991 as a bare double): the cooler is
+    /// still descending, so it is no floor.
+    #[test]
+    fn a_window_that_moved_exactly_the_threshold_is_no_plateau() {
+        let config = fast_config();
+        let start = Instant::now();
+        let end = start + config.plateau_window;
+        let mut phase = CooldownPhase::new(&config, -10, start);
+        phase.record_sample(start, -7.7, None);
+        phase.record_sample(end, -8.2, None);
+
+        assert_eq!(phase.detect_floor(end, -8.2, false), None);
+    }
+
+    /// With a 2.3 °C margin, −30 clears a −32.3 floor by exactly the
+    /// margin (−32.3 + 2.3 is −29.999999999999996 as a bare double), so
+    /// the pass snaps to −30, not past it to −25.
+    #[tokio::test]
+    async fn a_rung_exactly_the_margin_above_the_floor_is_chosen() {
+        let sim = sim_with_floor(-32.3);
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let config = CoolingConfig {
+            regulation_margin_c: 2.3,
+            ..fast_config()
+        };
+        let (ctrl, mut rx) = controller_with_config(&stub.url(), &[-35, -30, -25], config).await;
+
+        ctrl.run_cooldown("main-cam", &[-35, -30, -25]).await;
+
+        assert_eq!(ctrl.rung_for("main-cam"), Some(-30));
+        let events = drain(&mut rx);
+        let stabilized = events
+            .iter()
+            .find(|e| e.event == "cooler_stabilized")
+            .expect("cooler_stabilized must be emitted");
+        assert_eq!(stabilized.payload["target_c"], json!(-30));
+        assert_eq!(stabilized.payload["floor_c"], json!(-32.3));
+    }
+
+    /// A ramp from an off-grid −9.7 sends hundredths of a degree: −4.7,
+    /// 0.3 and 5.3 rather than the bare sums −4.699999999999999,
+    /// 0.3000000000000007 and 5.300000000000001, then the warm target.
+    #[tokio::test]
+    async fn a_warmup_from_off_the_grid_sends_setpoints_in_hundredths() {
+        let sim: Sim = Arc::new(Mutex::new(CoolerSim::new()));
+        let stub = spawn_stub(stub_router(sim.clone())).await;
+        let (ctrl, _rx) = controller_for(&stub.url(), &[-10]).await;
+
+        ctrl.run_warmup("main-cam", -9.7).await;
+
+        assert_eq!(
+            sim.lock().unwrap().setpoints_written,
+            vec![-4.7, 0.3, 5.3, 10.0]
+        );
     }
 }

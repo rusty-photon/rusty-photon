@@ -7,6 +7,8 @@ rusty-photon install: packages put bytes on disk, services self-create their
 default configs, and doctor makes the result coherent. It audits **service
 facts** — ports, TLS, auth, service-to-service references, unit wiring — and
 never learns device usage (which camera is the guide cam belongs to `rp`).
+It reads `rp`'s power map only to tell a device that is powered off from
+one that is missing (§Powered-off devices).
 [ADR-016](../decisions/016-service-config-ownership-and-doctor.md) records
 why a standalone doctor, and not the installers or the services, wires
 what spans services.
@@ -40,10 +42,11 @@ graph LR
     hw["device surface<br/>/dev, sysfs, group db, udev rules<br/>(via rusty-photon-doctor-checks)"] -->|read-only probes| doctor
     svc_up["running Alpaca service<br/>/management/v1/configureddevices"] -->|HTTP query| doctor
     svc_down["installed, stopped service<br/>rusty-photon-&lt;svc&gt; doctor --json"] -->|shell-out| doctor
+    power["power box's driver<br/>/api/v1/switch/N/getswitch"] -->|HTTP query| doctor
     doctor --> report["report<br/>text or --json"]
 ```
 
-Six inputs, one output. A default run is read-only: config files are
+Seven inputs, one output. A default run is read-only: config files are
 parsed but never written, every service-manager interaction is a query
 (`list-unit-files`, `show`), never a verb, and every hardware probe is a
 stat, a directory listing, or a read-only inventory query — doctor never
@@ -52,7 +55,8 @@ contend for it). Only `--fix` and the `tls`/`auth` subcommands write —
 config files through `rusty_photon_config::save`'s atomic path, plus the
 pki tree (D6a) — and nothing ever runs a service-manager verb. Doctor's
 own network traffic is the HTTP probes of §Aggregation and §The fake-mount
-hazard and, on an ACME install, the name lookups of `dns.unresolvable` —
+hazard, the power-box reads of §Powered-off devices and, on an ACME
+install, the name lookups of `dns.unresolvable` —
 all made once, for the final report — plus the ACME order and the DNS
 provider's API calls, which only `tls issue --acme`, `tls flip-to-acme`
 and `tls renew` make.
@@ -81,7 +85,7 @@ config_gated = false
 
 # Optional: a file the service writes beside its config, holding runtime
 # state rather than configuration — star-adventurer-gti's mount state
-# record, pa-falcon-rotator's sync-offset record. `inventory.unknown-config`
+# record, pa-falcon-rotator's sync-offset record, ap-mount's state record. `inventory.unknown-config`
 # counts it as the service's own file instead of a misnamed config. A bare
 # file name.
 state_file = "star-adventurer-gti.mount-state.json"
@@ -106,7 +110,10 @@ usb_model = "UPBv2"                   # optional product-descriptor substring �
                                       # publishes "UPBv2 revA" while answering
                                       # `P#` with "UPB2_OK"
 serial_gate_pointer = "/transport/kind"  # optional: the serial checks apply only
-serial_gate_value = "usb"                # when this pointer holds this value
+serial_gate_value = "usb"                # when this pointer holds this value; an
+                                         # absent value counts as it, but for a
+                                         # config_gated service, which has no
+                                         # default transport
 ```
 
 Everything else is derived from the directory name: the config file is
@@ -127,11 +134,11 @@ Three guards keep the catalog honest:
    skip that service's whole TLS/auth diagnosis. Services declaring serial
    metadata extend the same test: the pointer resolves in their own default
    config shape and the declared defaults equal their `DEFAULT_SERIAL_PORT`
-   constants. The six config-gated services (below) assert `config_gated`
-   is `true` in the same test. `star-adventurer-gti` and `pa-falcon-rotator`
-   assert their declared `state_file` is the name of the record each writes
-   beside its packaged config: the mount state record and the sync-offset
-   record. A drifted copy fails that service's tests, not
+   constants. The config-gated services (below) assert `config_gated`
+   is `true` in the same test. `star-adventurer-gti`, `pa-falcon-rotator`
+   and `ap-mount` assert their declared `state_file` is the name of the
+   record each writes beside its packaged config: the mount state record,
+   the sync-offset record and the state record. A drifted copy fails that service's tests, not
    doctor's.
 2. **Doctor embeds the files at build time** and a doctor unit test asserts
    the embedded set parses, ports are unique, and the table matches the files.
@@ -143,12 +150,12 @@ Three guards keep the catalog honest:
    declared `usb_vendor` equals the `ATTRS{idVendor}` its own rule matches —
    one source of truth for the USB checks, drift-guarded against the rule.
    A third doctor unit test pins `config_gated` against the known set
-   (`calibrator-flats`, `focus-model`, `plate-solver`, `polar-align`,
-   `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
+   (`ap-mount`, `calibrator-flats`, `focus-model`, `guide-darks`, `plate-solver`,
+   `polar-align`, `session-runner`, `sky-survey-camera`) — unlike `usb_vendor`, this one
    is not measured from hardware, so a plain assertion is enough. Another
    pins the declared `state_file`s the same way: `star-adventurer-gti`'s
-   mount state record and `pa-falcon-rotator`'s sync-offset record are the
-   only ones.
+   mount state record, `pa-falcon-rotator`'s sync-offset record and
+   `ap-mount`'s state record are the only ones.
    Three further doctor unit tests pin every declared `usb_model` against a
    table of descriptors transcribed from the fleet's own buses (the Pi rig's
    sysfs `product`, rig2's bus-reported device description): each model must
@@ -167,7 +174,7 @@ USB identity declarations are measured from real hardware (the values a
 device reports on the bus), so the code-parity guard cannot cover them;
 the vendor-vs-rule assertion, the transcribed-descriptor table above, and the
 on-rig verification leg do.
-Every device-bearing service declares its identity. Three of them
+Every device-bearing service but `ap-mount` declares its USB identity. Three of them
 declare a VID:PID and deliberately no `usb_model`: `qhy-focuser` is a
 GigaDevice GD32 publishing the stock `GD32-CDC_ACM`, `star-adventurer-gti`
 is an STM32 publishing ST's stock `STM32 Virtual ComPort`, and
@@ -182,8 +189,13 @@ paths embed the unit's own serial number; the Gemini's CH340 has no serial
 number, so its `by-id` name is shared with every other such CH340 and the
 driver's own `>H#` handshake is what tells the hub from them
 ([gemini-powerbox-adv3-driver.md](gemini-powerbox-adv3-driver.md#device-identity)).
+`ap-mount` does not yet declare a USB identity: its controller's USB side
+has not been read from a bus, and stage A5 reads it from rig2 and records
+it ([the plan](../plans/astro-physics-mount.md#staging)). Until then it
+declares only the serial pointer, gated on `kind: "serial"`
+([ap-mount.md § Command line](ap-mount.md#command-line)).
 
-The catalog (23 packaged services):
+The catalog (26 packaged services):
 
 | Service | Class | Default port |
 |---|---|---|
@@ -204,12 +216,15 @@ The catalog (23 packaged services):
 | svbony-camera | alpaca | 11125 |
 | planetarium-bridge | alpaca | 11126 |
 | upbv2-driver | alpaca | 11127 |
+| guider | core | 11129 |
 | plate-solver | core | 11131 |
 | gemini-powerbox-adv3-driver | alpaca | 11132 |
+| ap-mount | alpaca | 11133 |
 | calibrator-flats | core | 11170 |
 | session-runner | core | 11171 |
 | polar-align | core | 11172 |
 | focus-model | core | 11173 |
+| guide-darks | core | 11174 |
 
 Doctor itself never appears in the catalog: it is a one-shot binary with no
 unit and no port. It also has no `pkg/` directory — the packaging rides
@@ -699,7 +714,7 @@ service-scoped where applicable so the report groups naturally.
 |---|---|---|
 | `inventory.unit-without-config` | warn | A `rusty-photon-*` unit is installed but `<svc>.json` does not exist. For a self-defaulting service that has never started (it self-creates config on first run) — or its state directory is wrong; for a `config_gated` service (§The derived catalog) it hard-requires a hand-written file and cannot start without one. The remedy names the actual `ConditionPathExists=` gate on Linux, else falls back to the catalog's `config_gated` flag (the only portable signal — Windows/macOS carry no equivalent fact) so the suggestion never wrongly claims a gated service self-creates. |
 | `inventory.config-without-unit` | warn | `<svc>.json` exists for a catalog service whose unit is not installed. Leftover from a removed package, or a hand-copied file. |
-| `inventory.unknown-config` | warn | A `*.json` in the config dir matches no catalog service, no service's declared `state_file` (`star-adventurer-gti.mount-state.json`, `pa-falcon-rotator.sync-offset.json`), and no known non-service file (`acme.json`; the `pki/` tree is ignored). Catches typo'd filenames that a service will silently never read. A state file is never flagged: the remedy, renaming or removing the file, would destroy the state the service keeps there. |
+| `inventory.unknown-config` | warn | A `*.json` in the config dir matches no catalog service, no service's declared `state_file` (`star-adventurer-gti.mount-state.json`, `pa-falcon-rotator.sync-offset.json`, `ap-mount.state.json`), and no known non-service file (`acme.json`; the `pki/` tree is ignored). Catches typo'd filenames that a service will silently never read. A state file is never flagged: the remedy, renaming or removing the file, would destroy the state the service keeps there. |
 | `inventory.unit-and-config` | ok | Unit installed and config present — the healthy pairing, reported so an empty report is never mistaken for a clean one. |
 
 ### Config parsing
@@ -734,7 +749,7 @@ The catalog gives each service one port, its top-level `server.port`.
 | Check | Status | Trigger |
 |---|---|---|
 | `units.failed` | fail | The service manager is holding a `rusty-photon-*` unit in a failed state — one row per unit, tagged with the catalog service when the unit runs one. Linux reads it from one `systemctl list-units --state=failed` query (a failed unit is loaded, so the listing sees it, and the alternative is an `is-failed` per unit); macOS reads brew's `error` status, which costs nothing extra. Windows leaves the fact ungathered — a Scheduled Task's last result lives outside `Win32_Service` — and the check then emits no row at all rather than a green one it cannot back up. The case that motivates it is the **renewal one-shot**: a daemon that dies is eventually noticed because nothing answers it, but `rusty-photon-renew` failing means only that certificates quietly stop renewing, and sentinel deliberately does not supervise it (supervising a job would restart-loop a failed 3am run), so its row names that consequence explicitly. Suggestion-only: doctor starts and resets no units. |
-| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, and focus-model — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same six services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
+| `units.config-gated` | fail | A unit is enabled but its `ConditionPathExists=` file is missing: installed, enabled, and silently inert. They are sky-survey-camera, plate-solver, calibrator-flats, session-runner, polar-align, focus-model, guide-darks and ap-mount — the catalog's `config_gated` services (§The derived catalog) — all of which hard-require a config file. Linux-only: the check reads the systemd fact directly; Windows/macOS installs of the same eight services are covered instead by `inventory.unit-without-config`'s `config_gated`-aware remedy. |
 | `sentinel.privilege-path` | fail | Sentinel's unit is installed and no rule under `/etc/polkit-1/rules.d/` or `/usr/share/polkit-1/rules.d/` (where the sentinel packages ship theirs) grants the `rusty-photon` user `org.freedesktop.systemd1.manage-units` for `rusty-photon-*` units — the packaged unit runs unprivileged with `NoNewPrivileges=yes`, so every restart sentinel attempts will be denied at the privilege boundary. The suggestion points at the scoped rule the sentinel deb and rpm ship under `/usr/share/polkit-1/rules.d/`, or one added under `/etc/polkit-1/rules.d/`. Detection is a heuristic (scan for the action id, unit prefix, and user literal in the rules files) and the detail says so. |
 
 ### Name joins
@@ -778,8 +793,13 @@ rp's `plate_solver.url`, `equipment.mount.guiding.url`,
 every `equipment.<kind>[].alpaca_url` entry including the singular
 `equipment.mount.alpaca_url`, the URL of each plugin
 registration rp dials — an event plugin's `plugins[].webhook_url`
-and a tool provider's `plugins[].mcp_server_url` — sentinel's
-`operation_watchdog.rp_url` and each Alpaca `monitors[]` entry —
+and a tool provider's `plugins[].mcp_server_url` — the guider's
+`devices.camera.alpaca_url` and `devices.mount.alpaca_url`, guide-darks'
+`guider.url`, sentinel's
+`operation_watchdog.rp_url` and each Alpaca `monitors[]` entry, and the
+MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`, the
+`mcp_server_url` of session-runner, calibrator-flats, focus-model,
+guide-darks and polar-align, and session-runner's `events_url` when set —
 against the *target's* `server.tls`/`server.auth`: whether the URL's
 scheme, the client's CA trust and its credential match what the target
 serves. Without the join, a provisioning pass that turns a target TLS-on
@@ -807,8 +827,8 @@ reaches the join exactly as the config spells it.
 
 | Check | Status | Trigger |
 |---|---|---|
-| `joins.client-transport` | fail | Any of: the client's scheme doesn't match the target's `server.tls` state (`http` against a TLS-on target, or `https` against a plain-HTTP one) — the connection fails outright; the target's certificate **is** the ACME wildcard while the client's host is loopback — the wildcard's only SAN is `*.<domain>`, so hostname verification fails no matter the scheme; or the scheme matches, the target's certificate is doctor's self-signed CA (not the publicly-trusted ACME wildcard — judged the way `tls.expiry` distinguishes them, by the resolved cert file's name), and the client has no CA-trust field pointed at it (ui-htmx's per-target `ca_cert_path`; rp's and sentinel's single top-level `ca_cert`) — the TLS handshake fails validation. All grade `fail`, mirroring `tls.paths`: a definite break, not a hardware-style installed/enabled split. |
-| `joins.client-auth` | warn | The target has `server.auth` set and the client's credential is absent or does not verify (Argon2id) against it — every request 401s. Mirrors `auth.mismatch`'s severity and its asymmetry: an **absent** credential is fix-eligible (the correct value is derivable), a **present but wrong** one is suggestion-only (hand-set credentials are operator intent, so doctor points at `doctor auth rotate`). sentinel's own `service_auth`/`operation_watchdog.rp_url` pair is `auth.mismatch`'s territory already, not this check's — only targets with their own credential field (ui-htmx's `rp` block, each Alpaca monitor's `auth`, rp's `plate_solver.auth` / `equipment.mount.guiding.auth`, every `equipment.<kind>[].auth` / `equipment.mount.auth`, and each `plugins[].auth`) are judged here. |
+| `joins.client-transport` | fail | Any of: the client's scheme doesn't match the target's `server.tls` state (`http` against a TLS-on target, or `https` against a plain-HTTP one) — the connection fails outright; the target's certificate **is** the ACME wildcard while the client's host is loopback — the wildcard's only SAN is `*.<domain>`, so hostname verification fails no matter the scheme; or the scheme matches, the target's certificate is doctor's self-signed CA (not the publicly-trusted ACME wildcard — judged the way `tls.expiry` distinguishes them, by the resolved cert file's name), and the client has no CA-trust field pointed at it (ui-htmx's per-target `ca_cert_path`; the single top-level `ca_cert` of rp, the guider and sentinel; each MCP client's `ca_cert` beside its `service_auth` pair) — the TLS handshake fails validation. All grade `fail`, mirroring `tls.paths`: a definite break, not a hardware-style installed/enabled split. |
+| `joins.client-auth` | warn | The target has `server.auth` set and the client's credential is absent or does not verify (Argon2id) against it — every request 401s. Mirrors `auth.mismatch`'s severity and its asymmetry: an **absent** credential is fix-eligible (the correct value is derivable), a **present but wrong** one is suggestion-only (hand-set credentials are operator intent, so doctor points at `doctor auth rotate`). sentinel's own `service_auth`/`operation_watchdog.rp_url` pair is `auth.mismatch`'s territory already, not this check's, and no check judges an MCP client's `service_auth` pair against rp's `server.auth` — only targets with their own credential field (ui-htmx's `rp` block, each Alpaca monitor's `auth`, rp's `plate_solver.auth` / `equipment.mount.guiding.auth`, every `equipment.<kind>[].auth` / `equipment.mount.auth`, each `plugins[].auth`, and the guider's `devices.camera.auth` / `devices.mount.auth`) are judged here. |
 
 **What `--fix` can and cannot rewrite.** ui-htmx's `rp` block carries
 `base_url` + `auth` + `ca_cert_path`, so both checks are fully
@@ -863,12 +883,34 @@ those two entry types alone, so walking by field would file a transport
 verdict on a URL rp never calls and offer to write a credential rp never
 reads. That scope mirrors rp's own `config::EVENT_URL_FIELD` /
 `config::TOOL_PROVIDER_URL_FIELD`; the two must agree, or doctor advises
-a fix rp ignores. A CA-trust gap is
+a fix rp ignores. The guider's two device clients have rp's equipment
+shape: each `devices.<kind>.alpaca_url` carries its own `auth`, and both
+trust the guider's single top-level `ca_cert` (its `wire_auth: false` row
+of `CLIENT_WIRING`), so both checks are fully fix-eligible there too, the
+credential written at `/devices/camera/auth` or `/devices/mount/auth`. A
+device the guider does not name yet has no `alpaca_url` and joins
+nothing. A CA-trust gap is
 always reported once a target's certificate is self-signed and the
 client's CA field is absent, regardless of whether doctor's own
 `pki/ca.pem` exists locally yet — only the *fix* is gated on that file's
 presence, so a from-scratch config dir (TLS provisioned before the CA leg
 ever ran) still surfaces the gap instead of silently skipping it.
+
+The MCP clients carry their URL of rp beside the shared
+`service_auth`/`ca_cert` pair the provisioning pass writes, so their
+registry entries come from that pass's `CLIENT_WIRING` table: the
+CA-trust field this join fixes is the `ca_cert` that `plan_client_wiring`
+writes (`/rp/ca_cert` for planetarium-bridge, `/ca_cert` for the rest),
+and the two cannot name different fields. `joins.client-transport` is
+fully fix-eligible for them: the scheme is rewritten in place and the
+`ca_cert` written from the resolved pki tree. The scheme rewrite is what
+puts the pair to use — `rp-mcp-client` sends the credential only over
+`https://`, verified against that `ca_cert` on a self-signed install and
+against the platform roots on an ACME one, where no `ca_cert` is written
+([ADR-027](../decisions/027-mcp-credentials-ride-https-verified-by-pin-or-platform-roots.md)),
+and a TLS-only rp refuses the plain-HTTP connection anyway.
+They carry no per-target credential, so `joins.client-auth` files
+nothing for them; an absent pair is the provisioning pass's to write.
 
 On an ACME install the hostname-verification leg's fix rewrites the
 loopback host onto the target's public name `<svc>.<domain>`. For
@@ -966,11 +1008,13 @@ every service whose serial gate is open: it holds no fact about any
 service's device for unit state to weigh, and a warning would let doctor
 exit 0 having checked nothing. A device absent from the bus, and a COM port
 absent from a listing that was read (an empty one included), keep the rule
-above.
+above, unless the power-box output that feeds the device reads off: then
+the device is powered off, not missing, and the check is `ok`
+(§Powered-off devices).
 
 | Check | Platforms | Trigger |
 |---|---|---|
-| `hardware.serial-node` | Linux, macOS, Windows | The effective serial device — the config value at the catalog's `serial_pointer`, else the platform's declared default — does not exist, or exists but is not a character device (Unix). On Windows: the configured name is not among the host's present COM ports (compared without regard to ASCII case; the detail lists them, or says `none present`). **When the COM-port listing could not be read the check fails, whatever the unit's state, and reports that instead of an absence**, naming the failure and calling it a fault on the host; its suggestion stays on the host — find the port under *Ports (COM & LPT)* in Device Manager (repointing the config if it is listed under another name), fix what the reason names, re-run doctor — and never says to plug the device in: a listing that could not be read says nothing about whether the device is attached. A service with a `serial_gate_pointer` participates only while its config holds the gate value (star-adventurer-gti on `kind: "udp"` has no serial device to check — the same pointer is a UDP port number there). |
+| `hardware.serial-node` | Linux, macOS, Windows | The effective serial device — the config value at the catalog's `serial_pointer`, else the platform's declared default — does not exist, or exists but is not a character device (Unix). On Windows: the configured name is not among the host's present COM ports (compared without regard to ASCII case; the detail lists them, or says `none present`). **When the COM-port listing could not be read the check fails, whatever the unit's state, and reports that instead of an absence**, naming the failure and calling it a fault on the host; its suggestion stays on the host — find the port under *Ports (COM & LPT)* in Device Manager (repointing the config if it is listed under another name), fix what the reason names, re-run doctor — and never says to plug the device in: a listing that could not be read says nothing about whether the device is attached. A service with a `serial_gate_pointer` participates only while its config holds the gate value (star-adventurer-gti on `kind: "udp"` has no serial device to check — the same pointer is a UDP port number there, and ap-mount on `kind: "tcp"`, where it is the controller's TCP port). An absent value counts as the gate value, the default transport, except for a `config_gated` service: with no default transport, and no device opened without a config, ap-mount participates only while its config names `kind: "serial"`. No check judges whether a network device answers: doctor makes no connection to one (§Architecture). |
 | `hardware.serial-access` | Linux (packaged) | The node exists but the `rusty-photon` user cannot open it, judged from the node's owner/group/mode and the identity the kernel actually grants the process: the user's uid/gid, the unit's `SupplementaryGroups=`, **and** the account's own supplementary memberships from the group database — systemd initializes the process group list from the union, so a node openable only via an account-level membership passes, with the granting mechanism named in the detail (the packaged intent is the unit file; account-level grants are host-local state worth seeing). The fail suggestion distinguishes a membership neither source confers (add `SupplementaryGroups=` to the unit) from a mode/ownership problem (udev-rule surgery). |
 | `hardware.usb-device` | Linux, macOS, Windows | No device on the bus matches the service's declared USB identity: `usb_vendor`, plus `usb_product` when declared, plus `usb_model` as a substring of the product descriptor the device publishes on the bus, when declared. The substring is what makes the check honest for devices behind generic bridge chips — the four Pegasus devices all report FTDI's `0403:6015` and the FP2 reports the RP2040's `2e8a:000a`, so VID:PID alone would confuse "the Falcon is plugged in" with "the PPBA is plugged in". The declared value must come from an observed descriptor: a device's serial protocol may name it differently (the UPBv2 answers `P#` with `UPB2_OK` and publishes `UPBv2 revA`), and a model taken from the protocol side matches nothing, which this check can only report as an absent device. The match runs over the **inventory** — working devices only. When no working device matches but a **fault** does (the scan found the device but it is not working — no driver, failed to start, disabled), the detail says so, naming the fault's record and reason instead of the unplugged-cable wording, and the check is **always `warn`**, whatever the unit's state: doctor does not fail because a device is not working, only because the scan failed. A working match takes precedence over a fault, so a dead twin never hides a live device. **When the USB inventory is unavailable the check fails and reports that instead of an absence**, naming the collector failure: a scan that could not run says nothing about whether the device is plugged in, and reporting "not on the bus" from a failed scan sends the operator to look at a cable when the fault is on the host. |
 | `hardware.usb-fault` | Linux, macOS, Windows | Host-level, one `warn` per fault the USB scan reported — a record on the bus that is not a working device (see "USB inventory" above for what makes one on each platform): the record's platform name, plus the ids and location it carries when the name does not already spell them out, and the reason. **Always `warn`, never `fail`**, whatever units are enabled: the fault is left out of the inventory, every working device is still inventoried and judged, and the operator decides whether the dead device matters — a service that needs it is already reported by its own `hardware.usb-device` check. Nothing is reported when there are no faults, or when the scan failed (a failed scan reports no faults). |
@@ -1012,7 +1056,7 @@ the camera drivers with device claims:
 
 | Check | Services | Trigger |
 |---|---|---|
-| `config.full-shape` | all | The service's config file does not survive the service's **own typed load path** — the same parse a start would perform, `deny_unknown_fields` included, so a typo'd key anywhere in the file is named here (the detail carries serde's path and message). Central doctor knows only the shared blocks; the binary that owns the shape validates all of it. An absent file is `ok` — most services write their defaults on first start, config-gated ones stay inert, and either way there is nothing to validate (central doctor's inventory and `units.config-gated` checks own that judgment). |
+| `config.full-shape` | all | The service's config file does not survive the service's **own typed load path** — the same parse a start would perform, `deny_unknown_fields` included, so a typo'd key anywhere in the file is named here (the detail carries serde's path and message). Central doctor knows only the shared blocks; the binary that owns the shape validates all of it. `session-runner` adds the checks its start applies to a parsed file, its `night` block's ([session-runner.md § `night` configuration](session-runner.md#night-configuration)), so its check fails exactly the files its start refuses. An absent file is `ok` — most services write their defaults on first start, config-gated ones stay inert, and either way there is nothing to validate (central doctor's inventory and `units.config-gated` checks own that judgment). |
 | `hardware.sdk-devices` | qhy-camera, zwo-camera, zwo-focuser | The SDK cannot see the hardware: enumeration (`ScanQHYCCD`, the ASI/EAF list calls) errors (`fail` — with the D4 `hardware.usb-device` check this splits "not on the bus" from "on the bus but the SDK is blind", which is the firmware/driver signature), or enumerates zero devices (`warn` — the binary cannot see unit state, so unplugged-on-purpose and unplugged-by-accident are indistinguishable here; the D4 checks carry the unit-aware severity). `ok` lists the models the SDK reports. **Enumeration only, never an open** — an open against a device the running service holds is the camera-lock class of bug, and the subcommand must stay safe to run by hand at any time. |
 | `usb-devices.resolve` | qhy-camera, zwo-camera, svbony-camera, with a `usb_devices` list | Each listed entry, judged from this run's own USB scan, SDK enumeration and join — what a start would serve now, not what a running instance holds, since placement is not watched. `ok` once, counting the entries, when every one resolves to a camera; a `warn` per entry a placeholder would hold, with the placeholder's reason: a fault at the port, the device that is there instead, a look-alike, an unrecognised model, or no working camera on the port. `fail` when the USB scan failed — every listed number would be a placeholder — naming the collector's error. An empty list registers nothing and resolves nothing: `ok`, saying so. A camera the driver would fail to open (a ZWO camera's identity read, a QHY camera's CFW probe) is not visible here, because the run opens nothing: the driver's `warn!` and the placeholder's connect error report it. |
 | `usb-devices.unlisted` | the same, with a list | One `ok` per camera the join placed on a port no entry lists, naming its port and model, so a camera moved to another port shows here while its old number's `usb-devices.resolve` warns. An empty list names every placed camera. Nothing when every placed camera is listed. Being `ok`, it is counted rather than printed by the text report (§Report): `--json` carries it, and `--devices`' rows show the same cameras as `not listed`. |
@@ -1145,6 +1189,128 @@ carry the binary path (BDD points it at a stub that emits a canned
 report), and the HTTP probe targets whatever port the staged config
 declares, so a scenario can stand up a stub management endpoint.
 
+## Powered-off devices
+
+A rig on the daily power cycle keeps its devices off whenever nothing
+needs them, so in the day a device missing from the bus is the normal
+case, not a fault
+([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
+decision 9). Before doctor reports a device missing, it reads the
+power-box output that feeds the device, from the box's own driver, and
+judges the check by what it reads:
+
+- **Off:** the check is `ok`. Its detail says the device is powered off
+  and names the output that reads off, ahead of what the check found.
+- **On:** the check keeps its verdict, since the device should be there,
+  and its detail adds that the output reads on.
+- **Not read:** the check keeps its verdict, and its detail adds why the
+  output could not be read. A power box doctor cannot read says nothing
+  about the device.
+
+The reading needs no schedule and keeps no state, so it holds after an
+`rp` restart, and a device that dies in the day on an output that reads
+on is reported at once.
+
+### The checks it covers
+
+Each check below has one verdict that a device is missing, and the
+reading judges that verdict alone:
+
+| Check | The verdict | The devices looked up |
+|---|---|---|
+| `hardware.usb-device` | No working device on the bus matches the service's identity | Every roster device on the service |
+| `hardware.serial-node` | The serial device does not exist, or the COM port is not among the host's | Every roster device on the service |
+| `hardware.sdk-devices` | The SDK enumerates zero devices | Every roster device on the service |
+| `usb-devices.resolve` | No working camera is enumerated on a listed entry's port | The roster camera at the entry's number |
+| `service.devices` | A placeholder holds a listed number, on a port where the host's USB scan shows no working device | The roster device of the placeholder's type at its number |
+
+Every other verdict of these checks keeps its own: a scan or listing that
+could not run, a device on the bus that is not working, a node that is
+not a character device, an SDK enumeration that errors, and a listed port
+that holds another device, a look-alike or a model the driver does not
+know each say something a cut output does not explain.
+
+A placeholder stands in for a camera, or a camera's wheel, that its
+driver could not place when it started, and a camera that was off then is
+one: its driver serves the placeholder until the driver restarts. So a
+placeholder whose device's output reads off is reported as powered off,
+and its detail says that dusk's `power_up`, which restarts the service
+once the output is on, places a camera (or wheel) that was only off
+([session-runner.md § Night Schedule](session-runner.md#night-schedule)).
+A placeholder whose port the host's USB scan shows holding a working
+device is not judged: that device is on the bus, so the placeholder
+holds the port for a reason a cut output does not explain, and the
+driver's `doctor --devices` names it.
+
+### Finding a device's outputs
+
+Doctor reads both halves of the lookup from `rp`'s config
+([rp.md § The power map](rp.md#the-power-map)):
+
+- **The roster:** each device's `id`, `alpaca_url` and `device_number`
+  (0 when the entry leaves it out, as `rp` reads it), under
+  `equipment.<kind>[]`, and the mount's under `equipment.mount`, whose id
+  is `mount`. A device is on a service when its `alpaca_url`
+  joins that service by the client-target joins' rule (§Client-target
+  joins, **Resolution**): a loopback host, or on an ACME install the
+  service's own `<svc>.<domain>`, at the service's effective port. A
+  device on another host is on no service doctor scans. Its kind gives
+  its ASCOM device type (`cameras` a `Camera`, `filter_wheels` a
+  `FilterWheel`, the mount a `Telescope`, and so on), which a check about
+  one device matches, ignoring ASCII case, together with its number.
+- **The power map:** `equipment.switches[].outputs[]`, each output's
+  `name` and the roster ids in its `devices`.
+
+A device is powered off when an output that lists it reads off. A device
+may sit on several outputs, its 12 V on one and the hub its USB runs
+through on another, and a cut of either can take it off the bus, so one
+output reading off is enough. A check about the whole service is `ok`
+only when every roster device on the service is powered off: a device
+whose outputs read on, or one the power map puts on no output, should
+still be there, and the detail names it. A check none of whose devices
+the power map puts on an output, and one whose service no roster device
+is on, keep their verdict with nothing added: there is no output to read.
+
+### Reading an output
+
+Doctor reaches the power box's driver as `rp` does: at the `switches[]`
+entry's `alpaca_url` and `device_number`, with the entry's `auth`, else
+the observatory credential, and for `https` trusting doctor's CA on a
+self-signed install and the platform store on an ACME one, as the
+fake-mount probe connects. Over the Alpaca API it asks `maxswitch`, then
+`getswitchname` for each switch until one names the output exactly, as
+`rp` matches names, then `getswitch`. Each request is bounded by the
+devices probe's 15 s deadline (§Aggregation).
+
+An output is not read, and its detail says which, when:
+
+- the entry's URL does not parse;
+- a request fails or outruns its deadline;
+- an answer is not a success, or does not parse;
+- the driver answers with an Alpaca error. A driver that is not
+  connected answers `0x407`. Doctor never writes `Connected`: a default
+  run is read-only, and `Connected` is shared by every client of the
+  device. `rp` keeps its power boxes connected;
+- no switch carries the output's name.
+
+Each output is read at most once in a run, and only for a check that
+needs it, so on a rig whose devices are all present doctor sends a power
+box nothing. The reading runs once, for the final report, after the
+aggregation probes, whose merged checks it reads. Like them, it never
+runs on a `--fix` round.
+
+### Per-service checks
+
+A per-service doctor knows nothing of `rp`'s config. Central doctor
+applies the reading to the checks it merges, and a per-service doctor run
+by hand reports a missing device as it always does. A check whose verdict
+is a missing device carries `absent` in the report (§Report): `{}` when
+the verdict is about the service's device, `{device_type,
+device_number}` when it is about one device. Central doctor finds the
+checks to judge by that field, its own included, and never by their
+wording. A report from a binary that predates the field carries none, and
+its checks are merged as they are.
+
 ## Repair — `--fix` (D3)
 
 `doctor --fix` runs the same diagnosis, applies every **machine-applicable
@@ -1259,12 +1425,13 @@ can write **both forms everywhere they belong**:
   each client trusts. The blocks are of two kinds:
   - the shared `service_auth` pairs, written by the provisioning pass
     (`CLIENT_WIRING`): sentinel's, the MCP clients' (session-runner,
-    calibrator-flats, focus-model, polar-align) and planetarium-bridge's
-    under its `rp` block;
+    calibrator-flats, focus-model, guide-darks, polar-align) and
+    planetarium-bridge's under its `rp` block;
   - the per-target `auth` blocks beside a client's address of another
     local service, written by `joins.client-auth`'s fix
     (§Client-target joins): rp's equipment entries, plate solver, guider
-    and plugins, ui-htmx's `rp` target, and sentinel's monitors.
+    and plugins, the guider's devices, guide-darks' guider, ui-htmx's
+    `rp` target, and sentinel's monitors.
 
 `rp` has no shared pair. The provisioning pass gives it only the CA path,
 into its own top-level `ca_cert` (rp.md §Configuration), which an
@@ -1330,7 +1497,7 @@ against the rest of the fleet:
    `ca_cert` would disable the platform roots the client needs. The
    client set is the `CLIENT_WIRING` table (`provision/mod.rs`):
    sentinel / session-runner / calibrator-flats / focus-model /
-   polar-align carry the pair top-level, planetarium-bridge nests it
+   guide-darks / polar-align carry the pair top-level, planetarium-bridge nests it
    under its `rp` block (`/rp/service_auth`, `/rp/ca_cert` — planned
    only while that parent object exists, since fix ops never create
    intermediate structure),
@@ -1724,6 +1891,11 @@ aggregated report.
   what a real run would write, distinct from `fixes_applied` because
   nothing was. Omitted when empty, tolerated as an unknown field by
   older consumers — the same permissive contract as everything else.
+- `absent` (per check, omitted when not set) marks a check whose verdict
+  is a missing device: `{}` when the verdict is about the service's
+  device, `{"device_type": "Camera", "device_number": 0}` when it is about
+  one device. Central doctor reads it to look up the device's power
+  (§Powered-off devices), and a check the reading turns `ok` keeps it.
 
 `ok` checks are included (an empty report is indistinguishable from a doctor
 that skipped everything); the text renderer summarizes them, prints
@@ -1794,7 +1966,9 @@ unattended — not configuration of doctor's own behavior.)
   (including rp's shared top-level `ca_cert`), absent-vs-wrong credential
   handling, rp's plate-solver/guider `joins.client-auth` fix-eligible path
   (writing the observatory credential to `plate_solver.auth` /
-  `equipment.mount.guiding.auth`), a non-loopback host resolving to
+  `equipment.mount.guiding.auth`), each MCP client's URL of rp joined at
+  its `CLIENT_WIRING` pointer with no `joins.client-auth` beside it, a
+  non-loopback host resolving to
   nothing, and that the scheme- and host-rewrite helpers never introduce
   the trailing slash a URL-parser round trip would. For the ACME name join
   and host rewrite: the resolver joins exactly `<svc>.<domain>` for the
@@ -1812,7 +1986,14 @@ unattended — not configuration of doctor's own behavior.)
   fixes carry the derived values and respect present ones; the staging
   downgrade holds for every check in the family; and the DNS judgment is
   case-insensitive and driven by staged or gathered facts, with the resolver
-  helper tested against deterministic names only.
+  helper tested against deterministic names only. For powered-off
+  devices: a roster device's join to a service and its device type, one
+  output reading off for a device on two, the every-device rule for a
+  check about the service, a device on no output, a check with no device
+  on an output left as it is, the reading against a stub driver (off, on,
+  an Alpaca error, a name no switch carries, an answer that does not
+  parse), and `absent` on each verdict the reading covers and on no
+  other.
 - **BDD** (`services/doctor/tests`, built with the `mock` feature) — seed a
   scratch config dir and a platform-facts file with known-broken states (port
   collision, dangling watchdog service, sentinel's retired `services` map, unparseable JSON,
@@ -1846,7 +2027,13 @@ unattended — not configuration of doctor's own behavior.)
   stub binaries (canned report, canned garbage, canned clap error for the
   skew case) and the HTTP probe at a stub management endpoint; assert the
   merge, the `service` attribution, and that a degraded probe warns
-  instead of failing.
+  instead of failing. For powered-off devices: staged hardware facts, an
+  `rp` config with a power map and a stub power box. A device missing
+  from the bus or its node whose output reads off is `ok`, one whose
+  output reads on or whose box does not answer keeps its verdict, a stub
+  per-service doctor's check that carries `absent` and an active
+  service's placeholder are judged the same way, and a rig whose devices
+  are present sends the box nothing.
 - **Per-service BDD** — the subcommand itself follows the smoke-suite
   convention of `bdd-infra`'s tls-auth smoke: one scenario per service asserting
   `doctor --json` exits 0 on a valid config and exits 1 naming the key on

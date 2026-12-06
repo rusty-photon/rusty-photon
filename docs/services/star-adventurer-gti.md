@@ -375,10 +375,13 @@ same reason as below.
 
 The refcount is read without the acquire lock, so a client can attach
 while the halt is still going out. That cannot stop a mount someone is
-driving: a first client during a reconnect is handed a session
+driving: an `acquire()` during a reconnect is handed a session
 deliberately, so its first request can answer "reconnecting" rather than
 a misleading shutdown error, and the reconnect flag stays set until the
-attempt returns. A client inside that window therefore cannot have put a
+attempt returns. The device itself refuses a `Connected = true` while
+the transport reconnects ([§Connection Lifecycle](#connection-lifecycle)),
+so the clients that can attach then are a watcher's own acquire and a
+connect that read the flag just before it was set. A client inside that window therefore cannot have put a
 slew on the wire, because every request it makes is refused until the
 halt has already landed.
 
@@ -686,7 +689,7 @@ Every property/method on `ITelescopeV3`, what the driver returns, and why.
 | Property | Implementation |
 |---|---|
 | `RightAscension` | from current RA-axis encoder + LST + sync offset. The encoder is the background-poll sample **carried forward to the read instant** at the axis' commanded rate, so it pairs with an LST taken at the same instant — see [§Encoder samples and the read instant](#encoder-samples-and-the-read-instant) |
-| `Declination` | from current Dec-axis encoder + sync offset |
+| `Declination` | from current Dec-axis encoder + sync offset. The celestial equator reads `0.0` on either pier side, never `-0.0` — on the counterweight-up side it sits at the Dec encoder's wrap, `−180°`, which the through-the-pole reflection would otherwise turn into a negative zero |
 | `Azimuth` | derived from RA/Dec + site lat/lon + LST |
 | `Altitude` | derived as above |
 | `TargetRightAscension` | last `SlewToCoordinatesAsync` / `SlewToTargetAsync` target; `INVALID_OPERATION` if not set |
@@ -694,7 +697,7 @@ Every property/method on `ITelescopeV3`, what the driver returns, and why.
 | `Slewing` | `true` while either axis status (`:f`) reports running in Goto mode; cleared when both stop |
 | `Tracking` | driver-state mirror of last `Tracking` setter |
 | `TrackingRate` | always `Sidereal` in MVP |
-| `GuideRateRightAscension` | RA guide rate (deg/sec). In-memory mirror of the last `SetGuideRateRightAscension` write, default `0.5 × SIDEREAL_DEG_PER_SEC ≈ 0.00209` (i.e. fraction = 0.5 of sidereal). Re-initialised to the default on each `Connected = true`. |
+| `GuideRateRightAscension` | RA guide rate (deg/sec). In-memory mirror of the last `SetGuideRateRightAscension` write, read back exactly as written; default `0.5 × SIDEREAL_DEG_PER_SEC ≈ 0.00209` (i.e. fraction = 0.5 of sidereal). Re-initialised to the default on each `Connected = true`. |
 | `GuideRateDeclination` | Dec guide rate (deg/sec). Same shape as RA; settable independently per ASCOM. |
 | `IsPulseGuiding` | `true` if either axis has an in-flight pulse (`pulse_guiding.ra || pulse_guiding.dec`); see [§PulseGuide lifecycle](#pulseguide-lifecycle) for the per-axis flag semantics. |
 | `AtPark` | driver-state flag; set by `Park`, cleared by `Unpark` and by any motion command. Survives a disconnect and a reload, not a process restart — see [§What a reload keeps](#what-a-reload-keeps) |
@@ -730,9 +733,9 @@ Every property/method on `ITelescopeV3`, what the driver returns, and why.
 | `FindHome()` | `NOT_IMPLEMENTED` |
 | `MoveAxis(*)` | `NOT_IMPLEMENTED` |
 | `PulseGuide(direction, duration)` | rate change on the targeted axis for `duration`; returns once the new rate is on the wire, with a watcher task left to restore it. An East/West pulse on a tracking RA axis changes the step period of the running motor (`:I1`) and never stops it; every other pulse starts its axis from rest. Refuses when parked / disconnected / slewing / same-axis pulse already in flight / RA running a goto. `duration = 0` is a no-op success. See [§PulseGuide lifecycle](#pulseguide-lifecycle) for the wire paths. |
-| `SetGuideRateRightAscension(deg_per_sec)` | validate `(0, SIDEREAL_DEG_PER_SEC)` exclusive; store as fraction = `deg_per_sec / SIDEREAL_DEG_PER_SEC`. Out-of-range → `INVALID_VALUE`. |
+| `SetGuideRateRightAscension(deg_per_sec)` | validate `(0, SIDEREAL_DEG_PER_SEC)` exclusive; store `deg_per_sec` as written (a pulse derives its fraction of sidereal, `deg_per_sec / SIDEREAL_DEG_PER_SEC`, from it). Out-of-range → `INVALID_VALUE`. |
 | `SetGuideRateDeclination(deg_per_sec)` | same shape as RA. |
-| `Action(name, parameters)` | `ACTION_NOT_IMPLEMENTED` for every name: the driver has no custom Actions. The recovery is on the mount's setup page ([§Recovery on the mount's setup page](#recovery-on-the-mounts-setup-page)). |
+| `Action(name, parameters)` | `ParkMatchesPowerUpPose` answers, read-only, whether a power cut and the next power-up leave the mount where it parks ([§`ParkMatchesPowerUpPose`](#parkmatchespoweruppose)); `ACTION_NOT_IMPLEMENTED` for every other name. No Action moves the mount: the recovery is on the mount's setup page ([§Recovery on the mount's setup page](#recovery-on-the-mounts-setup-page)). |
 
 #### Host-clock dependency for LST-using reads
 
@@ -1280,6 +1283,50 @@ the next reconnect without restarting the driver. After load the
 in-memory target is fixed for the session unless `SetPark` or an
 anchoring sync updates it (see
 [§Park persistence](#park-persistence)).
+
+#### `ParkMatchesPowerUpPose`
+
+`session-runner`'s night schedule parks the mount at dawn and cuts its
+power, and powers it up again at dusk. The power-up seeds the frame at
+`unpark_from_ap_position`'s pose only when the mount state record says
+the mount came to rest there
+([§The mount state record](#the-mount-state-record)), so a cut keeps the
+mount's pose only when it parks at that pose. The read-only custom
+Action `ParkMatchesPowerUpPose`, which takes no parameters and ignores
+any it is sent, answers whether it does, as a JSON string:
+
+```json
+{"matches": true, "power_up_pose": "ap_park_3",
+ "power_up_ticks": {"ra": -907200, "dec": 725760},
+ "park_target_ticks": {"ra": -907200, "dec": 725760}}
+```
+
+- `power_up_pose` is the `unpark_from_ap_position` name the
+  configuration file holds when the Action answers, which is the pose
+  the next power-up seeds, and `power_up_ticks` its encoder pair for the
+  configured latitude and the handshake's counts per revolution: `null`
+  for `ap_park_0`, which asserts no pose. A file that cannot be read
+  fails the Action.
+- `park_target_ticks` is the park target the driver holds when it
+  answers: the one the connect resolved
+  ([§Park-target resolution](#park-target-resolution)), or the one a
+  `SetPark` or an anchoring sync has put in its place since. It is `null`
+  when an axis has none, as for an unanchored frame without a raw
+  override, or a position lost or awaiting its power-up check.
+- `matches` is `true` only when both pairs are present and equal on both
+  axes. A `SetPark` capture, raw `park_*_ticks`, or a `preferred_ap_park`
+  other than the power-up pose makes it `false`.
+
+The Action moves nothing and writes nothing (tenet 3): it reads the
+configuration file and what the driver holds, and sends nothing to the
+mount. It answers
+`NOT_CONNECTED` while the mount is not connected, because the park target
+is resolved on connect. `SupportedActions` lists it as
+`ParkMatchesPowerUpPose`, and its name is matched without regard to case,
+as every ASCOM Action name is. `rp` reports its answer as `get_park_state`'s
+`park_matches_power_up_pose`, and the night schedule leaves the mount's
+output on at dawn unless it reads `true`
+([session-runner.md § Night Schedule](session-runner.md#night-schedule)).
 
 ### Park persistence
 
@@ -1861,13 +1908,18 @@ The 24-bit `:I` payload bounds the slowest expressible rate at
 on Dec. A guide rate below the pulsed axis' floor is rejected with
 `INVALID_VALUE`.
 
-**Guide-rate fraction validation.** Internal storage is two fractions
-in `(0.0, 1.0)` open interval (RA and Dec independently). The
+**Guide-rate fraction validation.** A pulse works with the guide rate
+as a fraction of sidereal in the `(0.0, 1.0)` open interval (RA and
+Dec independently). The
 exclusive upper bound matters: `fraction = 1.0` makes East's
 `rate_factor = 0`, which divides by zero in the period formula. INDI
 clamps at 0.9 for the same reason. ASCOM clients see deg/sec through
 `GuideRateRightAscension` / `GuideRateDeclination`; the setter
-validates `(0, SIDEREAL_DEG_PER_SEC)` and converts to fraction.
+validates `(0, SIDEREAL_DEG_PER_SEC)` and stores the deg/sec value as
+written, and each pulse divides it by `SIDEREAL_DEG_PER_SEC` for its
+fraction. Storing the fraction instead would read a rate back through
+a divide and a multiply, which changes the last bit of some values —
+`0.001125` would read `0.0011249999999999997`.
 
 ### Side-of-pier
 
@@ -1952,12 +2004,23 @@ also flips on its own while tracking. Two fields:
   first tick where `mech_HA ≥ offset`, so enabling tracking with the
   mount already past the offset fires it from wherever the mount is.
   Every position in `[offset, guard_entry)` therefore has to flip to a
-  destination outside the zone. With the shipped zone that works out
-  to `[−0.95, +0.90)`, but the conditions are evaluated against both
+  destination outside the zone. For a zone `(x, 12 − x)` that works
+  out to `[−x, x − margin)` — `[−0.95, +0.90)` with the shipped
+  zone — but the conditions are evaluated against both
   zone bounds rather than presuming the `(x, 12 − x)` shape —
   `cw_exclusion_zone` accepts any `-12 ≤ min < max ≤ 12`, and off that
   shape a presumed band both rejects reachable offsets and admits
-  unreachable ones. Fail either condition and the auto-flip does not
+  unreachable ones. The bounds are the decimal values the config
+  states: the points the rule derives — the guard entry and the
+  flipped destinations — are rounded to the nearest 10⁻⁹ h (3.6 µs)
+  before they are compared, so `−1.12 + 12` compares as `10.88`, not
+  as `f64`'s `10.879999999999999`, which lies just inside a zone that
+  ends at `10.88`; and `0.2 − 0.05` compares as `0.15`, not as
+  `0.15000000000000002`, which would leave an offset of `0.15` short
+  of the guard entry. The rounding is thousands of times finer than
+  the encoder's step (`24 h / CPR` ≈ 6.6 × 10⁻⁶ h on the GTi's RA
+  axis), so it settles only comparisons between points the mount
+  cannot tell apart. Fail either condition and the auto-flip does not
   fire late, it never fires at all, so the config is refused at load
   (and on a setup-page save) rather than leaving
   `auto_flip.enabled = true` as a setting that does nothing. The
@@ -3267,10 +3330,10 @@ permits: the Stop is stop-class, the reset writes counters on a mount it
 found still, and no path from startup, connect, a save or a supervisory
 transition reaches either.
 
-The driver has no custom Actions: `SupportedActions` is empty, and every
-`Action` answers `ACTION_NOT_IMPLEMENTED`. The power-up pose and the park
-target are configuration, edited on the mount's page
-([§Setup pages](#setup-pages)).
+The driver's one custom Action is the read-only `ParkMatchesPowerUpPose`
+([§`ParkMatchesPowerUpPose`](#parkmatchespoweruppose)), and no Action
+moves the mount. The power-up pose and the park target are configuration,
+edited on the mount's page ([§Setup pages](#setup-pages)).
 
 Standard ASCOM `Unpark()` always just clears the
 `AtPark` flag, with no encoder write. `Unpark()` and the recovery from
@@ -3375,8 +3438,8 @@ page edits (`device_sections` in `setup.rs`), its one secret
 other page's section. The pages work whether or not the mount is
 `Connected`.
 
-`SupportedActions` is empty, and every `Action` answers
-`ACTION_NOT_IMPLEMENTED`.
+`SupportedActions` lists only `ParkMatchesPowerUpPose`, and every other
+`Action` answers `ACTION_NOT_IMPLEMENTED`.
 
 #### Validation rules
 
@@ -3526,6 +3589,9 @@ src/
     park_persistence.rs  — JSON config-file read/write for `SetPark`
                            (read-as-`Value` + atomic-rename pattern)
                            and the boot-time writability probe
+    park_pose.rs         — the read-only Action `ParkMatchesPowerUpPose`:
+                           whether the mount parks at the pose its next
+                           power-up seeds
     power_watch.rs       — per-connection task: drops what a power cut
                            ended and keeps the mount state record current
     tracking_guard.rs    — per-connection task that watches `mech_HA`
@@ -3849,9 +3915,16 @@ start background polling task (interval = config.polling_interval)
 ```
 
 ```
-Connected = true   → acquire a session (refcount bump; the transport is
-                     already open and polling — no wire handshake here),
-                     then the post-acquire hooks run in order:
+Connected = true   → refused with NOT_CONNECTED while the transport
+                     reconnects (rusty_photon_driver::
+                     refuse_connect_while_reconnecting), so a connect that
+                     succeeds reads back as connected and its hooks run
+                     on a link that answers; a device that holds a session
+                     keeps it and reads connected again once the mount
+                     answers. Otherwise acquire a session (refcount bump;
+                     the transport is already open and polling — no wire
+                     handshake here), then the post-acquire hooks run in
+                     order:
   1. seed_after_connect — if unpark_from_ap_position ∈ ap_park_1..ap_park_5
        AND the firmware encoder is within FRESH_POWER_UP_TICK_TOLERANCE of
        (0, 0), or a power-up check is pending (in memory, or as the mount
@@ -3982,8 +4055,9 @@ request](../crates/rusty-photon-service-lifecycle.md#restart-on-request)).
 - Connect / disconnect lifecycle, ref-counted transport
 - Init handshake: `:e`, `:f`, `:F`, `:a`, `:b`, `:g`, `:j`
 - ASCOM device metadata (`Description`, `DriverInfo`, `DriverVersion`,
-  `InterfaceVersion`, `Name`; `SupportedActions` is empty — the recovery
-  is on the mount's setup page, see [§Unpark from AP position](#unpark-from-ap-position))
+  `InterfaceVersion`, `Name`; `SupportedActions` lists only the read-only
+  `ParkMatchesPowerUpPose` — the recovery is on the mount's setup page, see
+  [§Unpark from AP position](#unpark-from-ap-position))
 - Site lat/lon/elevation from config (read-only via ASCOM)
 - `RightAscension` / `Declination` reads (encoder + LST + sync offset)
 - `Azimuth` / `Altitude` reads (derived from RA/Dec)

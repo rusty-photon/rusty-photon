@@ -160,8 +160,6 @@ pub struct UpdateTargetParams {
     pub dec_degrees: Option<f64>,
     #[serde(default)]
     pub active: Option<bool>,
-    #[serde(default)]
-    pub priority: Option<i32>,
     /// Replaces the target's scheduling overrides wholesale when
     /// present (not a field-wise merge — omit the whole parameter to
     /// leave the existing overrides untouched).
@@ -398,7 +396,6 @@ impl McpHandler {
             magnitude,
             size_arcmin,
             position_angle_degrees,
-            priority: 0,
             active: params.active.unwrap_or(true),
             goals,
             scheduling: params.scheduling.map(Into::into),
@@ -561,9 +558,6 @@ impl McpHandler {
         }
         if let Some(v) = params.active {
             target.active = v;
-        }
-        if let Some(v) = params.priority {
-            target.priority = v;
         }
         if let Some(v) = params.scheduling {
             let errors = super::plan_validation::validate_scheduling(&v, "scheduling");
@@ -769,7 +763,6 @@ impl McpHandler {
             // one in the ui-htmx targets inbox; until then the train
             // default applies.
             position_angle_degrees: None,
-            priority: 0,
             active: false,
             goals,
             scheduling: params.scheduling.map(Into::into),
@@ -828,14 +821,14 @@ impl McpHandler {
                 base_slug_input: name,
             }
         } else {
-            let (display, slug) = coordinate_forms(ra_hours, dec_degrees);
+            let display = coordinate_name(ra_hours, dec_degrees);
             ImportNaming {
-                display_name: display,
+                display_name: display.clone(),
                 catalog_ref: None,
                 object_type: None,
                 magnitude: None,
                 size_arcmin: None,
-                base_slug_input: slug,
+                base_slug_input: display,
             }
         }
     }
@@ -929,14 +922,16 @@ fn reject_import_incompatible_fields(
 /// Boundary validation for the per-target framing angle, sharing the
 /// domain (and validator) of the per-train config default
 /// ([`crate::config::PositionAngleDegrees`]), with the error naming
-/// the tool parameter.
+/// the tool parameter. The angle returned is the one the validator
+/// holds, so a `-0.0` is stored as `0.0`.
 fn validate_position_angle(value: Option<f64>) -> Result<Option<f64>, String> {
-    let errors = super::plan_validation::validate_position_angle(value, "position_angle_degrees");
-    if errors.is_empty() {
-        Ok(value)
-    } else {
-        Err(render_first(&errors))
-    }
+    value
+        .map(|v| {
+            crate::config::PositionAngleDegrees::try_new(v)
+                .map(crate::config::PositionAngleDegrees::value)
+                .map_err(|e| format!("position_angle_degrees: {e}"))
+        })
+        .transpose()
 }
 
 /// Renders the first [`FieldError`] of a validation pass into the flat
@@ -1029,19 +1024,24 @@ fn offset_component(value_arcmin: f64, axis: char) -> Option<String> {
     Some(format!("{sign}{rendered}\u{2032}{axis}"))
 }
 
-/// The display name and slug for an import with no catalog neighbor:
-/// IAU-style truncation `Jhhmm±ddmm` (`"J2059+4432"`) and its matching
-/// slug shape (`"j2059p4432"`, `p`/`m` for the sign).
-fn coordinate_forms(ra_hours: f64, dec_degrees: f64) -> (String, String) {
-    let (ra_hh, ra_mm) = truncated_minutes(ra_hours);
-    let ra_hh = ra_hh.min(23); // IcrsCoord bounds RA to [0, 24)
-    let (dec_dd, dec_mm) = truncated_minutes(dec_degrees.abs());
-    let display_sign = if dec_degrees < 0.0 { '-' } else { '+' };
-    let slug_sign = if dec_degrees < 0.0 { 'm' } else { 'p' };
-    (
-        format!("J{ra_hh:02}{ra_mm:02}{display_sign}{dec_dd:02}{dec_mm:02}"),
-        format!("j{ra_hh:02}{ra_mm:02}{slug_sign}{dec_dd:02}{dec_mm:02}"),
-    )
+/// The last minute of right ascension, 23h59m. `IcrsCoord` bounds RA to
+/// `[0, 24)`, but [`truncated_minutes`]' rounding to the micro-minute
+/// carries an RA a hair below 24 h to 24h00m, which names as this.
+const RA_LAST_MINUTE: u32 = 24 * 60 - 1;
+
+/// The last minute of declination, ±90°00′, which the pole reaches.
+const DEC_LAST_MINUTE: u32 = 90 * 60;
+
+/// The display name for an import with no catalog neighbor: IAU-style
+/// truncation `Jhhmm±ddmm` (`"J2059+4432"`). Its slug comes from
+/// [`TargetSlug::from_display_name`] like every other name's
+/// (`"j2059p4432"`, `"j0530-0045"`), so an operator who adds the same
+/// name by hand lands on the same slug.
+fn coordinate_name(ra_hours: f64, dec_degrees: f64) -> String {
+    let (ra_hh, ra_mm) = truncated_minutes(ra_hours, RA_LAST_MINUTE);
+    let (dec_dd, dec_mm) = truncated_minutes(dec_degrees.abs(), DEC_LAST_MINUTE);
+    let sign = if dec_degrees < 0.0 { '-' } else { '+' };
+    format!("J{ra_hh:02}{ra_mm:02}{sign}{dec_dd:02}{dec_mm:02}")
 }
 
 /// Splits a non-negative value into truncated `(whole, minutes)` — the
@@ -1049,14 +1049,15 @@ fn coordinate_forms(ra_hours: f64, dec_degrees: f64) -> (String, String) {
 /// `1.9` h sit a hair *below* the exact minute boundary in binary
 /// floating point (`1.9 * 60` = 53.999…96), so round to a micro-minute
 /// first: truncation then reflects the intended coordinate, not its
-/// representation.
+/// representation. The minutes stop at `last_minute`, the last one the
+/// coordinate's range holds.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #[expect(
     clippy::as_conversions,
     reason = "coordinates are bounded (RA < 1,440 arc-minutes, |dec| <= 5,400), far inside u32; no total f64-to-u32 spelling exists"
 )]
-fn truncated_minutes(value: f64) -> (u32, u32) {
-    let total_minutes = ((value * 60.0 * 1e6).round() / 1e6) as u32;
+fn truncated_minutes(value: f64, last_minute: u32) -> (u32, u32) {
+    let total_minutes = (((value * 60.0 * 1e6).round() / 1e6) as u32).min(last_minute);
     (total_minutes / 60, total_minutes % 60)
 }
 
@@ -1190,16 +1191,35 @@ mod tests {
     }
 
     #[test]
-    fn coordinate_forms_truncate_iau_style() {
+    fn coordinate_name_truncates_iau_style() {
         // The design doc's own example shape: Jhhmm±ddmm, truncated.
-        assert_eq!(
-            coordinate_forms(20.99, 44.54),
-            ("J2059+4432".to_string(), "j2059p4432".to_string())
-        );
-        assert_eq!(
-            coordinate_forms(5.5, -0.75),
-            ("J0530-0045".to_string(), "j0530m0045".to_string())
-        );
+        assert_eq!(coordinate_name(20.99, 44.54), "J2059+4432");
+        assert_eq!(coordinate_name(5.5, -0.75), "J0530-0045");
+    }
+
+    /// The import's slug is the one `add_target` derives from the same
+    /// name, so a hand-added "J2059+4432" edits the imported row in place.
+    #[test]
+    fn a_coordinate_name_derives_its_slug_like_any_name() {
+        for (ra_hours, dec_degrees, slug) in
+            [(20.99, 44.54, "j2059p4432"), (5.5, -0.75, "j0530-0045")]
+        {
+            let name = coordinate_name(ra_hours, dec_degrees);
+            assert_eq!(
+                TargetSlug::from_display_name(&name).unwrap().as_str(),
+                slug,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn coordinate_name_names_an_ra_a_hair_below_24h_as_its_last_minute() {
+        // Rounding to the micro-minute carries both to 24h00m; the
+        // second is the RA of the largest `f64` below 360°.
+        for ra_hours in [23.999_999_992, 359.999_999_999_999_94 / 15.0] {
+            assert_eq!(coordinate_name(ra_hours, 90.0), "J2359+9000", "{ra_hours}");
+        }
     }
 
     #[test]
@@ -1266,5 +1286,12 @@ mod tests {
             let err = validate_position_angle(Some(bad)).unwrap_err();
             assert!(err.contains("position_angle_degrees"), "{err}");
         }
+    }
+
+    #[test]
+    fn a_negative_zero_position_angle_is_stored_as_zero() {
+        // `-0.0 == 0.0`, so the sign is what the assertion reads.
+        let angle = validate_position_angle(Some(-0.0)).unwrap().unwrap();
+        assert!(angle.is_sign_positive(), "{angle:?}");
     }
 }

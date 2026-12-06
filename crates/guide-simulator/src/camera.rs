@@ -191,6 +191,9 @@ pub struct Camera {
     config: CameraConfig,
     /// `(row, column)` of each hot pixel.
     hot_pixels: Vec<(usize, usize)>,
+    /// Whether the sensor is covered: it then takes no star light and no
+    /// sky, and its frames are darks.
+    covered: bool,
     /// The hot pixels' places and the pixel noise.
     stream: Stream,
     /// The image motion, apart from the noise, so that what a frame
@@ -208,6 +211,7 @@ impl Camera {
         Ok(Self {
             config,
             hot_pixels,
+            covered: false,
             stream,
             seeing: Stream::new(seed, SEEING_STREAM),
         })
@@ -215,6 +219,21 @@ impl Camera {
 
     pub(crate) const fn config(&self) -> &CameraConfig {
         &self.config
+    }
+
+    /// `(row, column)` of each hot pixel, in the order they were placed.
+    pub(crate) fn hot_pixels(&self) -> &[(usize, usize)] {
+        &self.hot_pixels
+    }
+
+    /// Covers or uncovers the sensor.
+    pub(crate) const fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
+    /// Whether the sensor is covered.
+    pub(crate) const fn covered(&self) -> bool {
+        self.covered
     }
 
     /// The frame's centre.
@@ -269,6 +288,9 @@ impl Camera {
             .map(|_| self.motion(seeing.star_motion_arcsec))
             .collect();
         let centre = self.centre();
+        // A covered sensor takes no light: its stars and its sky are drawn
+        // with none. The image motion is drawn as it would be uncovered.
+        let open = if self.covered { 0.0 } else { 1.0 };
         let mut electrons = Array2::<f64>::zeros((height, width));
         let mut tallies = vec![Tally::default(); stars.len()];
         let mut shift = Tally::default();
@@ -280,7 +302,7 @@ impl Camera {
                     star.position.plus(common).plus(*own).minus(sample.pointing),
                     sample.flipped,
                 );
-                let light = star.e_per_s * sample.transmission * sample.secs;
+                let light = star.e_per_s * sample.transmission * sample.secs * open;
                 tally.landed += draw(&mut electrons, at, sigma, light);
                 tally.add(at, light);
             }
@@ -311,7 +333,7 @@ impl Camera {
                 .collect(),
         };
         let exposure = duration.as_secs_f64();
-        let sky = self.config.sky_e_per_pixel_per_s * exposure;
+        let sky = self.config.sky_e_per_pixel_per_s * exposure * open;
         for ((row, col), value) in electrons.indexed_iter_mut() {
             *value = (*value + sky) * self.response(row, col);
         }
@@ -729,6 +751,61 @@ mod tests {
         let second = hot(&render(&mut c, &[], &[still(1.0)]));
         assert!(!first.is_empty() && first.len() <= 5, "{first:?}");
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn hot_pixels_are_reported_where_they_stand_out() {
+        let mut c = camera(CameraConfig {
+            hot_pixels: 5,
+            hot_pixel_e_per_s: 10_000.0,
+            ..quiet()
+        });
+        let frame = render(&mut c, &[], &[still(1.0)]);
+        for &(row, col) in c.hot_pixels() {
+            assert!(frame.pixels[[row, col]] > 1_000, "({row}, {col})");
+        }
+        assert_eq!(c.hot_pixels().len(), 5);
+    }
+
+    #[test]
+    fn a_covered_sensor_takes_no_star_light_and_no_sky_and_keeps_its_hot_pixels() {
+        let mut c = camera(CameraConfig {
+            width: 200,
+            height: 200,
+            gain_e_per_adu: 1.0,
+            bias_adu: 100.0,
+            read_noise_e: 3.0,
+            sky_e_per_pixel_per_s: 1_000.0,
+            hot_pixels: 3,
+            hot_pixel_e_per_s: 10_000.0,
+            ..CameraConfig::default()
+        });
+        c.set_covered(true);
+        let frame = render(&mut c, &[star(0.0, 0.0, 1_000_000.0)], &[still(1.0)]);
+        let hot = c.hot_pixels().to_vec();
+        let rest: Vec<f64> = frame
+            .pixels
+            .indexed_iter()
+            .filter(|(at, _)| !hot.contains(at))
+            .map(|(_, &v)| f64::from(v))
+            .collect();
+        let (mean, spread) = mean_and_spread(&rest);
+        assert!((mean - 100.0).abs() < 0.1, "mean {mean}");
+        assert!((spread - 3.0).abs() < 0.1, "spread {spread}");
+        for (row, col) in hot {
+            assert!(frame.pixels[[row, col]] > 9_000, "({row}, {col})");
+        }
+        assert_eq!(frame.truth.stars[0].electrons, 0.0);
+    }
+
+    #[test]
+    fn an_uncovered_sensor_takes_its_light_again() {
+        let mut c = camera(quiet());
+        c.set_covered(true);
+        assert!(c.covered());
+        c.set_covered(false);
+        let frame = render(&mut c, &[star(0.0, 0.0, 10_000.0)], &[still(1.0)]);
+        assert!(frame.truth.stars[0].electrons > 9_000.0);
     }
 
     #[test]

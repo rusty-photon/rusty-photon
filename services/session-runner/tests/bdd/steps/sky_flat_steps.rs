@@ -12,7 +12,7 @@
 use cucumber::gherkin::Step;
 use cucumber::given;
 
-use bdd_infra::rp_harness::ComputedSky;
+use bdd_infra::rp_harness::{ComputedSky, OpticalTrainConfig};
 
 use crate::steps::infrastructure::{
     ensure_camera, ensure_filter_wheel, ensure_mount, ensure_omnisim, stage_run, start_rp_service,
@@ -53,16 +53,27 @@ async fn rp_with_camera_mount_filter_wheel_and_workflow(
 }
 
 /// The sky-flat equipment set: one camera, the singular mount, and one
-/// filter wheel, all on `OmniSim` device 0.
+/// filter wheel, all on `OmniSim` device 0, the wheel and the camera
+/// making up the imaging train `main` the document names.
 async fn configure_sky_flat_equipment(world: &mut SessionRunnerWorld) {
     ensure_omnisim(world).await;
     ensure_camera(world);
     ensure_mount(world);
     ensure_filter_wheel(world);
+    world.optical_trains.push(OpticalTrainConfig {
+        telescope: None,
+        aperture_mm: None,
+        obstruction_mm: None,
+        id: "main".to_string(),
+        purpose: Some("imaging".to_string()),
+        focal_length_mm: None,
+        default_position_angle_degrees: None,
+        devices: vec!["main-fw".to_string(), "main-cam".to_string()],
+    });
 }
 
 /// Register the shipped `sky_flat` document as the orchestrator's
-/// workflow: the fixed device ids, the `filters` array from the
+/// workflow: the imaging train's id, the `filters` array from the
 /// scenario's declared flat plan, and the scenario table's parameters
 /// on top (`| name | value |` rows, coerced like the deep-sky suite's).
 fn stage_sky_flat(world: &mut SessionRunnerWorld, workflow: &str, step: &Step) {
@@ -76,8 +87,7 @@ fn stage_sky_flat(world: &mut SessionRunnerWorld, workflow: &str, step: &Step) {
         "declare the flat plan first (Given a flat plan of …)"
     );
     let mut parameters = serde_json::json!({
-        "camera_id": "main-cam",
-        "filter_wheel_id": "main-fw",
+        "train_id": "main",
         "filters": filters,
     });
     let table = step

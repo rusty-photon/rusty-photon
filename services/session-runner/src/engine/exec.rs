@@ -45,6 +45,9 @@ pub(super) enum Interrupt {
     /// The stop token fired at a safe point: skips `catch` blocks, runs
     /// `finally` blocks best-effort, and ends the run.
     Stopped,
+    /// The run's train lease ended for good: skips `catch` blocks, runs
+    /// `finally` blocks best-effort, and ends the run `failed`.
+    LeaseEnded(WorkflowError),
 }
 
 type ExecResult = Result<(), Interrupt>;
@@ -260,12 +263,10 @@ where
     async fn exec_tool(&mut self, ins: &'a Instruction, call: &'a ToolCall) -> ExecResult {
         let mut args = Map::new();
         for (name, arg) in &call.args {
-            let value = match arg {
-                ArgValue::Literal(v) => v.clone(),
-                ArgValue::Expr(expr) => {
-                    integral_arg(self.eval(ins, expr, &format!("tool argument `{name}`"))?)
-                }
-            };
+            let value = arg.resolve(name, &mut |name, expr| {
+                self.eval(ins, expr, &format!("tool argument `{name}`"))
+                    .map(integral_arg)
+            })?;
             args.insert(name.clone(), value);
         }
         let max_attempts = call.retry.as_ref().map_or(1, |r| r.max_attempts);
@@ -290,6 +291,14 @@ where
                 Err(ToolCallError::Unavailable(message)) => {
                     debug!(tool = %call.tool, %message, "rp unavailable during tool call; pausing");
                     return Err(Interrupt::Paused(PauseReason::RpOutage(message)));
+                }
+                Err(ToolCallError::LeaseEnded(message)) => {
+                    debug!(tool = %call.tool, %message, "the run's train lease ended for good; ending the run");
+                    return Err(Interrupt::LeaseEnded(WorkflowError {
+                        message,
+                        instruction_id: ins.id.clone(),
+                        tool: Some(call.tool.clone()),
+                    }));
                 }
                 Err(ToolCallError::Failed(message)) if attempt < max_attempts => {
                     debug!(
@@ -472,8 +481,8 @@ where
             // re-executes from the root once conditions clear (design
             // § Safety Behavior).
             Err(Interrupt::Paused(reason)) => return Err(Interrupt::Paused(reason)),
-            // A stop skips `catch` — the run is ending — but still runs
-            // `finally` below.
+            // A stop, or a lease that ended for good, skips `catch` —
+            // the run is ending — but still runs `finally` below.
             other => other,
         };
         let Some(finally) = finally else {
@@ -490,7 +499,7 @@ where
                 // Error path (or stop): best-effort — run, log failures,
                 // never let them mask the original interrupt.
                 let outcome = match &interrupt {
-                    Interrupt::Error(error) => {
+                    Interrupt::Error(error) | Interrupt::LeaseEnded(error) => {
                         self.run_with_error_scope(finally, error.to_value()).await
                     }
                     _ => self.run_ignoring_stop(finally).await,
@@ -502,7 +511,7 @@ where
                     // Inside a *stopped* run's `finally` it merely ends
                     // the block — a stopped run must not resume.
                     Err(Interrupt::Paused(reason)) => {
-                        if matches!(interrupt, Interrupt::Stopped) {
+                        if matches!(interrupt, Interrupt::Stopped | Interrupt::LeaseEnded(_)) {
                             debug!(
                                 reason = reason.name(),
                                 "rp paused a stopped run's `finally`; abandoning the block"
@@ -511,8 +520,19 @@ where
                             return Err(Interrupt::Paused(reason));
                         }
                     }
-                    // A stop requested mid-`finally` supersedes the error.
-                    Err(Interrupt::Stopped) => return Err(Interrupt::Stopped),
+                    // A stop requested mid-`finally` supersedes a workflow
+                    // error; a lease that ended for good still ends the run
+                    // `failed`.
+                    Err(Interrupt::Stopped) => {
+                        if !matches!(interrupt, Interrupt::LeaseEnded(_)) {
+                            return Err(Interrupt::Stopped);
+                        }
+                    }
+                    Err(Interrupt::LeaseEnded(error)) => {
+                        if matches!(interrupt, Interrupt::Error(_)) {
+                            return Err(Interrupt::LeaseEnded(error));
+                        }
+                    }
                     Err(Interrupt::Error(finally_error)) => {
                         debug!(
                             error = %finally_error,
@@ -888,6 +908,15 @@ where
                            "rp unavailable during a poll call; pausing");
                     return Err(Interrupt::Paused(PauseReason::RpOutage(message)));
                 }
+                Err(ToolCallError::LeaseEnded(message)) => {
+                    debug!(trigger = %trigger.id, %message,
+                           "the run's train lease ended for good during a poll call; ending the run");
+                    return Err(Interrupt::LeaseEnded(WorkflowError {
+                        message,
+                        instruction_id: None,
+                        tool: Some(tool.clone()),
+                    }));
+                }
                 Err(ToolCallError::Failed(message)) => {
                     debug!(trigger = %trigger.id, tool = %tool, %message,
                            "poll tool call failed; skipping this cycle");
@@ -908,17 +937,14 @@ where
     ) -> Option<Map<String, Value>> {
         let mut call_args = Map::new();
         for (name, arg) in args {
-            let value = match arg {
-                ArgValue::Literal(v) => v.clone(),
-                ArgValue::Expr(expr) => match expr.eval(&self.ctx()) {
-                    Ok(v) => integral_arg(v),
-                    Err(e) => {
+            let value = arg
+                .resolve(name, &mut |name, expr| {
+                    expr.eval(&self.ctx()).map(integral_arg).map_err(|e| {
                         debug!(trigger = %trigger.id, argument = %name, error = %e,
                                "poll argument failed to evaluate; skipping this cycle");
-                        return None;
-                    }
-                },
-            };
+                    })
+                })
+                .ok()?;
             call_args.insert(name.clone(), value);
         }
         Some(call_args)

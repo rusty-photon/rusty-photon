@@ -2,7 +2,6 @@
 //! helpers in `internals`, against the mock devices and registry
 //! builders defined at the top of this file.
 
-use super::built_in::auto_focus::*;
 use super::built_in::camera::*;
 use super::built_in::center_on_target::*;
 use super::built_in::cover_calibrator::*;
@@ -124,6 +123,19 @@ struct MockCamera {
     /// When set, `gain()` fails with a non-`NOT_IMPLEMENTED` error —
     /// a transport blip on a camera that does have the property.
     fail_gain: bool,
+    /// What `set_gain` / `set_offset` last wrote, which `gain()` /
+    /// `offset()` answer from then on. A camera whose `gain` or `offset`
+    /// is `None` refuses the write with `NOT_IMPLEMENTED`, as it does
+    /// the read.
+    written_gain: std::sync::Mutex<Option<i32>>,
+    written_offset: std::sync::Mutex<Option<i32>>,
+    /// When set, `gain()` keeps answering the configured `gain` after a
+    /// write: a driver that clamps the value, or another client writing
+    /// between rp's write and its read-back.
+    gain_ignores_writes: bool,
+    /// When set, `set_gain` refuses every value, as a driver refuses one
+    /// outside its range.
+    refuse_gain: bool,
     /// `Some` ⇒ `readout_mode()` answers it; `None` ⇒ `NOT_IMPLEMENTED`.
     readout_mode: Option<usize>,
     /// `Some` ⇒ `electrons_per_adu()` answers it; `None` ⇒
@@ -424,11 +436,45 @@ impl ascom_alpaca::api::Camera for MockCamera {
         if self.fail_gain {
             return Err(ASCOMError::invalid_operation("device unreachable"));
         }
-        self.gain.ok_or(ASCOMError::NOT_IMPLEMENTED)
+        let configured = self.gain.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
+        if self.gain_ignores_writes {
+            return Ok(configured);
+        }
+        Ok(self.written_gain.lock().unwrap().unwrap_or(configured))
+    }
+
+    async fn set_gain(&self, gain: i32) -> ascom_alpaca::ASCOMResult<()> {
+        if self.gain.is_none() {
+            return Err(ASCOMError::NOT_IMPLEMENTED);
+        }
+        if self.refuse_gain {
+            return Err(ASCOMError::invalid_value(format!(
+                "Gain {gain} is outside 0 to 100"
+            )));
+        }
+        self.geometry_writes
+            .lock()
+            .unwrap()
+            .push(format!("Gain={gain}"));
+        *self.written_gain.lock().unwrap() = Some(gain);
+        Ok(())
     }
 
     async fn offset(&self) -> ascom_alpaca::ASCOMResult<i32> {
-        self.offset.ok_or(ASCOMError::NOT_IMPLEMENTED)
+        let configured = self.offset.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
+        Ok(self.written_offset.lock().unwrap().unwrap_or(configured))
+    }
+
+    async fn set_offset(&self, offset: i32) -> ascom_alpaca::ASCOMResult<()> {
+        if self.offset.is_none() {
+            return Err(ASCOMError::NOT_IMPLEMENTED);
+        }
+        self.geometry_writes
+            .lock()
+            .unwrap()
+            .push(format!("Offset={offset}"));
+        *self.written_offset.lock().unwrap() = Some(offset);
+        Ok(())
     }
 
     async fn readout_mode(&self) -> ascom_alpaca::ASCOMResult<usize> {
@@ -722,6 +768,9 @@ struct MockCoverCalibrator {
     fail_max_brightness: bool,
     fail_cover_state_poll: bool,
     stuck_cover_moving: bool,
+    /// `cover_state` answers `Open` rather than `Closed`, so an
+    /// `open_cover` arrives.
+    cover_reports_open: bool,
     fail_calibrator_state_poll: bool,
     stuck_calibrator_not_ready: bool,
 }
@@ -769,6 +818,9 @@ impl ascom_alpaca::api::CoverCalibrator for MockCoverCalibrator {
         }
         if self.stuck_cover_moving {
             return Ok(CoverStatus::Moving);
+        }
+        if self.cover_reports_open {
+            return Ok(CoverStatus::Open);
         }
         Ok(CoverStatus::Closed)
     }
@@ -840,8 +892,11 @@ struct MockFocuser {
     /// `0` (default) keeps the `stuck_moving` behavior.
     is_moving_true_count: u32,
     is_moving_calls: std::sync::atomic::AtomicU32,
+    /// `true` ⇒ `is_moving` reports `false` whatever else is set: the
+    /// test stops a halted focuser that `stuck_moving` kept going.
+    idle_now: std::sync::atomic::AtomicBool,
     /// `halt` calls seen — the stop-class counterpart a cancelled
-    /// `do_move_focuser_blocking` must issue.
+    /// `do_move_focuser_under` must issue.
     halt_calls: std::sync::atomic::AtomicU32,
     temperature_value: f64,
     position_value: i32,
@@ -864,6 +919,7 @@ impl Default for MockFocuser {
             stuck_moving: false,
             is_moving_true_count: 0,
             is_moving_calls: std::sync::atomic::AtomicU32::new(0),
+            idle_now: std::sync::atomic::AtomicBool::new(false),
             halt_calls: std::sync::atomic::AtomicU32::new(0),
             temperature_value: 0.0,
             position_value: 0,
@@ -882,6 +938,9 @@ impl ascom_alpaca::api::Focuser for MockFocuser {
     async fn is_moving(&self) -> ascom_alpaca::ASCOMResult<bool> {
         if self.fail_is_moving {
             return Err(ASCOMError::invalid_operation("encoder fault"));
+        }
+        if self.idle_now.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
         }
         if self.is_moving_true_count > 0 {
             let n = self
@@ -1582,6 +1641,7 @@ fn mount_registry(
                 slew_rate_arcsec_per_sec: crate::config::mount::SlewRateArcsecPerSec::default(),
                 guiding: None,
                 auth: None,
+                power_cut_keeps_pose: None,
             },
             session: crate::equipment::DeviceSession::connected(mount),
         }),
@@ -1629,6 +1689,7 @@ fn disconnected_mount_registry() -> crate::equipment::EquipmentRegistry {
                 slew_rate_arcsec_per_sec: crate::config::mount::SlewRateArcsecPerSec::default(),
                 guiding: None,
                 auth: None,
+                power_cut_keeps_pose: None,
             },
             session: crate::equipment::DeviceSession::disconnected(),
         }),
@@ -1650,6 +1711,8 @@ async fn test_capture_start_exposure_fails() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1676,6 +1739,8 @@ async fn test_capture_image_ready_error() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1702,6 +1767,8 @@ async fn test_capture_image_array_fails() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1737,6 +1804,8 @@ async fn test_capture_failed_exposure_surfaces_error_not_hang() {
         Duration::from_secs(5),
         handler.capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1772,6 +1841,8 @@ async fn test_capture_times_out_when_camera_never_ready() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1805,6 +1876,8 @@ async fn test_capture_surfaces_an_aborted_exposure_instead_of_waiting_out_the_ba
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1841,6 +1914,8 @@ async fn test_capture_surfaces_a_read_error_on_the_aborted_idle_recheck() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2316,6 +2391,7 @@ async fn test_close_cover_command_fails() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2335,6 +2411,7 @@ async fn test_close_cover_polling_error() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2354,6 +2431,7 @@ async fn test_open_cover_command_fails() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2374,6 +2452,7 @@ async fn test_calibrator_on_max_brightness_fails() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2394,6 +2473,7 @@ async fn test_calibrator_on_command_fails() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2414,6 +2494,7 @@ async fn test_calibrator_on_refusal_relays_the_device_code() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: Some(1),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -2444,11 +2525,235 @@ async fn test_calibrator_off_command_fails() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
         .await;
     assert_tool_error(result, "failed to turn calibrator off");
+}
+
+// -----------------------------------------------------------------------
+// Cover move events (rp.md § Event System): `open_cover` and
+// `close_cover` each emit `<tool>_started`, then `<tool>_complete` or
+// `<tool>_failed`, under one `operation_id`. A call refused before the
+// device is touched emits nothing. The bus publishes synchronously, so
+// every envelope a call emits is queued by the time it returns.
+// -----------------------------------------------------------------------
+
+fn calibrator_params(calibrator_id: &str) -> CalibratorIdParams {
+    CalibratorIdParams {
+        calibrator_id: Some(calibrator_id.into()),
+        train_id: None,
+        lease_id: None,
+    }
+}
+
+/// The call emitted nothing at all: the bus is synchronous, so there is
+/// no later emission to wait out.
+fn assert_no_event_emitted(
+    rx: &mut tokio::sync::broadcast::Receiver<crate::events::EventEnvelope>,
+) {
+    let next = rx.try_recv();
+    assert!(
+        matches!(
+            next,
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ),
+        "a refused cover call must emit no event, got: {next:?}"
+    );
+}
+
+#[tokio::test]
+async fn close_cover_emits_started_then_complete_naming_the_resolved_calibrator() {
+    let handler = test_handler(calibrator_registry(
+        Arc::new(MockCoverCalibrator::default()),
+    ))
+    .with_trains(calibrator_trains());
+    let mut rx = handler.event_bus.subscribe();
+
+    // Addressed by train: the events name the calibrator it resolves to.
+    let result = handler
+        .close_cover_inner(
+            CalibratorIdParams {
+                calibrator_id: None,
+                train_id: Some("guide".into()),
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(success_json(result)["status"], "closed");
+
+    let started = next_event(&mut rx).await;
+    let complete = next_event(&mut rx).await;
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(started.event, "close_cover_started");
+    assert_eq!(
+        started.payload,
+        serde_json::json!({ "calibrator_id": "cc" })
+    );
+    assert_eq!(complete.event, "close_cover_complete");
+    assert_eq!(
+        complete.payload,
+        serde_json::json!({ "calibrator_id": "cc", "status": "closed" })
+    );
+    assert_end_mirrors_start(&started, &complete);
+}
+
+#[tokio::test]
+async fn open_cover_emits_started_then_complete_under_one_operation_id() {
+    let cc = MockCoverCalibrator {
+        cover_reports_open: true,
+        ..Default::default()
+    };
+    let handler = test_handler(calibrator_registry(Arc::new(cc)));
+    let mut rx = handler.event_bus.subscribe();
+
+    let result = handler
+        .open_cover_inner(calibrator_params("cc"), &Cancel::never())
+        .await
+        .unwrap();
+    assert_eq!(success_json(result)["status"], "open");
+
+    let started = next_event(&mut rx).await;
+    let complete = next_event(&mut rx).await;
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(started.event, "open_cover_started");
+    assert_eq!(
+        started.payload,
+        serde_json::json!({ "calibrator_id": "cc" })
+    );
+    assert_eq!(complete.event, "open_cover_complete");
+    assert_eq!(
+        complete.payload,
+        serde_json::json!({ "calibrator_id": "cc", "status": "open" })
+    );
+    assert_end_mirrors_start(&started, &complete);
+}
+
+#[tokio::test]
+async fn open_cover_refused_by_the_device_emits_failed_naming_the_calibrator() {
+    let cc = MockCoverCalibrator {
+        fail_open_cover: true,
+        ..Default::default()
+    };
+    let handler = test_handler(calibrator_registry(Arc::new(cc)));
+    let mut rx = handler.event_bus.subscribe();
+
+    let result = handler
+        .open_cover_inner(calibrator_params("cc"), &Cancel::never())
+        .await;
+    assert_tool_error(result, "failed to open cover");
+
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(started.event, "open_cover_started");
+    assert_eq!(failed.event, "open_cover_failed");
+    assert_eq!(failed.payload["calibrator_id"], "cc");
+    let error = failed.payload["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("failed to open cover: ") && error.contains("motor fault"),
+        "open_cover_failed must carry the tool's error, got: {error}"
+    );
+    assert_end_mirrors_start(&started, &failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_cover_timeout_emits_failed_with_the_timeout() {
+    let cc = MockCoverCalibrator {
+        stuck_cover_moving: true,
+        ..Default::default()
+    };
+    let handler = test_handler(calibrator_registry(Arc::new(cc)));
+    let mut rx = handler.event_bus.subscribe();
+
+    let result = handler
+        .close_cover_inner(calibrator_params("cc"), &Cancel::never())
+        .await;
+    assert_tool_error(result, "timeout waiting for cover to close");
+
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(started.event, "close_cover_started");
+    assert_eq!(failed.event, "close_cover_failed");
+    assert_eq!(
+        failed.payload,
+        serde_json::json!({
+            "error": "timeout waiting for cover to close",
+            "calibrator_id": "cc",
+        })
+    );
+    assert_end_mirrors_start(&started, &failed);
+}
+
+#[tokio::test]
+async fn a_cancelled_open_cover_emits_failed_with_the_cancel_reason() {
+    let handler = test_handler(calibrator_registry(
+        Arc::new(MockCoverCalibrator::default()),
+    ));
+    let mut rx = handler.event_bus.subscribe();
+    let cancel = Cancel::never();
+    cancel.cancel(super::inflight::CancelReason::Safety);
+
+    let result = handler
+        .open_cover_inner(calibrator_params("cc"), &cancel)
+        .await;
+    assert_tool_error(result, "cancelled: safety");
+
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(started.event, "open_cover_started");
+    assert_eq!(failed.event, "open_cover_failed");
+    assert_eq!(
+        failed.payload,
+        serde_json::json!({ "error": "cancelled: safety", "calibrator_id": "cc" })
+    );
+    assert_end_mirrors_start(&started, &failed);
+}
+
+#[tokio::test]
+async fn a_cover_call_refused_before_the_device_is_touched_emits_no_event() {
+    let handler = test_handler(calibrator_registry(
+        Arc::new(MockCoverCalibrator::default()),
+    ))
+    .with_trains(calibrator_trains());
+    let mut rx = handler.event_bus.subscribe();
+
+    let result = handler
+        .open_cover_inner(calibrator_params("nope"), &Cancel::never())
+        .await;
+    assert_tool_error(result, "calibrator not found: nope");
+    assert_no_event_emitted(&mut rx);
+
+    let result = handler
+        .close_cover_inner(
+            CalibratorIdParams {
+                calibrator_id: None,
+                train_id: Some("bare".into()),
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
+        .await;
+    assert_tool_error(result, "train 'bare' has no cover calibrator");
+    assert_no_event_emitted(&mut rx);
+}
+
+#[tokio::test]
+async fn a_cover_call_on_a_disconnected_calibrator_emits_no_event() {
+    let mut registry = calibrator_registry(Arc::new(MockCoverCalibrator::default()));
+    registry.cover_calibrators[0].session = crate::equipment::DeviceSession::disconnected();
+    let handler = test_handler(registry);
+    let mut rx = handler.event_bus.subscribe();
+
+    let result = handler
+        .close_cover_inner(calibrator_params("cc"), &Cancel::never())
+        .await;
+    assert_tool_error(result, "calibrator not connected: cc");
+    assert_no_event_emitted(&mut rx);
 }
 
 // -----------------------------------------------------------------------
@@ -2475,6 +2780,8 @@ async fn test_capture_write_fits_fails() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2522,6 +2829,8 @@ async fn test_capture_caches_i32_when_max_adu_above_u16_max() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2587,6 +2896,8 @@ fn u16_capture_handler(
 
 fn plain_capture_params() -> CaptureParams {
     CaptureParams {
+        gain: None,
+        offset: None,
         binning: None,
         target: None,
         frame_type: None,
@@ -2682,6 +2993,8 @@ async fn test_capture_filename_uses_uuid8_suffix() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3024,6 +3337,8 @@ async fn capture_addressed_by_train_resolves_the_terminal_camera() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3050,6 +3365,8 @@ async fn capture_rejects_both_camera_and_train_addressing() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3075,6 +3392,8 @@ async fn capture_with_neither_address_names_both_alternatives() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3097,6 +3416,8 @@ async fn capture_through_an_unknown_train_is_rejected() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3257,12 +3578,6 @@ fn train_addressable_tool_schemas_declare_their_addressing_alternatives() {
             "schema missing its addressing oneOf: {value}"
         );
     }
-    // auto_focus takes the guiding train alone, so it marks it required.
-    let auto_focus = serde_json::to_value(schemars::schema_for!(
-        crate::mcp::built_in::auto_focus::AutoFocusToolParams
-    ))
-    .unwrap();
-    assert_eq!(auto_focus["required"], serde_json::json!(["train_id"]));
 }
 
 #[tokio::test]
@@ -3279,6 +3594,7 @@ async fn center_on_target_rejects_both_camera_and_train_addressing() {
                 duration: Some(Duration::from_millis(100)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(3),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -3307,6 +3623,7 @@ async fn center_on_target_addressed_by_train_resolves_before_mount_checks() {
                 duration: Some(Duration::from_millis(100)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(3),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -3354,6 +3671,8 @@ async fn capture_into(
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3410,6 +3729,8 @@ async fn test_capture_records_the_light_source_it_was_given() {
         let result = handler
             .capture_inner(
                 CaptureParams {
+                    gain: None,
+                    offset: None,
                     frame_type,
                     light_source,
                     ..plain_capture_params()
@@ -3434,6 +3755,8 @@ async fn test_capture_refuses_a_light_source_on_a_light_dark_or_bias_frame() {
         let result = handler
             .capture_inner(
                 CaptureParams {
+                    gain: None,
+                    offset: None,
                     frame_type: Some(frame_type),
                     light_source: Some(LightSource::Panel),
                     ..plain_capture_params()
@@ -4094,7 +4417,7 @@ async fn get_cover_state_addressed_by_train_resolves_the_calibrator_and_lists_it
     ))
     .with_trains(calibrator_trains());
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: None,
             train_id: Some("guide".into()),
         }))
@@ -4118,6 +4441,7 @@ async fn close_cover_by_calibrator_id_still_reports_the_trains_containing_it() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4141,6 +4465,7 @@ async fn calibrator_outside_every_train_reports_an_empty_trains_list() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4162,6 +4487,7 @@ async fn calibrator_tools_reject_both_or_neither_address() {
                 calibrator_id: Some("cc".into()),
                 train_id: Some("main".into()),
                 brightness: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4176,6 +4502,7 @@ async fn calibrator_tools_reject_both_or_neither_address() {
             CalibratorIdParams {
                 calibrator_id: None,
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4193,7 +4520,7 @@ async fn calibrator_tools_name_an_unknown_train_and_a_train_without_a_calibrator
     ))
     .with_trains(calibrator_trains());
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: None,
             train_id: Some("nope".into()),
         }))
@@ -4201,7 +4528,7 @@ async fn calibrator_tools_name_an_unknown_train_and_a_train_without_a_calibrator
     assert_tool_error(result, "train not found: nope");
 
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: None,
             train_id: Some("bare".into()),
         }))
@@ -4584,8 +4911,8 @@ async fn get_train_info_falls_back_to_the_cached_step_size_and_nulls_unknown_opt
 }
 
 /// The reference rig's two trains sharing `eaf`: the guide train's plan
-/// runs `eaf` in `main` through `main-cam`, then its own focuser as the
-/// metric sweep; both plans are guide-coupled through `eaf`.
+/// runs `eaf` in `main` through `main-cam`, then its own focuser
+/// through `guide-cam`; both plans are guide-coupled through `eaf`.
 fn refocus_plan_trains() -> crate::equipment::trains::TrainModel {
     let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
         "cameras": [
@@ -4628,9 +4955,9 @@ async fn get_refocus_plan_orders_the_steps_and_marks_the_guide_coupling() {
             "guide_coupled": true,
             "steps": [
                 {"focuser_id": "eaf", "run_train_id": "main",
-                 "camera_id": "main-cam", "metric": "capture"},
+                 "camera_id": "main-cam"},
                 {"focuser_id": "guide-foc", "run_train_id": "guide",
-                 "camera_id": null, "metric": "guide"}
+                 "camera_id": "guide-cam"}
             ]
         })
     );
@@ -4645,7 +4972,7 @@ async fn get_refocus_plan_orders_the_steps_and_marks_the_guide_coupling() {
     );
     assert_eq!(json["guide_coupled"], true);
     assert_eq!(json["steps"].as_array().unwrap().len(), 1);
-    assert_eq!(json["steps"][0]["metric"], "capture");
+    assert_eq!(json["steps"][0]["camera_id"], "main-cam");
 }
 
 #[tokio::test]
@@ -4832,6 +5159,7 @@ async fn test_close_cover_timeout() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4851,6 +5179,7 @@ async fn test_open_cover_timeout() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4870,6 +5199,7 @@ async fn test_open_cover_polling_error() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4890,6 +5220,7 @@ async fn test_calibrator_on_timeout() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: Some(100),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4910,6 +5241,7 @@ async fn test_calibrator_on_polling_error() {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
                 brightness: Some(100),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4929,6 +5261,7 @@ async fn test_calibrator_off_timeout() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -4948,6 +5281,7 @@ async fn test_calibrator_off_polling_error() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5177,6 +5511,7 @@ async fn test_close_cover_success() {
             CalibratorIdParams {
                 calibrator_id: Some("cc".into()),
                 train_id: None,
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -5190,7 +5525,7 @@ async fn test_get_cover_state_reports_the_state_name() {
     let cc = MockCoverCalibrator::default(); // cover_state returns Closed
     let handler = test_handler(calibrator_registry(Arc::new(cc)));
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: Some("cc".into()),
             train_id: None,
         }))
@@ -5207,7 +5542,7 @@ async fn test_get_cover_state_reports_a_moving_cover() {
     };
     let handler = test_handler(calibrator_registry(Arc::new(cc)));
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: Some("cc".into()),
             train_id: None,
         }))
@@ -5224,7 +5559,7 @@ async fn test_get_cover_state_read_error() {
     };
     let handler = test_handler(calibrator_registry(Arc::new(cc)));
     let result = handler
-        .get_cover_state(Parameters(CalibratorIdParams {
+        .get_cover_state(Parameters(CoverStateParams {
             calibrator_id: Some("cc".into()),
             train_id: None,
         }))
@@ -5729,6 +6064,7 @@ async fn test_slew_success() {
                 ra: Some(10.6847),
                 dec: Some(41.2689),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5749,6 +6085,7 @@ async fn test_slew_no_mount_configured() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5766,6 +6103,7 @@ async fn test_slew_mount_not_connected() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5783,6 +6121,7 @@ async fn test_slew_missing_ra() {
                 ra: None,
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5800,6 +6139,7 @@ async fn test_slew_missing_dec() {
                 ra: Some(0.0),
                 dec: None,
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5817,12 +6157,13 @@ async fn test_slew_ra_out_of_range() {
                 ra: Some(25.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
         )
         .await;
-    assert_tool_error(result, "ra out of range");
+    assert_tool_error(result, "ra 25 is outside [0, 24)");
 }
 
 #[tokio::test]
@@ -5834,12 +6175,13 @@ async fn test_slew_dec_out_of_range() {
                 ra: Some(0.0),
                 dec: Some(91.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
         )
         .await;
-    assert_tool_error(result, "dec out of range");
+    assert_tool_error(result, "dec 91 is outside [-90, 90]");
 }
 
 /// Models the ASCOM `InvalidOperationException` that fires when
@@ -5859,6 +6201,7 @@ async fn test_slew_alpaca_error_propagates() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5889,6 +6232,7 @@ async fn test_slew_timeout_returns_error_after_abort() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5920,6 +6264,7 @@ async fn test_slew_per_call_settle_overrides_config() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: Some(Duration::ZERO),
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -5937,6 +6282,7 @@ async fn test_sync_mount_success() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(0.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await
         .unwrap();
@@ -5950,6 +6296,7 @@ async fn test_sync_mount_no_mount_configured() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(0.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await;
     assert_tool_error(result, "no mount configured");
@@ -5966,6 +6313,7 @@ async fn test_sync_mount_alpaca_error() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(0.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await;
     assert_tool_error(result, "failed to sync mount");
@@ -5978,9 +6326,10 @@ async fn test_sync_mount_ra_out_of_range() {
         .sync_mount(Parameters(SyncMountParams {
             ra: Some(-1.0),
             dec: Some(0.0),
+            lease_id: None,
         }))
         .await;
-    assert_tool_error(result, "ra out of range");
+    assert_tool_error(result, "ra -1 is outside [0, 24)");
 }
 
 #[tokio::test]
@@ -6077,7 +6426,13 @@ async fn test_set_tracking_enables() {
     let mount = MockTelescope::default();
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: true }, &Cancel::never())
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: true,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6088,7 +6443,13 @@ async fn test_set_tracking_disables() {
     let mount = MockTelescope::default();
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: false }, &Cancel::never())
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: false,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6105,7 +6466,13 @@ async fn test_set_tracking_alpaca_error() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: true }, &Cancel::never())
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: true,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
         .await;
     assert_tool_error(result, "failed to set tracking");
 }
@@ -6125,7 +6492,7 @@ async fn test_park_success() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6135,7 +6502,7 @@ async fn test_park_success() {
 async fn test_park_no_mount_configured() {
     let handler = test_handler(empty_registry());
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "no mount configured");
 }
@@ -6144,7 +6511,7 @@ async fn test_park_no_mount_configured() {
 async fn test_park_mount_not_connected() {
     let handler = test_handler(disconnected_mount_registry());
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "mount not connected");
 }
@@ -6157,7 +6524,7 @@ async fn test_park_alpaca_error_propagates() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "failed to park");
 }
@@ -6177,7 +6544,7 @@ async fn test_park_timeout_does_not_auto_abort() {
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let started_at = tokio::time::Instant::now();
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     let elapsed = started_at.elapsed();
     assert_tool_error(result, "timeout waiting for mount to park");
@@ -6196,7 +6563,7 @@ async fn test_unpark_success() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6206,7 +6573,7 @@ async fn test_unpark_success() {
 async fn test_unpark_no_mount_configured() {
     let handler = test_handler(empty_registry());
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await;
     assert_tool_error(result, "no mount configured");
 }
@@ -6219,7 +6586,7 @@ async fn test_unpark_alpaca_error() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await;
     assert_tool_error(result, "failed to unpark");
 }
@@ -6294,7 +6661,7 @@ async fn test_park_at_park_poll_fails() {
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .park_inner(ParkParams {}, None, &Cancel::never())
+        .park_inner(ParkParams { lease_id: None }, None, &Cancel::never())
         .await;
     assert_tool_error(result, "error polling mount at_park");
 }
@@ -6317,6 +6684,7 @@ async fn test_slew_polling_error_propagates() {
                 ra: Some(0.0),
                 dec: Some(0.0),
                 settle_after: None,
+                lease_id: None,
             },
             None,
             &Cancel::never(),
@@ -6353,7 +6721,7 @@ async fn test_abort_slew_success() {
     let mount = MockTelescope::default();
     let handler = test_handler(mount_registry(Arc::new(mount), None));
     let result = handler
-        .abort_slew(Parameters(AbortSlewParams {}))
+        .abort_slew(Parameters(AbortSlewParams { lease_id: None }))
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -6362,7 +6730,9 @@ async fn test_abort_slew_success() {
 #[tokio::test]
 async fn test_abort_slew_no_mount_configured() {
     let handler = test_handler(empty_registry());
-    let result = handler.abort_slew(Parameters(AbortSlewParams {})).await;
+    let result = handler
+        .abort_slew(Parameters(AbortSlewParams { lease_id: None }))
+        .await;
     assert_tool_error(result, "no mount configured");
 }
 
@@ -6376,7 +6746,9 @@ async fn test_abort_slew_alpaca_error() {
         ..Default::default()
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
-    let result = handler.abort_slew(Parameters(AbortSlewParams {})).await;
+    let result = handler
+        .abort_slew(Parameters(AbortSlewParams { lease_id: None }))
+        .await;
     assert_tool_error(result, "failed to abort slew");
 }
 
@@ -6432,7 +6804,7 @@ async fn compute_alt_az_errors_on_out_of_range_inputs() {
             time: None,
         }))
         .await;
-    assert_tool_error(r, "ra_hours");
+    assert_tool_error(r, "ra 30 is outside [0, 24)");
 }
 
 #[tokio::test]
@@ -6570,7 +6942,7 @@ async fn compute_moon_separation_errors_on_bad_inputs() {
             time: None,
         }))
         .await;
-    assert_tool_error(r, "ra_hours");
+    assert_tool_error(r, "ra 100 is outside [0, 24)");
 }
 
 #[tokio::test]
@@ -6824,7 +7196,6 @@ fn test_store_target(
         magnitude: None,
         size_arcmin: None,
         position_angle_degrees: None,
-        priority: 0,
         active: true,
         goals,
         scheduling: min_altitude_degrees.map(|m| rp_targets::SchedulingConstraints {
@@ -7082,6 +7453,7 @@ fn handler_with_site_and_mount() -> McpHandler {
         slew_rate_arcsec_per_sec: crate::config::mount::SlewRateArcsecPerSec::default(),
         guiding: None,
         auth: None,
+        power_cut_keeps_pose: None,
     };
     // Skip the connect-time HTTP fetch by hand-building a registry
     // with the mock device wired in directly.
@@ -7883,6 +8255,79 @@ async fn plate_solve_propagates_wrapper_solve_failed_with_details() {
     assert_tool_error(result, "no stars found");
 }
 
+/// What `do_plate_solve` returns when the client fails with `error`.
+async fn do_plate_solve_failure(
+    error: impl Fn() -> SolveError + Send + 'static,
+) -> crate::imaging::tools::center_on_target::SolveFailure {
+    let handler = handler_with_plate_solver(
+        empty_registry(),
+        move |mock| {
+            mock.expect_solve().returning(move |_| Err(error()));
+        },
+        None,
+    );
+    let input = super::internals::DoPlateSolveInput {
+        document_id: None,
+        image_path: Some("/tmp/x.fits"),
+        pointing_hint: None,
+        blind: false,
+        fov_hint_deg: None,
+        search_radius_deg: None,
+        timeout: None,
+    };
+    match handler.do_plate_solve(input).await {
+        Ok(_) => panic!("expected the solve to fail"),
+        Err(failure) => failure,
+    }
+}
+
+fn wrapper_error(code: &'static str) -> impl Fn() -> SolveError + Send + 'static {
+    move || SolveError::Wrapper {
+        code: code.to_string(),
+        message: "ASTAP exited with code 1".to_string(),
+        details: serde_json::Value::Null,
+    }
+}
+
+/// A `solve_failed` is a frame the solver found no solution for, which
+/// `center_on_target` records and moves past (rp.md § `center_on_target`
+/// Contract).
+#[tokio::test]
+async fn do_plate_solve_classes_solve_failed_as_no_solution() {
+    assert_eq!(
+        do_plate_solve_failure(wrapper_error("solve_failed")).await,
+        crate::imaging::tools::center_on_target::SolveFailure::NoSolution(
+            "plate_solve: solve_failed: ASTAP exited with code 1".to_string()
+        )
+    );
+}
+
+#[tokio::test]
+async fn do_plate_solve_classes_every_other_wrapper_code_as_failed() {
+    for code in [
+        "solve_timeout",
+        "internal",
+        "fits_not_found",
+        "invalid_request",
+    ] {
+        assert_eq!(
+            do_plate_solve_failure(wrapper_error(code)).await,
+            crate::imaging::tools::center_on_target::SolveFailure::Failed(format!(
+                "plate_solve: {code}: ASTAP exited with code 1"
+            )),
+        );
+    }
+}
+
+#[tokio::test]
+async fn do_plate_solve_classes_an_unreachable_solver_as_failed() {
+    assert!(matches!(
+        do_plate_solve_failure(|| SolveError::ServiceUnreachable("connection refused".to_string()))
+            .await,
+        crate::imaging::tools::center_on_target::SolveFailure::Failed(_)
+    ));
+}
+
 #[tokio::test]
 async fn plate_solve_maps_service_unreachable_to_distinct_error() {
     let handler = handler_with_plate_solver(
@@ -7934,130 +8379,6 @@ async fn plate_solve_maps_internal_error_with_internal_prefix() {
     assert_tool_error(result, "internal");
 }
 
-// -----------------------------------------------------------------------
-// auto_focus, the guiding train's metric sweep.
-//
-// The resolution and pre-motion paths need no live devices: an unknown
-// or imaging train, the train-block fallback, the active-guiding
-// precondition. The sweep itself runs against a mock focuser and a
-// mock guider scripting the HFD (`scripted_metrics_guider`).
-// -----------------------------------------------------------------------
-
-/// The reference-rig train shape: main = [main-focuser → main-cam]
-/// (imaging), guide = [main-focuser → guide-focuser → guide-cam]
-/// (guiding, with a metric `auto_focus` block unless `with_block` is
-/// false).
-fn reference_trains(with_block: bool) -> crate::equipment::trains::TrainModel {
-    let main = serde_json::json!({
-        "id": "main",
-        "focal_length_mm": 1000.0,
-        "devices": ["main-focuser", "main-cam"]
-    });
-    let mut guide = serde_json::json!({
-        "id": "guide", "purpose": "guiding",
-        "devices": ["main-focuser", "guide-focuser", "guide-cam"]
-    });
-    if with_block {
-        guide["auto_focus"] = serde_json::json!({ "step_size": 50, "half_width": 200 });
-    }
-    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
-        "cameras": [
-            {"id": "main-cam", "alpaca_url": "http://localhost:1"},
-            {"id": "guide-cam", "alpaca_url": "http://localhost:1"}
-        ],
-        "focusers": [
-            {"id": "main-focuser", "alpaca_url": "http://localhost:1"},
-            {"id": "guide-focuser", "alpaca_url": "http://localhost:1"}
-        ],
-        "mount": {
-            "alpaca_url": "http://localhost:1",
-            "guiding": {"url": "http://localhost:1"}
-        },
-        "optical_trains": [
-            main,
-            guide
-        ]
-    }))
-    .unwrap();
-    crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap()
-}
-
-fn af_params_with_train(train_id: &str) -> AutoFocusToolParams {
-    AutoFocusToolParams {
-        train_id: Some(train_id.to_string()),
-        step_size: None,
-        half_width: None,
-        min_fit_points: None,
-        confirmation_tolerance: None,
-    }
-}
-
-#[tokio::test]
-async fn auto_focus_requires_a_train_id() {
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(true));
-    let mut params = af_params_with_train("guide");
-    params.train_id = None;
-    let result = handler
-        .auto_focus_inner(params, None, Cancel::never())
-        .await;
-    assert_tool_error(result, "missing required parameter: train_id");
-}
-
-#[tokio::test]
-async fn auto_focus_rejects_an_unknown_train() {
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(true));
-    let result = handler
-        .auto_focus_inner(af_params_with_train("nonexistent"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "train not found");
-}
-
-/// An imaging train is the focus-model provider's to focus: refused,
-/// naming the provider's tool, before any device or the guider is read.
-#[tokio::test]
-async fn auto_focus_refuses_an_imaging_train_naming_focus_train() {
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(true));
-    let result = handler
-        .auto_focus_inner(af_params_with_train("main"), None, Cancel::never())
-        .await;
-    assert_tool_error(
-        result,
-        "auto_focus: train 'main' is an imaging train, which the focus-model provider's \
-         focus_train focuses; auto_focus sweeps only the guiding train",
-    );
-}
-
-#[tokio::test]
-async fn auto_focus_on_the_guiding_train_requires_active_guiding() {
-    // The guide train's metric block supplies the geometry; with no
-    // guider configured the sweep's precondition fails first.
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(true));
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "requires active guiding");
-}
-
-#[tokio::test]
-async fn auto_focus_on_a_blockless_guiding_train_requires_per_call_geometry() {
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(false));
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "missing required parameter: step_size");
-}
-
-#[tokio::test]
-async fn auto_focus_on_a_blockless_guiding_train_requires_a_per_call_half_width() {
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(false));
-    let mut params = af_params_with_train("guide");
-    params.step_size = Some(50);
-    let result = handler
-        .auto_focus_inner(params, None, Cancel::never())
-        .await;
-    assert_tool_error(result, "missing required parameter: half_width");
-}
-
 /// Minimal mock rotator for the rotate-while-guiding ladder tests:
 /// moves land instantly (`is_moving` false), `position` reports
 /// `position_value` before a move and the last commanded angle after.
@@ -8067,6 +8388,13 @@ struct MockRotator {
     fail_move: bool,
     /// `is_moving` reports `true` forever.
     moving: bool,
+    /// `is_moving` fails.
+    fail_is_moving: bool,
+    /// `true` ⇒ `is_moving` reports `false` whatever `moving` says: the
+    /// test stops a halted rotator that `moving` kept going.
+    idle_now: std::sync::atomic::AtomicBool,
+    /// `halt` calls seen.
+    halt_calls: std::sync::atomic::AtomicU32,
     position_value: std::sync::Mutex<f64>,
 }
 
@@ -8079,7 +8407,19 @@ impl ascom_alpaca::api::Rotator for MockRotator {
     }
 
     async fn is_moving(&self) -> ascom_alpaca::ASCOMResult<bool> {
+        if self.fail_is_moving {
+            return Err(ASCOMError::invalid_operation("encoder fault"));
+        }
+        if self.idle_now.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
+        }
         Ok(self.moving)
+    }
+
+    async fn halt(&self) -> ascom_alpaca::ASCOMResult<()> {
+        self.halt_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     async fn position(&self) -> ascom_alpaca::ASCOMResult<f64> {
@@ -8173,6 +8513,7 @@ fn move_rot_params(angle: f64) -> MoveRotatorParams {
         rotator_id: Some("rot".to_string()),
         train_id: None,
         angle: Some(angle),
+        lease_id: None,
     }
 }
 
@@ -8256,6 +8597,28 @@ async fn ladder_result(handler: &McpHandler, angle: f64) -> serde_json::Value {
             .unwrap(),
     );
     json["guiding_ladder"].clone()
+}
+
+/// `-0.0 == 0.0`, so the serialized angle is what the test reads: the
+/// device moves to `0.0`, the started event carries `0.0`, and the
+/// result reads back what the device was handed.
+#[tokio::test]
+async fn move_rotator_takes_a_negative_zero_angle_as_zero() {
+    let handler = test_handler(rotator_registry(Arc::new(MockRotator::default())));
+    let mut rx = handler.event_bus.subscribe();
+    let json = ok_text(
+        handler
+            .move_rotator_inner(move_rot_params(-0.0), &Cancel::never())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(serde_json::to_string(&json["angle"]).unwrap(), "0.0");
+    let started = rx.try_recv().unwrap();
+    assert_eq!(started.event, "move_rotator_started");
+    assert_eq!(
+        serde_json::to_string(&started.payload["angle"]).unwrap(),
+        "0.0"
+    );
 }
 
 #[tokio::test]
@@ -8399,6 +8762,31 @@ async fn ladder_at_or_below_the_threshold_reselects_and_resumes() {
         drain_event_names(&mut rx),
         ["move_rotator_started", "move_rotator_complete"]
     );
+}
+
+/// A turn of exactly the threshold keeps the calibrations: 3.05° to
+/// 8.05° is 5° to the hundredth, though the bare difference computes as
+/// 5.000000000000001. The guider has no stop, clear or start expected,
+/// so any of them fails the test.
+#[tokio::test]
+async fn ladder_a_turn_of_exactly_the_threshold_keeps_the_calibrations() {
+    let rot = MockRotator {
+        position_value: std::sync::Mutex::new(3.05),
+        ..Default::default()
+    };
+    let handler = ladder_handler(rot, |mock| {
+        expect_guiding_and_pause(mock);
+        mock.expect_reselect_star()
+            .times(1)
+            .returning(|| Ok(rp_guider::GuiderState::Paused));
+        mock.expect_resume_guiding()
+            .times(1)
+            .returning(|| Ok(rp_guider::GuiderState::Guiding));
+    });
+    let ladder = ladder_result(&handler, 8.05).await;
+    assert_eq!(ladder["delta_deg"], 5.0);
+    assert_eq!(ladder["calibration_cleared"], false);
+    assert_eq!(ladder["guiding_restarted"], false);
 }
 
 #[tokio::test]
@@ -8719,759 +9107,8 @@ async fn ladder_guider_down_after_a_turn_above_the_threshold_is_a_failed_clear()
     assert_tool_error(result, "failed to clear the guider's calibrations");
 }
 
-use std::sync::atomic::{AtomicI32, Ordering};
-
-/// Mock focuser that tracks position across `move_(target)` calls
-/// via an interior `AtomicI32`. Returns a constant temperature.
-struct TrackingFocuser {
-    position: AtomicI32,
-    temperature_c: f64,
-}
-
-impl TrackingFocuser {
-    fn new(starting_position: i32, temperature_c: f64) -> Self {
-        Self {
-            position: AtomicI32::new(starting_position),
-            temperature_c,
-        }
-    }
-}
-
-impl_mock_device!(TrackingFocuser);
-
-#[async_trait::async_trait]
-impl ascom_alpaca::api::Focuser for TrackingFocuser {
-    async fn absolute(&self) -> ascom_alpaca::ASCOMResult<bool> {
-        Ok(true)
-    }
-
-    async fn is_moving(&self) -> ascom_alpaca::ASCOMResult<bool> {
-        Ok(false)
-    }
-
-    async fn max_increment(&self) -> ascom_alpaca::ASCOMResult<u32> {
-        Ok(100_000)
-    }
-
-    async fn max_step(&self) -> ascom_alpaca::ASCOMResult<u32> {
-        Ok(100_000)
-    }
-
-    async fn position(&self) -> ascom_alpaca::ASCOMResult<i32> {
-        Ok(self.position.load(Ordering::SeqCst))
-    }
-
-    async fn step_size(&self) -> ascom_alpaca::ASCOMResult<f64> {
-        Err(ASCOMError::NOT_IMPLEMENTED)
-    }
-
-    async fn temp_comp(&self) -> ascom_alpaca::ASCOMResult<bool> {
-        Ok(false)
-    }
-
-    async fn set_temp_comp(&self, _: bool) -> ascom_alpaca::ASCOMResult<()> {
-        Err(ASCOMError::NOT_IMPLEMENTED)
-    }
-
-    async fn temp_comp_available(&self) -> ascom_alpaca::ASCOMResult<bool> {
-        Ok(false)
-    }
-
-    async fn temperature(&self) -> ascom_alpaca::ASCOMResult<f64> {
-        Ok(self.temperature_c)
-    }
-
-    async fn halt(&self) -> ascom_alpaca::ASCOMResult<()> {
-        Ok(())
-    }
-
-    async fn move_(&self, position: i32) -> ascom_alpaca::ASCOMResult<()> {
-        self.position.store(position, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-/// A guiding train terminating in the mock-focuser fixture's "foc",
-/// with a metric block giving a 5-position grid around the focuser's
-/// starting position.
-fn guide_sweep_trains() -> crate::equipment::trains::TrainModel {
-    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
-        "cameras": [{"id": "gcam", "alpaca_url": "http://localhost:1"}],
-        "focusers": [{"id": "foc", "alpaca_url": "http://localhost:1"}],
-        "mount": {
-            "alpaca_url": "http://localhost:1",
-            "guiding": {"url": "http://localhost:1"}
-        },
-        "optical_trains": [
-            {"id": "guide", "purpose": "guiding",
-             "devices": ["foc", "gcam"],
-             "auto_focus": {"step_size": 50, "half_width": 100}}
-        ]
-    }))
-    .unwrap();
-    crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap()
-}
-
-/// A mock focuser resting mid-travel, so the guide sweep's grid of
-/// ± `half_width` 100 stays clear of the travel floor at 0.
-fn guide_sweep_focuser() -> MockFocuser {
-    MockFocuser {
-        position_value: 10_000,
-        ..Default::default()
-    }
-}
-
 fn guiding_stats_active() -> rp_guider::GuidingStats {
     rp_guider::GuidingStats::in_state(rp_guider::GuiderState::Guiding)
-}
-
-/// A mock guider whose metrics responses follow `hfd_script` one call
-/// at a time (the last value repeats), each response carrying three
-/// fresh frames. A sweep with the default `frames_per_step` (3)
-/// makes two calls per grid position — the post-move watermark
-/// refresh, then the collect — so position N's sample comes from
-/// script index `2N + 1` (odd indexes; the refresh responses only
-/// contribute frame numbers).
-fn scripted_metrics_guider(hfd_script: Vec<f64>) -> MockGuiderClient {
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    let call = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    mock.expect_guiding_metrics().returning(move || {
-        let n = call.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let hfd = hfd_script[(n as usize).min(hfd_script.len() - 1)];
-        let frames = (n * 3 + 1..=n * 3 + 3)
-            .map(|frame| rp_guider::FrameMetrics {
-                frame,
-                hfd: Some(hfd),
-                snr: Some(20.0),
-                star_mass: Some(1000.0),
-                star_count: 3,
-                star_lost: false,
-            })
-            .collect();
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Guiding,
-            guiding: true,
-            epoch: "test-epoch".to_string(),
-            frames,
-        })
-    });
-    mock
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_fits_the_scripted_v_curve() {
-    // Odd script indexes serve the five positions' collect calls
-    // with a symmetric V — the fitted minimum is the center, i.e.
-    // the focuser's starting position. Even indexes back the
-    // watermark refreshes and contribute frame numbers only. The
-    // final pair serves the confirmation sample set at the vertex.
-    let foc = guide_sweep_focuser();
-    let start = foc.position_value;
-    let mock = scripted_metrics_guider(vec![
-        9.0, 4.0, 9.0, 3.0, 9.0, 2.0, 9.0, 3.0, 9.0, 4.0, 9.0, 2.0,
-    ]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(Arc::new(foc), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    let json = ok_text(result.unwrap());
-    assert_eq!(json["best_position"], start);
-    assert_eq!(json["final_position"], start);
-    assert_eq!(json["samples_used"], 5);
-    assert_eq!(json["confirmed"], true);
-    assert_eq!(json["confirmation"]["hfd"], 2.0);
-    assert_eq!(json["confirmation"]["frames_used"], 3);
-    assert_eq!(json["confirmation"]["accepted"], true);
-    assert_eq!(json["final_hfd"], 2.0);
-    // A V with a sharp point is not a hyperbola, whose bottom is
-    // rounded: the fit explains most of the spread, not all of it.
-    assert!(
-        json["fit_r_squared"].as_f64().unwrap() > 0.9,
-        "fit_r_squared {}",
-        json["fit_r_squared"]
-    );
-    let points = json["curve_points"].as_array().unwrap();
-    assert_eq!(points.len(), 5);
-    assert_eq!(points[0]["position"], start - 100);
-    assert_eq!(points[0]["hfd"], 4.0);
-    assert_eq!(points[0]["frames_used"], 3);
-    assert!(
-        points.iter().all(|p| p.get("document_id").is_none()),
-        "metric sweeps capture nothing"
-    );
-    assert!(
-        points.iter().all(|p| p.get("rejected").is_none()),
-        "metric sweeps gate nothing"
-    );
-}
-
-/// The metric sweep fits the hyperbola, the defocus curve itself: HFD
-/// samples drawn from one, `√(4 + 5·d²)` at `d` grid steps from the
-/// start, are fitted exactly, and `best_hfd` is its minimum, 2.
-#[tokio::test]
-async fn guide_train_auto_focus_fits_the_hyperbola_and_reports_its_minimum() {
-    let foc = guide_sweep_focuser();
-    let start = foc.position_value;
-    let wing = 24.0_f64.sqrt();
-    let mock = scripted_metrics_guider(vec![
-        9.0, wing, 9.0, 3.0, 9.0, 2.0, 9.0, 3.0, 9.0, wing, 9.0, 2.0,
-    ]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(Arc::new(foc), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    let json = ok_text(result.unwrap());
-    assert_eq!(json["best_position"], start);
-    let best_hfd = json["best_hfd"].as_f64().unwrap();
-    assert!((best_hfd - 2.0).abs() < 1e-9, "best_hfd {best_hfd}");
-    let r_squared = json["fit_r_squared"].as_f64().unwrap();
-    assert!(r_squared > 1.0 - 1e-12, "fit_r_squared {r_squared}");
-    assert_eq!(json["confirmed"], true);
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_falls_back_to_the_lowest_sample_when_the_confirmation_is_worse() {
-    // The V bottoms out one step left of the start, and the
-    // confirmation set at the fitted vertex reads 6.0 against a best
-    // sample of 2.0 — three times the tolerance — so the focuser ends
-    // on the sample, not the vertex, and says so. A tracking focuser
-    // makes the final position observable.
-    let foc = Arc::new(TrackingFocuser::new(10_000, 4.5));
-    let mock = scripted_metrics_guider(vec![
-        9.0, 4.0, 9.0, 2.0, 9.0, 2.5, 9.0, 3.5, 9.0, 5.0, 9.0, 6.0,
-    ]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(foc.clone(), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    let json = ok_text(result.unwrap());
-    assert_eq!(json["confirmed"], false);
-    assert_eq!(json["confirmation"]["hfd"], 6.0);
-    assert_eq!(json["confirmation"]["accepted"], false);
-    assert_eq!(json["final_position"], 10_000 - 50);
-    assert_eq!(json["final_hfd"], 2.0);
-    assert_ne!(json["best_position"], json["final_position"]);
-    assert_eq!(foc.position.load(Ordering::SeqCst), 10_000 - 50);
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_restores_the_starting_position_after_a_failed_fit() {
-    // Flat HFD: the fit reports no minimum, and the focuser — which
-    // the sweep walked to the far end of the grid — is back where it
-    // started.
-    let foc = Arc::new(TrackingFocuser::new(10_000, 4.5));
-    let mock = scripted_metrics_guider(vec![2.5]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(foc.clone(), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "monotonic");
-    assert_eq!(foc.position.load(Ordering::SeqCst), 10_000);
-}
-
-/// The floor of the focuser's travel clamps the metric sweep with no
-/// configured bounds: a guide focuser resting at 0 keeps only the upper
-/// half of its five-point grid, too few to fit, and nothing moves.
-#[tokio::test]
-async fn guide_train_auto_focus_clamps_its_grid_at_zero_without_configured_bounds() {
-    let foc = Arc::new(MockFocuser {
-        position_value: 0,
-        ..Default::default()
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(scripted_metrics_guider(vec![2.5]));
-    let handler = test_handler(focuser_registry(foc.clone(), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "sweep grid has 3 positions after clamping");
-    assert!(foc.move_targets.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_rejects_a_negative_confirmation_tolerance() {
-    let handler = test_handler(empty_registry()).with_trains(reference_trains(true));
-    let mut params = af_params_with_train("guide");
-    params.confirmation_tolerance = Some(-1.0);
-    let result = handler
-        .auto_focus_inner(params, None, Cancel::never())
-        .await;
-    assert_tool_error(result, "confirmation_tolerance");
-}
-
-/// A focuser whose backlash approach is inward walks the metric sweep
-/// descending, so only the first move and the final one overshoot.
-#[tokio::test]
-async fn guide_train_auto_focus_walks_the_grid_descending_for_an_inward_approach() {
-    use crate::config::focuser::BacklashApproach;
-    let foc = Arc::new(guide_sweep_focuser());
-    let start = foc.position_value;
-    let mock = scripted_metrics_guider(vec![
-        9.0, 4.0, 9.0, 3.0, 9.0, 2.0, 9.0, 3.0, 9.0, 4.0, 9.0, 2.0,
-    ]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry_with_backlash(
-        foc.clone(),
-        None,
-        None,
-        Some(backlash(BacklashApproach::In, 20)),
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    let json = ok_text(result.unwrap());
-    assert_eq!(json["best_position"], start);
-    assert_eq!(json["final_position"], start);
-    assert_eq!(json["confirmed"], true);
-    let points = json["curve_points"].as_array().unwrap();
-    assert_eq!(points.len(), 5);
-    assert_eq!(points[0]["position"], start + 100);
-    assert_eq!(points[4]["position"], start - 100);
-    // The climb to the top of the grid and the final move back up to
-    // the vertex run against the approach and overshoot by the
-    // backlash steps; every descending step is a single leg.
-    assert_eq!(
-        *foc.move_targets.lock().unwrap(),
-        vec![
-            start + 120,
-            start + 100,
-            start + 50,
-            start,
-            start - 50,
-            start - 100,
-            start + 20,
-            start,
-        ]
-    );
-}
-
-/// Every watermark refresh is required. At the first position a failed
-/// refresh would let the guider's pre-sweep frames pass as fresh and
-/// the sample would measure the starting position instead.
-#[tokio::test]
-async fn guide_train_auto_focus_fails_when_the_first_watermark_refresh_fails() {
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    let call = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    mock.expect_guiding_metrics().returning(move || {
-        if call.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            return Err(rp_guider::GuiderError::Internal("hiccup".to_string()));
-        }
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Guiding,
-            guiding: true,
-            epoch: "test-epoch".to_string(),
-            frames: (1..=3)
-                .map(|frame| rp_guider::FrameMetrics {
-                    frame,
-                    hfd: Some(2.5),
-                    snr: Some(20.0),
-                    star_mass: Some(1000.0),
-                    star_count: 3,
-                    star_lost: false,
-                })
-                .collect(),
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(guide_sweep_focuser()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "for the freshness watermark");
-}
-
-/// The confirmation sample's refresh is required too: a failed refresh
-/// there would let frames exposed during the final move pass as the
-/// fresh measurement the confirmation exists to provide.
-#[tokio::test]
-async fn guide_train_auto_focus_fails_when_the_confirmation_refresh_fails() {
-    // Five positions make ten metrics calls (refresh + collect each);
-    // call ten is the confirmation's refresh.
-    let hfd_script = [9.0, 4.0, 9.0, 3.0, 9.0, 2.0, 9.0, 3.0, 9.0, 4.0];
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    let call = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    mock.expect_guiding_metrics().returning(move || {
-        let n = call.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if n == 10 {
-            return Err(rp_guider::GuiderError::Internal("hiccup".to_string()));
-        }
-        let hfd = hfd_script[usize::try_from(n).unwrap().min(hfd_script.len() - 1)];
-        let frames = (n * 3 + 1..=n * 3 + 3)
-            .map(|frame| rp_guider::FrameMetrics {
-                frame,
-                hfd: Some(hfd),
-                snr: Some(20.0),
-                star_mass: Some(1000.0),
-                star_count: 3,
-                star_lost: false,
-            })
-            .collect();
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Guiding,
-            guiding: true,
-            epoch: "test-epoch".to_string(),
-            frames,
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(guide_sweep_focuser()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "for the freshness watermark");
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_surfaces_a_stats_read_failure() {
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Err(rp_guider::GuiderError::Internal("down".to_string())));
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(MockFocuser::default()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "stats unavailable");
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_rejects_a_clamped_grid_below_min_fit_points() {
-    // Bounds clamp the ±100 grid to two positions — fewer than the
-    // default min_fit_points of five, rejected before any motion.
-    let foc = MockFocuser::default();
-    let start = foc.position_value;
-    let mock = scripted_metrics_guider(vec![2.5]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(foc),
-        Some(start - 50),
-        Some(start),
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "fewer than min_fit_points");
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_rejects_a_minimum_outside_the_sampled_range() {
-    // One wing of a V whose centre lies a step past the right edge of
-    // the grid: the fit puts its centre there, so the visible curve is
-    // monotonic over the sampled range.
-    let mock = scripted_metrics_guider(vec![9.0, 25.0, 9.0, 20.0, 9.0, 15.0, 9.0, 10.0, 9.0, 5.0]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(guide_sweep_focuser()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "outside the sampled range");
-}
-
-/// The star is lost at the grid's two top positions, and the three
-/// below them are one wing of a V centred between those two. The
-/// centre is inside the grid but past every position that produced an
-/// HFD, so it is a monotonic curve: the bound is the samples', not the
-/// grid's.
-#[tokio::test]
-async fn guide_train_auto_focus_bounds_the_minimum_by_the_positions_that_produced_an_hfd() {
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    let call = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    mock.expect_guiding_metrics().returning(move || {
-        let n = call.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        // Odd calls collect a position's frames: 1, 3, 5 the wing,
-        // 7 and 9 the two top positions, star lost.
-        let hfd = match n {
-            1 => Some(7.0),
-            3 => Some(5.0),
-            5 => Some(3.0),
-            7 | 9 => None,
-            _ => Some(9.0),
-        };
-        let frames = (n * 3 + 1..=n * 3 + 3)
-            .map(|frame| rp_guider::FrameMetrics {
-                frame,
-                hfd,
-                snr: Some(20.0),
-                star_mass: None,
-                star_count: 3,
-                star_lost: hfd.is_none(),
-            })
-            .collect();
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Guiding,
-            guiding: true,
-            epoch: "test-epoch".to_string(),
-            frames,
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let foc = guide_sweep_focuser();
-    let start = foc.position_value;
-    let handler = test_handler(focuser_registry(Arc::new(foc), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-    let params = AutoFocusToolParams {
-        min_fit_points: Some(3),
-        ..af_params_with_train("guide")
-    };
-
-    let result = handler
-        .auto_focus_inner(params, None, Cancel::never())
-        .await;
-    assert_tool_error(
-        result,
-        &format!(
-            "fitted minimum {} lies outside the sampled range [{}, {}]",
-            start + 75,
-            start - 100,
-            start
-        ),
-    );
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_fails_fast_when_guiding_stops_mid_sweep() {
-    // The stats precondition passes, but the first metrics poll after
-    // the move reports guiding stopped — the sweep fails immediately
-    // instead of burning the per-position ceiling.
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    mock.expect_guiding_metrics().returning(|| {
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Idle,
-            guiding: false,
-            epoch: "test-epoch".to_string(),
-            frames: Vec::new(),
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(guide_sweep_focuser()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "guiding stopped during the metric sweep");
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_goes_on_through_star_lost_frames() {
-    // At deep defocus the guider loses its star and reports `star_lost`
-    // with `guiding: false`. Those frames are null samples, not a
-    // stopped run: the sweep goes on, and with no valid sample at all
-    // it ends on too few samples rather than on "guiding stopped".
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    let next_frame = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    mock.expect_guiding_metrics().returning(move || {
-        let start = next_frame.fetch_add(5, std::sync::atomic::Ordering::SeqCst);
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::StarLost,
-            guiding: false,
-            epoch: "test-epoch".to_string(),
-            frames: (start + 1..=start + 5)
-                .map(|frame| rp_guider::FrameMetrics {
-                    frame,
-                    hfd: None,
-                    snr: None,
-                    star_mass: None,
-                    star_count: 0,
-                    star_lost: true,
-                })
-                .collect(),
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(guide_sweep_focuser()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "not enough valid guide samples: 0 of");
-}
-
-#[tokio::test(start_paused = true)]
-async fn guide_train_auto_focus_times_out_when_frames_stop_flowing() {
-    // The mock always returns the same three frames: after the first
-    // position consumes them, no fresh frames ever arrive and the
-    // per-position ceiling expires (paused clock — no real waiting).
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    mock.expect_guiding_metrics().returning(|| {
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Guiding,
-            guiding: true,
-            epoch: "test-epoch".to_string(),
-            frames: (1..=3)
-                .map(|frame| rp_guider::FrameMetrics {
-                    frame,
-                    hfd: Some(2.5),
-                    snr: Some(20.0),
-                    star_mass: Some(1000.0),
-                    star_count: 3,
-                    star_lost: false,
-                })
-                .collect(),
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(
-        Arc::new(guide_sweep_focuser()),
-        None,
-        None,
-    ))
-    .with_trains(guide_sweep_trains())
-    .with_guider(Some(client), GuiderDefaults::default());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "timeout waiting for");
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_reports_a_flat_curve_as_monotonic() {
-    let foc = guide_sweep_focuser();
-    let mock = scripted_metrics_guider(vec![2.5]);
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(Arc::new(foc), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "monotonic");
-}
-
-#[tokio::test]
-async fn guide_train_auto_focus_treats_star_lost_positions_as_null_samples() {
-    // Star-lost frames at the sweep's first position: the sample is
-    // null, and with only four valid positions against the default
-    // min_fit_points of five, the run reports the shortfall.
-    let foc = guide_sweep_focuser();
-    let mut mock = MockGuiderClient::new();
-    mock.expect_guiding_stats()
-        .returning(|| Ok(guiding_stats_active()));
-    let call = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    mock.expect_guiding_metrics().returning(move || {
-        let n = call.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let star_lost = n == 1;
-        let frames = (n * 3 + 1..=n * 3 + 3)
-            .map(|frame| rp_guider::FrameMetrics {
-                frame,
-                hfd: (!star_lost).then_some(3.0),
-                snr: Some(3.0),
-                star_mass: None,
-                star_count: 3,
-                star_lost,
-            })
-            .collect();
-        Ok(rp_guider::GuidingMetrics {
-            state: rp_guider::GuiderState::Guiding,
-            guiding: true,
-            epoch: "test-epoch".to_string(),
-            frames,
-        })
-    });
-    let client: Arc<dyn rp_guider::GuiderClient> = Arc::new(mock);
-    let handler = test_handler(focuser_registry(Arc::new(foc), None, None))
-        .with_trains(guide_sweep_trains())
-        .with_guider(Some(client), GuiderDefaults::default());
-
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "not enough valid guide samples");
-}
-
-#[tokio::test]
-async fn auto_focus_rejects_a_guiding_train_without_a_focuser() {
-    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
-        "cameras": [{"id": "guide-cam", "alpaca_url": "http://localhost:1"}],
-        "mount": {
-            "alpaca_url": "http://localhost:1",
-            "guiding": {"url": "http://localhost:1"}
-        },
-        "optical_trains": [
-            {"id": "guide", "purpose": "guiding", "devices": ["guide-cam"]}
-        ]
-    }))
-    .unwrap();
-    let handler = test_handler(empty_registry())
-        .with_trains(crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap());
-    let result = handler
-        .auto_focus_inner(af_params_with_train("guide"), None, Cancel::never())
-        .await;
-    assert_tool_error(result, "train 'guide' has no focuser");
 }
 
 // -----------------------------------------------------------------------
@@ -9491,6 +9128,7 @@ fn move_rotator_params(
         rotator_id: rotator_id.map(str::to_string),
         train_id: train_id.map(str::to_string),
         angle,
+        lease_id: None,
     }
 }
 
@@ -9705,6 +9343,8 @@ async fn do_capture_emits_progress_during_readout_wait() {
     let (_image_path, _document_id) = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(50),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -9723,6 +9363,37 @@ async fn do_capture_emits_progress_during_readout_wait() {
         "expected ≥ 2 progress notifications over ~12 s of readout wait, got {}",
         emitter.count()
     );
+}
+
+/// A typed capture's target is resolved before its exposure starts: with
+/// no target store, the capture is refused over the store, not over the
+/// camera's failing `start_exposure`, which it never reaches.
+#[tokio::test]
+async fn do_capture_refuses_a_target_without_a_store_before_starting_the_exposure() {
+    let cam = MockCamera {
+        fail_start_exposure: true,
+        ..Default::default()
+    };
+    let handler = test_handler(camera_registry(Arc::new(cam)));
+    let err = handler
+        .do_capture(
+            CaptureRequest {
+                gain: None,
+                offset: None,
+                camera_id: "cam",
+                duration: Duration::from_mins(5),
+                binning: rp_vocabulary::Binning { x: 1, y: 1 },
+                target: Some("m33"),
+                frame_type: Some(rp_vocabulary::FrameType::Light),
+                light_source: None,
+                lease_id: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, "capture: target store not configured");
 }
 
 /// `None` for the progress emitter is the default for unit tests and
@@ -9782,6 +9453,8 @@ async fn do_capture_emits_exposing_phase_before_readout() {
     handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_mins(1),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -9810,7 +9483,7 @@ async fn do_capture_emits_exposing_phase_before_readout() {
     );
 }
 
-/// `do_move_focuser_blocking` against a focuser that reports
+/// `do_move_focuser_under` against a focuser that reports
 /// `is_moving == true` for ~12 s and then `false` must fire at least two
 /// progress notifications (5 s + 10 s marks) tagged `"focuser_moving"`
 /// during the settle poll — the focuser counterpart to the slew/park/
@@ -9828,7 +9501,7 @@ async fn do_move_focuser_blocking_emits_progress_during_move() {
     let handler = test_handler(focuser_registry(Arc::new(foc), None, None));
     let emitter = super::progress::test_support::CountingProgressEmitter::default();
     let outcome = handler
-        .do_move_focuser_blocking("foc", 10000, Some(&emitter), &Cancel::never())
+        .do_move_focuser_under("foc", 10000, None, Some(&emitter), &Cancel::never())
         .await
         .expect("move completes when the focuser reports idle");
     assert_eq!(outcome.position, 10000);
@@ -10187,6 +9860,7 @@ async fn slew_deadline_overflow_falls_back_without_panic() {
                 .unwrap(),
                 guiding: None,
                 auth: None,
+                power_cut_keeps_pose: None,
             },
             session: crate::equipment::DeviceSession::connected(Arc::new(MockTelescope::default())),
         }),
@@ -10279,7 +9953,7 @@ async fn move_focuser_emits_started_complete_triple() {
     let mut rx = handler.event_bus.subscribe();
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 4321, None, &Cancel::never())
+        .do_move_focuser_under("foc", 4321, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 4321);
@@ -10316,7 +9990,7 @@ async fn move_focuser_started_carries_distance_scaled_deadline() {
     let mut rx = handler.event_bus.subscribe();
 
     handler
-        .do_move_focuser_blocking("foc", 10000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 10000, None, None, &Cancel::never())
         .await
         .unwrap();
 
@@ -10349,7 +10023,7 @@ async fn move_focuser_started_omits_deadline_when_position_read_fails() {
     let mut rx = handler.event_bus.subscribe();
 
     let _ = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await;
 
     let started = next_event(&mut rx).await;
@@ -10374,7 +10048,7 @@ async fn move_focuser_failure_emits_started_then_failed() {
     let mut rx = handler.event_bus.subscribe();
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .unwrap_err();
     assert!(err.contains("failed to move focuser"));
@@ -10487,7 +10161,7 @@ async fn do_move_focuser_blocking_compensates_a_move_against_the_approach() {
     let mut rx = handler.event_bus.subscribe();
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(
@@ -10529,7 +10203,7 @@ async fn do_move_focuser_blocking_in_the_approach_direction_is_a_single_leg() {
     let mut rx = handler.event_bus.subscribe();
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 1500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(
@@ -10562,7 +10236,7 @@ async fn do_move_focuser_blocking_clamps_the_overshoot_at_zero_without_configure
     ));
 
     let outcome = handler
-        .do_move_focuser_blocking("foc", 50, None, &Cancel::never())
+        .do_move_focuser_under("foc", 50, None, None, &Cancel::never())
         .await
         .unwrap();
     assert!(outcome.backlash_compensated);
@@ -10581,7 +10255,7 @@ async fn do_move_focuser_blocking_waits_for_the_position_to_catch_up() {
     });
     let handler = test_handler(focuser_registry(foc, None, None));
     let outcome = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 1000);
@@ -10605,7 +10279,7 @@ async fn do_move_focuser_blocking_settles_every_leg_of_a_compensated_move() {
         Some(backlash(BacklashApproach::Out, 100)),
     ));
     let outcome = handler
-        .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 500);
@@ -10639,7 +10313,7 @@ async fn do_move_focuser_blocking_gives_each_leg_its_own_deadline() {
     ));
     let started_at = tokio::time::Instant::now();
     let outcome = handler
-        .do_move_focuser_blocking("foc", 500, None, &Cancel::never())
+        .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 1000);
@@ -10664,7 +10338,7 @@ async fn do_move_focuser_blocking_reports_the_read_back_when_the_focuser_stops_s
     let handler = test_handler(focuser_registry(foc, None, None));
     let started_at = tokio::time::Instant::now();
     let outcome = handler
-        .do_move_focuser_blocking("foc", 1000, None, &Cancel::never())
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
         .await
         .unwrap();
     assert_eq!(outcome.position, 0);
@@ -10766,6 +10440,8 @@ async fn capture_with_binning(
     handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: binning.map(|b| b.parse().expect("test binning")),
                 target: None,
                 frame_type: None,
@@ -10835,6 +10511,8 @@ async fn capture_records_the_binning_the_camera_reports() {
     let (_image_path, document_id) = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(10),
                 binning: rp_vocabulary::Binning { x: 2, y: 2 },
@@ -10869,6 +10547,8 @@ async fn a_binning_above_the_cameras_maximum_is_rejected_before_any_write() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("5x5".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -10897,6 +10577,207 @@ async fn a_zero_binning_factor_is_rejected() {
     assert_tool_error(result, "at least 1x1");
 }
 
+/// `capture` through `cam` at the `gain` and the `offset` named, with
+/// the handler, so a test can read the document it wrote.
+async fn capture_at_settings(
+    cam: &Arc<MockCamera>,
+    gain: Option<i32>,
+    offset: Option<i32>,
+) -> (McpHandler, Result<CallToolResult, rmcp::ErrorData>) {
+    let handler = test_handler(camera_registry(
+        Arc::clone(cam) as Arc<dyn ascom_alpaca::api::Camera>
+    ));
+    let result = handler
+        .capture_inner(
+            CaptureParams {
+                gain,
+                offset,
+                binning: None,
+                target: None,
+                frame_type: None,
+                light_source: None,
+                camera_id: Some("cam".into()),
+                train_id: None,
+                duration: Duration::from_millis(10),
+                lease_id: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+    (handler, result)
+}
+
+/// The document a successful capture answered with.
+async fn captured_document(
+    handler: &McpHandler,
+    result: Result<CallToolResult, rmcp::ErrorData>,
+) -> persistence::ExposureDocument {
+    let body = success_json(result.unwrap());
+    let document_id = body["document_id"].as_str().unwrap().to_string();
+    handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document
+}
+
+#[tokio::test]
+async fn capture_writes_the_gain_then_the_offset_after_the_geometry() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        offset: Some(0),
+        ..Default::default()
+    });
+    let (handler, result) = capture_at_settings(&cam, Some(30), Some(10)).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert_eq!(
+        cam.geometry_writes(),
+        [
+            "BinX=1".to_string(),
+            "BinY=1".to_string(),
+            "StartX=0".to_string(),
+            "StartY=0".to_string(),
+            format!("NumX={MOCK_CAMERA_SENSOR_PX}"),
+            format!("NumY={MOCK_CAMERA_SENSOR_PX}"),
+            "Gain=30".to_string(),
+            "Offset=10".to_string(),
+        ]
+    );
+    assert_eq!((doc.gain, doc.offset), (Some(30), Some(10)));
+}
+
+#[tokio::test]
+async fn a_capture_that_names_neither_writes_neither_and_records_what_it_reads() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(5),
+        offset: Some(7),
+        ..Default::default()
+    });
+    let (handler, result) = capture_at_settings(&cam, None, None).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|write| write.starts_with("Gain=") || write.starts_with("Offset=")),
+        "a capture that names neither wrote one: {:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!((doc.gain, doc.offset), (Some(5), Some(7)));
+}
+
+#[tokio::test]
+async fn a_gain_on_a_camera_without_one_fails_before_anything_is_exposed() {
+    let cam = Arc::new(MockCamera::default());
+    let handler = test_handler(camera_registry(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>
+    ));
+    let mut rx = handler.event_bus.subscribe();
+    let result = handler
+        .capture_inner(
+            CaptureParams {
+                gain: Some(30),
+                offset: None,
+                binning: None,
+                target: None,
+                frame_type: None,
+                light_source: None,
+                camera_id: Some("cam".into()),
+                train_id: None,
+                duration: Duration::from_millis(10),
+                lease_id: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+
+    assert_tool_error(result, "the camera does not implement Gain");
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_offset_on_a_camera_without_one_fails_naming_the_offset() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, None, Some(10)).await;
+
+    assert_tool_error(result, "the camera does not implement Offset");
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_gain_the_driver_refuses_fails_the_capture_with_the_drivers_error() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        offset: Some(0),
+        refuse_gain: true,
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, Some(300), Some(10)).await;
+
+    assert_tool_error(result, "failed to set gain 300");
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|write| write.starts_with("Offset=")),
+        "the offset was written after the gain failed"
+    );
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_gain_that_reads_back_otherwise_fails_before_anything_is_exposed() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        gain_ignores_writes: true,
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, Some(30), None).await;
+
+    assert_tool_error(result, "camera reads gain 0 after being set to 30");
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_gain_whose_read_back_fails_fails_the_capture() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        fail_gain: true,
+        ..Default::default()
+    });
+    let (_handler, result) = capture_at_settings(&cam, Some(30), None).await;
+
+    assert_tool_error(result, "failed to read the gain back");
+    assert_eq!(
+        cam.start_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
 #[tokio::test]
 async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
     let cam = Arc::new(MockCamera::default());
@@ -10910,6 +10791,8 @@ async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x1".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -10961,6 +10844,8 @@ async fn an_unreadable_binning_envelope_leaves_the_driver_as_the_backstop() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("5x5".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -10999,6 +10884,8 @@ async fn a_sensor_size_missing_from_the_cache_is_re_read_rather_than_skipped() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11036,6 +10923,8 @@ async fn a_sensor_size_neither_cached_nor_readable_fails_the_capture() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -11069,6 +10958,8 @@ async fn a_camera_that_lands_on_a_different_binning_fails_the_capture() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11105,6 +10996,8 @@ async fn only_the_axis_whose_limit_failed_to_read_loses_its_check() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("5x1".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11135,6 +11028,8 @@ async fn a_camera_that_refuses_the_binning_write_fails_the_capture_without_event
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11172,6 +11067,8 @@ async fn a_capture_cancelled_during_the_geometry_writes_never_exposes() {
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11223,6 +11120,8 @@ async fn a_capture_cancelled_before_the_geometry_writes_never_touches_the_camera
     let result = handler
         .capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11267,6 +11166,7 @@ async fn center_on_target_rejects_a_binning_the_camera_cannot_do_before_any_moti
                 duration: Some(Duration::from_millis(10)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(3),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -11287,6 +11187,8 @@ async fn capture_emits_exposure_triple_with_shared_operation_id() {
     let (image_path, document_id) = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(100),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -11332,6 +11234,8 @@ async fn capture_failure_emits_exposure_failed() {
     let err = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(100),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -11415,6 +11319,7 @@ async fn centering_started_carries_outer_loop_deadline() {
                 duration: Some(Duration::from_millis(100)),
                 tolerance_arcsec: Some(60.0),
                 max_attempts: Some(5),
+                lease_id: None,
             },
             None,
             Cancel::never(),
@@ -11436,7 +11341,7 @@ async fn unpark_emits_started_complete_triple() {
     let mut rx = handler.event_bus.subscribe();
 
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
     assert!(!result.is_error.unwrap_or(false));
@@ -11460,7 +11365,7 @@ async fn unpark_failure_emits_started_then_failed() {
     let mut rx = handler.event_bus.subscribe();
 
     let result = handler
-        .unpark_inner(UnparkParams {}, &Cancel::never())
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
     assert!(result.is_error.unwrap_or(false));
@@ -11516,6 +11421,7 @@ fn start_params_empty() -> StartGuidingParams {
         settle_pixels: None,
         settle_time: None,
         settle_timeout: None,
+        lease_id: None,
     }
 }
 
@@ -11527,6 +11433,7 @@ fn dither_params_empty() -> DitherParams {
         settle_pixels: None,
         settle_time: None,
         settle_timeout: None,
+        lease_id: None,
     }
 }
 
@@ -11606,6 +11513,7 @@ async fn slew_takes_the_gate_exclusively_before_resolving_the_mount() {
                         ra: Some(10.0),
                         dec: Some(45.0),
                         settle_after: None,
+                        lease_id: None,
                     },
                     None,
                     &Cancel::never(),
@@ -11644,6 +11552,8 @@ async fn capture_through_an_imaging_train_camera_waits_for_motion() {
             handler
                 .capture_inner(
                     CaptureParams {
+                        gain: None,
+                        offset: None,
                         binning: None,
                         target: None,
                         frame_type: None,
@@ -11683,6 +11593,8 @@ async fn capture_through_an_untrained_camera_ignores_the_gate() {
         Duration::from_secs(30),
         handler.capture_inner(
             CaptureParams {
+                gain: None,
+                offset: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -11722,8 +11634,29 @@ fn capture_handler(cam: Arc<MockCamera>) -> (McpHandler, tempfile::TempDir) {
     (handler, tmp)
 }
 
+/// [`capture_handler`] with a target store holding `target`, for a
+/// capture that names a target: the store is read before the camera is
+/// claimed. The `TempDir` holds the store.
+async fn with_store_target(
+    handler: McpHandler,
+    target: rp_targets::Target,
+) -> (McpHandler, tempfile::TempDir) {
+    use rp_targets::TargetStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = rp_targets::RedbTargetStore::open(dir.path().join("targets.redb"))
+        .await
+        .unwrap();
+    store.upsert_target(target).await.unwrap();
+    let store: Arc<dyn rp_targets::TargetStore> = Arc::new(store);
+    let handler =
+        handler.with_target_store(Some(store), crate::config::TargetStoreConfig::default());
+    (handler, dir)
+}
+
 fn capture_request(camera_id: &str, binning: u8) -> CaptureRequest<'_> {
     CaptureRequest {
+        gain: None,
+        offset: None,
         camera_id,
         duration: Duration::from_millis(100),
         binning: rp_vocabulary::Binning {
@@ -11745,25 +11678,35 @@ fn capture_request(camera_id: &str, binning: u8) -> CaptureRequest<'_> {
 async fn only_a_frame_that_needs_no_sky_holds_the_indoor_slot_while_it_exposes() {
     use persistence::LightSource;
     use rp_vocabulary::FrameType;
+    // A Light frame names a target the store knows, as it must to reach
+    // its exposure.
     let frames = [
-        (Some(FrameType::Dark), None, true),
-        (Some(FrameType::Bias), None, true),
-        (Some(FrameType::Flat), Some(LightSource::Panel), true),
-        (None, Some(LightSource::Panel), true),
-        (Some(FrameType::Flat), Some(LightSource::Sky), false),
-        (Some(FrameType::Light), None, false),
-        (None, None, false),
+        (Some(FrameType::Dark), None, None, true),
+        (Some(FrameType::Bias), None, None, true),
+        (Some(FrameType::Flat), Some(LightSource::Panel), None, true),
+        (None, Some(LightSource::Panel), None, true),
+        (Some(FrameType::Flat), Some(LightSource::Sky), None, false),
+        (Some(FrameType::Light), None, Some("test-field"), false),
+        (None, None, None, false),
     ];
-    for (frame_type, light_source, holds) in frames {
+    for (frame_type, light_source, target, holds) in frames {
         let cam = Arc::new(MockCamera {
             never_ready: true,
             ..Default::default()
         });
         let (handler, _tmp) = capture_handler(cam.clone());
+        let (handler, _store_dir) = with_store_target(
+            handler,
+            test_store_target("Test Field", 0.0, 0.0, None, vec![]),
+        )
+        .await;
         let capture = {
             let handler = handler.clone();
             tokio::spawn(async move {
                 let request = CaptureRequest {
+                    gain: None,
+                    offset: None,
+                    target,
                     frame_type,
                     light_source,
                     ..capture_request("cam", 1)
@@ -11944,6 +11887,8 @@ async fn capture_cancelled_behind_a_wedged_wheel_leaves_within_the_read_bound() 
     let started = tokio::time::Instant::now();
 
     let request = CaptureRequest {
+        gain: None,
+        offset: None,
         frame_type: Some(rp_vocabulary::FrameType::Flat),
         light_source: None,
         ..capture_request("cam", 1)
@@ -12207,6 +12152,7 @@ async fn start_guiding_per_call_settle_overrides_config_field_by_field() {
                 settle_pixels: Some(1.5),
                 settle_time: None,
                 settle_timeout: Some(Duration::from_secs(20)),
+                lease_id: None,
             },
             &Cancel::never(),
         )
@@ -12743,7 +12689,7 @@ async fn stop_guiding_emits_guide_stopped_with_reason_requested() {
     let mut rx = handler.event_bus.subscribe();
 
     let result = handler
-        .stop_guiding(Parameters(StopGuidingParams {}))
+        .stop_guiding(Parameters(StopGuidingParams { lease_id: None }))
         .await
         .unwrap();
     let json = ok_text(result);
@@ -12773,7 +12719,9 @@ async fn stop_guiding_failure_errors_without_the_stopped_event() {
     );
     let mut rx = handler.event_bus.subscribe();
 
-    let result = handler.stop_guiding(Parameters(StopGuidingParams {})).await;
+    let result = handler
+        .stop_guiding(Parameters(StopGuidingParams { lease_id: None }))
+        .await;
     assert_tool_error(result, "stop_timeout");
     assert_no_more_events(&mut rx).await;
 }
@@ -12789,7 +12737,10 @@ async fn pause_guiding_forwards_full() {
         GuiderDefaults::default(),
     );
     let result = handler
-        .pause_guiding(Parameters(PauseGuidingParams { full: Some(true) }))
+        .pause_guiding(Parameters(PauseGuidingParams {
+            full: Some(true),
+            lease_id: None,
+        }))
         .await
         .unwrap();
     let json = ok_text(result);
@@ -12809,7 +12760,7 @@ async fn resume_guiding_answers_the_state_the_guider_resumed_into() {
             GuiderDefaults::default(),
         );
         let result = handler
-            .resume_guiding_inner(ResumeGuidingParams {}, &Cancel::never())
+            .resume_guiding_inner(ResumeGuidingParams { lease_id: None }, &Cancel::never())
             .await
             .unwrap();
         let json = ok_text(result);
@@ -12835,13 +12786,16 @@ async fn pause_and_resume_failures_carry_the_guiders_refusal() {
     );
     assert_tool_error(
         handler
-            .pause_guiding(Parameters(PauseGuidingParams { full: None }))
+            .pause_guiding(Parameters(PauseGuidingParams {
+                full: None,
+                lease_id: None,
+            }))
             .await,
         "pause_guiding: not_guiding: no run to pause",
     );
     assert_tool_error(
         handler
-            .resume_guiding_inner(ResumeGuidingParams {}, &Cancel::never())
+            .resume_guiding_inner(ResumeGuidingParams { lease_id: None }, &Cancel::never())
             .await,
         "resume_guiding: not_guiding: no run to pause",
     );
@@ -12913,7 +12867,9 @@ async fn every_guider_tool_reports_not_configured_without_a_guider_block() {
         "start_guiding: guider not configured",
     );
     assert_tool_error(
-        handler.stop_guiding(Parameters(StopGuidingParams {})).await,
+        handler
+            .stop_guiding(Parameters(StopGuidingParams { lease_id: None }))
+            .await,
         "stop_guiding: guider not configured",
     );
     assert_tool_error(
@@ -12930,13 +12886,16 @@ async fn every_guider_tool_reports_not_configured_without_a_guider_block() {
     );
     assert_tool_error(
         handler
-            .pause_guiding(Parameters(PauseGuidingParams { full: None }))
+            .pause_guiding(Parameters(PauseGuidingParams {
+                full: None,
+                lease_id: None,
+            }))
             .await,
         "pause_guiding: guider not configured",
     );
     assert_tool_error(
         handler
-            .resume_guiding_inner(ResumeGuidingParams {}, &Cancel::never())
+            .resume_guiding_inner(ResumeGuidingParams { lease_id: None }, &Cancel::never())
             .await,
         "resume_guiding: guider not configured",
     );
@@ -13103,6 +13062,8 @@ async fn do_capture_cancelled_aborts_the_exposure_within_one_tick() {
     let err = handler
         .do_capture(
             CaptureRequest {
+                gain: None,
+                offset: None,
                 camera_id: "cam",
                 duration: Duration::from_secs(10),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -13138,7 +13099,7 @@ async fn do_move_focuser_blocking_cancelled_halts_the_focuser_within_one_tick() 
     let started = tokio::time::Instant::now();
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &cancel)
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
         .await
         .expect_err("a cancelled focuser move must fail");
 
@@ -13158,7 +13119,7 @@ async fn do_move_focuser_blocking_with_a_cancelled_handle_never_moves() {
     cancel.cancel(super::inflight::CancelReason::Safety);
 
     let err = handler
-        .do_move_focuser_blocking("foc", 1000, None, &cancel)
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
         .await
         .expect_err("an already-cancelled focuser move must fail");
 
@@ -13187,13 +13148,402 @@ async fn do_move_focuser_blocking_cancelled_between_legs_commands_no_second_leg(
     ));
 
     let err = handler
-        .do_move_focuser_blocking("foc", 500, None, &cancel)
+        .do_move_focuser_under("foc", 500, None, None, &cancel)
         .await
         .expect_err("a move cancelled between its legs must fail");
 
     assert_eq!(err, "cancelled: safety");
     assert_eq!(*foc.move_targets.lock().unwrap(), vec![400]);
     assert_eq!(calls(&foc.halt_calls), 0);
+}
+
+/// A move cancelled between its legs leaves the focuser idle at the
+/// overshoot, and its `move_focuser_failed` says so.
+#[tokio::test]
+async fn a_move_cancelled_between_its_legs_reports_the_overshoot_as_where_it_stands() {
+    use crate::config::focuser::BacklashApproach;
+    let cancel = Cancel::never();
+    let foc = Arc::new(MockFocuser {
+        position_value: 1000,
+        cancel_on_settle: std::sync::Mutex::new(Some(cancel.clone())),
+        ..Default::default()
+    });
+    let handler = test_handler(focuser_registry_with_backlash(
+        foc.clone(),
+        None,
+        None,
+        Some(backlash(BacklashApproach::Out, 100)),
+    ));
+    let mut rx = handler.event_bus.subscribe();
+
+    handler
+        .do_move_focuser_under("foc", 500, None, None, &cancel)
+        .await
+        .expect_err("a move cancelled between its legs must fail");
+
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_focuser_failed");
+    assert_end_mirrors_start(&started, &failed);
+    assert_eq!(failed.payload["error"], "cancelled: safety");
+    assert_eq!(failed.payload["position"], 400);
+}
+
+/// The put-back queued behind a cancelled move is not commanded while
+/// the halted focuser still reads moving: a ZWO EAF answers a `Move`
+/// sent then without an error and never makes it.
+#[tokio::test(start_paused = true)]
+async fn a_move_queued_behind_a_cancelled_one_is_commanded_once_the_focuser_stops() {
+    let foc = Arc::new(MockFocuser {
+        stuck_moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(focuser_registry(foc.clone(), None, None));
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::ClientDisconnected);
+    let err = handler
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
+        .await
+        .expect_err("a cancelled focuser move must fail");
+    assert_eq!(err, "cancelled: client disconnected");
+
+    let put_back = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            handler
+                .do_move_focuser_under("foc", 500, None, None, &Cancel::never())
+                .await
+        })
+    };
+    // Inside the move's 5 s ceiling, which ends about 4 s from here.
+    for _ in 0..30 {
+        assert_eq!(
+            *foc.move_targets.lock().unwrap(),
+            vec![1000],
+            "the put-back was commanded while the halted focuser still read moving"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    foc.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let outcome = tokio::time::timeout(Duration::from_secs(10), put_back)
+        .await
+        .expect("the put-back stayed queued after the focuser stopped")
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.position, 500);
+    assert_eq!(*foc.move_targets.lock().unwrap(), vec![1000, 500]);
+}
+
+/// A cancelled move's `move_focuser_failed` waits for the focuser to
+/// stop, and carries where it came to rest.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_moves_failed_event_follows_the_stop_and_carries_where_it_came_to_rest() {
+    let foc = Arc::new(MockFocuser {
+        stuck_moving: true,
+        hold_position: true,
+        position_value: 250,
+        ..Default::default()
+    });
+    let handler = test_handler(focuser_registry(foc.clone(), None, None));
+    let mut rx = handler.event_bus.subscribe();
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::Safety);
+    handler
+        .do_move_focuser_under("foc", 1000, None, None, &cancel)
+        .await
+        .expect_err("a cancelled focuser move must fail");
+
+    let started = next_event(&mut rx).await;
+    assert_eq!(started.event, "move_focuser_started");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .is_err(),
+        "move_focuser_failed was emitted while the halted focuser still read moving"
+    );
+
+    foc.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_focuser_failed");
+    assert_end_mirrors_start(&started, &failed);
+    assert_eq!(failed.payload["error"], "cancelled: safety");
+    assert_eq!(failed.payload["position"], 250);
+    assert_no_more_events(&mut rx).await;
+}
+
+/// A focuser that never reads idle after its `Halt` keeps the slot
+/// only until the move's ceiling, and the event then names no rest
+/// position.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_move_whose_focuser_never_stops_gives_its_slot_back_at_the_ceiling() {
+    let foc = Arc::new(MockFocuser {
+        stuck_moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(focuser_registry(foc.clone(), None, None));
+    let mut rx = handler.event_bus.subscribe();
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::Safety);
+    handler
+        .do_move_focuser_under("foc", 5000, None, None, &cancel)
+        .await
+        .expect_err("a cancelled focuser move must fail");
+
+    // 5000 steps at the default 500 steps/s is 10 s, 20 s with the
+    // headroom, from the leg's start about CANCEL_AT ago: later than the
+    // 5 s grace from now.
+    let entry = handler.equipment.find_focuser("foc").unwrap();
+    let before = tokio::time::timeout(
+        Duration::from_millis(18_500),
+        entry.slot.take("focuser", "foc"),
+    );
+    assert!(
+        before.await.is_err(),
+        "the slot went back before the move's ceiling"
+    );
+    tokio::time::timeout(Duration::from_secs(1), entry.slot.take("focuser", "foc"))
+        .await
+        .expect("the slot stayed held past the move's ceiling");
+
+    let _started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_focuser_failed");
+    assert_eq!(failed.payload["position"], serde_json::Value::Null);
+}
+
+/// A focuser still moving at its leg's deadline is halted, and the
+/// move keeps its slot until the focuser reads idle; the event then
+/// carries where it came to rest.
+#[tokio::test(start_paused = true)]
+async fn a_focuser_still_moving_at_its_deadline_is_halted_and_kept_until_it_stops() {
+    let foc = Arc::new(MockFocuser {
+        stuck_moving: true,
+        hold_position: true,
+        position_value: 250,
+        ..Default::default()
+    });
+    let handler = test_handler(focuser_registry(foc.clone(), None, None));
+    let mut rx = handler.event_bus.subscribe();
+
+    let err = handler
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
+        .await
+        .expect_err("a move still moving at its deadline must fail");
+    assert_eq!(err, "timeout waiting for focuser to settle");
+    assert_eq!(calls(&foc.halt_calls), 1, "the move must be halted");
+
+    // The 5 s deadline has passed, so the 5 s grace from now bounds it.
+    let entry = handler.equipment.find_focuser("foc").unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(4), entry.slot.take("focuser", "foc"));
+    assert!(
+        early.await.is_err(),
+        "the slot went back while the halted focuser still read moving"
+    );
+    foc.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        entry.slot.take("focuser", "foc"),
+    )
+    .await
+    .expect("the slot stayed held after the focuser stopped");
+
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_focuser_failed");
+    assert_end_mirrors_start(&started, &failed);
+    assert_eq!(
+        failed.payload["error"],
+        "timeout waiting for focuser to settle"
+    );
+    assert_eq!(failed.payload["position"], 250);
+}
+
+/// A move whose `IsMoving` read fails may have left the focuser moving:
+/// it halts nothing, and keeps the slot until its bound.
+#[tokio::test(start_paused = true)]
+async fn a_focuser_move_whose_is_moving_read_fails_keeps_its_slot_until_its_bound() {
+    let foc = Arc::new(MockFocuser {
+        fail_is_moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(focuser_registry(foc.clone(), None, None));
+    let mut rx = handler.event_bus.subscribe();
+
+    let err = handler
+        .do_move_focuser_under("foc", 1000, None, None, &Cancel::never())
+        .await
+        .expect_err("a move whose IsMoving read fails must fail");
+    assert!(
+        err.contains("error polling focuser is_moving"),
+        "got: {err}"
+    );
+    assert_eq!(calls(&foc.halt_calls), 0);
+
+    // The first read fails one poll tick in, so the 5 s grace from then
+    // outlasts the move's 5 s ceiling by that tick.
+    let entry = handler.equipment.find_focuser("foc").unwrap();
+    let before = tokio::time::timeout(
+        Duration::from_millis(4500),
+        entry.slot.take("focuser", "foc"),
+    );
+    assert!(before.await.is_err(), "the slot went back before its bound");
+    tokio::time::timeout(Duration::from_secs(1), entry.slot.take("focuser", "foc"))
+        .await
+        .expect("the slot stayed held past its bound");
+
+    let _started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_focuser_failed");
+    assert_eq!(failed.payload["position"], serde_json::Value::Null);
+}
+
+/// The rotation queued behind a cancelled one is not commanded while
+/// the halted rotator still reads moving.
+#[tokio::test(start_paused = true)]
+async fn a_rotation_queued_behind_a_cancelled_one_is_commanded_once_the_rotator_stops() {
+    let rot = Arc::new(MockRotator {
+        moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(rotator_registry(rot.clone()));
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::ClientDisconnected);
+    let result = handler
+        .move_rotator_inner(move_rot_params(90.0), &cancel)
+        .await;
+    assert_tool_error(result, "cancelled: client disconnected");
+    assert_eq!(calls(&rot.halt_calls), 1, "the rotation must be halted");
+
+    let queued = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            handler
+                .move_rotator_inner(move_rot_params(180.0), &Cancel::never())
+                .await
+        })
+    };
+    for _ in 0..30 {
+        assert_eq!(
+            *rot.position_value.lock().unwrap(),
+            90.0,
+            "the queued rotation was commanded while the halted rotator still read moving"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    rot.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = tokio::time::timeout(Duration::from_secs(10), queued)
+        .await
+        .expect("the queued rotation stayed queued after the rotator stopped")
+        .unwrap();
+    assert_eq!(ok_json(result)["angle"], 180.0);
+}
+
+/// A cancelled rotation's `move_rotator_failed` waits for the rotator
+/// to stop, and carries the angles it came to rest at.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_rotations_failed_event_follows_the_stop_and_carries_its_angles() {
+    let rot = Arc::new(MockRotator {
+        moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(rotator_registry(rot.clone()));
+    let mut rx = handler.event_bus.subscribe();
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::Safety);
+    let result = handler
+        .move_rotator_inner(move_rot_params(90.0), &cancel)
+        .await;
+    assert_tool_error(result, "cancelled: safety");
+
+    let started = next_event(&mut rx).await;
+    assert_eq!(started.event, "move_rotator_started");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .is_err(),
+        "move_rotator_failed was emitted while the halted rotator still read moving"
+    );
+
+    rot.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_rotator_failed");
+    assert_end_mirrors_start(&started, &failed);
+    assert_eq!(failed.payload["error"], "cancelled: safety");
+    assert_eq!(failed.payload["angle"], 90.0);
+    assert_eq!(failed.payload["mechanical_angle"], 90.0);
+    assert_no_more_events(&mut rx).await;
+}
+
+/// A rotator still moving at the 120 s ceiling is halted, and the move
+/// keeps the slot until the rotator reads idle.
+#[tokio::test(start_paused = true)]
+async fn a_rotator_still_moving_at_its_ceiling_is_halted_and_kept_until_it_stops() {
+    let rot = Arc::new(MockRotator {
+        moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(rotator_registry(rot.clone()));
+    let result = handler
+        .move_rotator_inner(move_rot_params(90.0), &Cancel::never())
+        .await;
+    assert_tool_error(result, "timeout waiting for rotator to settle");
+    assert_eq!(calls(&rot.halt_calls), 1, "the rotation must be halted");
+
+    let entry = handler.equipment.find_rotator("rot").unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(4), entry.slot.take("rotator", "rot"));
+    assert!(
+        early.await.is_err(),
+        "the slot went back while the halted rotator still read moving"
+    );
+    rot.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        entry.slot.take("rotator", "rot"),
+    )
+    .await
+    .expect("the slot stayed held after the rotator stopped");
+}
+
+/// A rotation whose `IsMoving` read fails may have left the rotator
+/// moving: it halts nothing, keeps the slot until the 120 s ceiling, and
+/// the event then names no angles.
+#[tokio::test(start_paused = true)]
+async fn a_rotation_whose_is_moving_read_fails_keeps_its_slot_until_the_ceiling() {
+    let rot = Arc::new(MockRotator {
+        fail_is_moving: true,
+        ..Default::default()
+    });
+    let handler = test_handler(rotator_registry(rot.clone()));
+    let mut rx = handler.event_bus.subscribe();
+    let result = handler
+        .move_rotator_inner(move_rot_params(90.0), &Cancel::never())
+        .await;
+    assert_tool_error(result, "error polling rotator is_moving");
+    assert_eq!(calls(&rot.halt_calls), 0);
+
+    let entry = handler.equipment.find_rotator("rot").unwrap();
+    let before = tokio::time::timeout(Duration::from_secs(118), entry.slot.take("rotator", "rot"));
+    assert!(
+        before.await.is_err(),
+        "the slot went back before the ceiling"
+    );
+    tokio::time::timeout(Duration::from_secs(3), entry.slot.take("rotator", "rot"))
+        .await
+        .expect("the slot stayed held past the ceiling");
+
+    let _started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_eq!(failed.event, "move_rotator_failed");
+    assert_eq!(failed.payload["angle"], serde_json::Value::Null);
+    assert_eq!(failed.payload["mechanical_angle"], serde_json::Value::Null);
 }
 
 /// A handle that is already cancelled when the helper starts must
@@ -13228,7 +13578,9 @@ async fn unpark_inner_with_a_cancelled_handle_never_unparks() {
     let cancel = Cancel::never();
     cancel.cancel(super::inflight::CancelReason::Safety);
 
-    let result = handler.unpark_inner(UnparkParams {}, &cancel).await;
+    let result = handler
+        .unpark_inner(UnparkParams { lease_id: None }, &cancel)
+        .await;
 
     assert_tool_error(result, "cancelled: safety");
     assert_eq!(
@@ -13255,7 +13607,13 @@ async fn set_tracking_inner_with_a_cancelled_handle_never_touches_the_drive() {
     cancel.cancel(super::inflight::CancelReason::ClientDisconnected);
 
     let result = handler
-        .set_tracking_inner(SetTrackingParams { enabled: true }, &cancel)
+        .set_tracking_inner(
+            SetTrackingParams {
+                enabled: true,
+                lease_id: None,
+            },
+            &cancel,
+        )
         .await;
 
     assert_tool_error(result, "cancelled: client disconnected");
@@ -13637,8 +13995,20 @@ async fn a_wheelless_rig_leaves_the_tie_break_neutral() {
 #[tokio::test]
 async fn cooling_tools_report_not_configured_without_a_controller() {
     let h = test_handler(empty_registry());
-    assert_tool_error(h.start_cooldown().await, "camera cooling is not configured");
-    assert_tool_error(h.start_warmup().await, "camera cooling is not configured");
+    assert_tool_error(
+        h.start_cooldown(Parameters(
+            super::built_in::cooling::StartCooldownParams::default(),
+        ))
+        .await,
+        "camera cooling is not configured",
+    );
+    assert_tool_error(
+        h.start_warmup(Parameters(
+            super::built_in::cooling::StartWarmupParams::default(),
+        ))
+        .await,
+        "camera cooling is not configured",
+    );
 }
 
 #[tokio::test]
@@ -13649,7 +14019,12 @@ async fn cooling_tools_answer_with_the_cameras_they_drive() {
     let (cooling, _rx) = controller_for(&stub.url(), &[-10]).await;
     let h = test_handler(empty_registry()).with_cooling(cooling.clone());
 
-    let v = ok_json(h.start_cooldown().await);
+    let v = ok_json(
+        h.start_cooldown(Parameters(
+            super::built_in::cooling::StartCooldownParams::default(),
+        ))
+        .await,
+    );
     assert_eq!(v["cameras"], serde_json::json!(["main-cam"]));
     // The pass commands the rung within its first poll; wait for it so
     // the warm-up below has something commanded to ramp from.
@@ -13661,7 +14036,12 @@ async fn cooling_tools_answer_with_the_cameras_they_drive() {
     }
     assert_eq!(cooling.rung_for("main-cam"), Some(-10));
 
-    let v = ok_json(h.start_warmup().await);
+    let v = ok_json(
+        h.start_warmup(Parameters(
+            super::built_in::cooling::StartWarmupParams::default(),
+        ))
+        .await,
+    );
     assert_eq!(v["cameras"], serde_json::json!(["main-cam"]));
     assert_eq!(
         cooling.rung_for("main-cam"),
@@ -13695,35 +14075,49 @@ fn lease_handler(cam: Arc<dyn ascom_alpaca::api::Camera>, purpose: &str) -> McpH
     test_handler(registry).with_trains(lease_trains(purpose))
 }
 
-async fn acquire_lease(handler: &McpHandler, lease_id: &str) -> CallToolResult {
+fn lease_params(lease_id: &str) -> super::built_in::train_lease::AcquireTrainLeaseParams {
+    super::built_in::train_lease::AcquireTrainLeaseParams {
+        lease_id: lease_id.into(),
+        train_ids: vec!["main".into()],
+        claim_mount: false,
+        idle: None,
+        holder: None,
+    }
+}
+
+async fn acquire_with(
+    handler: &McpHandler,
+    params: super::built_in::train_lease::AcquireTrainLeaseParams,
+) -> CallToolResult {
     handler
-        .acquire_train_lease_inner(
-            super::built_in::train_lease::AcquireTrainLeaseParams {
-                train_id: "main".into(),
-                lease_id: lease_id.into(),
-                max_duration: None,
-            },
-            &Cancel::never(),
-        )
+        .acquire_train_lease_inner(params, &Cancel::never())
         .await
         .unwrap()
 }
 
-async fn release_lease(handler: &McpHandler, lease_id: &str) -> serde_json::Value {
-    ok_text(
-        handler
-            .release_train_lease(Parameters(
-                super::built_in::train_lease::ReleaseTrainLeaseParams {
-                    lease_id: lease_id.into(),
-                },
-            ))
-            .await
-            .unwrap(),
-    )
+async fn acquire_lease(handler: &McpHandler, lease_id: &str) -> CallToolResult {
+    acquire_with(handler, lease_params(lease_id)).await
+}
+
+async fn release_with(
+    handler: &McpHandler,
+    lease_id: Option<&str>,
+    handle: Option<&str>,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    handler
+        .release_train_lease(Parameters(
+            super::built_in::train_lease::ReleaseTrainLeaseParams {
+                lease_id: lease_id.map(str::to_string),
+                handle: handle.map(str::to_string),
+            },
+        ))
+        .await
 }
 
 fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
     CaptureParams {
+        gain: None,
+        offset: None,
         binning: None,
         target: None,
         frame_type: None,
@@ -13735,60 +14129,99 @@ fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
     }
 }
 
-/// A lease that holds the guiding train's camera refuses the sweep,
-/// naming the lease, before the guider is read: with no guider
-/// configured the guiding check would refuse it otherwise.
 #[tokio::test]
-async fn auto_focus_over_a_leased_guiding_train_is_refused_naming_the_lease() {
-    let handler = lease_handler(Arc::new(MockCamera::default()), "guiding");
-    let _granted = ok_text(acquire_lease(&handler, "a").await);
-
-    let result = handler
-        .auto_focus_inner(
-            AutoFocusToolParams {
-                train_id: Some("main".into()),
-                step_size: Some(50),
-                half_width: Some(200),
-                min_fit_points: None,
-                confirmation_tolerance: None,
-            },
-            None,
-            Cancel::never(),
-        )
-        .await;
-
-    assert_tool_error(result, "lease 'a' on train 'main' reserves camera 'cam'");
-}
-
-#[tokio::test]
-async fn an_imaging_trains_lease_answers_what_it_holds_and_holds_the_gate() {
+async fn an_acquire_answers_what_the_lease_holds_and_takes_no_gate_permit() {
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
 
     let json = ok_text(acquire_lease(&handler, "a").await);
     assert_eq!(json["lease_id"], "a");
-    assert_eq!(json["train_id"], "main");
-    assert_eq!(json["focuser_id"], "foc");
+    assert!(json["handle"].as_str().unwrap().starts_with("lease-"));
+    assert_eq!(json["trains"], serde_json::json!(["main"]));
+    assert_eq!(json["devices"], serde_json::json!(["foc", "cam"]));
     assert_eq!(json["cameras"], serde_json::json!(["cam"]));
-    chrono::DateTime::parse_from_rfc3339(json["ends_by"].as_str().unwrap()).unwrap();
+    assert_eq!(json["mount"], false, "an acquire that claims nothing");
+    assert_eq!(json["idle"], "1m");
+    assert_eq!(json["holder"], "unnamed");
 
-    let slew = tokio::time::timeout(
-        Duration::from_millis(100),
-        handler.motion_gate.exclusive("slew"),
-    );
-    assert!(slew.await.is_err(), "a slew ran under a granted lease");
-
-    assert_eq!(release_lease(&handler, "a").await["released"], true);
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_millis(100),
         handler.motion_gate.exclusive("slew"),
     )
     .await
-    .expect("the lease kept the gate after its release");
+    .expect("a lease held the motion gate");
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_capture_under_the_lease_runs_and_one_naming_none_waits_for_its_end() {
+#[tokio::test]
+async fn an_acquire_that_claims_the_mount_reads_true_and_one_with_no_mount_false() {
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    let mut params = lease_params("a");
+    params.claim_mount = true;
+    // The fixture registry has no mount: the claim claims nothing.
+    let json = ok_text(acquire_with(&handler, params).await);
+    assert_eq!(json["mount"], false);
+}
+
+#[tokio::test]
+async fn an_acquire_with_an_idle_window_out_of_range_is_refused() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    for idle in [Duration::ZERO, Duration::from_secs(3601)] {
+        let mut params = lease_params("a");
+        params.idle = Some(idle);
+        assert_tool_error(
+            Ok(acquire_with(&handler, params).await),
+            "acquire_train_lease: idle must be more than 0 s and at most 1h",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_release_names_exactly_one_of_the_id_and_the_handle() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    for (lease_id, handle) in [(None, None), (Some("a"), Some("lease-00000000"))] {
+        assert_tool_error(
+            release_with(&handler, lease_id, handle).await,
+            "release_train_lease: name exactly one of lease_id and handle",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_force_release_by_the_handle_ends_the_lease_and_the_listing_forgets_it() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    let granted = ok_text(acquire_lease(&handler, "a").await);
+    let handle = granted["handle"].as_str().unwrap();
+
+    let listed = ok_text(handler.list_train_leases().await.unwrap());
+    assert_eq!(listed["leases"][0]["handle"], handle);
+    assert!(
+        !listed.to_string().contains("\"a\""),
+        "the listing names the id"
+    );
+
+    let released = ok_text(release_with(&handler, None, Some(handle)).await.unwrap());
+    assert_eq!(released["released"], true);
+    let listed = ok_text(handler.list_train_leases().await.unwrap());
+    assert_eq!(listed["leases"], serde_json::json!([]));
+    assert_tool_error(
+        handler
+            .move_focuser_inner(
+                MoveFocuserParams {
+                    focuser_id: "foc".into(),
+                    position: 1000,
+                    lease_id: Some("a".into()),
+                },
+                None,
+                &Cancel::never(),
+            )
+            .await,
+        "move_focuser: lease 'a' is not held: released by an operator, by its handle",
+    );
+}
+
+#[tokio::test]
+async fn a_capture_under_the_lease_runs_and_one_naming_none_is_refused_at_once() {
+    let cam = Arc::new(MockCamera::default());
+    let handler = lease_handler(cam.clone(), "imaging");
     ok_text(acquire_lease(&handler, "a").await);
 
     let under = handler
@@ -13796,27 +14229,47 @@ async fn a_capture_under_the_lease_runs_and_one_naming_none_waits_for_its_end() 
         .await
         .unwrap();
     ok_text(under);
+    let exposures = calls(&cam.start_exposure_calls);
 
-    let ordinary = {
-        let handler = handler.clone();
-        tokio::spawn(async move {
-            handler
-                .capture_inner(lease_capture(None), None, &Cancel::never())
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !ordinary.is_finished(),
-        "a capture naming no lease ran through a leased camera"
+    assert_tool_error(
+        handler
+            .capture_inner(lease_capture(None), None, &Cancel::never())
+            .await,
+        "capture: camera 'cam' in train 'main' is held by lease lease-",
     );
-
-    release_lease(&handler, "a").await;
-    ok_text(ordinary.await.unwrap().unwrap());
+    assert_eq!(
+        calls(&cam.start_exposure_calls),
+        exposures,
+        "a refused capture exposed"
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_move_naming_no_lease_waits_for_the_lease_on_its_focuser() {
+async fn a_capture_under_the_lease_waits_for_mount_motion_as_any_capture() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    ok_text(acquire_lease(&handler, "a").await);
+    let exclusive = handler.motion_gate.exclusive("test").await;
+
+    let capture = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            handler
+                .capture_inner(lease_capture(Some("a")), None, &Cancel::never())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !capture.is_finished(),
+        "a capture under a lease ran under a mount motion"
+    );
+
+    drop(exclusive);
+    ok_text(capture.await.unwrap().unwrap());
+}
+
+#[tokio::test]
+async fn a_move_naming_no_lease_is_refused_at_once_naming_the_lease() {
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
     ok_text(acquire_lease(&handler, "a").await);
     let move_to = |lease_id: Option<&str>| MoveFocuserParams {
@@ -13831,24 +14284,32 @@ async fn a_move_naming_no_lease_waits_for_the_lease_on_its_focuser() {
             .await
             .unwrap(),
     );
-
-    let ordinary = {
-        let handler = handler.clone();
-        let params = move_to(None);
-        tokio::spawn(async move {
-            handler
-                .move_focuser_inner(params, None, &Cancel::never())
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !ordinary.is_finished(),
-        "a move naming no lease ran through a leased focuser"
+    assert_tool_error(
+        handler
+            .move_focuser_inner(move_to(None), None, &Cancel::never())
+            .await,
+        "move_focuser: focuser 'foc' in train 'main' is held by lease lease-",
     );
+}
 
-    release_lease(&handler, "a").await;
-    ok_text(ordinary.await.unwrap().unwrap());
+#[tokio::test]
+async fn a_check_of_a_leased_camera_without_the_lease_is_a_tool_error_not_a_verdict() {
+    let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
+    ok_text(acquire_lease(&handler, "a").await);
+
+    assert_tool_error(
+        handler
+            .check_camera_inner(
+                CheckCameraParams {
+                    camera_id: "cam".into(),
+                    duration: None,
+                    lease_id: None,
+                },
+                &Cancel::never(),
+            )
+            .await,
+        "check_camera: camera 'cam' in train 'main' is held by lease lease-",
+    );
 }
 
 /// A fake guider, idle, whose camera is the fixture camera "cam".
@@ -13902,77 +14363,42 @@ async fn guard_given_back(handler: &McpHandler) {
 }
 
 #[tokio::test]
-async fn a_guiding_trains_lease_takes_no_guard_with_no_guider_configured() {
-    let handler = lease_handler(Arc::new(MockCamera::default()), "guiding");
-
-    ok_text(acquire_lease(&handler, "a").await);
-
-    assert!(guard_is_free(&handler));
-}
-
-#[tokio::test]
-async fn a_guiding_trains_lease_holds_the_guard_after_an_idle_read_and_gives_it_back_with_the_lease(
-) {
-    let guider = lease_guider();
-    let handler = guided_lease_handler(&guider);
-
-    ok_text(acquire_lease(&handler, "a").await);
-    assert_eq!(guider.stats_reads(), 1);
-    assert_eq!(
-        handler
-            .guide_camera
-            .take_for_start("cam", "start_guiding")
-            .unwrap_err(),
-        "the guide camera 'cam' is in use by train lease 'a'"
-    );
-
-    release_lease(&handler, "a").await;
-    guard_given_back(&handler).await;
-}
-
-#[tokio::test]
-async fn a_guiding_trains_lease_checks_none_of_the_guiders_devices() {
-    let guider = lease_guider();
-    *guider.devices.lock().unwrap() = None;
-    let handler = guided_lease_handler(&guider);
-
-    ok_text(acquire_lease(&handler, "a").await);
-}
-
-#[tokio::test]
-async fn a_guider_that_is_not_idle_refuses_a_guiding_trains_lease_which_gives_back_what_it_took() {
+async fn a_guiding_trains_lease_takes_no_guard_and_reads_no_guider() {
     use crate::guide_camera::test_support::Stats;
     let guider = lease_guider();
     set_guider_stats(&guider, Stats::In(rp_guider::GuiderState::Looping));
     let handler = guided_lease_handler(&guider);
 
-    assert_tool_error(
-        Ok(acquire_lease(&handler, "a").await),
-        "acquire_train_lease: the guider is looping; rp uses the guide camera 'cam' only while the guider is idle",
-    );
+    ok_text(acquire_lease(&handler, "a").await);
 
-    let entry = handler.equipment.find_camera("cam").unwrap();
-    tokio::time::timeout(Duration::from_secs(5), entry.capture_slot())
-        .await
-        .expect("a refused acquire kept the camera's slot");
-    guard_given_back(&handler).await;
+    assert!(guard_is_free(&handler), "a lease took the guard");
+    assert_eq!(guider.stats_reads(), 0, "a lease read the guider");
 }
 
 #[tokio::test]
-async fn a_guiding_trains_lease_is_refused_at_once_while_a_start_holds_the_guard() {
+async fn a_start_of_guiding_without_the_lease_is_refused_while_a_lease_holds_the_guiding_train() {
     let guider = lease_guider();
     let handler = guided_lease_handler(&guider);
-    let start = handler
-        .guide_camera
-        .take_for_start("cam", "start_guiding")
-        .unwrap();
+    ok_text(acquire_lease(&handler, "a").await);
+
+    let result = handler
+        .start_guiding_inner(
+            StartGuidingParams {
+                recalibrate: None,
+                settle_pixels: None,
+                settle_time: None,
+                settle_timeout: None,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
+        .await;
 
     assert_tool_error(
-        Ok(acquire_lease(&handler, "a").await),
-        "acquire_train_lease: the guide camera 'cam' is in use by start_guiding",
+        result,
+        "start_guiding: camera 'cam' in train 'main' is held by lease lease-",
     );
-    assert_eq!(guider.stats_reads(), 0, "a refused acquire read the guider");
-    drop(start);
+    assert!(guard_is_free(&handler), "a refused start took the guard");
 }
 
 #[tokio::test]
@@ -14209,10 +14635,10 @@ async fn a_cancelled_capture_whose_camera_never_idles_gives_its_slot_back_at_the
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_move_of_a_reserved_focuser_waits_from_the_reservation_on() {
+async fn a_move_of_a_reserved_focuser_is_refused_from_the_reservation_on() {
     // The acquire reserves the focuser before it waits on anything: a
-    // move naming no lease waits even while the acquire is still held up
-    // at the camera, with the focuser's own slot free.
+    // move naming no lease is refused even while the acquire is still
+    // held up at the camera, with the focuser's own slot free.
     let handler = lease_handler(Arc::new(MockCamera::default()), "imaging");
     let camera_held = handler
         .equipment
@@ -14225,32 +14651,28 @@ async fn a_move_of_a_reserved_focuser_waits_from_the_reservation_on() {
         tokio::spawn(async move { acquire_lease(&handler, "a").await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let ordinary = {
-        let handler = handler.clone();
-        tokio::spawn(async move {
-            handler
-                .move_focuser_inner(
-                    MoveFocuserParams {
-                        focuser_id: "foc".into(),
-                        position: 1000,
-                        lease_id: None,
-                    },
-                    None,
-                    &Cancel::never(),
-                )
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert_tool_error(
+        handler
+            .move_focuser_inner(
+                MoveFocuserParams {
+                    focuser_id: "foc".into(),
+                    position: 1000,
+                    lease_id: None,
+                },
+                None,
+                &Cancel::never(),
+            )
+            .await,
+        "move_focuser: focuser 'foc' in train 'main' is held by lease lease-",
+    );
     assert!(
-        !ordinary.is_finished(),
-        "a move ran through a focuser an acquire had reserved"
+        !acquire.is_finished(),
+        "the acquire did not wait for the camera"
     );
 
     drop(camera_held);
     ok_text(acquire.await.unwrap());
-    release_lease(&handler, "a").await;
-    ok_text(ordinary.await.unwrap().unwrap());
 }
 
 // -----------------------------------------------------------------------
@@ -14669,4 +15091,282 @@ async fn a_failed_guider_read_leaves_guiding_out() {
         .read_rig_state("cam", start, super::internals::auxiliary_read_deadline())
         .await;
     assert_eq!(rig.guiding, None);
+}
+
+// -----------------------------------------------------------------------
+// check_camera (rp.md § Checking a camera for a wedge)
+// -----------------------------------------------------------------------
+
+/// A 2 × 2 frame with one lit pixel: a camera that read out.
+fn lit_frame() -> ndarray::Array3<i32> {
+    let mut frame = ndarray::Array3::<i32>::zeros((2, 2, 1));
+    frame[[1, 0, 0]] = 312;
+    frame
+}
+
+/// A handler whose data directory is a fresh temp dir, so a test can
+/// prove `check_camera` writes nothing there.
+fn check_handler(cam: MockCamera) -> (McpHandler, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let mut handler = test_handler(camera_registry(Arc::new(cam)));
+    handler.session_config = SessionConfig {
+        data_directory: tmp.path().to_string_lossy().to_string(),
+    };
+    (handler, tmp)
+}
+
+async fn check(handler: &McpHandler, duration: &str) -> serde_json::Value {
+    ok_json(
+        handler
+            .check_camera_inner(
+                CheckCameraParams {
+                    camera_id: "cam".to_string(),
+                    duration: Some(duration.to_string()),
+                    lease_id: None,
+                },
+                &Cancel::never(),
+            )
+            .await,
+    )
+}
+
+#[tokio::test]
+async fn a_frame_that_reads_out_in_time_with_light_is_ok_and_keeps_nothing() {
+    let (handler, tmp) = check_handler(MockCamera {
+        frame: Some(lit_frame()),
+        ..Default::default()
+    });
+    let result = check(&handler, "100ms").await;
+    assert_eq!(result["verdict"], "ok", "{result}");
+    assert_eq!(result["camera_id"], "cam", "{result}");
+    assert!(result["elapsed_s"].as_f64().is_some(), "{result}");
+    assert!(result.get("error").is_none(), "{result}");
+    let written: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+    assert!(written.is_empty(), "check_camera wrote {written:?}");
+}
+
+#[tokio::test]
+async fn an_all_zero_frame_is_a_wedge() {
+    let (handler, _tmp) = check_handler(MockCamera::default());
+    let result = check(&handler, "100ms").await;
+    assert_eq!(result["verdict"], "wedged", "{result}");
+    assert!(result.get("error").is_none(), "{result}");
+}
+
+/// The default readout estimate is 15 s, so a 1 s frame is late after
+/// 46 s; this one is ready after about 60 s, as a wedged camera's is.
+#[tokio::test(start_paused = true)]
+async fn a_frame_ready_past_the_advisory_maximum_is_a_wedge() {
+    let (handler, _tmp) = check_handler(MockCamera {
+        frame: Some(lit_frame()),
+        not_ready_count: 600,
+        ..Default::default()
+    });
+    let result = check(&handler, "1s").await;
+    assert_eq!(result["verdict"], "wedged", "{result}");
+    let elapsed = result["elapsed_s"].as_f64().unwrap();
+    assert!(elapsed > 46.0, "elapsed {elapsed} s");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_never_ready_by_the_backstop_is_a_wedge_and_its_exposure_is_aborted() {
+    let cam = Arc::new(MockCamera {
+        never_ready: true,
+        ..Default::default()
+    });
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let mut handler = test_handler(camera_registry(cam.clone()));
+    handler.session_config = SessionConfig {
+        data_directory: tmp.path().to_string_lossy().to_string(),
+    };
+    let result = check(&handler, "1s").await;
+    assert_eq!(result["verdict"], "wedged", "{result}");
+    assert!(
+        result["elapsed_s"].as_f64().unwrap() >= 121.0,
+        "the wait runs to duration + 120 s: {result}"
+    );
+    assert_eq!(
+        cam.abort_exposure_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the backstop aborts the exposure"
+    );
+}
+
+#[tokio::test]
+async fn a_camera_that_fails_to_start_the_exposure_is_unavailable_not_wedged() {
+    let (handler, _tmp) = check_handler(MockCamera {
+        fail_start_exposure: true,
+        ..Default::default()
+    });
+    let result = check(&handler, "100ms").await;
+    assert_eq!(result["verdict"], "unavailable", "{result}");
+    assert!(result["elapsed_s"].is_null(), "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("failed to start exposure")),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn a_camera_whose_exposure_fails_is_unavailable() {
+    let (handler, _tmp) = check_handler(MockCamera {
+        never_ready: true,
+        report_error_state: true,
+        ..Default::default()
+    });
+    let result = check(&handler, "100ms").await;
+    assert_eq!(result["verdict"], "unavailable", "{result}");
+}
+
+#[tokio::test]
+async fn check_camera_refuses_a_camera_rp_does_not_know() {
+    let (handler, _tmp) = check_handler(MockCamera::default());
+    let result = handler
+        .check_camera_inner(
+            CheckCameraParams {
+                camera_id: "no-such-cam".to_string(),
+                duration: None,
+                lease_id: None,
+            },
+            &Cancel::never(),
+        )
+        .await;
+    assert_tool_error(result, "camera not found: no-such-cam");
+}
+
+#[test]
+fn the_verdict_counts_a_frame_late_only_past_duration_readout_and_margin() {
+    use super::internals::{frame_verdict, CheckVerdict};
+    let (duration, readout) = (Duration::from_secs(1), Duration::from_secs(15));
+    assert_eq!(
+        frame_verdict(Duration::from_secs(46), duration, readout, false),
+        CheckVerdict::Ok
+    );
+    assert_eq!(
+        frame_verdict(Duration::from_millis(46_001), duration, readout, false),
+        CheckVerdict::Wedged
+    );
+    assert_eq!(
+        frame_verdict(Duration::from_secs(2), duration, readout, true),
+        CheckVerdict::Wedged
+    );
+}
+
+// -----------------------------------------------------------------------
+// power_up
+// -----------------------------------------------------------------------
+
+/// A power box with one output, "Camera Power", off, whose `GetSwitch`
+/// fails once a write has gone through.
+struct ReadBackFailingSwitch {
+    on: std::sync::atomic::AtomicBool,
+    written: std::sync::atomic::AtomicBool,
+}
+
+impl_mock_device!(ReadBackFailingSwitch);
+
+#[async_trait::async_trait]
+impl ascom_alpaca::api::Switch for ReadBackFailingSwitch {
+    async fn max_switch(&self) -> ascom_alpaca::ASCOMResult<usize> {
+        Ok(1)
+    }
+    async fn can_write(&self, _id: usize) -> ascom_alpaca::ASCOMResult<bool> {
+        Ok(true)
+    }
+    async fn get_switch(&self, _id: usize) -> ascom_alpaca::ASCOMResult<bool> {
+        if self.written.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ASCOMError::invalid_operation("serial read timed out"));
+        }
+        Ok(self.on.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    async fn get_switch_description(&self, _id: usize) -> ascom_alpaca::ASCOMResult<String> {
+        Ok("camera".to_string())
+    }
+    async fn get_switch_name(&self, _id: usize) -> ascom_alpaca::ASCOMResult<String> {
+        Ok("Camera Power".to_string())
+    }
+    async fn get_switch_value(&self, _id: usize) -> ascom_alpaca::ASCOMResult<f64> {
+        Err(ASCOMError::NOT_IMPLEMENTED)
+    }
+    async fn min_switch_value(&self, _id: usize) -> ascom_alpaca::ASCOMResult<f64> {
+        Ok(0.0)
+    }
+    async fn max_switch_value(&self, _id: usize) -> ascom_alpaca::ASCOMResult<f64> {
+        Ok(1.0)
+    }
+    async fn set_switch(&self, _id: usize, state: bool) -> ascom_alpaca::ASCOMResult<()> {
+        self.on.store(state, std::sync::atomic::Ordering::SeqCst);
+        self.written
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    async fn state_change_complete(&self, _id: usize) -> ascom_alpaca::ASCOMResult<bool> {
+        Ok(true)
+    }
+    async fn switch_step(&self, _id: usize) -> ascom_alpaca::ASCOMResult<f64> {
+        Ok(1.0)
+    }
+}
+
+fn switch_registry(sw: Arc<dyn ascom_alpaca::api::Switch>) -> crate::equipment::EquipmentRegistry {
+    crate::equipment::EquipmentRegistry {
+        switches: vec![crate::equipment::SwitchEntry {
+            id: "power-box".to_string(),
+            config: crate::config::SwitchConfig {
+                id: "power-box".to_string(),
+                name: None,
+                alpaca_url: "http://localhost:1".to_string(),
+                device_number: 0,
+                unique_id: None,
+                auth: None,
+                outputs: vec![crate::config::OutputConfig {
+                    name: "Camera Power".to_string(),
+                    devices: Vec::new(),
+                    protected: None,
+                    daily: true,
+                }],
+            },
+            session: crate::equipment::DeviceSession::connected(sw),
+        }],
+        ..Default::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_whose_read_back_fails_still_counts_as_switched_and_settles() {
+    let sw = Arc::new(ReadBackFailingSwitch {
+        on: std::sync::atomic::AtomicBool::new(false),
+        written: std::sync::atomic::AtomicBool::new(false),
+    });
+    let handler = test_handler(switch_registry(sw.clone()));
+    let started = tokio::time::Instant::now();
+    let result = handler
+        .power_up(Parameters(super::built_in::power::PowerUpParams {
+            outputs: None,
+            settle: Some("20s".to_string()),
+            lease_id: None,
+        }))
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    let json = success_json(result);
+    let output = &json["outputs"][0];
+    assert_eq!(output["output"], "Camera Power");
+    assert_eq!(output["switched"], true, "{json}");
+    assert_eq!(output["on"], serde_json::Value::Null, "{json}");
+    assert!(
+        output["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not read it back"),
+        "{json}"
+    );
+    assert!(sw.on.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        elapsed >= std::time::Duration::from_secs(20),
+        "power_up returned after {elapsed:?}, before its 20 s settle"
+    );
 }

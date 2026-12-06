@@ -41,8 +41,9 @@ pub struct CoolingConfig {
     /// floor (°C).
     #[serde(default = "default_regulation_margin_c")]
     pub regulation_margin_c: f64,
-    /// Hard bound on the whole selection pass; on expiry the current
-    /// temperature is treated as the floor. Accepts a humantime string.
+    /// Bound on each rung of the selection pass, from when the rung is
+    /// commanded; on expiry the current temperature is treated as the
+    /// floor. Accepts a humantime string.
     #[serde(default = "default_max_cooldown", with = "humantime_serde")]
     #[schemars(with = "String")]
     pub max_cooldown: Duration,

@@ -5,7 +5,7 @@ what a probe of a training run on the field rig's guiding train showed
 on 2026-10-15 — the refusal with PHD2 looping, the run with PHD2
 `Stopped`, the measured cost of a frame and of a move, and the run that
 met the bottom of the Scops OAG's travel. It stood in
-[focus-model.md § Training runs on a guiding train](../../services/focus-model.md#training-runs-on-a-guiding-train),
+[focus-model.md § Sweeps through the guide camera](../../services/focus-model.md#sweeps-through-the-guide-camera),
 whose lease-size constants it measures.
 
 **Real-hardware validation.** 2026-10-15, on the field rig (Raspberry

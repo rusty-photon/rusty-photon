@@ -23,7 +23,7 @@ thiserror = { workspace = true }
 axum = { workspace = true }
 async-trait = { workspace = true }
 # The MCP *server* half: the three flats tools rp aggregates (rp.md § Plugin-
-# Provided Tools). The client half comes through rp-mcp-client (ADR-017).
+# Provided Tools). The client half comes through rp-mcp-client.
 rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
 schemars = { workspace = true }
 # The request cancellation token rmcp hands a tool body (`RequestContext::ct`).
@@ -37,6 +37,8 @@ hostname = { workspace = true }
 if-addrs = { workspace = true }
 rp-auth = { workspace = true }
 rp-mcp-client = { workspace = true }
+# `Binning`, the `"AxB"` spelling rp's `capture` takes (docs/services/calibrator-flats.md § Binning).
+rp-vocabulary = { workspace = true, features = ["schema"] }
 rusty-photon-tls = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
@@ -44,7 +46,7 @@ rusty-photon-server-config = { workspace = true }
 rusty-photon-service-lifecycle = { workspace = true }
 
 # Enable the Windows Service Control Manager dispatch only on Windows;
-# on Unix the `scm` feature would pull in `windows-service` for no
+# on Unix the `scm` feature would pull in `tracing-appender` for no
 # runtime benefit.
 [target.'cfg(windows)'.dependencies]
 rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }

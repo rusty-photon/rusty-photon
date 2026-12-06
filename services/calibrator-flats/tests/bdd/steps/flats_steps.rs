@@ -9,11 +9,12 @@
 //! exists. Tools are then called through rp's proxy with the harness
 //! MCP client, exactly as a session-runner document would. All three
 //! processes are coordinated via `bdd_infra::rp_harness` helpers; this
-//! file holds only the Gherkin step wiring and the provider-specific
-//! config builder.
+//! file holds only the Gherkin step wiring, the reference rig, and the
+//! provider's config overrides and rp registration.
 
 use std::time::Duration;
 
+use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{
     build_calibrator_flats_config, start_rp, write_temp_config_file, CameraConfig,
     CoverCalibratorConfig, FilterWheelConfig, McpTestClient, OmniSimHandle, OpticalTrainConfig,
@@ -34,7 +35,7 @@ const PROVIDER_NAME: &str = "calibrator-flats";
 const PROVIDER_TOOLS: [&str; 3] = ["train_flats", "take_flats", "get_flat_training"];
 
 /// The rp tools the provider calls — the registration's `requires_tools`.
-const REQUIRED_RP_TOOLS: [&str; 10] = [
+const REQUIRED_RP_TOOLS: [&str; 13] = [
     "get_train_info",
     "get_camera_info",
     "capture",
@@ -45,6 +46,9 @@ const REQUIRED_RP_TOOLS: [&str; 10] = [
     "open_cover",
     "calibrator_on",
     "calibrator_off",
+    "acquire_train_lease",
+    "renew_train_lease",
+    "release_train_lease",
 ];
 
 /// Alpaca `CalibratorState` values (ASCOM `CalibratorStatus`).
@@ -183,6 +187,7 @@ async fn mcp_client_connected(world: &mut CalibratorFlatsWorld) {
 async fn call_tool(world: &mut CalibratorFlatsWorld, tool: String, arguments: String) {
     ensure_mcp_client(world).await;
     let args: Value = serde_json::from_str(&arguments).expect("arguments must be JSON");
+    let args = world.with_held_lease(args);
     world.last_tool_result = Some(world.mcp().call_tool(&tool, args).await);
 }
 
@@ -200,6 +205,7 @@ async fn list_tools(world: &mut CalibratorFlatsWorld) {
 #[when(regex = r#"^a second MCP client starts "([^"]+)" with (.+) in the background$"#)]
 fn start_tool_in_background(world: &mut CalibratorFlatsWorld, tool: String, arguments: String) {
     let args: Value = serde_json::from_str(&arguments).expect("arguments must be JSON");
+    let args = world.with_held_lease(args);
     let url = world.rp_mcp_url();
     let tool_name = tool.clone();
     let handle = tokio::spawn(async move {
@@ -496,20 +502,16 @@ async fn configure_rig(world: &mut CalibratorFlatsWorld, wheel: bool) {
         focal_length_mm: Some(500.0),
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
 }
 
-/// Start calibrator-flats, then rp with it registered. rp's port is
-/// reserved first (testing.md §5.1: a band port probed by connect, never
-/// a bind-and-drop) so the provider's config can name rp's MCP URL
+/// Start calibrator-flats, then rp with it registered. rp's relay starts
+/// first (testing.md §5.1) so the provider's config can name rp's MCP URL
 /// before rp exists.
 async fn start_provider_then_rp(world: &mut CalibratorFlatsWorld) {
-    let rp_port = bdd_infra::reserved_test_port_async().await;
-    world.rp_port = Some(rp_port);
-
+    let relay = RestartRelay::start().await;
     let mut config = build_calibrator_flats_config(
-        &format!("http://127.0.0.1:{rp_port}/mcp"),
+        &format!("{}/mcp", relay.base_url()),
         &world.store_path_string(),
     );
     for (key, value) in &world.provider_overrides {
@@ -531,7 +533,10 @@ async fn start_provider_then_rp(world: &mut CalibratorFlatsWorld) {
     }));
 
     let rp_config = world.build_rp_config();
-    world.rp = Some(start_rp(&rp_config).await);
+    let rp = start_rp(&rp_config).await;
+    relay.forward_to(rp.port());
+    world.rp_relay = Some(relay);
+    world.rp = Some(rp);
     assert!(
         world.wait_for_rp_healthy().await,
         "rp did not become healthy within timeout"

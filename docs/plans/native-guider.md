@@ -3,8 +3,8 @@
 **Date:** 2026-11-12
 **Parent design docs:** [`docs/workspace.md`](../workspace.md#project-tenets) (project tenets), [`docs/services/guider.md`](../services/guider.md), [ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md), [`docs/services/rp.md`](../services/rp.md), [`docs/services/phd2-guider.md`](https://github.com/rusty-photon/rusty-photon/blob/865fe440e74ebc305269774bac4d9b9ac9da44f1/docs/services/phd2-guider.md), [`docs/plans/optical-trains.md`](optical-trains.md), [`docs/plans/daily-power-cycle.md`](daily-power-cycle.md)
 
-> **Status:** decided on 2026-11-12. Stages G0, G6 and G1 are merged,
-> stage G2 is in progress, and no other stage has started. The owner read this study and settled its
+> **Status:** decided on 2026-11-12. Stages G0, G6, G1, G2, G3, G4
+> and G7a are merged, and stages G5 and G7 are in progress. The owner read this study and settled its
 > main questions: rusty-photon builds a native guider as a standalone
 > service that is an Alpaca client, and drops PHD2
 > ([ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)).
@@ -655,11 +655,15 @@ train:
 - **While guiding**, the guider measures the half-flux diameter of its
   guide stars on every frame with the same kernels `rp` uses, and
   reports it in the metrics it already serves. `rp`'s
-  [Guide Focus Watch](../services/rp.md#guide-focus-watch) and the
-  guide-train `auto_focus` read it as they read PHD2's today.
+  [Guide Focus Watch](../services/rp.md#guide-focus-watch) reads it to
+  tell a focus that is degrading.
 - The guider can also report HFD while it loops without guiding, which
-  PHD2 cannot. Whether the second mechanism is then still needed is a
-  design question for the guiding train.
+  PHD2 cannot. A guide-metric sweep that reads that HFD while the
+  guider guides is not needed beside the capture sweep: every sweep is
+  a capture sweep of focus-model's, and the provider stops guiding before
+  it sweeps through the guide camera, then re-centres the target and
+  starts guiding again
+  ([unified-focus.md](unified-focus.md)).
 
 [`pa-scops-oag`](../services/pa-scops-oag.md), the driver for the
 off-axis guider's focuser, is unaffected. What stays hard is physical:
@@ -689,10 +693,12 @@ every level:
    and the sensor's own defects. Nothing gives the true offset of such
    a frame, so the replay shows that the measurement holds its stars
    and that the stars agree with one another, and not that an offset is
-   right. No guide-camera frame is checked in today.
-4. **The service, under BDD**, against simulator-backed Alpaca Camera
-   and Telescope devices, with the shared test infrastructure gaining a
-   Telescope stub.
+   right. Frames cropped from rig2's hour of 2026-11-22 are checked in
+   with `guide-replay` and replayed in CI.
+4. **The service, under BDD**, against
+   [`guide-simulator-alpaca`](../crates/guide-simulator-alpaca.md)'s
+   Alpaca Camera and Telescope, which serve the simulator on the wall
+   clock.
 5. **On sky**, pier1 first because the mount driver is ours, then rig2.
 
 The acceptance is the owner's, of 2026-11-14: "We really only need
@@ -779,7 +785,8 @@ where this section and the design differ, the design holds.
 | `rp-image-analysis` | Library crate | The kernels `rp` uses, plus dark and defect handling when those are built |
 | `rp-guider` | Existing contract crate | The HTTP contract and its client, as the design specifies the contract |
 | `guider` | Service, port 11129 | The Alpaca clients, the loop, the HTTP API, the setup page, the guide log |
-| `guide-simulator` | Test-infrastructure crate | The mount model, the star renderer, simulator-backed Alpaca devices |
+| `guide-simulator` | Test-infrastructure crate | The mount model and the star renderer |
+| `guide-simulator-alpaca` | Test-infrastructure crate | The simulator behind an Alpaca Camera and an Alpaca Telescope |
 
 **Behaviour the tenets fix in advance.**
 
@@ -893,26 +900,38 @@ G0 and G6 are merged: G0's record is § Where the rigs stand, and what
 it changes for the later stages follows the table; G6 took PHD2's
 pieces out of the tree and moved `rp` to the native contract. G1 is
 merged: both rigs were measured on 2026-11-17, and what G1 found
-follows what G0 changes. G2 is in progress, and no other stage has
-started. No stage measures the guider
+follows what G0 changes. G2 is merged: the guider's core guides
+`guide-simulator`'s mount in closed loop in CI. G3 is merged: the
+measurement held its guide stars through an hour recorded on rig2
+(decision 15), within the replay's tolerance. G4 is merged: the
+`guider` service is built and packaged, and `rp`'s guiding runs against
+it and the simulator's devices in CI. G5 is in progress. G7a is
+merged: rig2's mount answers over Alpaca through ASCOM Remote Server
+in the owner's desktop session, and `rp` there binds it (decision 13).
+G7 is in progress. G8 is in progress: its design, `rp`'s gain and offset
+and the guider's library are merged. No stage measures the guider
 against PHD2, and no new work is started for PHD2 (decisions 6 and 12).
 
 The stages run in the order of the table. G6 comes right after G0, as
 the owner settled on 2026-11-14 (decision 11): PHD2's pieces leave the
 tree, and `rp` speaks the native contract, before the guider is built.
-G7a is the stage decision 13 adds.
+G7a is the stage decision 13 adds. G7a and G7 need nothing of G5, and
+run beside it, G7 at the owner's word of 2026-11-29. G8, the dark
+library, needs nothing of G5 or G7 and runs beside them, at the owner's
+word of 2026-12-01; its check on sky is rig2's.
 
 | Gate | Work | Passes when | Status |
 |---|---|---|---|
 | **G0** | Record how each rig guides today, while PHD2 is still installed: its profile, how it reaches the mount, guide logs from each rig. The logs become the fixtures the guide-log writer is tested against | The "not recorded" items in § Where the rigs stand are closed: how PHD2 drives each mount, which the section records for both rigs | Merged 2026-11-14: [stage G0](https://github.com/rusty-photon/rusty-photon/pull/1780) |
 | **G6** | PHD2's pieces leave the tree, and `rp` speaks the native contract. `phd2-guider`, its facade, its mock, its packaging, `restart_guider` and the old contract types go. The types and the client of the contract [`guider.md`](../services/guider.md) designs take their place in `crates/rp-guider`, and `rp`'s guiding tools move to them, tested against a test double of that contract. No compatibility is kept with the old contract or its configuration. Four pull requests, in this order. **The design:** `rp.md`, `focus-model.md`, `session-runner.md`, `sentinel.md`, `guider.md` and [`daily-power-cycle.md`](daily-power-cycle.md) say what `rp` and its plugins do against the native guider, and mark it designed and not yet built where the code still speaks PHD2's contract. In `rp.md` that is § Guider Service with the check that the guider's devices are `rp`'s and the watch over a run, the train lease's camera-lease step, the capture through the guide camera, the motion gate's text about pulses, the rotate-while-guiding ladder and the end of `restart_guider`, among others; in `focus-model.md`, the training runs on a guiding train; in `session-runner.md`, the night document's two rules for a lost star and for a run the guider stopped; in `sentinel.md`, the units the `phd2-guider` package ships for PHD2 and its display; in `guider.md`, the `UniqueID` the guider reports for each device; in `daily-power-cycle.md`, decision 10 and PHD2's restart in stages P2 and P4. **The BDD scenarios** of that design, against the double. **The code:** the contract's types and client in `crates/rp-guider`, the double in `bdd-infra`, and what the design changes in `rp`, in `focus-model`, in the night document and in the cards `ui-htmx`'s stream draws for `guide_stopped` and `guide_star_lost`. **The removal:** `services/phd2-guider` with its packaging and its entries in CI, in doctor's catalog and in sentinel, and with it `phd2-guider.md` and what the other living documents say of the removed pieces, the packaging guides, `doctor.md`, `README.md` and `workspace.md` among them | `rp`'s BDD green against the double, and nothing of PHD2 left in the tree to build or to package | Merged 2026-11-17. The design merged 2026-11-14: [stage G6, the design](https://github.com/rusty-photon/rusty-photon/pull/1785). The BDD scenarios merged 2026-11-15: [stage G6, the scenarios](https://github.com/rusty-photon/rusty-photon/pull/1789). The code merged 2026-11-16: [stage G6, the code](https://github.com/rusty-photon/rusty-photon/pull/1795). The removal merged 2026-11-17: [stage G6, the removal](https://github.com/rusty-photon/rusty-photon/pull/1807) |
 | **G1** | Cadence spike, no guider: loop 2 s exposures through `qhy-camera` on each guide camera, full frame binned and subframe; time short pulses through the GTi driver; time the kernels on the Pi 5. Both guide cameras get a validation record under `qhy-camera` | Exposure end to pixels in the client well under the exposure length, sustained for an hour. If not, the driver overhead is fixed first | Merged 2026-11-18: [stage G1](https://github.com/rusty-photon/rusty-photon/pull/1821). Both guide cameras pass, measured on 2026-11-17 (below, "What G1 found") |
-| **G2** | The kernels move to `rp-image-analysis`. `rp-guiding` and `guide-simulator`: multi-star measurement, step calibration, the two controllers, dither and settle. Five pull requests, in this order. **The kernels:** `crates/rp-image-analysis` holds the image kernels, and `rp` uses them from there. **The simulator:** `guide-simulator`'s mount model and star renderer, stepped in simulated time: drift, periodic error, backlash, short pulses delivered as coarsely as G1 measured on the GTi, seeing and clouds. The Alpaca devices in front of them wait for G4, the first stage that talks to them. **The measurement:** `rp-guiding`'s star selection, several stars measured each frame and combined, the flux test and the star-lost frame, with the frame-wide σ made cheap. **The calibration:** the legs, the step, the cross-checks, the Dec rules, and when a stored record is used. **The control:** the two controllers, the minimum move, the pulse floor and cap, the runaway stop, dither and settle, and the closed-loop runs against the simulator that the stage passes on | The loop converges and recovers across the simulator's mount and sky conditions in CI | In progress. The kernels merged 2026-11-18: [stage G2, the kernels](https://github.com/rusty-photon/rusty-photon/pull/1824). The simulator merged 2026-11-19: [stage G2, the simulator](https://github.com/rusty-photon/rusty-photon/pull/1835). The measurement merged 2026-11-19: [stage G2, the measurement](https://github.com/rusty-photon/rusty-photon/pull/1840) |
-| **G3** | Replay: record guide-camera frames on sky on pier1 through `qhy-camera`, the mount tracking and nothing guiding, and run the measurement over them | The measurement holds its guide stars through the recording, and the stars' offsets agree with one another frame by frame within a stated tolerance | Not started |
-| **G4** | The `guider` service as [`guider.md`](../services/guider.md) specifies it: Alpaca clients, the HTTP API, the guide log, the setup page, packaging. It serves the contract `crates/rp-guider` holds since G6, and where building it changes that contract, `rp` changes with it | BDD green against `guide-simulator`'s devices, and `rp`'s guiding scenarios green against the service in place of the double; ConformU is not applicable | Not started |
-| **G5** | pier1 on sky under `rp`: calibrate, guide and dither, in the evaluation sessions and the unattended night of § 9 | The acceptance list in § 9 | Not started |
-| **G7a** | rig2's mount over Alpaca: an Alpaca bridge in front of the vendor's ASCOM driver, and a mount entry for it in `rp` on rig2. Which bridge is not verified, nor whether the COM driver runs with nobody logged on | The mount answers over Alpaca with nobody logged on. If it does not, the question returns to the owner (decision 13) | Not started |
-| **G7** | rig2 on sky under `rp`, the guider running as a Windows service with nobody logged on | The acceptance list in § 9 | Not started |
+| **G2** | The kernels move to `rp-image-analysis`. `rp-guiding` and `guide-simulator`: multi-star measurement, step calibration, the two controllers, dither and settle. Five pull requests, in this order. **The kernels:** `crates/rp-image-analysis` holds the image kernels, and `rp` uses them from there. **The simulator:** `guide-simulator`'s mount model and star renderer, stepped in simulated time: drift, periodic error, backlash, short pulses delivered as coarsely as G1 measured on the GTi, seeing and clouds. The Alpaca devices in front of them wait for G4, the first stage that talks to them. **The measurement:** `rp-guiding`'s star selection, several stars measured each frame and combined, the flux test and the star-lost frame, with the frame-wide σ made cheap. **The calibration:** the legs, the step, the cross-checks, the Dec rules, and when a stored record is used. **The control:** the two controllers, the minimum move, the pulse floor and cap, the runaway stop, dither and settle, and the closed-loop runs against the simulator that the stage passes on | The loop converges and recovers across the simulator's mount and sky conditions in CI | Merged 2026-11-22. The kernels merged 2026-11-18: [stage G2, the kernels](https://github.com/rusty-photon/rusty-photon/pull/1824). The simulator merged 2026-11-19: [stage G2, the simulator](https://github.com/rusty-photon/rusty-photon/pull/1835). The measurement merged 2026-11-19: [stage G2, the measurement](https://github.com/rusty-photon/rusty-photon/pull/1840). The calibration merged 2026-11-21: [stage G2, the calibration](https://github.com/rusty-photon/rusty-photon/pull/1855). The control merged 2026-11-22: [stage G2, the control](https://github.com/rusty-photon/rusty-photon/pull/1856). The closed-loop runs pass in CI: drift and periodic error, the GTi's coarse pulses and backlash, a cloud, a gust under a fast drift and a dither's settle, and the guider pulses no more at a mount that stops following the pulses or reverses them |
+| **G3** | Replay: record guide-camera frames on sky on rig2 through `qhy-camera`, the mount tracking and nothing guiding, and run the measurement over them. The owner points rig2's mount and starts it tracking, since nothing of the workspace reaches it before G7a (decision 15). Two pull requests, in this order. **The replay:** [`guide-replay`](../crates/guide-replay.md), the recorder `record.ps1` beside it, and the tolerance, stated before the recording. **The recording:** an hour of the QHY5III678M binned 2 × 2, its validation record with the replay's report, and frames cropped from it that a test replays in CI | The measurement holds its guide stars through the recording, and the stars' offsets agree with one another frame by frame within [`guide-replay`'s tolerance](../crates/guide-replay.md#the-report): at least four guide stars, no frame lost while its stars are there, each star's scatter at most 0.5 px of the binned frame on each axis, and at most one deviation in 1,000 at 2 px or more from its star's mean | Merged 2026-11-24. The replay merged 2026-11-22: [stage G3, the replay](https://github.com/rusty-photon/rusty-photon/pull/1865), with the measurement's position rule: [a star where the others place it](https://github.com/rusty-photon/rusty-photon/pull/1867). The recording merged 2026-11-24: [stage G3, the recording](https://github.com/rusty-photon/rusty-photon/pull/1878). The hour on rig2 of 2026-11-22 is within the tolerance: 8 guide stars usable in all 1,441 frames, each scattering 0.11 px at most ([its record](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)) |
+| **G4** | The `guider` service as [`guider.md`](../services/guider.md) specifies it: Alpaca clients, the HTTP API, the guide log, the setup page, packaging. It serves the contract `crates/rp-guider` holds since G6, and where building it changes that contract, `rp` changes with it. Eight pull requests, in this order. **The simulator's devices:** [`guide-simulator-alpaca`](../crates/guide-simulator-alpaca.md), `guide-simulator`'s mount and sky behind an Alpaca Camera and an Alpaca Telescope on the wall clock, which the service's scenarios script. **The service:** `services/guider` with its configuration validated at load, its lifecycle and state directory, its device clients and their poll, `GET /api/v1/devices`, `/health` and `guider doctor`. **The loop:** the camera loop and the sensor handling, `loop`, `star/reselect` and `guiding/stop`, the requests' turns, the metrics window, `stats` and `frame/latest`, and the camera's stop reasons. **The calibration:** the run states, the mount check and the pulses, `calibrate` and the calibration store, and the mount's stop reasons. **Guiding:** `guiding/start`, pause and resume, dither and its abort, settling, the statistics and the running totals, and the runaway and calibration stops. **The guide log**, in PHD2's format, tested against the logs G0 kept. **The setup page and the workspace:** the setup page, the packages and their units on the three platforms, doctor's catalog and its client-target joins, sentinel's list and the other hand-kept lists. **`rp` against the service:** a feature of `rp`'s runs its guiding tools, its check of the guider's devices, its watch, the guide camera guard, a frame's guiding block and the safety stop against the service and the simulator's devices. The double keeps the guiding scenarios that script what the service cannot be made to give on demand: a refusal of each code, a guider that stops answering or times out, the requests it received and the figures it settles with | BDD green against the simulator's devices, and `rp`'s feature against the service green beside its scenarios against the double; ConformU is not applicable | Merged 2026-11-28. The simulator's devices merged 2026-11-24: [stage G4, the simulator's devices](https://github.com/rusty-photon/rusty-photon/pull/1880). The service merged 2026-11-25: [stage G4, the service](https://github.com/rusty-photon/rusty-photon/pull/1887). The loop merged 2026-11-25: [stage G4, the loop](https://github.com/rusty-photon/rusty-photon/pull/1896). The calibration merged 2026-11-25: [stage G4, the calibration](https://github.com/rusty-photon/rusty-photon/pull/1899). Guiding merged 2026-11-26: [stage G4, guiding](https://github.com/rusty-photon/rusty-photon/pull/1905). The guide log merged 2026-11-26: [stage G4, the guide log](https://github.com/rusty-photon/rusty-photon/pull/1914). The setup page and the workspace merged 2026-11-27: [stage G4, the setup page and the workspace](https://github.com/rusty-photon/rusty-photon/pull/1934). `rp` against the service merged 2026-11-28: [stage G4, `rp` against the service](https://github.com/rusty-photon/rusty-photon/pull/1937) |
+| **G5** | pier1 on sky under `rp`: calibrate, guide and dither, in the evaluation sessions and the unattended night of § 9. With the guider guiding, the guide-focus walk that [focus-model.md](archive/focus-model.md) § S7 parks here (owner, 2026-11-22), run as [unified-focus.md](unified-focus.md) U5 has it: `focus_train` on the guiding train sweeps the EAF through the main camera, then stops guiding, sweeps the Scops OAG's focuser through the guide camera, re-centres the target and starts guiding again. Five steps, in this order, each recorded under [`docs/validation/`](../validation/README.md) with any fix it turns up. **Bring-up:** a build later than G4 on pier1, and for the walk one carrying [unified-focus.md](unified-focus.md) U2–U4, with what the later steps need that pier1 lacks ([focus-model.md](archive/focus-model.md) § S7 lists what it read from pier1): the `guider` package installed with its devices, the QHY5III715C under `qhy-camera` and the GTi, and the guiding train's focal length; `session-runner` installed, for the unattended night; `focus-model` installed, registered in `rp.json`'s `plugins` and configured for both trains, with a sweep it can size for each train (the main train's `aperture_mm` and the EAF's `microns_per_step`, the guiding train's `aperture_mm` and the Scops OAG's `microns_per_step`, or `step_size` and `half_width` under each train in `focus-model.json`). `rp`'s guiding block points at the guider in place of `phd2-guider`, the `phd2-guider` package, which no build later than G6 carries, is removed with its units. `guider doctor` passes and `rp`'s check of the guider's devices passes. **First light:** a calibration and guiding on sky, settling `mount.min_pulse` and the control values [`guider.md`](../services/guider.md) leaves to this stage. **The evaluation session** of § 9, with a dither and its settle. **The unattended night** of § 9. **The guide-focus walk** | The acceptance list in § 9, and the walk returns both steps, the EAF's capture sweep through the main camera and the OAG focuser's through the guide camera, with the target re-centred and guiding running again after it | In progress |
+| **G7a** | rig2's mount over Alpaca: ASCOM Remote Server in front of the Astro-Physics V2 ASCOM driver, which reaches the Mach 1 GTO through APCC Pro, the two programs started in order in the owner's desktop session by a task the owner runs; and a mount entry for it in `rp` on rig2 | The mount answers over Alpaca with the owner's session signed in, and `rp` on rig2 binds it (decision 13) | Merged 2026-11-28: [stage G7a](https://github.com/rusty-photon/rusty-photon/pull/1944). Its record gained the bridge's log cleanup on 2026-11-29: [the cleanup](https://github.com/rusty-photon/rusty-photon/pull/1955), [run without an administrator's token](https://github.com/rusty-photon/rusty-photon/pull/1956). Both hold, checked on 2026-11-27 ([record](../validation/2026-11-27-mount-bridge-mach1-gto-rig2/README.md)) with the task run by hand in the owner's session, from a stopped chain. The parked mount stayed parked through the connects. The driver's connect, which Remote Server makes at every start, has not been watched on an unparked mount that is not tracking, and that case is held for the owner (project tenet 3): until it has been watched, the task's sign-in trigger stays disabled and the task is run by hand. Remote Server does not run with nobody logged on |
+| **G7** | rig2 on sky under `rp`, the guider running as a Windows service and its mount served through G7a's bridge in the owner's signed-in session: calibrate, guide and dither, in the evaluation session and the unattended night of § 9. Four steps, in this order, each recorded under [`docs/validation/`](../validation/README.md) with any fix it turns up. **Bring-up:** on rig2's build, later than G4, the `guider` package installed and configured with its devices, the QHY5III678M at `qhy-camera`'s device 1, binned 2 × 2 as G3 recorded it, and the Mach 1 through G7a's bridge, and with the guiding train's focal length, 530 mm. `rp` gains the QHY5III678M in its roster and a guiding train of the flat panel, the FocusLynx and the guide camera (the off-axis guider sits behind the main focuser), and its mount's guiding block points at the guider; `doctor --fix` wires the guider's TLS and credentials. `session-runner` is installed, for the unattended night. `guider doctor` passes and `rp`'s check of the guider's devices passes. **First light:** a calibration and guiding on sky, settling `mount.min_pulse` and the control values [`guider.md`](../services/guider.md) leaves to the sky, for the Mach 1; the bridge's start task is run by hand with the mount parked or tracking, as G7a holds it. **The evaluation session** of § 9, with a dither and its settle. **The unattended night** of § 9 | The acceptance list in § 9 | In progress. The bring-up passed on 2026-11-28 ([its record](../validation/2026-11-28-guider-bring-up-rig2/README.md)). First light's first attempt, the same night, was cut short by `rp`'s safety park when a read of the roof monitor got no answer ([#1961](https://github.com/rusty-photon/rusty-photon/issues/1961)), fixed by [#1962](https://github.com/rusty-photon/rusty-photon/pull/1962) and installed on rig2 on 2026-11-29. First light passed on 2026-11-29 ([its record](../validation/2026-11-29-guider-first-light-rig2/README.md)): a calibration on the east pier side, guiding at 0.45″ to 0.61″ total RMS, and on 2026-12-01 an hour at 0.47″ with no star lost. `mount.min_pulse` and the control values stay at their defaults for the Mach 1. The night's cloud steered the guider ([#1990](https://github.com/rusty-photon/rusty-photon/issues/1990)), fixed by [#1993](https://github.com/rusty-photon/rusty-photon/pull/1993) and tested on rig2 on 2026-12-01. The evaluation session and the unattended night are owed |
+| **G8** | The guide camera's dark library, as [`guider.md` § Darks](../services/guider.md#darks) and [`guide-darks.md`](../services/guide-darks.md) design it ([ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)): a tool provider closes the guiding train's cover through `rp`, takes darks at each exposure time with `rp`'s `capture` and sends the mean of each exposure's darks to the guider, which subtracts it from its frames and leaves the defects it maps from it out of detection and measurement. Four pull requests, in this order, and a record. **The design.** **`rp`'s gain and offset:** `capture` writes the `gain` and the `offset` a call names, and reads them back. **The guider's library:** the four endpoints, the store, which master serves, the subtraction and the map, with `darks.feature` against a covered camera that `guide-simulator` gains for it. **The provider:** `services/guide-darks`, its packages and its place in the hand-kept lists, and its scenarios through `rp`, the guider and the simulator. **On rig2:** the provider installed and registered, a library built at 2 × 2 with the flat panel's cover closed, and the acceptance below, recorded under [`docs/validation/`](../validation/README.md) with each master's count of defects, against the 1 % [`guider.md`](../services/guider.md#darks) takes as its starting value | On rig2, with a library built at 2 × 2 that holds a master of 2 s, no selection takes the hot pixel pair at (1247, 144) and (1247, 145) of the binned frame. That includes a loop started with the cover closed and kept running while the cover opens, the sequence that selected the pair on 2026-11-28 ([its record](../validation/2026-11-28-guider-bring-up-rig2/README.md)) | In progress. The design merged 2026-12-01: [stage G8, the design](https://github.com/rusty-photon/rusty-photon/pull/2014). `rp`'s gain and offset merged 2026-12-02: [stage G8, `rp`'s gain and offset](https://github.com/rusty-photon/rusty-photon/pull/2017). The guider's library merged 2026-12-03: [stage G8, the guider's library](https://github.com/rusty-photon/rusty-photon/pull/2021) |
 
 **The guide camera changes hands on rig2.** PHD2 opened the guide
 camera through the vendor SDK built into it, and on rig2 the camera was
@@ -932,13 +951,13 @@ the owner has settled what each of them asked.
    nothing, rig2's PHD2 is not brought back to compare with, and the
    acceptance in § 9 is on the images.
 2. **G7 needs rig2's mount served over Alpaca, and known to `rp`.** The
-   guider is an Alpaca client. rig2's mount is reached through a COM
-   driver, and `rp` there has no mount entry. Before G7, something
-   serves the Astro-Physics mount as an Alpaca Telescope, and `rp` on
-   rig2 gains its mount. The owner settled on 2026-11-14 to try a
-   bridge in front of the vendor's ASCOM driver first (decision 13):
-   that is stage G7a. A driver of this workspace for the mount is the
-   other way, and no stage holds it.
+   guider is an Alpaca client, and rig2's mount is reached through a
+   COM driver. Stage G7a serves it as an Alpaca Telescope through a
+   bridge in front of the vendor's ASCOM driver, in the owner's desktop
+   session, and gives `rp` on rig2 its mount (decision 13). A driver of
+   this workspace for Astro-Physics mounts is what serves the mount
+   with nobody logged on; the owner means to build one, and
+   [astro-physics-mount.md](astro-physics-mount.md) plans it.
 3. **The switch at G6 takes guiding from neither rig** (decision 11).
    rig2 does not guide under `rp`, and no on-sky guiding under `rp` is
    on record for pier1. pier1's `rp` configuration points guiding at
@@ -1056,7 +1075,9 @@ follow from decision 7 going further than the study recommended. The
 owner settled decisions 6 and 12 on 2026-11-14, on what G0 found, and
 decisions 3, 5 and 11 the same day. Decision 13 is new with G0 and was
 settled with them. Decision 14 arose while G6's code was written, and
-the owner settled it on 2026-11-15.
+the owner settled it on 2026-11-15. Decision 15 arose when G3 started,
+and the owner settled it on 2026-11-22. The owner revised decision 13
+on 2026-11-27, on what G7a found.
 
 1. **Build a native guider?** Or stay with PHD2 (E0, E1), or adopt
    INDIGO's agent (E3). **Settled: a native guider is built.**
@@ -1138,10 +1159,21 @@ the owner settled it on 2026-11-15.
     rig2's mount is reached through a COM driver (§ Staging, "What G0
     changes"). **Settled on 2026-11-14: a bridge first.** Stage G7a
     puts an Alpaca bridge in front of the vendor's ASCOM driver on
-    rig2, and it passes when the mount answers over Alpaca with nobody
-    logged on. Which bridge, and whether the COM driver runs with
-    nobody logged on, are not verified. If the stage fails, the
-    question returns to the owner.
+    rig2. **Revised on 2026-11-27, on what G7a found: the bridge runs
+    in the owner's desktop session.** The bridge is ASCOM Remote
+    Server, which the ASCOM Platform installs, and it does not run
+    with nobody logged on. A scheduled task that runs it under the
+    owner's account with nobody logged on gives it an administrator's
+    token, and Remote Server's warning that it runs as an administrator
+    is a message box, which throws there. With a
+    basic user's token the driver's COM server does not complete its
+    activation. So Remote Server and APCC Pro, through which the
+    driver reaches the mount, start in the owner's session,
+    and G7a passes when the mount answers over Alpaca with that session
+    signed in and `rp` on rig2 binds it. Serving the mount with nobody
+    logged on is for a driver of this workspace for Astro-Physics
+    mounts, which the owner means to build, and which
+    [astro-physics-mount.md](astro-physics-mount.md) plans.
 14. **Who keeps `rp`'s captures through the guide camera and the
     guider's runs apart.** Both are Alpaca clients of the guide camera
     through the one driver that serves it, and the camera has one
@@ -1161,14 +1193,25 @@ the owner settled it on 2026-11-15.
     exposes, and a restart of `rp` forgets what it held.
     [ADR-026](../decisions/026-rp-keeps-its-guide-camera-captures-and-the-guider-apart.md) records the decision and supersedes ADR-024's
     decision 6.
+15. **Where G3 records.** On pier1 the workspace drives the mount
+    itself. rig2 gets more clear nights and is the rig G7 guides, but
+    nothing of the workspace reaches its mount before G7a. **Settled on
+    2026-11-22: G3 records on rig2.** The owner points the mount at a
+    field near the meridian and starts it tracking, and the recorder
+    reads the guide camera alone. G7a stays where the table puts it.
+    The owner settled two more points the same day:
+    - frames cropped from the recording are checked in, and a test
+      replays them in CI;
+    - G3's tolerance is stated before the recording, as
+      [`guide-replay` § The report](../crates/guide-replay.md#the-report)
+      states it.
 
 ## Not verified
 
-- Which Astro-Physics mount rig2 has, and how its ASCOM driver reaches
-  it. Whether anything on rig2 serves that mount over Alpaca: its ASCOM
-  registry lists the Device Hub and JustAHub hub drivers beside the
-  Astro-Physics driver, and G0 did not establish what they serve. Which
-  application drove PHD2 through its event server there in 2025.
+- What the Device Hub and JustAHub hub drivers in rig2's ASCOM registry
+  serve, and which application drove PHD2 through its event server
+  there in 2025. Which mount rig2 has and how its ASCOM driver reaches
+  it, which G0 left open, G7a found on 2026-11-27 (§ Staging).
 - Whether pier1's guide camera has an ST4 cable to the GTi, and whether
   PHD2 ran on pier1 before the three sessions its logs hold.
 - Sustained guide cadence through any camera service; the cause of the

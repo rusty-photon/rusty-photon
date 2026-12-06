@@ -98,7 +98,6 @@ async fn add_whole_rig(
             "main-fw".to_string(),
             "main-cam".to_string(),
         ],
-        auto_focus: None,
     });
     world.site = Some((51.0786, -0.2944));
 }
@@ -164,6 +163,19 @@ fn document_at_is_a_number(world: &mut RpWorld, pointer: String) {
     assert!(
         value.is_number(),
         "expected a number at {pointer}, got {value} (document: {body})"
+    );
+}
+
+#[then(expr = "the document at {string} should be a number of at least {int}")]
+fn document_at_is_at_least(world: &mut RpWorld, pointer: String, minimum: u64) {
+    let body = document_body(world);
+    let value = document_value(body, &pointer);
+    let actual = value.as_f64().unwrap_or_else(|| {
+        panic!("expected a number at {pointer}, got {value} (document: {body})")
+    });
+    assert!(
+        actual >= minimum as f64,
+        "expected at least {minimum} at {pointer}, got {actual} (document: {body})"
     );
 }
 

@@ -22,15 +22,33 @@ const fn cooling_tuned_for_test_speed(world: &mut RpWorld) {
 #[given(expr = "rp is running with a camera with cooler targets {string} on the simulator")]
 async fn rp_running_with_cooled_camera(world: &mut RpWorld, targets: String) {
     crate::steps::tool_steps::ensure_omnisim(world).await;
-    let ladder: Vec<i32> = targets
+    add_camera_with_targets(world, parse_ladder(&targets));
+    crate::steps::tool_steps::start_rp(world).await;
+}
+
+/// A ladder written as comma-separated degrees.
+fn parse_ladder(targets: &str) -> Vec<i32> {
+    targets
         .split(',')
         .map(|s| {
             s.trim()
                 .parse()
                 .unwrap_or_else(|e| panic!("bad cooler target {s:?}: {e}"))
         })
-        .collect();
-    add_camera_with_targets(world, ladder);
+        .collect()
+}
+
+#[given(
+    expr = "rp is running with imaging train {string} of a camera with cooler targets {string} on the simulator"
+)]
+async fn rp_running_with_cooled_camera_in_train(
+    world: &mut RpWorld,
+    train_id: String,
+    targets: String,
+) {
+    crate::steps::tool_steps::ensure_omnisim(world).await;
+    add_camera_with_targets(world, parse_ladder(&targets));
+    crate::steps::rotator_steps::push_train(world, &train_id, vec!["main-cam".to_string()]);
     crate::steps::tool_steps::start_rp(world).await;
 }
 
@@ -67,6 +85,47 @@ async fn camera_cooler_becomes_on(world: &mut RpWorld) {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     panic!("the simulator camera cooler did not turn on within timeout");
+}
+
+/// Another Alpaca client switches the simulator camera's cooler, as a
+/// client outside rp does, so rp holds no record of it.
+#[when(expr = "another client switches the simulator camera's cooler {word}")]
+async fn another_client_switches_cooler(world: &mut RpWorld, state: String) {
+    let on = match state.as_str() {
+        "on" => true,
+        "off" => false,
+        other => panic!("the cooler switches on or off, not {other:?}"),
+    };
+    let base = world.omnisim_url();
+    let client = reqwest::Client::new();
+    client
+        .put(format!("{base}/api/v1/camera/0/connected"))
+        .form(&[("Connected", "true"), ("ClientID", "9090")])
+        .send()
+        .await
+        .expect("failed to connect to the simulator camera");
+    let body: serde_json::Value = client
+        .put(format!("{base}/api/v1/camera/0/cooleron"))
+        .form(&[
+            ("CoolerOn", if on { "true" } else { "false" }),
+            ("ClientID", "9090"),
+        ])
+        .send()
+        .await
+        .expect("failed to write CoolerOn to the simulator")
+        .json()
+        .await
+        .expect("CoolerOn write response is not JSON");
+    assert_eq!(
+        body.get("ErrorNumber").and_then(serde_json::Value::as_i64),
+        Some(0),
+        "CoolerOn write failed: {body}"
+    );
+    assert_eq!(
+        omnisim_cooler_on(world).await,
+        on,
+        "the simulator cooler did not switch {state}"
+    );
 }
 
 // --- Then steps ---

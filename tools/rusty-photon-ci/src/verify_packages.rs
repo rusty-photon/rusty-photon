@@ -13,14 +13,18 @@
 //! macOS ([`crate::verify_brew`]):
 //! - a [`GATED`] service waits for its config with `ConditionPathExists`:
 //!   enabled, neither active nor failed, and no config;
-//! - a [`SERIAL`] driver exits on its absent device and systemd restarts
-//!   it: it is checked for its handshake attempt in the journal and its
-//!   config, and held to serving only if it settles active;
-//! - svbony-camera's package does not ship the SDK it links (ADR-018): the
+//! - a serial driver that is not gated ([`tries_device_at_start`]) creates
+//!   its config at first start and tries its device; most exit on an
+//!   absent device and systemd restarts them, and dsd-fp2 serves unpowered
+//!   instead: each is checked for its handshake attempt in the journal and
+//!   its config, and held to serving only if it settles active;
+//! - an [`UNCONFIGURED_503`] service names no device on a fresh install, so
+//!   its `/health` answers 503, which still shows its listener serves;
+//! - svbony-camera's package does not ship the SDK it links: the
 //!   run checks it is absent and installs it with the helper the package
 //!   carries, as an operator would, before the ordinary checks;
 //! - each zwo service, and svbony-camera, must load its own SDK through the
-//!   RUNPATH, and no other (ADR-014);
+//!   RUNPATH, and no other;
 //! - sentinel's package carries the polkit rule that lets it restart the
 //!   services, and doctor with its renewal timer.
 //!
@@ -44,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::build_packages::RUNPATH;
-use crate::packaging::{self, io, GATED, HEALTH_PROBED, SERIAL};
+use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
 use crate::process::{self, Clock, Cmd, Runner};
 
 /// The packages a run verifies, and how.
@@ -81,7 +85,7 @@ fn refused(reason: impl Into<String>) -> Error {
 }
 
 /// The service the package only ships the helper for: the operator installs
-/// its SDK (ADR-018).
+/// its SDK.
 const SVBONY: &str = "svbony-camera";
 
 /// The helper svbony-camera's package ships, in both flavors.
@@ -345,7 +349,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         if service == SVBONY {
             self.operator_sdk(service)?;
         }
-        if SERIAL.contains(&service) {
+        if tries_device_at_start(service) {
             return self.serial(service);
         }
         self.serves(service)
@@ -389,7 +393,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         self.require(
             withheld,
             service,
-            &format!("package ships {sdk} — ADR-018 forbids bundling it"),
+            &format!("package ships {sdk}, which SVBony grants no right to redistribute"),
         )?;
         println!("== {service}: installing the operator-supplied SDK ({SVBONY_SDK_INSTALL})");
         let helper = self.exec(&[SVBONY_SDK_INSTALL]);
@@ -493,14 +497,42 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         let url = format!("http://127.0.0.1:{port}{path}");
         // `--max-time`: a service that binds its port and never answers is
         // what the probe is for.
-        let answered = self.wait_until(30, |run| {
-            run.ok(&["curl", "-fsS", "--max-time", "5", "-o", "/dev/null", &url])
-        });
-        self.require(
-            answered,
-            service,
-            &format!("no HTTP response on port {port} ({path})"),
-        )?;
+        if UNCONFIGURED_503.contains(&service) {
+            let mut last = String::new();
+            let answered = self.wait_until(30, |run| {
+                let code = run.read(&[
+                    "curl",
+                    "-s",
+                    "--max-time",
+                    "5",
+                    "-o",
+                    "/dev/null",
+                    "-w",
+                    "%{http_code}",
+                    &url,
+                ]);
+                last = if code.is_empty() {
+                    "000".to_owned()
+                } else {
+                    code
+                };
+                last == "200" || last == "503"
+            });
+            self.require(
+                answered,
+                service,
+                &format!("no HTTP response on port {port} ({path}; last code {last})"),
+            )?;
+        } else {
+            let answered = self.wait_until(30, |run| {
+                run.ok(&["curl", "-fsS", "--max-time", "5", "-o", "/dev/null", &url])
+            });
+            self.require(
+                answered,
+                service,
+                &format!("no HTTP response on port {port} ({path})"),
+            )?;
+        }
         match service {
             "sentinel" => self.sentinel(service)?,
             "zwo-camera" => {
@@ -517,8 +549,8 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
     }
 
     /// The SDK the service links loads from the RUNPATH, and no other ZWO
-    /// SDK does (ADR-014). The zwo packages ship theirs; svbony-camera's
-    /// the operator installed.
+    /// SDK does. The zwo packages ship theirs; svbony-camera's the operator
+    /// installed.
     fn loads(&mut self, service: &str, own: &str, others: &[&str]) -> Result<(), Error> {
         let ldd = self.read(&["ldd", &binary(service)]);
         self.require(
@@ -530,7 +562,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             !others.iter().any(|other| ldd.contains(other)),
             service,
             &format!(
-                "binary links SDKs it must not ({}; ADR-014 per-device link)",
+                "binary links SDKs it must not ({}; each service links only its own device's SDK)",
                 others.join(", ")
             ),
         )
@@ -1362,6 +1394,42 @@ mod tests {
     }
 
     #[test]
+    fn the_guider_passes_on_a_503_and_fails_naming_the_last_code_on_no_answer() {
+        let linux = Linux::new(&["guider"]);
+        let mut runner = container_script().on(&c("curl -s "), || Ok("503".to_owned()));
+        linux.verify(&mut runner, &request(None, false)).unwrap();
+        assert!(
+            runner
+                .lines
+                .iter()
+                .any(|line| line.ends_with("http://127.0.0.1:11129/health")),
+            "{:?}",
+            runner.lines
+        );
+        let mut runner = container_script().on(&c("curl -s "), || Err(()));
+        let error = linux
+            .verify(&mut runner, &request(None, false))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "FAIL [guider]: no HTTP response on port 11129 (/health; last code 000)"
+        );
+    }
+
+    #[test]
+    fn the_guider_fails_on_an_answer_that_is_neither_200_nor_503() {
+        let linux = Linux::new(&["guider"]);
+        let mut runner = container_script().on(&c("curl -s "), || Ok("500".to_owned()));
+        let error = linux
+            .verify(&mut runner, &request(None, false))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "FAIL [guider]: no HTTP response on port 11129 (/health; last code 500)"
+        );
+    }
+
+    #[test]
     fn keeps_the_container_when_asked() {
         let linux = Linux::new(&["filemonitor"]);
         let mut runner = container_script();
@@ -1415,7 +1483,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "FAIL [zwo-camera]: binary links SDKs it must not (libEFWFilter, libEAFFocuser; \
-             ADR-014 per-device link)"
+             each service links only its own device's SDK)"
         );
 
         let elsewhere = "libASICamera2.so => /usr/local/lib/libASICamera2.so (0x7f)\n";
@@ -1456,7 +1524,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!("FAIL [svbony-camera]: package ships {sdk} — ADR-018 forbids bundling it")
+            format!(
+                "FAIL [svbony-camera]: package ships {sdk}, which SVBony grants no right to \
+                 redistribute"
+            )
         );
     }
 

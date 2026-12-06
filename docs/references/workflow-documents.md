@@ -85,13 +85,21 @@ and either `required: true` or a `default`:
 
 ```jsonc
 "parameters": {
-  "camera_id":  { "type": "string", "required": true },
+  "train_id":   { "type": "string", "required": true },
   "exposure_duration": { "type": "duration", "default": "300s" },
   "max_frames": { "type": "integer", "default": 0 },
   "filters":    { "type": "array", "required": true }   // e.g. [ { "name": "L", "count": 20 }, … ]
 }
 ```
 
+- A document names the optical trains it works with, never a camera
+  or a wheel: it names its imaging train in `train_id`, and guides on
+  `rp`'s guiding train through its `guide` parameter. `session-runner`
+  leases that train, the guiding train with it when the run guides,
+  and `rp` resolves each train's camera and wheel; a call on any other
+  train is refused. A document that declares no `train_id` is leased
+  every train, as a night is
+  ([session-runner.md § The run's lease](../services/session-runner.md#the-runs-lease)).
 - Supplied values (the `POST /runs` body's `params`) are type-checked at
   the start; unknown or missing
   required parameters fail the session before anything moves.
@@ -117,7 +125,7 @@ errors — a misspelling can never silently no-op.
 
 ```jsonc
 { "tool": "capture",
-  "args": { "camera_id": { "$expr": "params.camera_id" },
+  "args": { "train_id": { "$expr": "params.train_id" },
             "duration": "300s" },
   "retry": { "max_attempts": 3, "backoff": "10s" } }
 ```
@@ -128,6 +136,16 @@ value — a `$expr` nested inside a literal is a validation error. Literal
 arguments are type-checked against the tool's schema at load; every tool
 name must exist in `rp`'s live catalog. A tool error (after any `retry`)
 raises a workflow error that propagates to the nearest enclosing `try`.
+A document names no `lease_id`: the engine passes the run's train lease
+on every call whose tool takes one, and a document that names it in
+`args` fails validation
+([session-runner.md § The run's lease](../services/session-runner.md#the-runs-lease)).
+When the lease ends under a call, at the unsafe transition say, the
+engine takes it again: a call `rp` refused itself goes again, and a
+provider tool that met the end inside its own work, a `take_flats`
+part-way through its filters, raises a workflow error, so the
+instruction's `retry` and an enclosing `try` decide whether it runs
+again.
 
 ### `sequence` — ordered container
 

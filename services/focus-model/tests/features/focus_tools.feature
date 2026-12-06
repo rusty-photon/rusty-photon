@@ -24,9 +24,13 @@ Feature: Focus tools served through rp
   probe stands in where the train's own focuser has none, and every
   sweep, and every write that would take it into a record, refuses it
   while the train's own focuser reports a temperature. A sweep that fails after every attempt
-  puts the focuser back where the call found it. Because focus_train
-  is declared a focus tool in the registration, rp brackets each call
-  with the focus event triple it emits around its own sweeps.
+  puts the focuser back where the call found it. Every focus_train
+  walks rp's refocus plan for the train, one sweep per step, each of
+  its focuser through its run train's camera. Because
+  focus_train is declared a focus tool in the registration, rp brackets
+  each call with the focus event triple. The registration leaves
+  focus_train and determine_filter_offsets gated, since on a guiding
+  train they re-centre the target, and the other six ungated.
 
   Every sweep in these scenarios ends in not_enough_stars: the train's
   block pins a detection threshold no simulator frame can clear, so
@@ -41,7 +45,7 @@ Feature: Focus tools served through rp
   with the provider registered) and call the tools through rp's proxy,
   exactly as a session-runner document would.
 
-  Scenario: The focus tools appear in rp's catalog ungated
+  Scenario: The focus tools appear in rp's catalog, the two that sweep gated
     Given a running Alpaca simulator
     And rp is running with a focus train on the simulator and focus-model registered as a tool provider
     And an MCP client connected to rp
@@ -54,8 +58,8 @@ Feature: Focus tools served through rp
     And the tool list should include "get_focus_runs"
     And the tool list should include "set_focus_offsets"
     And the tool list should include "reset_focus_model"
-    And the safety status should not list "focus_train" as gated
-    And the safety status should not list "determine_filter_offsets" as gated
+    And the safety status should list "focus_train" as gated
+    And the safety status should list "determine_filter_offsets" as gated
     And the safety status should not list "calibrate_temperature" as gated
     And the safety status should not list "get_sweep_plan" as gated
     And the safety status should not list "get_focus_model" as gated
@@ -106,6 +110,28 @@ Feature: Focus tools served through rp
     And the tool result at "/half_width" should be the JSON 60
     And the tool result at "/step_size" should be the JSON 15
     And the tool result at "/points" should be the JSON 9
+
+  # The reference train stopped down to 40 mm is f/12.5. At 560 nm
+  # behind a 0.5 µm/step focuser its CFZ is 4.88 × 0.56 × 12.5² =
+  # 427 µm, exactly 854 steps, so half of it floors the step at 427:
+  # the step counts are worked to a millionth of a step, and the
+  # floating-point 854.0000000000001 is not one step more. The
+  # geometry wants a half width of 830 and an even step of 208, which
+  # the floor overrides; the 1660-step spread holds four steps of 427.
+  Scenario: A critical focus zone of whole steps floors the step at exactly half of it
+    Given a running Alpaca simulator
+    And the focuser is configured with microns_per_step 0.5
+    And the train is configured with an aperture of 40.0 mm
+    And the filter wheel's "Luminance" filter is configured at 560 nm
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "get_sweep_plan" with {"train_id": "main", "filter": "Luminance"}
+    Then the tool call should succeed
+    And the tool result at "/optics/focal_ratio" should be the JSON 12.5
+    And the tool result at "/cfz_steps" should be the JSON 854.0
+    And the tool result at "/half_width" should be the JSON 830
+    And the tool result at "/step_size" should be the JSON 427
+    And the tool result at "/points" should be the JSON 4
 
   # No microns_per_step in the config: the focuser's ASCOM StepSize,
   # 20 µm on the simulator, is the fact instead. The coarser step
@@ -165,6 +191,28 @@ Feature: Focus tools served through rp
     Then the tool call should return an error
     And the error message should contain "aperture_mm is unknown"
     And the error message should contain "trains.main.step_size"
+
+  # With no filter argument the preview reads the wheel for the filter in
+  # the path, as focus_train would. A wheel rp cannot reach, as a
+  # powered-off one is, leaves that filter unknown, and a plan for any
+  # other filter would not say so. A named filter needs no wheel read.
+  Scenario: A preview of the filter in the path is refused when the wheel cannot be read
+    Given a running Alpaca simulator
+    And rp is running with a focus train whose filter wheel rp cannot reach and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "get_sweep_plan" with {"train_id": "main"}
+    Then the tool call should return an error
+    And the error message should contain "train 'main' cannot preview the filter in the path: wheel 'main-fw' could not be read"
+    And the error message should contain "filter wheel not connected: main-fw"
+    And the error message should contain "pass filter to preview a named filter without reading the wheel"
+
+  Scenario: A named filter is planned without reading the wheel
+    Given a running Alpaca simulator
+    And rp is running with a focus train whose filter wheel rp cannot reach and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "get_sweep_plan" with {"train_id": "main", "filter": "Ha"}
+    Then the tool call should succeed
+    And the tool result at "/filter" should be the JSON "Ha"
 
   Scenario: A filter the wheel does not have is refused naming the wheel's filters
     Given a running Alpaca simulator
@@ -325,6 +373,29 @@ Feature: Focus tools served through rp
     And the tool result at "/runs/0/prediction/start" should be the JSON 25200
     And the tool result at "/runs/0/prediction/moved" should be the JSON true
     And the tool result at "/runs/0/prediction/missing/0" should be the JSON "temperature_coefficient"
+
+  # Half the reference rig's 26.84-step critical focus zone is 13.42
+  # steps, so a remembered focus 13 steps from where the focuser stands
+  # is the same focus: the provider leaves the focuser where it is and
+  # says why in the run it records. The half zone is rounded up to the
+  # 14 a move of whole steps is compared against.
+  Scenario: A prediction closer than half a critical focus zone is not moved to
+    Given rp's data_directory is pinned to a fresh tempdir
+    And a running Alpaca simulator
+    And the focuser is configured with microns_per_step 2.5
+    And a stored focus model for train "main" with a last good position of 25013
+    And the focus provider is configured for train "main" with max_attempts "1"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    And the focuser is at position 25000
+    When the MCP client calls "focus_train" with {"train_id": "main"}
+    Then the tool call should return an error
+    When the MCP client calls "get_focus_runs" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/runs/0/prediction/from_position" should be the JSON 25000
+    And the tool result at "/runs/0/prediction/start" should be the JSON 25013
+    And the tool result at "/runs/0/prediction/moved" should be the JSON false
+    And the tool result at "/runs/0/prediction/skipped" should be the JSON "within 14 steps of the current position"
 
   # The identity fields catch a camera swap: the record predicts
   # nothing, says which field moved on, and the next run replaces it.
@@ -544,6 +615,30 @@ Feature: Focus tools served through rp
     And the tool result at "/coefficient_runs" should be the JSON 5
     And the tool result at "/coefficient_span_c" should be the JSON 12.0
 
+  # A probe reports short decimals, which binary floating point carries
+  # inexactly: 5.1 − 2.1 computes as 2.9999999999999996, and an EAF's
+  # f32 readings of 5.03 and 8.03, widened, are 2.999999523162842
+  # apart. The span is measured to a thousandth of a degree, so five
+  # runs whose readings span exactly 3 °C meet the 3 °C threshold, and
+  # the span reported and written is the 3 the readings show.
+  Scenario Outline: Readings in <readings> that span exactly the threshold fit a coefficient
+    Given a running Alpaca simulator
+    And a stored focus model for train "main" with confirmed runs "<runs>"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "calibrate_temperature" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/runs" should be the JSON 5
+    And the tool result at "/span_c" should be the JSON 3.0
+    When the MCP client calls "get_focus_model" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/coefficient_span_c" should be the JSON 3.0
+
+    Examples:
+      | readings              | runs                                                                                                                      |
+      | tenths of a degree    | 2.1:25000, 2.9:24984, 3.6:24970, 4.4:24954, 5.1:24940                                                                     |
+      | an EAF's widened f32s | 5.03000020980835:25000, 5.829999923706055:24984, 6.53000020980835:24970, 7.329999923706055:24954, 8.029999732971191:24940 |
+
   # A coefficient nothing supports is worse than none, because the
   # predicted start moves the focuser by it. Both thresholds are named
   # by the refusal, and neither refusal writes.
@@ -677,10 +772,10 @@ Feature: Focus tools served through rp
     Then the tool call should return an error
     And the stub guider should not have received a pause request
 
-  # A shared walk runs rp's refocus plan step by step. The first
-  # capture step fails against the starless simulator, so the sequence
-  # stops there — and the focuser that step moved is put back.
-  Scenario: A shared walk stops at the failing step
+  # A walk runs rp's refocus plan step by step. The first step fails
+  # against the starless simulator, so the walk stops there — and the
+  # focuser that step moved is put back.
+  Scenario: A walk stops at its failing step and puts that step's focuser back
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "guiding"
@@ -688,15 +783,16 @@ Feature: Focus tools served through rp
     And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
     And an MCP client connected to rp
     And the focuser is at position 25000
-    When the MCP client calls "focus_train" with {"train_id": "main", "shared": true}
+    When the MCP client calls "focus_train" with {"train_id": "main"}
     Then the tool call should return an error
     And the error message should contain "not enough stars"
     And the focuser should be back at position 25000 within 60 seconds
 
   # The guiding train's only focuser is the imaging train's, so rp plans
-  # it through the main camera: the walk is that capture sweep, with no
-  # guide step, and it fails on its stars like any other.
-  Scenario: A shared walk on a guiding train with no focuser of its own sweeps through the imaging camera
+  # it through the main camera: the walk is that one sweep, with nothing
+  # through the guide camera, so the guider is paused, not stopped, and
+  # the sweep fails on its stars like any other.
+  Scenario: A guiding train with no focuser of its own is focused through the imaging camera
     Given rp's data_directory is pinned to a fresh tempdir
     And a running Alpaca simulator
     And a stub guider in state "guiding"
@@ -704,8 +800,11 @@ Feature: Focus tools served through rp
     And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
     And an MCP client connected to rp
     And the focuser is at position 25000
-    When the MCP client calls "focus_train" with {"train_id": "guide", "shared": true}
+    When the MCP client calls "focus_train" with {"train_id": "guide"}
     Then the tool call should return an error
     And the error message should contain "not enough stars"
     And the focuser should be back at position 25000 within 60 seconds
+    And the stub guider should have received a pause request with full false
+    And the stub guider should have received a resume request
+    And the stub guider should not have received a stop request
 

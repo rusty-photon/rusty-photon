@@ -41,6 +41,13 @@ fn stub_hosting_camera(world: &mut RpWorld) {
     world.alpaca_stub = Some(AlpacaDeviceStub::start(StubDevice::Camera));
 }
 
+/// The stub camera, alone, as an imaging train: what a train lease on
+/// it holds.
+#[given(expr = "the stub camera is the camera of imaging train {string}")]
+fn stub_camera_in_train(world: &mut RpWorld, train_id: String) {
+    crate::steps::rotator_steps::push_train(world, &train_id, vec!["main-cam".to_string()]);
+}
+
 #[given(expr = "rp's power map puts {string} on the stub power box's {string} output")]
 fn map_puts_device_on_output(world: &mut RpWorld, device_id: String, output: String) {
     add_output(world, json!({ "name": output, "devices": [device_id] }));
@@ -56,6 +63,21 @@ fn map_protects_output(world: &mut RpWorld, output: String, reason: String) {
     add_output(world, json!({ "name": output, "protected": reason }));
 }
 
+#[given(expr = "rp's power map marks the stub power box's {string} output daily")]
+fn map_marks_output_daily(world: &mut RpWorld, output: String) {
+    let entry = world
+        .switches
+        .iter_mut()
+        .find(|s| s.id == POWER_BOX_ID)
+        .expect("no power box entry — map an output on it first");
+    let mapped = entry
+        .outputs
+        .iter_mut()
+        .find(|o| o["name"] == output.as_str())
+        .unwrap_or_else(|| panic!("the power map lists no {output:?} output"));
+    mapped["daily"] = json!(true);
+}
+
 // --- When steps ---
 
 /// Any tool, any arguments: a regex step so the arguments can be any
@@ -67,6 +89,7 @@ async fn call_tool_with_json(world: &mut RpWorld, tool: String, arguments: Strin
     ensure_mcp_client(world).await;
     let result = world.mcp().call_tool(&tool, arguments).await;
     world.last_tool_result = Some(result);
+    crate::steps::train_lease_steps::record_lease_handle(world);
 }
 
 /// rp's reconnect supervisor reads the power box's `Connected` once a

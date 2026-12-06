@@ -106,8 +106,6 @@ pub const UNGATED: &[&str] = &[
     "park",
     "get_park_state",
     "abort_slew",
-    // auto-focus
-    "auto_focus",
     // rotator
     "move_rotator",
     "get_rotator_position",
@@ -150,20 +148,27 @@ pub const UNGATED: &[&str] = &[
     // optical trains
     "get_train_info",
     "get_refocus_plan",
-    // train lease: holds the gate shared, but moves and exposes
-    // nothing; the unsafe transition ends every lease
+    // train lease: moves and exposes nothing, and acquiring stays
+    // allowed while unsafe; the unsafe transition ends every lease
     "acquire_train_lease",
+    "renew_train_lease",
     "release_train_lease",
+    "list_train_leases",
     // plan schema / validation
     "get_plan_schema",
     "validate_plan",
-    // power: a dawn document cuts power whatever the weather, and a
-    // dusk document checks the sky before it powers anything up
+    // power: dawn cuts power whatever the weather, and the night
+    // schedule checks the sky before dusk powers anything up
     "disconnect_device",
     "connect_device",
     "get_switch",
     "set_switch",
     "restart_service",
+    "get_power_map",
+    "power_up",
+    "power_down",
+    // a dark test frame that keeps nothing, as an unsafe hour allows
+    "check_camera",
 ];
 
 /// The built-in class of a catalog tool.
@@ -659,15 +664,15 @@ mod tests {
 
     #[test]
     fn an_override_moves_a_tool_across_the_gate_in_both_directions() {
-        let table = ClassTable::with_overrides(&overrides(&["auto_focus"], &["open_cover"]))
+        let table = ClassTable::with_overrides(&overrides(&["move_focuser"], &["open_cover"]))
             .expect("valid overrides");
-        assert_eq!(table.class_of("auto_focus"), Some(ToolClass::Gated));
+        assert_eq!(table.class_of("move_focuser"), Some(ToolClass::Gated));
         assert_eq!(table.class_of("open_cover"), Some(ToolClass::Ungated));
         // Everything else is untouched.
         assert_eq!(table.class_of("slew"), Some(ToolClass::Gated));
         assert_eq!(table.class_of("capture"), Some(ToolClass::Ungated));
         let gated = table.gated();
-        assert!(gated.contains(&"auto_focus"), "got: {gated:?}");
+        assert!(gated.contains(&"move_focuser"), "got: {gated:?}");
         assert!(!gated.contains(&"open_cover"), "got: {gated:?}");
         assert!(
             gated.windows(2).all(|pair| pair[0] < pair[1]),

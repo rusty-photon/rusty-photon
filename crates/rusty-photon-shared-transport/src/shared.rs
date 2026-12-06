@@ -134,7 +134,12 @@ impl Drop for ColdStartGuard<'_> {
         if !self.armed {
             return;
         }
-        warn!("start did not complete; withdrawing the transport it was publishing");
+        // `debug!`: a start that fails returns its error to the caller,
+        // which reports it. A driver that serves on without its device
+        // runs a start at each client's connect while the device is off
+        // (`dsd-fp2`), where a warning per start would log a powered-off
+        // device on every try.
+        debug!("start did not complete; withdrawing the transport it was publishing");
         self.reconnecting.store(false, Ordering::SeqCst);
 
         // Also withdraw availability. The publish sets it before the
@@ -470,11 +475,17 @@ impl<C: Codec> SharedTransport<C> {
         self.reconnecting.load(Ordering::SeqCst)
     }
 
-    /// Whether the transport is in `ServiceLifetime` mode. Only there
+    /// Whether the transport is in `ServiceLifetime` mode: set once a
+    /// [`start`](Self::start) publishes, and never cleared. Only there
     /// can [`shutdown`](Self::shutdown) have run, which is what lets
     /// [`Session::request`] tell a service going down from a
     /// `LazyAcquire` conduit that merely failed to reopen.
-    pub(crate) fn is_service_lifetime(&self) -> bool {
+    ///
+    /// A driver that serves on when its start at boot fails reads it to
+    /// run the start at a client's connect: `false` is a transport no
+    /// start has published, and `true` one whose supervisor owns its
+    /// recovery, which a fresh start would take away.
+    pub fn is_service_lifetime(&self) -> bool {
         self.service_lifetime.load(Ordering::SeqCst)
     }
 
@@ -486,9 +497,14 @@ impl<C: Codec> SharedTransport<C> {
     ///
     /// Intended call site: service startup, before the Alpaca HTTP
     /// listener binds, as every driver's `ServerBuilder::build()` does.
-    /// On error, the service should map the returned [`SessionError`]
-    /// to a non-zero `ExitCode` so systemd / orchestration treats
-    /// startup as a failure instead of advertising a broken device.
+    /// On error most services map the returned [`SessionError`] to a
+    /// non-zero `ExitCode`, so systemd / orchestration treats startup as
+    /// a failure instead of advertising a broken device. A service whose
+    /// device is unpowered whenever its rig is idle serves on instead,
+    /// and calls this again at a client's connect only while
+    /// [`is_service_lifetime`](Self::is_service_lifetime) reads `false`,
+    /// so it never cold-starts a transport whose supervisor owns its
+    /// recovery; `dsd-fp2` does.
     ///
     /// Idempotent on a serving transport: a second call that finds
     /// `service_lifetime` and `available` both set returns `Ok(())`
@@ -508,6 +524,12 @@ impl<C: Codec> SharedTransport<C> {
     /// does not do this: there the conduit is already live and may
     /// have a client on it.
     ///
+    /// **Then the start's own work.** [`Hooks::on_cold_start`], when the
+    /// driver sets one, runs next on the same unpublished conduit: what
+    /// a start does that the no-client state does not. Nothing else
+    /// runs it: not a promotion, an acquire, a reconnect, a release or
+    /// a shutdown.
+    ///
     /// A cold start publishes a *new* connection cell, so [`Session`]s
     /// handed out before it keep pointing at the old one and do not
     /// follow the conduit this call opens — their requests fail with
@@ -520,8 +542,8 @@ impl<C: Codec> SharedTransport<C> {
     /// # Errors
     ///
     /// Returns a [`SessionError`] if opening the transport or running
-    /// the handshake hook fails, or if the safety state above did not
-    /// reach the device. Refusing to start beats advertising a device
+    /// the handshake hook fails, or if the safety state above or the
+    /// cold-start hook's state did not reach the device. Refusing to start beats advertising a device
     /// whose safety state is unknown; the conduit is closed on the way
     /// out, so the port is free for whoever tries next.
     pub async fn start(self: &Arc<Self>) -> Result<(), SessionError<C::Error>> {
@@ -634,6 +656,11 @@ impl<C: Codec> SharedTransport<C> {
         // all.
         self.assert_no_client_state(&connection, "on a cold start")
             .await?;
+
+        // Then what a start does beyond the no-client state, on the same
+        // unpublished conduit. A start's alone: no promotion, acquire,
+        // reconnect or release runs it.
+        self.assert_cold_start_state(&connection).await?;
 
         // Build the while_open future BEFORE publishing so a panic in
         // the closure body doesn't leave the slot populated. Mirrors
@@ -1071,6 +1098,50 @@ impl<C: Codec> SharedTransport<C> {
         }
 
         self.safety_debt_paid.fetch_max(paying, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Run the driver's cold-start hook, if it has one, on a conduit
+    /// that has just handshaken, has had the no-client state asserted,
+    /// and is not yet published.
+    ///
+    /// Read the two ways [`Self::assert_no_client_state`] reads its
+    /// hook, and worded the same with "the cold-start state". Unlike it,
+    /// this records no debt: the debt is the no-client state's, which
+    /// the assertion before this has paid or left owed, and a start that
+    /// fails here publishes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SessionError`] when a command of the hook failed on
+    /// the wire or its verdict is [`StateAssertion::NotAsserted`]. The
+    /// conduit is closed.
+    async fn assert_cold_start_state(
+        &self,
+        connection: &Connection<C>,
+    ) -> Result<(), SessionError<C::Error>> {
+        let Some(on_cold_start) = self.hooks.on_cold_start.as_ref() else {
+            return Ok(());
+        };
+        debug!("asserting the cold-start state on the fresh conduit");
+        let before = connection.wire_failures();
+        let verdict = on_cold_start(connection).await;
+        let reason = if connection.wire_failures() != before {
+            Some("the cold-start state did not land on the fresh conduit")
+        } else if !verdict.is_asserted() {
+            Some(
+                "the cold-start state was not asserted on the fresh conduit \
+                 and no request failed on the wire; see the hook's own log for the cause",
+            )
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            connection.close().await;
+            return Err(SessionError::Transport(TransportError::Io(
+                io::Error::other(reason),
+            )));
+        }
         Ok(())
     }
 
@@ -2546,6 +2617,7 @@ mod tests {
     /// act while `shutdown` is inside it.
     fn parking_shutdown(entered: Arc<Notify>, release: Arc<Notify>) -> Hooks<NoCodec> {
         Hooks {
+            on_cold_start: None,
             shutdown: Box::new(move |_| {
                 let entered = Arc::clone(&entered);
                 let release = Arc::clone(&release);

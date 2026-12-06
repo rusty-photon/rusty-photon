@@ -124,8 +124,8 @@ impl TryFrom<f64> for SweepDeg {
     }
 }
 
-/// How the three measurement points are chosen (design doc
-/// §Measurement phase; plan D1/D9/D11).
+/// How the three measurement points are chosen
+/// ([§ Measurement phase](../../../docs/services/polar-align.md#measurement-phase)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeasurementMode {
@@ -180,8 +180,8 @@ pub struct MeasurementConfig {
     #[serde(default)]
     pub mode: MeasurementMode,
     /// Measurement declination in degrees, `near_pole` mode only.
-    /// The magnitude is what matters; the sign is folded to the site
-    /// hemisphere at load.
+    /// The magnitude is what matters; the sign is folded to the
+    /// resolved site's hemisphere at workflow start.
     #[serde(default = "default_measurement_dec")]
     pub dec_deg: f64,
     #[serde(default = "default_first_point_ha")]
@@ -251,8 +251,8 @@ impl Default for RefractionConfig {
     }
 }
 
-/// The polar-align service configuration. Doubles as the plugin's
-/// standalone config file, so it carries the HTTP `server` block.
+/// The polar-align service configuration, read from the service's own
+/// config file.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolarAlignConfig {
@@ -265,11 +265,12 @@ pub struct PolarAlignConfig {
     /// `/runs` answers `400`.
     #[serde(default)]
     pub mcp_server_url: Option<String>,
-    pub camera_id: String,
+    /// The optical train whose camera takes the alignment exposures, and
+    /// that the run's train lease holds; `rp` resolves the train's camera.
+    pub train_id: String,
     pub mount_id: String,
-    /// Observer site. Optional since D10: when absent, each workflow
-    /// resolves the site from rp's `get_site` tool; an explicit
-    /// block wins.
+    /// Observer site. Optional: when absent, each workflow resolves
+    /// the site from rp's `get_site` tool; an explicit block wins.
     #[serde(default)]
     pub site: Option<SiteConfig>,
     #[serde(default = "default_measurement")]
@@ -280,13 +281,13 @@ pub struct PolarAlignConfig {
     pub solve: SolveConfig,
     #[serde(default)]
     pub refraction: RefractionConfig,
-    /// HTTP Basic credentials presented to `rp` on MCP calls. The D6
-    /// observatory credential; doctor `--fix` wires it (ADR-017).
+    /// HTTP Basic credentials presented to `rp` on MCP calls: the
+    /// observatory credential, which doctor `--fix` wires.
     #[serde(default)]
     pub service_auth: Option<rp_mcp_client::ClientAuthConfig>,
-    /// PEM CA path used to trust a TLS-enabled `rp`. Per the ADR-017
-    /// policy, `service_auth` is only sent when this is set and the
-    /// URL is https.
+    /// PEM CA path used to trust a TLS-enabled `rp` with a self-signed
+    /// certificate; unset, `rp` is verified against the platform roots.
+    /// `rp-mcp-client` sends `service_auth` only when the URL is https.
     #[serde(default)]
     pub ca_cert: Option<String>,
 }
@@ -500,7 +501,7 @@ mod tests {
 
     fn minimal_json() -> String {
         r#"{
-            "camera_id": "main-cam",
+            "train_id": "main",
             "mount_id": "mount",
             "site": { "latitude_deg": 48.1, "longitude_deg": -122.8 }
         }"#
@@ -544,7 +545,7 @@ mod tests {
     #[test]
     fn measurement_dec_folds_positive_in_the_north() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "dec_deg": -85.0 }
         }"#;
@@ -553,8 +554,8 @@ mod tests {
     }
 
     #[test]
-    fn site_block_is_optional_since_d10() {
-        let json = r#"{ "camera_id": "c", "mount_id": "m" }"#;
+    fn the_site_block_is_optional() {
+        let json = r#"{ "train_id": "t", "mount_id": "m" }"#;
         let config = parse_with_cross_field(json).unwrap();
         assert!(config.site.is_none(), "absent site resolves from rp");
     }
@@ -562,7 +563,7 @@ mod tests {
     #[test]
     fn measurement_mode_manual_rotation_parses_with_its_timeout() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "measurement": { "mode": "manual_rotation", "manual_timeout": "3m" }
         }"#;
         let config = parse_with_cross_field(json).unwrap();
@@ -573,7 +574,7 @@ mod tests {
     #[test]
     fn latitude_out_of_range_names_the_field() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 91.0, "longitude_deg": 0.0 }
         }"#;
         let err = serde_json::from_str::<PolarAlignConfig>(json).unwrap_err();
@@ -583,7 +584,7 @@ mod tests {
     #[test]
     fn equatorial_latitude_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 0.5, "longitude_deg": 0.0 }
         }"#;
         let err = serde_json::from_str::<PolarAlignConfig>(json).unwrap_err();
@@ -593,7 +594,7 @@ mod tests {
     #[test]
     fn longitude_out_of_range_names_the_field() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 181.0 }
         }"#;
         let err = serde_json::from_str::<PolarAlignConfig>(json).unwrap_err();
@@ -603,7 +604,7 @@ mod tests {
     #[test]
     fn first_point_ha_out_of_range_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "first_point_ha_deg": 0.5 }
         }"#;
@@ -614,7 +615,7 @@ mod tests {
     #[test]
     fn sweep_out_of_range_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "sweep_deg": 80.0 }
         }"#;
@@ -625,7 +626,7 @@ mod tests {
     #[test]
     fn sweep_span_over_150_degrees_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "first_point_ha_deg": 40.0, "sweep_deg": 60.0 }
         }"#;
@@ -636,7 +637,7 @@ mod tests {
     #[test]
     fn dec_at_the_exact_pole_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "dec_deg": 90.0 }
         }"#;
@@ -647,7 +648,7 @@ mod tests {
     #[test]
     fn unknown_field_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "polar_scope": true
         }"#;
@@ -658,7 +659,7 @@ mod tests {
     #[test]
     fn measurement_mode_current_position_parses() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "mode": "current_position" }
         }"#;
@@ -669,7 +670,7 @@ mod tests {
     #[test]
     fn measurement_mode_unknown_variant_is_rejected() {
         let json = r#"{
-            "camera_id": "c", "mount_id": "m",
+            "train_id": "t", "mount_id": "m",
             "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
             "measurement": { "mode": "somewhere_nice" }
         }"#;
@@ -707,7 +708,7 @@ mod tests {
         std::fs::write(
             &path,
             r#"{
-                "camera_id": "c", "mount_id": "m",
+                "train_id": "t", "mount_id": "m",
                 "site": { "latitude_deg": 48.0, "longitude_deg": 0.0 },
                 "measurement": { "dec_deg": 30.0 }
             }"#,

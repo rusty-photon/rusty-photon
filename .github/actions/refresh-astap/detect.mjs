@@ -1,7 +1,6 @@
-// The first job of the refresh of install-astap's pins (ADR-005 §"Pinned
-// SHA-256 + refresh procedure"), which refresh-astap-shas.yml runs when the
-// nightly install-astap smoke fails, the sign that SourceForge serves a new
-// release under the old names. Plan item J8 in docs/plans/archive/ci-shell-to-code.md.
+// The first job of the refresh of install-astap's pins, which
+// refresh-astap-shas.yml runs when the nightly install-astap smoke fails, the
+// sign that SourceForge serves a new release under the old names.
 //
 // One job per runner downloads the archive the table names for that runner
 // and compares its SHA-256 with the pin. When they differ and the job runs on
@@ -189,7 +188,8 @@ async function check({ file, cli, database, work, fixtures, run, options }) {
   if (got !== database.pin.sha256) {
     warning(
       `${database.name} also rotated upstream (${got}, pinned ${database.pin.sha256}). The refresh does not move that pin: ` +
-        'ADR-005 has the manual steps. The new CLI is checked against the new database.',
+        'docs/services/plate-solver.md § "Refreshing the ASTAP pins" has the manual steps. ' +
+        'The new CLI is checked against the new database.',
     );
   }
   const stars = path.join(work, 'd20');

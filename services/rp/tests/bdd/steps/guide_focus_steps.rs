@@ -1,23 +1,21 @@
-//! BDD step definitions for guide-train focus: `guide_focus.feature`
-//! (the guide-train sweep's refusals, the guide focus watch), and the
-//! stub guider and rotate-while-guiding ladder assertions other
-//! guiding scenarios share.
+//! BDD step definitions for the guide focus watch
+//! (`guide_focus.feature`), and the stub guider and rotate-while-guiding
+//! ladder assertions other guiding scenarios share.
 //!
-//! Shared steps: tool listing / error assertions in `tool_steps.rs`,
-//! the stub guider's Given in `guider_steps.rs`, webhook receiver in
-//! `event_steps.rs`, offline-roster helpers in `rotator_steps.rs`.
-//! The stub guider's HFD script drives the deterministic outcomes
-//! here: a one-value script is perfectly flat HFD (the sweep's fit then
-//! reports no minimum), a two-value script is the degradation the
-//! focus watch turns into events.
+//! Shared steps: error assertions in `tool_steps.rs`, the stub guider's
+//! Given in `guider_steps.rs`, webhook receiver in `event_steps.rs`,
+//! offline-roster helpers in `rotator_steps.rs`. The stub guider's HFD
+//! script drives the deterministic outcomes here: a one-value script is
+//! a steady trend, a two-value script is the degradation the focus
+//! watch turns into an event.
 
-use cucumber::{given, then, when};
-use serde_json::{Map, Value};
+use cucumber::{given, then};
+use serde_json::Value;
 
 use crate::steps::focuser_steps::add_focuser;
 use crate::steps::guider_steps::guider_stub as stub;
 use crate::steps::rotator_steps::{add_offline_camera, last_rotator_result};
-use crate::steps::tool_steps::{ensure_mcp_client, ensure_omnisim, start_rp};
+use crate::steps::tool_steps::{ensure_omnisim, start_rp};
 use crate::world::RpWorld;
 
 // --- Given steps: the stub guider's metrics --------------------------
@@ -38,14 +36,33 @@ fn stub_serves_hfd_script(world: &mut RpWorld, script: String) {
     stub(world).set_hfd_script_with_lost(values);
 }
 
-// --- Given steps: equipment compositions ----------------------------
+// --- Given steps: the watch -------------------------------------------
 
-fn push_guiding_focuser_train(world: &mut RpWorld, train_id: String, with_block: bool) {
-    let auto_focus = with_block.then_some(bdd_infra::rp_harness::TrainAutoFocusConfig {
-        step_size: 50,
-        half_width: 100,
-        frames_per_step: Some(2),
-    });
+/// The watch needs only a guider with a `focus_watch` block — no
+/// devices, no trains (`start_rp` auto-adds the simulator mount the
+/// guiding block requires). Cooldown is left long so a degradation
+/// fires exactly once per scenario.
+#[given(expr = "rp is running with a guide focus watch of window {int} and poll interval {string}")]
+async fn rp_with_focus_watch(world: &mut RpWorld, window: i64, poll_interval: String) {
+    ensure_omnisim(world).await;
+    set_focus_watch(world, window, &poll_interval);
+    start_rp(world).await;
+}
+
+/// The watch with a guiding train configured, so the emitted event
+/// carries the train's id for orchestrator wiring.
+#[given(
+    expr = "rp is running with guiding train {string} and a guide focus watch of window {int} and poll interval {string}"
+)]
+async fn rp_with_train_and_focus_watch(
+    world: &mut RpWorld,
+    train_id: String,
+    window: i64,
+    poll_interval: String,
+) {
+    ensure_omnisim(world).await;
+    add_focuser(world, None, None, None);
+    add_offline_camera(world, "guide-cam");
     world
         .optical_trains
         .push(bdd_infra::rp_harness::OpticalTrainConfig {
@@ -57,104 +74,12 @@ fn push_guiding_focuser_train(world: &mut RpWorld, train_id: String, with_block:
             focal_length_mm: None,
             default_position_angle_degrees: None,
             devices: vec!["main-focuser".to_string(), "guide-cam".to_string()],
-            auto_focus,
         });
-}
-
-#[given(
-    expr = "rp is running with a focuser on the simulator in guiding train {string} with a metric auto_focus block"
-)]
-async fn rp_with_guide_focuser_and_block(world: &mut RpWorld, train_id: String) {
-    ensure_omnisim(world).await;
-    add_focuser(world, None, None, None);
-    add_offline_camera(world, "guide-cam");
-    push_guiding_focuser_train(world, train_id, true);
+    set_focus_watch(world, window, &poll_interval);
     start_rp(world).await;
 }
 
-/// The simulator focuser terminal in both an imaging train and the
-/// guiding train — a guide path with no focuser of its own, as behind
-/// an unmotorised OAG. Both cameras are offline: what these scenarios
-/// assert is settled before a frame would be taken.
-#[given(
-    expr = "rp is running with a focuser on the simulator shared by imaging train {string} and guiding train {string}"
-)]
-async fn rp_with_focuser_shared_by_imaging_and_guiding(
-    world: &mut RpWorld,
-    imaging_id: String,
-    guiding_id: String,
-) {
-    ensure_omnisim(world).await;
-    add_focuser(world, None, None, None);
-    add_offline_camera(world, "main-cam");
-    add_offline_camera(world, "guide-cam");
-    world
-        .optical_trains
-        .push(bdd_infra::rp_harness::OpticalTrainConfig {
-            telescope: None,
-            aperture_mm: None,
-            obstruction_mm: None,
-            id: imaging_id,
-            purpose: Some("imaging".to_string()),
-            focal_length_mm: None,
-            default_position_angle_degrees: None,
-            devices: vec!["main-focuser".to_string(), "main-cam".to_string()],
-            auto_focus: None,
-        });
-    push_guiding_focuser_train(world, guiding_id, true);
-    start_rp(world).await;
-}
-
-#[given(
-    expr = "rp is running with a focuser on the simulator in guiding train {string} without an auto_focus block"
-)]
-async fn rp_with_guide_focuser_no_block(world: &mut RpWorld, train_id: String) {
-    ensure_omnisim(world).await;
-    add_focuser(world, None, None, None);
-    add_offline_camera(world, "guide-cam");
-    push_guiding_focuser_train(world, train_id, false);
-    start_rp(world).await;
-}
-
-/// The watch needs only a guider with a `focus_watch` block — no
-/// devices, no trains (`start_rp` auto-adds the simulator mount the
-/// guiding block requires). Cooldown is left long so a degradation
-/// fires exactly once per scenario.
-#[given(
-    expr = "rp is running with a guide focus watch of window {int}, poll interval {string}, and escalation deadline {string}"
-)]
-async fn rp_with_focus_watch(
-    world: &mut RpWorld,
-    window: i64,
-    poll_interval: String,
-    escalation_deadline: String,
-) {
-    ensure_omnisim(world).await;
-    set_focus_watch(world, window, &poll_interval, &escalation_deadline);
-    start_rp(world).await;
-}
-
-/// The watch with a guiding train configured, so the emitted events
-/// carry the train's id for orchestrator wiring.
-#[given(
-    expr = "rp is running with guiding train {string} and a guide focus watch of window {int}, poll interval {string}, and escalation deadline {string}"
-)]
-async fn rp_with_train_and_focus_watch(
-    world: &mut RpWorld,
-    train_id: String,
-    window: i64,
-    poll_interval: String,
-    escalation_deadline: String,
-) {
-    ensure_omnisim(world).await;
-    add_focuser(world, None, None, None);
-    add_offline_camera(world, "guide-cam");
-    push_guiding_focuser_train(world, train_id, true);
-    set_focus_watch(world, window, &poll_interval, &escalation_deadline);
-    start_rp(world).await;
-}
-
-fn set_focus_watch(world: &mut RpWorld, window: i64, poll_interval: &str, escalation: &str) {
+fn set_focus_watch(world: &mut RpWorld, window: i64, poll_interval: &str) {
     let guider = world
         .guider
         .as_mut()
@@ -163,44 +88,8 @@ fn set_focus_watch(world: &mut RpWorld, window: i64, poll_interval: &str, escala
         "window": window,
         "degrade_ratio": 1.25,
         "cooldown": "10m",
-        "escalation_deadline": escalation,
         "poll_interval": poll_interval,
     }));
-}
-
-// --- When steps ------------------------------------------------------
-
-#[when(expr = "the MCP client calls auto_focus with train {string}")]
-async fn call_auto_focus_train(world: &mut RpWorld, train_id: String) {
-    let mut args = Map::new();
-    args.insert("train_id".into(), Value::String(train_id));
-    call_auto_focus(world, args).await;
-}
-
-/// The sweep geometry per call, for a guiding train with no block.
-#[when(
-    expr = "the MCP client calls auto_focus with train {string}, step_size {int} and half_width {int}"
-)]
-async fn call_auto_focus_train_geometry(
-    world: &mut RpWorld,
-    train_id: String,
-    step_size: i64,
-    half_width: i64,
-) {
-    let mut args = Map::new();
-    args.insert("train_id".into(), Value::String(train_id));
-    args.insert("step_size".into(), Value::from(step_size));
-    args.insert("half_width".into(), Value::from(half_width));
-    call_auto_focus(world, args).await;
-}
-
-async fn call_auto_focus(world: &mut RpWorld, args: Map<String, Value>) {
-    ensure_mcp_client(world).await;
-    let result = world
-        .mcp()
-        .call_tool("auto_focus", Value::Object(args))
-        .await;
-    world.last_tool_result = Some(result);
 }
 
 // --- Then steps: stub guider request assertions ----------------------

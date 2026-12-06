@@ -25,6 +25,8 @@ use cucumber::World;
 use serde_json::Value;
 use tokio::sync::RwLock;
 
+use crate::steps::guider_service_steps::GuiderService;
+
 /// One raw `/mcp` response, as captured by the transport probes
 /// (`steps::mcp_transport_steps`).
 #[derive(Debug, Clone)]
@@ -75,6 +77,8 @@ pub struct RpWorld {
     pub optical_trains: Vec<OpticalTrainConfig>,
     /// Singular mount config — at most one per `rp` deployment.
     pub mount: Option<MountConfig>,
+    /// `equipment.mount.power_cut_keeps_pose`, when a scenario sets it.
+    pub mount_power_cut_keeps_pose: Option<bool>,
     /// Optional plate-solver service config emitted into rp's
     /// `plate_solver` block. Set by the BDD `Given a stub plate
     /// solver returning ...` steps after spawning the stub.
@@ -92,6 +96,12 @@ pub struct RpWorld {
     /// Handle to the in-process stub guider server (same lifecycle
     /// rationale as `plate_solver_stub`).
     pub guider_stub: Option<GuiderStub>,
+    /// The guider binary and the simulated devices it guides, in place of
+    /// the stub (`guider_service.feature`).
+    pub guider_service: Option<GuiderService>,
+    /// `guide-simulator-alpaca`'s devices without a guider, for a camera
+    /// that keeps a gain and an offset (`capture_gain_offset.feature`).
+    pub sim_devices: Option<guide_simulator_alpaca::SimDevices>,
     /// Optional `(latitude_degrees, longitude_degrees)` site for
     /// ephemeris-driven scenarios; emitted as the `site` block in
     /// the generated rp config. Used by `target_catalog`,
@@ -193,6 +203,9 @@ pub struct RpWorld {
     pub last_guider_result: Option<Value>,
     /// Last `center_on_target` result
     pub last_center_on_target_result: Option<Value>,
+    /// Structured content of the last `center_on_target` call's tool
+    /// error (`None` after a success, or an error that carries none)
+    pub last_center_on_target_error_content: Option<Value>,
     /// Last exposure document fetched via GET /api/documents/{id}
     pub last_exposure_document: Option<Value>,
     /// Last response status from GET /api/images/{id}
@@ -207,6 +220,10 @@ pub struct RpWorld {
     pub last_image_pixels_body: Option<Vec<u8>>,
     /// Last tool call result
     pub last_tool_result: Option<Result<Value, String>>,
+    /// The handle rp gave each train lease the scenario was granted, by
+    /// the lease's id (`train_lease.feature`): refusals and the listing
+    /// name a lease by its handle.
+    pub lease_handles: std::collections::HashMap<String, String>,
     /// The ASCOM error code the last cover-calibrator tool call relayed
     /// from its device, if it failed with one.
     pub last_ascom_error_code: Option<u16>,
@@ -489,6 +506,9 @@ impl RpWorld {
         }
         if let Some(mount) = &self.mount {
             builder.with_mount(mount.clone());
+        }
+        if let Some(keeps_pose) = self.mount_power_cut_keeps_pose {
+            builder.with_mount_power_cut_keeps_pose(keeps_pose);
         }
         if let Some(ps) = &self.plate_solver {
             builder.with_plate_solver(ps.clone());

@@ -26,6 +26,9 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
+use rp_mcp_client::lease::{RunLease, RENEW_EVERY};
+use rp_vocabulary::Binning;
+
 use crate::config::Config;
 use crate::error::Result as FlatsResult;
 use crate::mcp_client::McpClient;
@@ -75,6 +78,15 @@ pub struct TrainFlatsArgs {
     /// maximum.
     #[serde(default)]
     pub brightness: Option<u32>,
+    /// The binning every probe is taken at and every record is stamped
+    /// with, as `"AxB"`; `take_flats` takes the flats at it. Default
+    /// `"1x1"`.
+    #[serde(default)]
+    pub binning: Option<Binning>,
+    /// The caller's train lease, which the run makes its calls on the
+    /// train under. Without one the run takes a lease of its own.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -88,6 +100,15 @@ pub struct TakeFlatsArgs {
     /// the wheel reports. Must be absent on a filterless train.
     #[serde(default)]
     pub filters: Option<Vec<String>>,
+    /// The binning the flats must be at, as `"AxB"`: the lights'. A
+    /// filter trained at another binning is refused before anything
+    /// moves. Default: each filter at the binning it was trained at.
+    #[serde(default)]
+    pub binning: Option<Binning>,
+    /// The caller's train lease, which the run makes its calls on the
+    /// train under. Without one the run takes a lease of its own.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -182,6 +203,50 @@ impl Run {
         let cleanup = active.uncancellable();
         Ok((active, cleanup))
     }
+
+    /// Connect to `rp` for a run on `train_id` under its train lease
+    /// (docs/services/calibrator-flats.md § The train lease): the
+    /// caller's `lease_id`, or one of the run's own.
+    async fn connect_leased(
+        &self,
+        train_id: &str,
+        lease_id: Option<String>,
+    ) -> FlatsResult<(McpClient, McpClient)> {
+        let lease = Arc::new(RunLease::for_call(lease_id, train_id, LEASE_HOLDER));
+        let active = McpClient::connect(&self.config, self.cancel.clone())
+            .await?
+            .with_lease(lease);
+        let cleanup = active.uncancellable();
+        Ok((active, cleanup))
+    }
+}
+
+/// The holder a run's own lease carries in `rp`'s refusals and listing.
+const LEASE_HOLDER: &str = "calibrator-flats";
+
+/// Run `body` under the run's lease: a lease of its own taken before the
+/// body's first call, the lease renewed while the body runs, and a lease
+/// of its own released after the body's cleanup, on every exit.
+async fn under_lease<T, Fut>(active: &McpClient, cleanup: &McpClient, body: Fut) -> FlatsResult<T>
+where
+    Fut: std::future::Future<Output = FlatsResult<T>>,
+{
+    let outcome = async {
+        active.acquire_lease().await?;
+        let renewals = async {
+            loop {
+                tokio::time::sleep(RENEW_EVERY).await;
+                cleanup.renew_lease().await;
+            }
+        };
+        tokio::select! {
+            outcome = body => outcome,
+            () = renewals => unreachable!("the renewals never end"),
+        }
+    }
+    .await;
+    cleanup.release_lease().await;
+    outcome
 }
 
 /// Run `body` on its own task and hand its result back; a panic in the
@@ -206,7 +271,7 @@ where
 #[tool_router]
 impl FlatsHandler {
     #[tool(
-        description = "Learn the flat timing for an optical train: closes the cover, lights the panel and, per filter, runs the proportional exposure search (with the brightness ladder) until the median hits 50 % of max_adu, writing a record per converged filter keyed by train and filter. Reports `trained`, `unconverged` (a normal result, nothing written for those), `cover_restored` and `warnings`. Restores the cover only if it started open. Ungated: the optics are never exposed by this tool."
+        description = "Learn the flat timing for an optical train: closes the cover, lights the panel and, per filter, runs the proportional exposure search (with the brightness ladder) at `binning` (default 1x1) until the median hits 50 % of max_adu, writing a record per converged filter keyed by train and filter and stamped with that binning, which replaces the filter's earlier record. Reports `trained`, `unconverged` (a normal result, nothing written for those), `cover_restored` and `warnings`. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated: the optics are never exposed by this tool."
     )]
     async fn train_flats(
         &self,
@@ -218,9 +283,11 @@ impl FlatsHandler {
             train_id: args.train_id,
             filters: args.filters,
             brightness: args.brightness,
+            binning: args.binning,
         };
         detached("train_flats", async move {
-            let (active, cleanup) = match run.connect().await {
+            let (active, cleanup) = match run.connect_leased(&params.train_id, args.lease_id).await
+            {
                 Ok(pair) => pair,
                 Err(e) => return tool_error!("{}", e.tool_message()),
             };
@@ -228,17 +295,15 @@ impl FlatsHandler {
                 active: &active,
                 cleanup: &cleanup,
             };
-            finish(
-                "train_flats",
-                workflow::train_flats(rig, &run.store, &run.config, &params, run.progress.as_ref())
-                    .await,
-            )
+            let body =
+                workflow::train_flats(rig, &run.store, &run.config, &params, run.progress.as_ref());
+            finish("train_flats", under_lease(&active, &cleanup, body).await)
         })
         .await
     }
 
     #[tool(
-        description = "Capture `count` flats per filter of an optical train at the timing train_flats learned: checks every requested filter against the store before touching anything (an untrained or stale record — camera_id, max_adu, binning, gain or offset changed — fails the call naming the filter and the field, and nothing moves), then closes the cover, lights the panel at the trained brightness and captures as frame_type Flat, light_source panel. Every frame's median is verified after the fact; one outside 50 % ± flat_warn_tolerance is listed in `out_of_range` and `warnings`, never a failure. Restores the cover only if it started open. Ungated."
+        description = "Capture `count` flats per filter of an optical train at the timing train_flats learned: checks every requested filter against the store before touching anything (an untrained or stale record — camera_id, max_adu, gain or offset changed — or, when `binning` is named, a record trained at another binning, fails the call naming the filter and the field, and nothing moves), then closes the cover, lights the panel at the trained brightness and captures at the record's binning as frame_type Flat, light_source panel; each filter's result names its binning. Every frame's median is verified after the fact; one outside 50 % ± flat_warn_tolerance is listed in `out_of_range` and `warnings`, never a failure. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated."
     )]
     async fn take_flats(
         &self,
@@ -250,9 +315,11 @@ impl FlatsHandler {
             train_id: args.train_id,
             count: args.count,
             filters: args.filters,
+            binning: args.binning,
         };
         detached("take_flats", async move {
-            let (active, cleanup) = match run.connect().await {
+            let (active, cleanup) = match run.connect_leased(&params.train_id, args.lease_id).await
+            {
                 Ok(pair) => pair,
                 Err(e) => return tool_error!("{}", e.tool_message()),
             };
@@ -260,11 +327,9 @@ impl FlatsHandler {
                 active: &active,
                 cleanup: &cleanup,
             };
-            finish(
-                "take_flats",
-                workflow::take_flats(rig, &run.store, &run.config, &params, run.progress.as_ref())
-                    .await,
-            )
+            let body =
+                workflow::take_flats(rig, &run.store, &run.config, &params, run.progress.as_ref());
+            finish("take_flats", under_lease(&active, &cleanup, body).await)
         })
         .await
     }
@@ -328,22 +393,19 @@ mod tests {
     use super::*;
     use crate::error::CalibratorFlatsError;
 
-    async fn handler() -> (FlatsHandler, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
+    fn handler() -> FlatsHandler {
         let config = crate::config::parse_config(
             r#"{ "mcp_server_url": "http://127.0.0.1:1/mcp" }"#,
             "test",
         )
         .unwrap();
-        let store = FlatStore::open(dir.path().join("flats.redb"))
-            .await
-            .unwrap();
-        (FlatsHandler::new(Arc::new(config), Arc::new(store)), dir)
+        let store = FlatStore::in_memory();
+        FlatsHandler::new(Arc::new(config), Arc::new(store))
     }
 
     #[tokio::test]
     async fn the_catalog_is_the_three_flats_tools() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let mut names = handler.tool_names();
         names.sort();
         assert_eq!(names, ["get_flat_training", "take_flats", "train_flats"]);
@@ -351,7 +413,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_tool_schema_requires_train_id() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         for tool in handler.tool_router.list_all() {
             let required = tool.input_schema["required"]
                 .as_array()
@@ -363,6 +425,24 @@ mod tests {
                 tool.name
             );
         }
+    }
+
+    #[test]
+    fn train_flats_takes_its_binning_as_axb_and_defaults_to_none() {
+        let args: TrainFlatsArgs =
+            serde_json::from_value(serde_json::json!({ "train_id": "main", "binning": "2x2" }))
+                .unwrap();
+        assert_eq!(args.binning, Some(Binning { x: 2, y: 2 }));
+
+        let args: TrainFlatsArgs =
+            serde_json::from_value(serde_json::json!({ "train_id": "main" })).unwrap();
+        assert_eq!(args.binning, None);
+
+        let err = serde_json::from_value::<TrainFlatsArgs>(
+            serde_json::json!({ "train_id": "main", "binning": "half" }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("invalid binning"), "{err}");
     }
 
     #[test]
@@ -390,7 +470,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_info_advertises_tools() {
-        let (handler, _dir) = handler().await;
+        let handler = handler();
         let info = rmcp::handler::server::ServerHandler::get_info(&handler);
         assert!(info.capabilities.tools.is_some());
         assert_eq!(info.server_info.name, "calibrator-flats");

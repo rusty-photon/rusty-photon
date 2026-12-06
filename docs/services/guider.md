@@ -8,17 +8,25 @@ measures how far a set of guide stars has moved, and corrects the mount
 with `PulseGuide` on one ASCOM Alpaca Telescope. `rp` commands it over
 an HTTP API.
 
-**The service is designed and not yet built.** This document is the
-design the implementation is written against. Of the guiding core,
-`crates/rp-guiding`, the star selection, the measurement and the
-calibration are built.
+**The service is built and guides on sky on rig2.** It calibrates and
+guides the Mach 1 there under `rp`, with every control value at its
+default
+([its first light](../validation/2026-11-29-guider-first-light-rig2/README.md)).
+This document is the design the implementation is written against. The
+service, its setup page and its packages are built, and so is the
+guiding core,
+`crates/rp-guiding`: the star selection, the measurement, the
+calibration, the control, dither and settling.
 [ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)
 records why rusty-photon guides with a guider of its own and why that
 guider is a standalone service.
 [`docs/plans/native-guider.md`](../plans/native-guider.md) holds the
-evidence and orders the work in stages G0 to G7. `rp`'s side of the
+evidence and orders the work in stages G0 to G8. `rp`'s side of the
 contract below is built, and tested against a double of this API
-([rp.md § Guider Service](rp.md#guider-service)).
+and against the service itself
+([rp.md § Guider Service](rp.md#guider-service)). The dark library
+([Darks](#darks)) is built, and so is the [`guide-darks`](guide-darks.md)
+provider that builds a library.
 
 Four properties shape the design:
 
@@ -30,8 +38,8 @@ Four properties shape the design:
   rusty-photon driver and in `rp`'s roster.
 - **It holds the guide loop itself.** A guiding run lives in the
   service's memory, so a restart of the service ends the run and the
-  service starts idle. On disk it keeps the calibration and the guide
-  logs, nothing else.
+  service starts idle. On disk it keeps the calibration, the dark
+  library and the guide logs, nothing else.
 - **Its authority over the devices is fixed.** It sends `PulseGuide`
   and no other command to the mount, it uses the camera's exposure
   members and writes only the frame settings they need, and it never
@@ -50,7 +58,14 @@ graph LR
     rp -->|"Alpaca<br/>Connected, captures while the guider is idle"| cam
     rp -->|"Alpaca<br/>Connected, slews, park"| mount
     sentinel[sentinel] -.->|"GET /health"| guider
+    darks[guide-darks] -->|"MCP<br/>close_cover, capture"| rp
+    darks -->|"HTTP PUT /api/v1/darks/…"| guider
 ```
+
+The guider's dark library is built by the
+[`guide-darks`](guide-darks.md) tool provider, which closes the guiding
+train's cover and takes darks through `rp`, and sends each master dark
+to the guider ([Darks](#darks)).
 
 `rp` and the guider are both clients of the guide camera and of the
 mount. The division is fixed: `rp` connects and disconnects the
@@ -58,19 +73,27 @@ devices, slews and parks the mount, and exposes on the guide camera
 only while the guider is `idle`. The guider exposes on the camera when
 a client has asked it to loop, calibrate or guide, has the camera to
 itself while it does, and sends guide pulses. Keeping `rp`'s captures
-and the guider's runs apart is `rp`'s
-([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)): the
-guider serves nothing for it, and refuses no request on its account.
+and the guider's runs apart is the business of `rp` and its callers:
+the guider serves nothing for it, and refuses no request on its
+account. `rp` keeps them apart with its guide camera guard
+([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)) until
+stage L6 of [docs/plans/train-leases.md](../plans/train-leases.md)
+retires the guard. Then the [train lease](rp.md#train-lease) that
+holds the guiding train keeps them apart: `rp` refuses every other
+workflow's capture through the guide camera and start of guiding while
+it is held, and the workflow that holds it stops guiding before it
+captures through the guide camera.
 
 ### Pieces
 
 | Piece | Kind | Holds |
 |---|---|---|
-| `rp-guiding` | Library crate | The guiding core: star selection, measurement, calibration, control, dither, settle, statistics and the state machine. Frames and timestamps in, pulse requests and statistics out. No I/O; time and randomness are passed in, so a whole night runs under test in simulated time |
+| `rp-guiding` | Library crate | The guiding core: star selection, measurement, calibration, control, dither and settle, a master dark's subtraction and defect map, and the Alpaca ImageBytes a master is sent in. Frames and timestamps in, pulse requests and each step's error out. No I/O; time and randomness are passed in, so a whole night runs under test in simulated time |
 | `rp-image-analysis` | Library crate | The image kernels `rp` and the guider share: background, star detection, centroid, half-flux diameter, signal-to-noise ratio |
 | `rp-guider` | Library crate | The HTTP contract of this document: request and response types, the error codes, and the client `rp` uses |
-| `guider` | Service, port 11129 | The Alpaca clients, the loop that drives the core, the HTTP API, the setup page, the calibration store and the guide log |
-| `guide-simulator` | Test-infrastructure crate | A mount model and a star renderer behind an Alpaca Camera and an Alpaca Telescope: drift, periodic error, backlash, pulse granularity and seeing, with the stars moving as the pulses say |
+| `guider` | Service, port 11129 | The Alpaca clients, the loop that drives the core, the states and the statistics, the HTTP API, the setup page, the calibration store and the guide log. The states sequence frames, pulses and requests, which is I/O, and the statistics are a window and running sums over the core's step errors |
+| `guide-simulator` | Test-infrastructure crate | A mount model and a star renderer in simulated time: drift, periodic error, backlash, pulse granularity and seeing, with the stars moving as the pulses say |
+| `guide-simulator-alpaca` | Test-infrastructure crate | `guide-simulator` behind an Alpaca Camera and an Alpaca Telescope on the wall clock, scripted by the service's scenarios and by `rp`'s against the service |
 
 ### Alpaca members used
 
@@ -79,6 +102,7 @@ guider serves nothing for it, and refuses no request on its account.
 | Camera | `Connected` | Read |
 | Camera | `CameraXSize`, `CameraYSize`, `PixelSizeX`, `SensorType`, `MaxADU`, `MaxBinX`, `CanAbortExposure` | Read once per connection, and again after a failed frame |
 | Camera | `BinX`, `BinY`, `StartX`, `StartY`, `NumX`, `NumY`, `Gain`, `Offset` | Written when the guider starts to expose, and again after a failed frame |
+| Camera | `Gain`, `Offset`, `ReadoutMode` | Read when the guider starts to expose, after the frame settings are written, to choose the master dark ([Darks](#darks)) |
 | Camera | `StartExposure`, `ImageReady`, `ImageArray` (as ImageBytes), `AbortExposure` | The frame cycle |
 | Telescope | `Connected` | Read |
 | Telescope | `CanPulseGuide` | Read once per connection |
@@ -138,14 +162,14 @@ reports the state.
 
 `calibrating`, `guiding`, `paused` and `star_lost` are the **run
 states**. A **run** begins when a `calibrate` or `guiding/start`
-request is accepted and ends when the state returns to `idle` or
-`looping`.
+request takes the guider into a run state, and ends when the state
+returns to `idle` or `looping`.
 
 | From | Trigger | To |
 |---|---|---|
 | `idle` | `loop` | `looping` |
 | `idle`, `looping` | `calibrate` | `calibrating`, then the state it came from |
-| `idle`, `looping` | `guiding/start` | `calibrating` when no stored calibration can be used, then `guiding` |
+| `idle`, `looping` | `guiding/start` | `calibrating` when no stored calibration can be used; otherwise `looping` until its fresh frame selects guide stars. Then `guiding` |
 | `guiding` | A star-lost frame | `star_lost` |
 | `star_lost` | A frame with the stars back | `guiding` |
 | `guiding`, `star_lost` | `guiding/pause` | `paused` |
@@ -156,7 +180,9 @@ request is accepted and ends when the state returns to `idle` or
 
 Settling is not a state. While a `guiding/start` or a `dither` waits
 for the stars to settle, the state is `guiding` and `stats` reports
-`settling: true`.
+`settling: true`. A `guiding/start` from `idle` that guides with a
+stored calibration reads `looping` while it waits for its fresh frame:
+`idle` means no exposure, and `guiding` that the guide loop is closed.
 
 ### Starting idle
 
@@ -166,7 +192,7 @@ for the stars to settle, the state is `guiding` and `stats` reports
 - **Finding a device again starts nothing.** When the camera or the
   mount answers again, or reports `Connected` again, the guider reads
   the device's static properties and stays in its state. The one
-  exception is a stop: a run does not go on with
+  exception is a stop: neither the loop nor a run goes on with
   [a camera that came back changed](#the-camera-loop).
 - **Saving the configuration starts nothing.** A save on the setup page
   is written to the file and takes effect at the next start.
@@ -195,7 +221,9 @@ list gives for each of its devices, as `unique_id` in
 [`GET /api/v1/devices`](#get-apiv1devices), and `rp` compares it with
 the identity of its own device before it asks for a run
 ([rp.md § Guider Service](rp.md#guider-service)). The
-guider itself pins no identity and refuses nothing over one.
+guider itself pins no identity and refuses no request over one. It
+compares the `UniqueID` with a master dark's, to tell whether the master
+is of its camera ([Darks](#darks)).
 
 **The guider never writes `Connected`.** `rp` owns device connections.
 A device that is not connected is reported and never connected by the
@@ -212,8 +240,18 @@ sensor size, pixel size, sensor type, `MaxADU`, `MaxBinX` and
 `CanAbortExposure`, and the mount's `CanPulseGuide`. The poll only
 reads. `GET /api/v1/devices` and `/health` answer from its results.
 
-**At a request.** `loop`, `calibrate` and `guiding/start` read
-`Connected` afresh before anything else. A device that does not answer
+- **Reaching a device.** A device is reachable when its server lists
+  it at `device_number` and its `Connected` reads. A server that does
+  not answer, a read that fails and a server that lists no device of the
+  kind at `device_number` leave it unreachable, the last with no
+  `UniqueID`. A device is unreachable until its first poll reaches it.
+- **What a device keeps.** A device that stops answering keeps the
+  `UniqueID` and the static properties last read of it. A static read
+  that fails is tried again at the next poll.
+
+**At a request.** `loop`, `calibrate`, and a `guiding/start` that finds
+the guider in `idle` or `looping`, read `Connected` afresh before
+anything else. A device that does not answer
 refuses the request with `device_unreachable`; one that answers and is
 not connected refuses it with `device_not_connected`. When the poll has
 not yet read a connected device's static properties, the request reads
@@ -246,16 +284,22 @@ after another. One cycle is:
    overlaps an exposure.
 
 **Frame settings.** Each time the guider leaves `idle` it writes the
-binning, the region (the full frame at that binning) and, when
-`camera.gain` or `camera.offset` is set, the gain and the offset. A
-`null` gain or offset leaves the camera's value as the last client left
+binning, the region (the full frame at that binning: `CameraXSize` and
+`CameraYSize` divided by the binning, rounded down) and, when
+`camera.gain` or `camera.offset` is set, the gain and the offset. An
+unset gain or offset leaves the camera's value as the last client left
 it. The settings are written again after every frame failure. `rp`
 writes the camera's settings only for captures it makes while the
-guider is `idle`
-([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)), so
-settings written on leaving `idle` hold for as long as the guider
-exposes. A client outside `rp` that commands the camera is outside that
-rule.
+guider is `idle`, so settings written on leaving `idle` hold for as
+long as the guider exposes. Until stage L6 of
+[docs/plans/train-leases.md](../plans/train-leases.md) its guide camera
+guard refuses any other capture
+([rp.md § The guide camera guard](rp.md#the-guide-camera-guard)); from
+then on the [train lease](rp.md#train-lease) on the guiding train keeps
+other workflows' captures off the camera, and its holder stops guiding
+before it captures. A client outside `rp` that commands the camera, and
+a capture through a guiding train no lease holds while the guider runs,
+are outside that rule.
 
 **Frame failures.** A frame fails when a camera call fails, when the
 frame has not arrived `camera.frame_timeout` after its exposure should
@@ -264,20 +308,37 @@ for. A failed frame is discarded and no pulse follows it. After
 `camera.max_frame_failures` consecutive failures the guider stops with
 the reason `camera_error`.
 
-**A camera that comes back changed.** A run's calibration, pixel scale
-and star positions belong to the sensor it started on. A camera that
-comes back during a run with a sensor size, pixel size or sensor type
-other than the run started with stops the run with `camera_error`. The
-guider learns of it from the camera's static properties. It reads them
-when the [device poll](#devices-and-connections) finds the camera
-again, and after every frame failure, before it writes the frame
-settings again; a read that fails there fails the next frame.
+- **Each failed attempt takes an exposure.** The guider starts its next
+  attempt no sooner than `camera.exposure` after the failed one began.
+  A call that fails at once, such as a `StartExposure` refused by a
+  camera that is not connected, would otherwise use up
+  `camera.max_frame_failures` in milliseconds. So the failures span
+  about as many exposures, and a camera that drops out for less than
+  that, as when its driver restarts, does not stop the loop. A stop
+  ends the wait.
+- **An exposure of its own that may still run** after a failed frame,
+  one that never became ready or whose start got no answer, is ended
+  before the frame settings are written again, as when the loop stops.
+
+**A camera that comes back changed.** The frame settings, the pixel
+scale and the star positions belong to the sensor the camera had when
+the guider left `idle`, and a run's calibration with them. A camera
+that comes back while the guider takes frames, with a sensor size,
+pixel size or sensor type other than that sensor's, stops the loop with
+`camera_error`, and the run with it. The guider learns of it from the
+camera's static properties. It reads them when the
+[device poll](#devices-and-connections) finds the camera again, and
+after every frame failure, before it writes the frame settings again; a
+read that fails there fails the next frame.
 
 **Stopping the loop.** When the loop ends for any reason the guider
 aborts its own exposure if the camera reports `CanAbortExposure`, and
-waits for it to end otherwise. It never aborts an exposure it did not
-start: in `idle`, the one state in which `rp` exposes on the camera, it
-has none.
+waits for it to end otherwise: until `ImageReady` reads true, or
+`camera.frame_timeout` after the exposure should have ended. It never
+aborts an exposure it did not start: in `idle`, the one state in which
+`rp` exposes on the camera, it has none. The state stays what it was
+until the exposure has ended, so `idle` always means that the guider
+has no exposure on the camera.
 
 **One frame in memory.** The guider keeps the latest measured frame,
 for `GET /api/v1/frame/latest`, and writes no frame to disk.
@@ -318,6 +379,10 @@ camera's frame depends on `SensorType`:
   it is at or above that level, which the guider judges on the camera's
   frame before it sums: a star whose green pixels clip is saturated
   although its sums stay below four times the level.
+- **A dark.** When the dark library holds a master that serves the
+  frame, each pixel of the camera's frame has the master's pixel taken
+  from it, after saturation is judged and before an `RGGB` frame is
+  summed ([Darks](#darks)).
 
 ### The mount: checks and pulses
 
@@ -325,14 +390,18 @@ camera's frame depends on `SensorType`:
 never slews, parks, unparks, sets tracking or writes a guide rate.
 
 **The mount check.** Before every pulse, and once in every cycle of a
-run state that sends none, the guider reads `Tracking`, `Slewing`,
-`AtPark` and `SideOfPier`. The run continues only while the mount is
+run state that sends none or of a `guiding/start` that waits for its
+fresh frame, the guider reads `Tracking`, `Slewing`, `AtPark` and
+`SideOfPier`. The run continues only while the mount is
 tracking, not slewing, not parked and on the pier side the run started
 on. Otherwise the run stops, with the reason `mount_not_tracking`,
 `mount_slewing`, `mount_parked` or `pier_side_changed`. The guider does
 not wait for the mount to come back and does not resume: a mount that
 slewed has moved the stars, and starting again is its client's
-decision.
+decision. When several fail at once the reason is the first of
+`mount_parked`, `mount_slewing`, `mount_not_tracking` and
+`pier_side_changed`: a parked mount does not track either, and parked
+is what happened.
 
 - The check runs in `paused` and `star_lost` too. A slew is the usual
   reason for losing the stars, and it must end the run all the same.
@@ -346,18 +415,31 @@ decision.
 - The check is the guider's because a driver's is not enough: the Star
   Adventurer GTi driver accepts a pulse while tracking is off
   ([star-adventurer-gti.md § PulseGuide lifecycle](star-adventurer-gti.md#pulseguide-lifecycle)).
-- The check does not run in `looping`: no pulse is sent there.
+- The check does not run in `looping`, where no pulse is sent, but for
+  the cycles of a `guiding/start` that waits there for its fresh frame:
+  the next cycle pulses, and a selection taken while the mount slews
+  must not become the run's home. A failure then stops the loop.
 
-**At a request.** `calibrate` and `guiding/start` run the same check
-before they start, and read `CanPulseGuide`. A mount that fails either
+**At a request.** `calibrate`, and a `guiding/start` that finds the
+guider in `idle` or `looping`, run the same check before they start,
+and read `CanPulseGuide`. A `guiding/start` in a run state guides with
+the mount the run read, and the check of each cycle stands in for one
+at the request. A mount that fails either
 refuses the request with `mount_not_ready`, and the message names what
-failed.
+failed. A read that fails, rather than answering, refuses the request
+with `device_unreachable`, as a device that does not answer does; a
+`SideOfPier` the mount does not implement is the side `unknown`, and
+guide rates it does not implement are no guide rates.
 
 **A pulse.** The guider calls `PulseGuide` with a direction and a
 duration. The pulse has ended when the call has returned, the duration
 has passed and `IsPulseGuiding` reads false. A pulse still in progress
 `mount.pulse_timeout` after its duration stops the run with
-`pulse_timeout`.
+`pulse_timeout`. Once the call has returned, only `IsPulseGuiding`
+reading true shows a pulse in progress, and only a read asked once that
+time has passed shows it in progress then; a read asked before it is
+asked again. A read that has not answered is a call like any other,
+held to the call deadline: a slow read is not a stuck pulse.
 
 **Bounds.**
 
@@ -373,7 +455,10 @@ has passed and `IsPulseGuiding` reads false. A pulse still in progress
   rate, the last count of a pulse of 100 ms or less often arriving up
   to 1.9 s after the pulse. From 100 ms East and Dec deliver their
   travel within a count, once that last count is in, and West about
-  1.5 ticks (0.5″) more, its edge steps there being above the trim. The plan's stage G5 settles `mount.min_pulse` on sky.
+  1.5 ticks (0.5″) more, its edge steps there being above the trim. The plan's stage G5 settles `mount.min_pulse` on sky for the GTi.
+  rig2's Mach 1, which its driver passes each pulse to as a length in
+  milliseconds, guides on the default, 20 ms
+  ([its record](../validation/2026-11-29-guider-first-light-rig2/README.md#the-values-for-the-mach-1)).
 - No pulse is sent in `looping`, `paused` or `star_lost`, or after a
   frame that failed.
 
@@ -384,6 +469,9 @@ After `mount.max_failures` consecutive such cycles the run stops with
 `mount_unreachable`.
 
 ### Star selection and measurement
+
+The frame measured is the camera's frame as [Sensor handling](#sensor-handling)
+reads it, less its dark when a master serves it ([Darks](#darks)).
 
 **The frame's background.** Selection and measurement both measure
 against the frame's background, estimated from a sample of its pixels:
@@ -413,7 +501,9 @@ again on each frame of `looping` until one has enough stars.
 **How selection detects.** The guider detects stars as `rp`'s measuring
 tools do ([rp.md § `measure_stars` Contract](rp.md#measure_stars-contract)):
 in the frame smoothed by a Gaussian of 1 px, at 5 standard deviations
-above the background, in components of at least 5 pixels. It then
+above the background, in components of at least 5 pixels. The pixels of
+the [defect map](#darks) are hot pixels in every frame, whatever the
+light around them. It then
 measures each detection in an aperture that follows it, one star per
 aperture; a star whose half-flux disc is larger than 1,000 px² is no
 star. A star's signal-to-noise ratio is its aperture's flux against the
@@ -446,12 +536,44 @@ on its own in the middle of a run.
 within `stars.search_region_px` of its position in the last frame in
 which it was usable. A star is **usable** in a frame when its
 signal-to-noise ratio is at least `stars.min_snr`, it is not too sharp
-to be a star, and its flux is within `stars.mass_change` of its
-reference, the median of its flux over its last ten usable frames, or
-over all of them while it has fewer. The frame a star was selected in
+to be a star, and either it lies where the other guide stars place it
+or it passes the flux test: its flux is within `stars.mass_change` of
+its reference and not under the flux floor below. Its reference is the
+median of its flux over its last ten usable frames, or over all of them
+while it has fewer. The frame a star was selected in
 is its first usable frame. The frame's offset is the median, on each
 sensor axis, of the usable stars' offsets from their reference
 positions.
+
+**Where the other stars place a star.** A star lies where the others
+place it when its offset from its reference position is within 2 px of
+the median of the other guide stars' offsets. Only stars found in the
+frame with a signal-to-noise ratio of at least `stars.min_snr` count,
+and at least three must be found, so that each star has two others to
+place it.
+- **Why position wins over flux.** Selection keeps no star with another
+  inside its search region, so a star found where the field's shift puts
+  it is that star. Only a hot pixel or something passing through could
+  stand in for it.
+- **What it leaves to the flux test:** a star found elsewhere in its
+  search region, and every star of a frame with fewer than three found.
+- **What it keeps guiding.** A change of brightness that every star
+  shares, as cloud brings when it settles in or clears, leaves the stars
+  usable.
+- **What it lets in.** Noise that settles within 2 px of a star's place
+  with a signal-to-noise ratio of at least `stars.min_snr` counts as the
+  star, and its flux joins the reference. Its offset lies within 2 px of
+  the others' median, and the frame's offset is the median of all the
+  usable stars, so one such star moves it little.
+- **2 px** is a starting value of this design, like the ten frames
+  below. It is several times a star's scatter in seeing, and far inside
+  the search region.
+- **Field rotation.** Offsets are taken from the frame the stars were
+  selected in, so field rotation moves a star far from the others
+  against them as a run goes on. With the pole 5′ off, a star 1,000 px
+  from the others moves about 0.4 px an hour at the equator and 0.75 px
+  an hour at declination 60°. A star it moves further than 2 px is
+  judged by the flux test, as a star found elsewhere is.
 
 **How a frame is measured.** Each guide star is measured in an aperture
 that starts at its position in the last frame in which it was usable,
@@ -462,9 +584,10 @@ where it started, and not inside the aperture of a brighter guide star
 found in the frame. Each star is measured on its own and only then held
 against the others, so that a lost star's aperture, growing as it looks
 for its star, never takes another star out.
-Nothing is detected after selection: the hot pixels selection found are
-left out of every measurement until the next selection. A star that is
-found is usable or not by the tests above.
+Nothing is detected after selection: the hot pixels selection found,
+the defect map's among them, are left out of every measurement until
+the next selection. A star that is found is usable or not by the tests
+above.
 
 - A usable star's reference position is its position in the frame it
   was selected in, and its offset is its position less that one.
@@ -472,21 +595,56 @@ found is usable or not by the tests above.
   mean of the middle two.
 - A star's half-flux diameter is twice its aperture's half-flux radius.
 
-**A change of brightness that lasts.** A frame that fails the flux test
-adds nothing to the reference, so a change larger than
-`stars.mass_change` that lasts, as when haze clears or thin cloud
-settles in, fails the test in every frame that follows. A star that
-fails only the flux test in ten frames in a row therefore starts its
-reference again from those ten: they take the place of its last ten
-usable frames, so the frames from before the change no longer count,
-and each usable frame after them takes its place among the ten. The
-sharpness test keeps a hot pixel from becoming the reference while the
-star is behind cloud, and ten frames in a row keep out noise that
-reaches `stars.min_snr` in a frame now and then. Ten is a starting
-value of this design, for the frames the reference is taken over and
-for the frames in a row alike. The tenth frame is judged against the
-new reference, and a frame in which the star is usable, not found or
-too faint ends the row.
+**A change of brightness that lasts.** A usable frame's flux joins the
+star's reference, whichever test it passed. A frame that fails the flux
+test and that the others do not place adds nothing to the reference, so
+a change larger than `stars.mass_change` that lasts fails the test in
+every frame that follows. That happens to a star the others do not
+place, as when haze clears or thin cloud settles in over a field with
+fewer than three stars found.
+- **The reference starts again.** A star whose flux is outside
+  `stars.mass_change` of its reference in ten frames in a row, whether
+  the others place it or not, starts its reference again from those
+  ten. They take the place of its last ten usable frames, so the frames
+  from before the change no longer count, and each usable frame after
+  them takes its place among the ten.
+- **The row.** A frame in which the star is not found, too faint,
+  within `stars.mass_change` of its reference, or under the flux floor
+  and not placed by the others ends the row. The tenth frame is judged
+  against the new reference.
+- **Noise.** The sharpness test keeps a hot pixel from becoming the
+  reference while the star is behind cloud. For a star the others do not
+  place, ten frames in a row keep out noise that reaches
+  `stars.min_snr` in a frame now and then, and the flux floor keeps out
+  light far fainter than the star's, however long it lasts.
+- **Ten** is a starting value of this design, for the frames the
+  reference is taken over and for the frames in a row alike.
+
+**The flux floor.** A star's flux under a tenth of its brightest
+reference fails the flux test, whatever `stars.mass_change`. Behind
+thick cloud too little of a star's light is left to tell from the
+sky's. An aperture that looks for the star settles instead on what the
+cloud lights on the sensor, or on a cluster of warm pixels. Either stays
+where it is, so the pulses that answer it never move it, and each frame
+sends the same correction as the last.
+- **The brightest reference** is the highest the star's reference has
+  been since it was selected. It starts at the star's flux in the frame
+  it was selected in, rises with the reference, and never falls, so a
+  reference that follows a slow dimming down does not take the floor
+  down with it. A new selection starts it again.
+- **A frame under the floor that the others do not place ends the
+  row.** It adds nothing to the reference and does not count towards a
+  new one. The reference keeps the level it had before the cloud, and
+  the star is usable again in the first frame whose flux is back within
+  `stars.mass_change` of it. A star that comes back above the floor but
+  outside that band starts its reference again after ten frames in a
+  row.
+- **A star the others place** is usable under the floor, as it is
+  outside the band: its position says that it is the star.
+- **A tenth** is a starting value of this design. It keeps a star
+  usable through the dimming of haze and thin cloud, and refuses the
+  light a lost star's aperture settles on behind thick cloud, which has
+  measured a few hundredths of the star's flux.
 
 **A star-lost frame** is one with fewer than `stars.min` usable stars.
 It gives no offset and is followed by no pulse. In `guiding` it moves
@@ -505,10 +663,181 @@ work.
 **Metrics.** Every measured frame, in every exposing state, appends an
 entry to a window of the last 50 frames: the frame number, the median
 half-flux diameter, signal-to-noise ratio and flux of its usable stars,
-their count, and whether it was a star-lost frame.
-`GET /api/v1/guiding/metrics` returns the window.
+their count, and whether it was a star-lost frame. A frame of `looping`
+on which selection found too few stars has no usable star, and is a
+star-lost frame. `GET /api/v1/guiding/metrics` returns the window.
+The service also logs each entry at debug level, as `frame measured`
+with the state the frame was measured in, so that every frame's
+half-flux diameter stays in its log once it has left the window. The
+guide log has no column for it: PHD2's has none.
 
-No dark frame and no defect map is applied.
+A frame is measured less its dark, and with the defect map's pixels
+left out, when the dark library holds a master that serves it
+([Darks](#darks)).
+
+### Darks
+
+The guider takes a dark from every frame it measures, and leaves the
+guide camera's defects out of detection and measurement, when its dark
+library holds a master dark that serves the frame. It takes no darks
+itself. The guider never covers its camera, and the guide cameras on the
+rigs have no shutter: `qhy-camera` refuses an exposure with `Light`
+false, since its SDK cannot close one. The
+[`guide-darks`](guide-darks.md) provider closes the guiding train's
+cover through `rp`, takes the darks with `rp`'s `capture`, and sends
+each master here
+([ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)).
+
+PHD2 applies either its dark library or its bad-pixel map to a frame,
+never both (`GuideCamera::SubtractDark` in
+[`camera.cpp`](https://github.com/OpenPHDGuiding/phd2/blob/264a64d21710967bd37fcfab3004747cf1cae0a0/src/camera.cpp)).
+The guider applies both. A map alone leaves the fixed pattern and the
+glow in the frame, and subtraction alone leaves the defects listed
+under the defect map below.
+
+**A master** is the dark of one exposure: the mean of several dark
+frames, pixel by pixel, rounded to a whole ADU. It is in the camera's
+pixels at the binning the guider reads the camera at, unsummed on an
+`RGGB` sensor. Its record holds:
+
+- `exposure`, `frames`, and `noise_adu`, the noise of one of its darks
+  ([guide-darks.md § The master](guide-darks.md#the-master));
+- `made_at`, when it was made;
+- `camera`, what it was taken with: the camera's `UniqueID`, its sensor
+  size (`CameraXSize`, `CameraYSize`), its sensor type, the binning, and
+  the gain, the offset and the readout mode (the index into
+  `ReadoutModes`) as `rp` recorded them for its frames, each `null` for
+  a driver that does not implement it;
+- `documents`, `rp`'s exposure documents of its frames.
+
+The library holds one master for each exposure, and a new master of an
+exposure replaces the old one.
+
+**Which master serves.** When the guider leaves `idle` it writes its
+frame settings ([The camera loop](#the-camera-loop)) and reads `Gain`,
+`Offset` and `ReadoutMode` back. A read the driver does not implement
+reads none. A master serves the loop when its exposure is
+`camera.exposure`, and its `UniqueID`, sensor size, sensor type,
+binning, gain, offset and readout mode are the camera's as the guider
+found them then. A read that fails, rather than reading none, leaves the
+loop with no master: the guider cannot tell which one the frames match,
+and logs the failure at `warn!`.
+
+- **Only the exposure's own.** A dark of another exposure holds another
+  dark current, and the guider does not scale one.
+- **For the whole loop.** The loop keeps the master it started with
+  until it ends. A master sent, or a library cleared, while the loop
+  runs serves from the next time the guider leaves `idle`.
+- **With no master serving,** the guider measures the frame as it is,
+  with no subtraction and no map. When the library holds a master of
+  `camera.exposure` that does not serve, the guider logs at `info!`,
+  once each time it leaves `idle`, the first value in which the master
+  differs from the camera, so that an operator learns why the darks are
+  not used; a library with no master of that exposure is logged at
+  `debug!`. `stats` reports the master in use as `dark`.
+- **What the guider cannot see,** it does not check: the sensor's
+  temperature, the master's age, and whether the frames were dark. An
+  uncooled camera's dark current grows with its temperature. The
+  defect map takes what that leaves (below), and a client that knows
+  the night is far warmer or colder than when the library was built
+  builds it again.
+
+**Subtraction.** Each pixel of the camera's frame has the master's pixel
+at the same place taken from it, as a signed value, before an `RGGB`
+frame is summed. Saturation is judged on the camera's frame before the
+subtraction ([Sensor handling](#sensor-handling)), so a star that clips
+is saturated whatever its dark. What is subtracted is the camera's fixed
+pattern: its bias, its amp glow and the dark current of each pixel. The
+frame's background, selection and measurement then work on what is
+left.
+
+**The defect map.** Subtraction cannot take out everything:
+
+- a hot pixel that saturates. It reads full scale in the frame and in
+  the master, and the difference measures nothing;
+- a hot pixel whose dark current has moved with the sensor's
+  temperature since the master was made;
+- a hot pixel whose own noise, the shot noise of its dark current, is
+  far above the sky's.
+
+So the guider maps each master's defects when it receives the master,
+and keeps them out of every frame the master serves. A pixel is mapped
+by its mean, so one that flickers, with a mean that does not stand out,
+is not: suppression takes its spikes in each frame, as it takes any
+single hot pixel.
+
+- **A defect** is a pixel of the master that stands above the dark
+  around it by more than three times the larger of the darks' noise and
+  the master's scatter. The master's scatter is the spread of every
+  pixel's height above the dark around it, estimated as a frame's
+  background is
+  ([Star selection and measurement](#star-selection-and-measurement)):
+  the camera's fixed pattern, which averaging over frames does not take
+  out, with what is left of the darks' noise. The dark around
+  a pixel is the median of the master's pixels on the square ring 10 px
+  from it along a row or a column, those inside the frame: on a
+  monochrome sensor, the ring on which detection reads the sky around a
+  pixel
+  ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
+  step 3). Amp glow and a gradient across the sensor are smooth on that
+  scale, so they are subtracted and not mapped.
+- **At the frame's edge** the ring is cut, and what is left of it lies
+  inward of the pixel: the dark around a pixel on the edge is read about
+  10 px in. A gradient that climbs toward the edge by more than three
+  tenths of the larger of the darks' noise and the master's scatter a
+  pixel maps pixels along the edge.
+  Those lie inside the edge margin no guide star is selected in, and
+  count towards the 1 % below.
+- **On an `RGGB` sensor** the master, the darks' noise and the ring are
+  in the camera's pixels, unsummed, so the ring lies 10 camera pixels
+  from the pixel, 5 of the summed frame. The pixel of the summed frame
+  that a defect's cell sums into is mapped, and the 1 % below counts the
+  summed frame's pixels.
+- **What a mapped pixel is.** In every frame the master serves, a mapped
+  pixel is a hot pixel, as one that suppression finds is
+  ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
+  step 3). Before the frame is smoothed it is replaced by the median of
+  the pixels around it that are not hot. It counts towards no star's
+  body. It is left out of every measurement of the raw pixels, and out
+  of the test for a saturated star.
+- **Three times the darks' noise** where the camera's fixed pattern is
+  weaker than its noise. One dark is the darkest frame the guider can
+  take at its settings, so nothing in a frame stands above its
+  background against less noise. Detection admits nothing below 5
+  standard deviations of a frame's noise, in the frame smoothed by a
+  Gaussian of 1 px, which leaves 0.28 of the noise. Once the mapped
+  pixels are replaced, what is left of a defect stands less than 3
+  standard deviations up. Reaching the threshold after smoothing would
+  then take a fluctuation of at least 7 of the smoothed frame's standard
+  deviations. A lit frame has more noise, and a higher threshold. A
+  master is made of at least three darks, so its own noise is at most
+  0.58 of the darks', and a pixel of that noise alone stands three
+  times the darks' noise up less than once in a master.
+- **Three times the master's scatter** where the fixed pattern is the
+  stronger. The map then holds the master's outliers and not its
+  ordinary pixels: three times the spread is passed by about one pixel
+  in 700 of a Gaussian population, far below the 1 % at which the guider
+  refuses a master. What an ordinary pixel stands up there is fixed
+  pattern, which is the same in every frame and which subtraction takes
+  out.
+- **A map of more than 1 % of the frame's pixels** is refused with its
+  master ([`PUT /api/v1/darks/{exposure}`](#put-apiv1darksexposure)).
+  It would leave too little of a star to measure. It comes from frames
+  that were not dark, or from a camera too warm to guide on. 1 % is a
+  starting value of this design, which the plan's stage G8 measures on
+  the rigs.
+
+**The library on disk.** In `darks/` in the
+[state directory](#state-directory), a file for each master, which
+holds its record, its pixels and its map. Each is written whole, to a
+temporary file beside it that then takes its name, as
+`calibration.json` is. A file the guider cannot read when it starts is
+set aside as `<file>.unreadable-<UTC time>`, as an unreadable
+`calibration.json` is, and the library goes on without that master.
+The guider reads each master's record and map when it starts, and the
+pixels of the one that serves a loop when the loop starts, so it holds
+one master's pixels at a time. A master whose file cannot be read then
+serves nothing, and the guider logs why at `warn!`.
 
 ### Calibration
 
@@ -551,6 +880,15 @@ sends no pulse and takes frames until one measures the stars. A leg's
 steps are its pulses, so such a frame is no step and does not count
 towards `calibration.max_steps`. The state stays `calibrating`, and
 `calibration.timeout` bounds the wait.
+
+**A step whose pulse was not sent.** A cycle whose mount read or
+`PulseGuide` call failed sends no pulse ([A mount that does not
+answer](#the-mount-checks-and-pulses)). The leg does not count that
+step: the next frame is judged as if it had not been asked for, so the
+leg asks for the step again, and its rate is worked out from the pulses
+the mount was sent. A step whose `PulseGuide` call returned was sent,
+and counts, even when the `IsPulseGuiding` read after it fails; that
+cycle still counts as one with a failed mount call.
 
 **The step.** The guider sizes the step so that a leg takes about
 `calibration.steps` steps. It works the step out from the guide rate
@@ -638,17 +976,25 @@ answers with it, and the slot keeps what it held.
   more than 60° from the celestial equator replaces no record, and the
   wrong one stays in its slot.
 - A `calibration.json` the guider cannot read is set aside under
-  another name when the service starts, and the store starts empty.
+  another name when the service starts, and the store starts empty. The
+  name is `calibration.json.unreadable-<UTC time>`, with the time as
+  `YYYYMMDDTHHMMSSZ`, so that a later start sets aside a file of its own
+  and the operator can still read what was there.
+- The file is written whole, to a temporary file beside it that then
+  takes its name, so that a write the service does not finish leaves the
+  old file as it was.
 
 ### Control
 
 In `guiding`, each frame's offset is turned into at most one pulse on
 each axis.
 
-**The error.** The guider projects the frame's offset onto the
-calibrated RA and Dec axes and subtracts the lock offset, which is zero
-until a dither moves it. The result is the error on each axis, in
-pixels.
+**The error.** The guider takes the frame's offset from home (see
+[Dither, settle and abort](#dither-settle-and-abort)), resolves it into
+the distances along the calibrated RA and Dec axes that sum to it, and
+subtracts the lock offset, which is zero until a dither moves it. The
+result is the error on each axis, in pixels. Without a Dec axis, the RA
+error is the offset's projection onto the RA axis.
 
 **RA.** The error is blended with the previous correction and scaled:
 
@@ -659,22 +1005,29 @@ correction = aggression × ((1 − hysteresis) × error + hysteresis × previous
 with `control.ra.hysteresis` and `control.ra.aggression`. The previous
 correction is the one the last guide step worked out, in pixels and
 before the pulse bounds. It is zero at a run's first step, at the first
-step after a pause, a dither or a new selection, and after a step whose
-error was below the minimum move.
+step after a pause, a dither, a dither's abort or a new selection, and
+after a step whose error was below the minimum move.
 
 **Dec.** The correction is `control.dec.aggression` times the error,
 and Dec holds its direction: a correction against the direction of the
 last one is sent only after the error has been on the other side of the
 lock for `control.dec.reversal_frames` consecutive frames. Reversing
 Dec takes up the backlash each time, so the controller reverses only
-for an error that stays. `control.dec.mode` selects `"auto"` (both
-directions), `"north"` or `"south"` (corrections in that direction
-only) or `"off"` (no Dec corrections).
+for an error that stays. The frames are counted from the last
+correction, by the side of the lock the error lies on, whatever its
+size. A frame back on the side of the last correction, a star-lost
+frame, a pause, a dither, a dither's abort and a new selection start
+the count again. The first Dec correction of a run goes either way.
+`control.dec.mode` selects `"auto"` (both directions), `"north"` or
+`"south"` (corrections in that direction only, except while a dither
+settles: see [Dither, settle and abort](#dither-settle-and-abort)) or
+`"off"` (no Dec corrections).
 
 **The minimum move.** An axis whose error is smaller than
-`control.min_move_px` gets no correction in that frame. With `null` the
+`control.min_move_px` gets no correction in that frame. Unset, the
 guider uses `max(0.1515 + 0.1548 ÷ scale, 0.15)` pixels, where `scale`
-is the pixel scale in arcseconds per pixel.
+is the pixel scale in arcseconds per pixel, and 0.15 pixels when the
+pixel scale is not a positive number.
 
 **From pixels to a pulse.** The duration is the correction divided by
 the axis rate: the calibrated Dec rate, or the calibrated RA rate times
@@ -685,10 +1038,20 @@ the error. The duration is then held to the
 `mount.max_pulse`.
 
 **Runaway.** On either axis, when `control.runaway.frames` consecutive
-frames each sent a correction in the same direction, and the error at
-the last of them is at least `control.runaway.min_error_px` and no
-smaller than at the first, the run stops with the reason `runaway`. The
-mount is not following the pulses, and more of them would not help.
+frames each sent a correction in the same direction, the error at each
+of them is at least `control.runaway.min_error_px`, and the error at
+the last is no smaller than at the first, the run stops with the reason
+`runaway`. The mount is not following the pulses, and more of them
+would not help. Every frame's error counts, not only the first and the
+last: under a steady drift every correction goes the same way, and a
+gust that moves the stars for one frame must not stop a run whose mount
+follows. The step whose correction would be the last of them sends
+nothing. A star-lost frame sends no correction, so it ends the frames
+in a row, and the count starts again after a pause, a dither, a
+dither's abort or a new selection. A mount that moves the stars the
+wrong way doubles the error at each frame, and can carry the stars out
+of the search region before the count is full: the run then stays in
+`star_lost`, where it sends no pulse.
 
 ### Dither, settle and abort
 
@@ -703,15 +1066,24 @@ point closer than half of `amount` to the current offset. So every
 dither moves the stars by at least half the amount, and no sequence of
 dithers takes them further than `amount` from home on either axis.
 With `ra_only`, only the RA component is drawn and the Dec component
-keeps its value. The same holds whenever `control.dec.mode` is not
-`"auto"`: the controller cannot steer to a Dec point it may correct
-towards in one direction only, or not at all. `dither` is valid only in
+keeps its value. The same holds with `control.dec.mode` `"off"`, where
+the controller does not steer Dec. With `"north"` or `"south"`, a
+dither that draws the Dec component corrects Dec in both directions
+until it has settled, timed out or been aborted, so that the
+controller can steer to the new Dec point; Dec then goes back to its
+mode's direction. PHD2 does the same for a dither that settles
+([`phdcontrol.cpp`](https://github.com/OpenPHDGuiding/phd2/blob/264a64d21710967bd37fcfab3004747cf1cae0a0/src/phdcontrol.cpp#L171-L196)). Should a hundred draws
+all fall closer than half the amount, the dither takes the corner of
+the square furthest from the current offset. `dither` is valid only in
 `guiding`.
 
 **Settling.** `guiding/start` and `dither` answer when the guiding has
-settled: the distance of the frame's offset from the lock has stayed
-below the settle tolerance for the settle `time` without a break. A
-frame above the tolerance or a star-lost frame starts the time again.
+settled: the distance of the frame's offset from the lock, on the
+sensor, has stayed below the settle tolerance for the settle `time`
+without a break. The time runs from the first frame of an unbroken run
+below the tolerance. A frame at or above the tolerance or a star-lost
+frame starts the time again, and a frame that settles settles even at
+the timeout.
 With `control.dec.mode` `"off"` the distance is the RA error alone: the
 guider does not hold Dec.
 
@@ -724,9 +1096,9 @@ guider does not hold Dec.
   one that `guiding/stop` ends answers it with `stopped`.
 
 **Aborting a dither.** `dither/abort` sets the lock offset to where the
-stars are in the latest frame, so that the controller stops steering to
-the abandoned point, and answers the waiting `dither` with
-`dither_aborted`. Guiding continues.
+stars are in the latest frame that showed them, so that the controller
+stops steering to the abandoned point, and answers the waiting `dither`
+with `dither_aborted`. Guiding continues.
 
 ### Stopping on its own
 
@@ -742,7 +1114,7 @@ It then aborts its own exposure, sends no further pulse and goes to
 | `pier_side_changed` | The mount check found another pier side than the run's |
 | `mount_unreachable` | `mount.max_failures` consecutive cycles with a failed mount read or pulse call |
 | `pulse_timeout` | A pulse still in progress `mount.pulse_timeout` after its duration |
-| `camera_error` | `camera.max_frame_failures` consecutive failed frames, or a camera that came back with another sensor size, pixel size or sensor type than the run started with |
+| `camera_error` | `camera.max_frame_failures` consecutive failed frames, or a camera that came back with another sensor size, pixel size or sensor type than it had when the guider left `idle` |
 | `runaway` | Corrections in one direction that the error does not follow |
 | `calibration_failed` | A calibration failed inside a run that was already guiding |
 
@@ -792,6 +1164,10 @@ the request.
 | `POST /api/v1/star/reselect` | Choose the guide stars anew | The next frame |
 | `GET /api/v1/calibration` | The stored calibrations | — |
 | `POST /api/v1/calibration/clear` | Empty the calibration store | — |
+| `PUT /api/v1/darks/{exposure}` | Store a master dark | — |
+| `GET /api/v1/darks` | The dark library, and what a master must be taken at | — |
+| `GET /api/v1/darks/{exposure}` | A master's record and its defects | — |
+| `POST /api/v1/darks/clear` | Empty the dark library | — |
 | `GET /api/v1/guiding/stats` | State, RMS, running totals | — |
 | `GET /api/v1/guiding/metrics` | The per-frame window | — |
 | `GET /api/v1/devices` | What the guider knows of its devices | — |
@@ -847,7 +1223,11 @@ was made within 60° of the celestial equator
   is not a failed calibration: the guider goes to `idle` and the
   request answers `guide_failed`
   ([Stopping on its own](#stopping-on-its-own)).
-- From `idle` it selects guide stars on its first frame.
+- From `idle` it selects guide stars on its first frame. From
+  `looping` it calibrates on the loop's guide stars, and selects on the
+  next frame when the loop holds none. A frame with fewer guide stars
+  than `stars.min` answers `no_stars`, and the guider returns to the
+  state the request found it in.
 - `camera` and `guide_rates` hold what a later run is compared with:
   the pixel size, the sensor's size and the effective binning, and the
   mount's `GuideRateRightAscension` and `GuideRateDeclination` in
@@ -862,9 +1242,13 @@ was made within 60° of the celestial equator
   mount ([The step](#calibration)). `dec` and `orthogonality_error_deg`
   are `null` in a record made with `control.dec.mode` `"off"`.
 - `warnings` lists the cross-checks that passed their warning
-  threshold, each as `{ "check", "value", "threshold" }`.
+  threshold, each as `{ "check", "value", "threshold" }`. `check` is
+  one of `orthogonality`, `ra_rate`, `dec_rate` and `rate_ratio`.
 - A calibration that fails answers `calibration_failed`; `details`
-  names the leg or the cross-check.
+  names the leg or the cross-check: `{ "leg": "west" }` for a leg that
+  ran out of steps or time (`west`, `east`, `clear_backlash`, `north`,
+  `south`), and `{ "check", "value", "threshold" }` for a cross-check
+  that failed.
 
 #### `POST /api/v1/guiding/start`
 
@@ -903,7 +1287,10 @@ does depends on the state it finds:
 | `star_lost` | Selects guide stars on a fresh frame and takes a new lock, then settles |
 
 - `recalibrate: true` runs a calibration first in each of these states.
-  A calibration is always followed by a new lock.
+  A calibration is always followed by a new lock, taken where the stars
+  stand in the frame after its last step.
+- A fresh frame is the first frame exposed after the request is taken
+  up. Selecting on it replaces the guide stars a loop held.
 - A frame with fewer guide stars than `stars.min` answers `no_stars` and
   leaves the state, the guide stars and the lock as they were.
 - A calibration that fails answers `calibration_failed`. The guider
@@ -965,7 +1352,7 @@ settled at the new lock and answers with the shape of `guiding/start`.
 
 - Valid only in `guiding`; `not_guiding` otherwise, `paused` and
   `star_lost` included.
-- `ra_only` is taken as `true` while `control.dec.mode` is not `"auto"`
+- `ra_only` is taken as `true` while `control.dec.mode` is `"off"`
   ([Dither, settle and abort](#dither-settle-and-abort)).
 - `settle_timeout`, `guide_failed`, `dither_aborted` and `stopped` are
   its errors once accepted.
@@ -1021,6 +1408,111 @@ record of the run's own pier side: it leaves the other slot as it was,
 and its own too when the calibration is made more than 60° from the
 celestial equator ([Calibration](#calibration)).
 
+#### `PUT /api/v1/darks/{exposure}`
+
+Stores a master dark in the library ([Darks](#darks)), replacing the
+master of its exposure. `{exposure}` is a humantime duration, as
+`2s`. The body is `multipart/form-data` in two parts:
+
+- `record`, JSON:
+
+  ```json
+  {
+    "exposure": "2s",
+    "made_at": "2026-12-02T01:02:03Z",
+    "frames": 5,
+    "noise_adu": 3.3,
+    "camera": {
+      "unique_id": "5b0f6c1e-93a4-4f7d-8a2e-1c7d40e9b6f3",
+      "width": 3856,
+      "height": 2180,
+      "sensor_type": "monochrome",
+      "binning": 2,
+      "gain": 30,
+      "offset": 10,
+      "readout_mode": 0
+    },
+    "documents": ["0b1c2d3e-…", "…"]
+  }
+  ```
+
+- `pixels`, the master as Alpaca ImageBytes: rank 2, `Int32` elements,
+  in the width-major order a camera's `ImageArray` has.
+
+`width` and `height` are the camera's `CameraXSize` and `CameraYSize`,
+and `sensor_type` is `monochrome` or `rggb`. The guider maps the
+master's defects and answers with the record as stored:
+
+```json
+{
+  "state": "idle",
+  "dark": { "exposure": "2s", "made_at": "2026-12-02T01:02:03Z", "…": "…", "defects": 212 }
+}
+```
+
+- Accepted in every state. It takes no turn, and a loop that runs keeps
+  the master it started with ([Darks](#darks), "Which master serves").
+- `invalid_request` for a body that does not have this shape: an
+  `exposure` other than the path's, `frames` below 3, a `noise_adu` that
+  is not a positive number, or pixels whose dimensions are not the
+  camera's `width` and `height` divided by `binning`, rounded down. A
+  body larger than 128 MiB is refused with `invalid_request`, and read
+  no further.
+- `dark_rejected` for a master of another camera than the guider's (a
+  `unique_id` other than the one the [device poll](#devices-and-connections)
+  last read, or any while the poll has read none), and for one whose map
+  holds more than 1 % of the frame's pixels. The library keeps the master
+  it held.
+- A master that cannot be written is not stored: the answer is
+  `internal`, and the library keeps what it held.
+
+#### `GET /api/v1/darks`
+
+```json
+{
+  "frame_settings": { "exposure": "2s", "binning": 2, "gain": 30, "offset": null },
+  "in_use": "2s",
+  "darks": [
+    { "exposure": "1s", "made_at": "2026-12-02T01:01:40Z", "frames": 5, "noise_adu": 3.1,
+      "camera": { "unique_id": "5b0f6c1e-…", "width": 3856, "height": 2180,
+                  "sensor_type": "monochrome", "binning": 2, "gain": 30, "offset": 10,
+                  "readout_mode": 0 },
+      "documents": ["…"], "defects": 188 }
+  ]
+}
+```
+
+- `frame_settings` is what a master must be taken at to serve the
+  guider's frames: `camera.exposure`; the binning the guider reads the
+  camera at, which is `camera.binning`, or 1 for an `RGGB` camera, and
+  `null` while the sensor type has not been read; and `camera.gain` and
+  `camera.offset`, each `null` when the configuration leaves it unset. A
+  setting left unset is the camera's own, and a master taken at the
+  camera's value of the moment serves for as long as no client changes
+  it.
+- `in_use` is the exposure of the master the running loop takes from its
+  frames, and `null` when the guider is `idle` or no master serves.
+- `darks` lists every master's record, shortest exposure first, without
+  its pixels and without the list of its defects: `defects` is their
+  number, as everywhere but in `GET /api/v1/darks/{exposure}`.
+
+#### `GET /api/v1/darks/{exposure}`
+
+A master's record, as `darks` lists it, with its map: `defect_pixels`
+holds each defect as `[x, y]`, in pixels of the measured frame, in
+row-major order, and `defects` their number. `no_dark` when the library holds no master of that exposure.
+
+#### `POST /api/v1/darks/clear`
+
+Empties the dark library. Takes no fields.
+
+```json
+{ "state": "idle" }
+```
+
+Accepted in every state. It takes no turn, and a loop that runs keeps
+the master it started with until it ends.
+
 #### `GET /api/v1/guiding/stats`
 
 ```json
@@ -1039,6 +1531,7 @@ celestial equator ([Calibration](#calibration)).
   "star_mass": 5120.0,
   "star_count": 5,
   "sample_count": 50,
+  "dark": { "exposure": "2s", "made_at": "2026-12-02T01:02:03Z", "defects": 212 },
   "last_stop": null,
   "totals": {
     "epoch": "0b9f6a0e-3c1d-4f6e-9a57-5d1c2e8f7a10",
@@ -1056,6 +1549,9 @@ celestial equator ([Calibration](#calibration)).
 - `guiding` is `true` only in the state `guiding`.
 - `snr`, `star_mass` and `star_count` are the latest measured frame's,
   and `null` when no frame has been measured since the loop started.
+- `dark` is the master the running loop takes from its frames, with the
+  number of its defects, and `null` when the guider is `idle` or no
+  master serves ([Darks](#darks)).
 - `last_stop` is `null` until something has stopped since the service
   started, and then
   `{ "reason": "mount_slewing", "at": "2026-11-12T03:20:01Z", "message": "…" }`
@@ -1118,7 +1614,11 @@ celestial equator ([Calibration](#calibration)).
   [deadline of a call](#devices-and-connections) to a device that has
   stopped answering.
 - A device that is not configured is `null`. A property that has not
-  been read yet is `null`. `binning` is the effective binning.
+  been read yet is `null`. `binning` is the effective binning, and
+  `null` for a sensor type the guider cannot measure.
+- `reachable` is whether the last poll reached the device, and
+  `connected` whether it reached it and read `Connected` true
+  ([The device poll](#devices-and-connections)).
 - `unique_id` is the `UniqueID` the device's server listed for it at
   the last poll that read the list, and `null` until a poll has read
   it.
@@ -1127,8 +1627,10 @@ celestial equator ([Calibration](#calibration)).
 #### `GET /api/v1/frame/latest`
 
 The latest measured frame as a PNG, stretched to eight bits, with the
-search region of each guide star drawn in. It is a diagnostic for a
-person: which stars the guider chose, and what the frame looks like.
+search region of each guide star drawn in: a circle of
+`stars.search_region_px` around the position the star is looked for at
+in the next frame. It is a diagnostic for a person: which stars the
+guider chose, and what the frame looks like.
 `no_frame` when no frame has been measured since the loop last started.
 
 #### `GET /setup` / `POST /setup`
@@ -1140,10 +1642,13 @@ The setup page, HTML for a browser: see [Setup page](#setup-page).
 `200 {"status": "ok"}` while the configuration names both devices and
 the focal length, and both devices answer and are connected.
 `503 {"status": "unavailable", "message": "..."}` otherwise, where
-`message` says what is missing: the configuration names no camera or no
-focal length, the mount does not answer, the camera is not connected.
-The answer comes from the configuration and the device poll, so a probe
-costs no device call.
+`message` names everything missing, joined by `"; "`: first what the
+configuration does not name (`the configuration names no camera`, `…no
+mount`, `…no focal length`), then the camera and then the mount, each as
+`the camera does not answer`, `the camera's server lists no camera at
+device number 1` or `the camera is not connected` (`telescope` for the
+mount's kind). The answer comes from the configuration and the device
+poll, so a probe costs no device call.
 
 The `503` means **alive but degraded**. Devices that are switched off
 or not connected are the normal daytime state and nothing a restart of
@@ -1188,7 +1693,9 @@ of its interval and subtracts.
 - `interruptions` counts each time a run stops, is paused, calibrates
   again (`guiding/start` with `recalibrate: true` in a run state) or
   selects stars again (`star/reselect`, or `guiding/start` in
-  `star_lost`). With `guiding` true at both readings and the count
+  `star_lost`). A run stops when the guider stops it on its own or a
+  `guiding/stop` does; a `calibrate` that returns to `idle` or `looping`
+  has ended, not stopped, and is not counted. With `guiding` true at both readings and the count
   unchanged, the run was not stopped, paused or calibrated again in the
   interval, and it kept its stars. The frames in it that had no usable
   star are the change in `star_lost`, and no correction followed them.
@@ -1202,12 +1709,20 @@ Each axis's count and sum is a `SquareSums` from
   `guiding/start`, `pause`, `resume`, `dither`, `calibration/clear` and
   `star/reselect` serialize behind a single-flight mutex. Overlapping
   requests queue; they are not refused. One guider has one mount, and
-  two settle waits at once mean nothing.
+  two settle waits at once mean nothing. A `calibrate` keeps its turn
+  until the calibration ends, and a `guiding/start` or a `dither` until
+  it has settled or timed out, even when its client has stopped
+  waiting, so that nothing queued behind it runs in the middle of what
+  it waits for.
 - **`guiding/stop` and `dither/abort` never queue.** They act at once,
   whatever is waiting. `guiding/stop` answers every waiting and queued
   mutating request with `stopped`.
 - **Reads take no turn.** `stats`, `metrics`, `devices`, `calibration`,
-  `frame/latest` and `health` answer while a mutating request waits.
+  `darks`, `frame/latest` and `health` answer while a mutating request
+  waits.
+- **The dark library's writes take no turn.** `PUT /api/v1/darks/{exposure}`
+  and `darks/clear` change the library, which a loop reads only when it
+  starts, so they never wait behind a run.
 
 ### Error envelope
 
@@ -1222,7 +1737,8 @@ left out when there is nothing to attach):
 |------|-------------|---------|
 | `invalid_request` | 400 | A body that does not match its schema, an unparseable duration, a non-positive or non-finite amount or tolerance, both or neither of a pixel and an arcsecond field. Refused before anything else happens |
 | `no_frame` | 404 | `frame/latest` with no measured frame |
-| `not_configured` | 409 | `loop`, `calibrate` or `guiding/start` while `devices.camera`, `devices.mount` or `optics.focal_length_mm` is not set |
+| `no_dark` | 404 | `GET /api/v1/darks/{exposure}` for an exposure the library holds no master of |
+| `not_configured` | 409 | `loop`, `calibrate` or `guiding/start` while `devices.camera.alpaca_url`, `devices.mount.alpaca_url` or `optics.focal_length_mm` is not set |
 | `not_guiding` | 409 | `dither` outside `guiding`; `pause` or `resume` outside a run that guides |
 | `not_idle` | 409 | `loop`, `calibrate` or `calibration/clear` in a run state |
 | `not_exposing` | 409 | `star/reselect` while no frames are taken |
@@ -1232,6 +1748,7 @@ left out when there is nothing to attach):
 | `dither_aborted` | 409 | A `dither/abort` arrived while the `dither` waited to settle |
 | `camera_unsupported` | 422 | A sensor type the guider cannot measure, or a `camera.binning` the camera cannot do |
 | `no_stars` | 422 | Star selection found fewer guide stars than `stars.min` |
+| `dark_rejected` | 422 | A master dark of another camera than the guider's, or one whose defect map holds more than 1 % of the frame's pixels |
 | `calibration_failed` | 422 | A calibration leg ran out of steps or time, or a cross-check failed |
 | `guide_failed` | 422 | The run or the loop stopped by itself while the request waited. `details.stop_reason` holds the reason |
 | `device_unreachable` | 502 | A device does not answer when a request starts the loop or a run |
@@ -1259,15 +1776,88 @@ change.
   ascension, declination, hour angle, pier side, altitude, azimuth) and
   the control parameters; one row for each guide step, with the
   measured offset, the error on each axis, the pulses sent and the
-  star's flux and signal-to-noise ratio; and a note for each dither,
-  settle, pause, resume, star-lost frame and stop.
+  star's flux and signal-to-noise ratio, and a `"DROP"` row for each
+  star-lost frame; and a note for each dither, settle, pause, resume
+  and stop.
+- **The lines, in PHD2's words.** Where PHD2 has a line for something,
+  the guider writes that line, with the same punctuation and precision:
+  - A file is one block. It opens with
+    `PHD2 version rusty-photon guider <version> [<platform>], Log version 2.5. Log enabled at <time>`,
+    the format's first line with the guider named where PHD2 gives its
+    version. It closes when the next file starts or the service stops,
+    with a blank line, `Log Summary: calcnt:<calibrations passed> gcnt:<runs ended> gdur:<seconds those runs guided> gacnt:0`
+    and `Log closed at <time>`. Times are local, as
+    `YYYY-MM-DD HH:MM:SS`.
+  - A calibration opens with a blank line and
+    `Calibration Begins at <time>`, its header and the column heading
+    `Direction,Step,dx,dy,x,y,Dist`. Each frame of a leg is a row: the
+    leg (`West`, `East`, `Backlash` for the North leg that clears the
+    backlash, `North`, `South`), the leg's pulses so far, the stars'
+    displacement as PHD2 gives it (the leg's start less where the stars
+    are, which is the way the mount moved), the first guide star's
+    position on the sensor and the distance. The `East` and `South`
+    legs go back over the `West` and `North` legs as PHD2's do: their
+    rows are measured from where the `West` and `North` legs began, and
+    count down the pulses left to go, to 0. The
+    West and North legs are each followed by
+    `<West|North> calibration complete. Angle = <deg> deg, Rate = <px/s> px/sec, Parity = N/A`,
+    the angle the way the mount moved and the rate the leg measured. Each leg after `West` opens, as
+    PHD2's do, with the frame that ended the leg before it: `East` and
+    `South` at the leg's full count, and `Backlash` and `North` at
+    step 0 with no displacement. A calibration that passes ends
+    with `Calibration complete, mount = <mount>.`, and one that fails
+    or stops with a note that says why.
+  - A guiding run opens with a blank line and
+    `Guiding Begins at <time>`, its header and PHD2's 18-column
+    heading, and ends with `Guiding Ends at <time>`; a run that
+    calibrates again ends its section where the calibration's begins,
+    so a stop before then is a note of the run. Each guide step is
+    a `"Mount"` row: the frame number and the seconds since the run
+    began, the offset from the lock on the sensor, the error on each
+    axis and the distance its correction covers, each pulse's duration
+    in milliseconds and its direction, and the usable stars' flux and
+    signal-to-noise ratio. The row is written once the step's pulses
+    have gone out, and gives only those that did: a pulse the mount
+    refused, or that a stop or an earlier failure kept back, is written
+    as none, as PHD2 writes it. The distances are signed as PHD2 signs
+    them: a positive RA distance is corrected West, and a positive Dec
+    distance South. A star-lost frame is a `"DROP"` row, error code 5,
+    `"Too few guide stars usable"`.
+  - The headers give what PHD2's give, where the guider has it: the
+    pixel scale, the binning and the focal length, the stars' search
+    region and how many are selected, the camera's size and pixel
+    size, the exposure, the mount with its calibrated angles and
+    rates (the RA rate at the run's declination, which it guides with), the controllers' parameters (`Hysteresis` on RA and
+    `Resist Switch` on Dec, which is what they are), the pulse bounds,
+    the guide rates, the pointing, and the lock and star positions.
+    The pointing is read when the run starts, and a recalibration
+    inside the run gives that same reading; a read that fails or is
+    not implemented makes it `RA/Dec = Unknown`, as PHD2 writes it.
+  - The notes are PHD2's `INFO:` lines:
+    `DITHER by <RA>, <Dec>, new lock pos = <x>, <y>`, the lock's move
+    along the axes, signed so that the next row's distances are the
+    move turned around, `SET LOCK POSITION, new lock pos = <x>, <y>` for an aborted
+    dither, `SETTLING STATE CHANGE, Settling started` (and
+    `complete`, `failed`), and
+    `STAR LOST during calibration, Mass= <flux>, SNR= <snr>, Error= 5, Status=Too few guide stars usable`,
+    and `SET LOCK POSITION` too for the new lock a new selection takes.
+    PHD2 has no note for a pause, a resume or a failed calibration,
+    and writes what its
+    server receives as `Server received <command>`: the guider writes
+    `Server received guiding/pause, full = <true|false>`,
+    `Server received guiding/resume`,
+    `Server received guiding/start` for a start that resumes a pause,
+    and `Server received guiding/stop` in that form, a stop of its own as
+    `GUIDING STOPPED, <reason>: <message>` (`CALIBRATION STOPPED` in a
+    calibration's section), and a calibration that fails as
+    `CALIBRATION FAILED, <message>`.
 - **How it is kept true to the format.** Logs that PHD2 itself wrote
   are test fixtures, in `services/guider/tests/fixtures/guide-logs/`
   with a README that says what each one holds. The guider's writer is
-  tested against what a parser built from them accepts, and a log of
-  the guider's is opened in PHD2 Log Viewer
-  (<https://github.com/agalasso/phdlogview>) before the first night on
-  sky.
+  tested against what a parser built from them accepts, and PHD2 Log
+  Viewer (<https://github.com/agalasso/phdlogview>) reads a log of the
+  guider's: its sections and headers, the calibration's legs, the guide
+  rows with their statistics, and each note at its frame.
 - **Retention.** Each time it starts a file, the service removes log
   files older than `guide_log.retention`.
 - **A log that cannot be written never stops guiding.** The failure is
@@ -1275,8 +1865,8 @@ change.
 
 ### State directory
 
-The guider keeps `calibration.json` and `guide-logs/` in `state_dir`
-when it is set; otherwise in the platform state directory —
+The guider keeps `calibration.json`, `darks/` and `guide-logs/` in
+`state_dir` when it is set; otherwise in the platform state directory —
 `/var/lib/rusty-photon/guider/` on Linux (the packaged unit's
 `StateDirectory=`), `%PROGRAMDATA%\rusty-photon\guider\` on Windows,
 `~/Library/Application Support/rusty-photon/guider/` on macOS —
@@ -1303,7 +1893,15 @@ are all a rig has to supply.
   own server serves no Alpaca device. The file-only fields, named on
   the page and edited in the file, are `server.tls` and the two device
   `auth` blocks, which `doctor --fix` writes from the observatory
-  credential ([doctor.md](doctor.md) § Client-target joins).
+  credential ([doctor.md](doctor.md) § Client-target joins). A field
+  that `--port` or `--bind-address` pins shows what the service runs
+  with, and a save leaves it as the file has it.
+- **A device's credential stays with its server.** Each device's
+  `auth` is bound to that device's `alpaca_url` and to `ca_cert`, the
+  root that verifies the server there. A save that changes either asks
+  before it removes the block, so the page cannot send a server's
+  password to whatever address is typed on it
+  ([rusty-photon-setup.md § Credentials](../crates/rusty-photon-setup.md#credentials)).
 - **A save waits for the restart.** The service has no reload path (the
   `Restart` disposition): a save is persisted, and its answer names the
   fields that take effect at the next start and how to restart the
@@ -1313,11 +1911,16 @@ are all a rig has to supply.
   ends a guiding run. A save never restarts the service by itself and
   never reaches a device.
 - **What a save is held to.** The rules of
-  [Configuration validation at startup](#configuration-validation-at-startup).
-  A value that would stop the next start is refused beside its field
-  and not saved.
-- **No file, no page.** A service that runs with no configuration file
-  to save to answers `/setup` with `404` and says so.
+  [Configuration validation at startup](#configuration-validation-at-startup):
+  a value that would stop the next start is refused, and nothing is
+  saved. A number outside the bounds its field states, a `ca_cert` that
+  cannot be read or holds no certificate, and a state directory that
+  cannot be created or written are refused beside the field; the check of
+  the state directory creates nothing. Any other
+  value the configuration refuses as it is read is named above the
+  form, in a message that names the field: a duration that does not
+  parse, a number at a bound it may not reach, an address that is not
+  an `http://` or `https://` URL, a field held to another.
 
 The page shows no frame and no status. `GET /api/v1/frame/latest` and
 `GET /api/v1/guiding/stats` are where those are.
@@ -1373,20 +1976,16 @@ the first start
 
 ```json
 {
-  "server": { "port": 11129, "bind_address": "0.0.0.0", "tls": null, "auth": null },
-  "ca_cert": null,
-  "state_dir": null,
+  "server": { "port": 11129, "bind_address": "0.0.0.0" },
   "devices": {
-    "camera": { "alpaca_url": "http://localhost:11121", "device_number": 0, "auth": null },
-    "mount": { "alpaca_url": "http://localhost:11117", "device_number": 0, "auth": null },
+    "camera": { "alpaca_url": "http://localhost:11121", "device_number": 0 },
+    "mount": { "alpaca_url": "http://localhost:11117", "device_number": 0 },
     "poll_interval": "10s"
   },
   "optics": { "focal_length_mm": 200.0 },
   "camera": {
     "exposure": "2s",
     "binning": 1,
-    "gain": null,
-    "offset": null,
     "frame_timeout": "10s",
     "max_frame_failures": 3
   },
@@ -1414,7 +2013,6 @@ the first start
   "control": {
     "ra": { "aggression": 0.7, "hysteresis": 0.1 },
     "dec": { "mode": "auto", "aggression": 1.0, "reversal_frames": 3 },
-    "min_move_px": null,
     "runaway": { "frames": 15, "min_error_px": 3.0 }
   },
   "settling": { "pixels": 0.5, "time": "10s", "timeout": "60s" },
@@ -1423,21 +2021,26 @@ the first start
 }
 ```
 
-The example shows a configured rig. In the default file
-`devices.camera`, `devices.mount` and `optics.focal_length_mm` are
-`null`.
+The example shows a configured rig. An optional field that is unset
+is left out of the file, never written as `null`
+([ADR-016](../decisions/016-service-config-ownership-and-doctor.md),
+amendment 8), and the default file leaves out
+`devices.camera.alpaca_url`, `devices.mount.alpaca_url` and
+`optics.focal_length_mm`.
 
 | Field | Required | Default | Notes |
 |---|---|---|---|
 | `server` | No | port 11129, `0.0.0.0`, no TLS, no auth | The shared `ServerConfig` of `crates/rusty-photon-server-config` ([ADR-016](../decisions/016-service-config-ownership-and-doctor.md)) |
-| `ca_cert` | No | `null` | A PEM file. When set it is the only root the device clients trust ([ADR-002](../decisions/002-tls-for-inter-service-communication.md)) |
-| `state_dir` | No | `null` | Overrides the [state directory](#state-directory) |
-| `devices.camera`, `devices.mount` | To guide | `null` | `alpaca_url`, `device_number` (default 0) and an optional `auth` (`{username, password}`) |
+| `ca_cert` | No | unset | A PEM file. When set it is the only root the device clients trust ([ADR-002](../decisions/002-tls-for-inter-service-communication.md)) |
+| `state_dir` | No | unset | Overrides the [state directory](#state-directory) |
+| `devices.camera.alpaca_url`, `devices.mount.alpaca_url` | To guide | unset | The server of the guide camera and of the mount, an `http://` or `https://` URL |
+| `devices.camera.device_number`, `devices.mount.device_number` | No | `0` | The device's position among its server's devices of its kind |
+| `devices.camera.auth`, `devices.mount.auth` | No | unset | The server's HTTP Basic Auth credential, `{username, password}` |
 | `devices.poll_interval` | No | `"10s"` | How often `Connected` and the server's device list are read for both devices |
-| `optics.focal_length_mm` | To guide | `null` | The guide scope's focal length; the same number as the `focal_length_mm` of `rp`'s guiding train |
+| `optics.focal_length_mm` | To guide | unset | The guide scope's focal length; the same number as the `focal_length_mm` of `rp`'s guiding train |
 | `camera.exposure` | No | `"2s"` | The exposure of every frame |
 | `camera.binning` | No | `1` | Hardware binning of a `Monochrome` camera; must be 1 for an `RGGB` camera |
-| `camera.gain`, `camera.offset` | No | `null` | Written to the camera when set; `null` leaves the camera's value alone |
+| `camera.gain`, `camera.offset` | No | unset | Written to the camera when set; unset leaves the camera's value alone |
 | `camera.frame_timeout` | No | `"10s"` | How long after its exposure a frame may take to arrive |
 | `camera.max_frame_failures` | No | `3` | Consecutive failed frames that stop the loop |
 | `mount.min_pulse` | No | `"20ms"` | A shorter correction is not sent |
@@ -1456,7 +2059,7 @@ The example shows a configured rig. In the default file
 | `control.ra.aggression`, `control.ra.hysteresis` | No | `0.7`, `0.1` | See [Control](#control) |
 | `control.dec.mode` | No | `"auto"` | `"auto"`, `"north"`, `"south"` or `"off"` |
 | `control.dec.aggression`, `control.dec.reversal_frames` | No | `1.0`, `3` | See [Control](#control) |
-| `control.min_move_px` | No | `null` | `null` uses the formula in [Control](#control) |
+| `control.min_move_px` | No | unset | Unset uses the formula in [Control](#control) |
 | `control.runaway.frames`, `control.runaway.min_error_px` | No | `15`, `3.0` | See [Control](#control) |
 | `settling` | No | `0.5` px, `"10s"`, `"60s"` | The settle defaults of `guiding/start` and `dither`: `pixels`, `time`, `timeout` |
 | `stop_timeout` | No | `"10s"` | How long `guiding/stop` waits for the loop to end |
@@ -1471,9 +2074,21 @@ region, the signal-to-noise floor, the flux change, the calibration
 distance and step count and the two warning thresholds are the values
 the options study collected from guiders in field use, with its sources
 ([native-guider.md § Options](../plans/native-guider.md#options), parts
-4 to 6). Every other number here is a starting value of this design:
-the plan's stage G1 settles the camera timings, G3 the star values on
-recorded frames, and G5 the control values and the rest on sky.
+4 to 6). Every other number here is a starting value of this design,
+and two sets of them are measured. The camera's: over an hour on each
+guide camera, a frame of the 2 s exposure reaches a client within 0.7 s
+of the exposure's end, far inside the 10 s `camera.frame_timeout`
+([native-guider.md § Staging](../plans/native-guider.md#staging), "What
+G1 found"). The stars': the star defaults keep all 8 guide stars usable
+in all 1,441 frames of an hour recorded on rig2, each scattering at most
+0.11 px
+([its record](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)).
+On sky, rig2's Mach 1 guides with every `mount`, `control`, `stars`,
+`calibration` and `settling` value at these defaults: an hour at 0.47″
+total RMS, and its first night at 0.45″ to 0.61″
+([its record](../validation/2026-11-29-guider-first-light-rig2/README.md#the-values-for-the-mach-1)).
+The plan's stage G5 settles the control values and the rest for pier1's
+GTi.
 
 `guider doctor [--config <file>] [--json]` checks the configuration
 without starting the service, as every service's doctor does
@@ -1499,7 +2114,8 @@ its own exposure. A pulse in flight ends on the mount by itself.
 | `rp` | The OS service manager; sentinel | — | None in the guider: a run continues, and the mount check ends it if the mount slews or parks |
 
 **What a restart costs.** A restart of the guider ends a guiding run.
-The calibration store and the guide logs survive it; the RMS window,
+The calibration store, the dark library and the guide logs survive it;
+the RMS window,
 the metrics window and the running totals (under a new `epoch`) do
 not. An exposure of `rp`'s that spans the restart
 records that guiding did not run throughout.
@@ -1520,8 +2136,15 @@ and its Bazel targets, the service table of the root `README.md` and of
 `tools/rusty-photon-ci`, a `pkg/` directory with its unit, its package
 scripts and its `doctor.toml`, the doctor catalog, sentinel's list of
 services that are not Alpaca devices, and a fragment of the Windows
-installer. Doctor's client-target joins cover the guider's two device
-clients as they cover `rp`'s.
+installer. Its Homebrew formula is made from its `pkg/` directory and
+its `Cargo.toml`. Doctor's client-target joins cover the guider's two
+device clients as they cover `rp`'s.
+
+It is packaged as a service that runs on its defaults: the first start
+writes the default configuration, and `/health` answers `503` while the
+camera, the mount and the focal length are not named. The packages'
+verifiers take that `503` as proof that the service serves
+([packaging.md § Verifying a build](../packaging.md#verifying-a-build)).
 
 ## Testing
 
@@ -1534,15 +2157,65 @@ clients as they cover `rp`'s.
   middle of a run.
 - **Recorded frames.** Guide-camera frames recorded on the rigs through
   the camera's driver, with nothing guiding, are replayed through the
-  measurement.
+  measurement
+  ([docs/crates/guide-replay.md](../crates/guide-replay.md)).
 - **The service.** BDD scenarios start the `guider` binary against
-  `guide-simulator`'s Alpaca devices and hold it to this document
+  `guide-simulator-alpaca`'s devices
+  ([docs/crates/guide-simulator-alpaca.md](../crates/guide-simulator-alpaca.md))
+  and hold it to this document
   section by section: the states, starting idle, the mount
   check and each stop reason, the calibration and its store, each
-  endpoint and each error code.
+  endpoint and each error code. Each scenario that loops renders and
+  measures five frames a second, so the suite runs at most two
+  scenarios at once for each CPU it may run on: more would starve the
+  simulated devices, and every bound a scenario configures would race
+  the machine.
+- **`rp` against the service.** `rp`'s `guider_service.feature` starts
+  this binary against the same devices, with `rp` as their client: it
+  connects them, and its mount and guiding train's camera are the
+  simulated ones. `rp`'s tools, its check of the devices, its watch,
+  the guide camera guard, a frame's guiding block and the safety stop
+  meet a run of the service's own
+  ([rp.md § BDD Tests](rp.md#bdd-tests-cucumber)). `rp`'s other guiding
+  features run against `bdd-infra`'s double of the API.
+- **The darks.** `darks.feature` sends the service masters made in the
+  scenario from frames of the simulator's covered camera
+  ([guide-simulator.md § The image](../crates/guide-simulator.md#the-image)),
+  and holds the library to [Darks](#darks): a master stored and listed,
+  its defects holding every hot pixel of the simulated camera, which
+  master serves and why one does not, and each refusal. The subtraction
+  and what a mapped pixel does to detection and measurement are held by
+  `rp-guiding`'s unit tests, on frames whose dark and defects they
+  know, a hot pair on a frame lit unevenly among them. `guide-darks`' own scenarios run the whole path through
+  `rp` ([guide-darks.md § Testing Strategy](guide-darks.md#testing-strategy)).
 - **The guide log.** Fixture tests, as [Guide log](#guide-log) says.
+- **The setup page.** `setup_pages.feature` holds the page to
+  [Setup page](#setup-page) through the shared steps every service's
+  pages use: the fields a rig names, a save that waits for the restart
+  and reaches no device, a refusal beside its field and one above the
+  form, the credentials kept in the file and bound to their servers,
+  the login, and a save from another site.
 - **Not ConformU.** The guider is no Alpaca device, so there is nothing
   for ConformU to check.
+
+## Real-hardware validation
+
+The evidence trail is [`docs/validation/`](../validation/README.md). This
+service's records:
+
+- [2026-11-22 — an hour of guide frames recorded on rig2 and replayed](../validation/2026-11-22-guide-replay-qhy5iii678m-rig2/README.md)
+  (the QHY5III678M binned 2 × 2, Windows 11 x64): the star selection and
+  measurement over 1,441 frames, with the default star values.
+- [2026-11-28 — the service brought up on rig2 under `rp`](../validation/2026-11-28-guider-bring-up-rig2/README.md)
+  (the QHY5III678M binned 2 × 2, and the Mach 1 GTO through an ASCOM
+  Remote Server bridge, Windows 11 x64): `guider doctor` and `rp`'s check
+  of the guider's devices pass, 8 guide stars are selected on sky, and a
+  calibration's West leg is measured.
+- [2026-11-29 to 2026-12-01 — first light on rig2 under `rp`](../validation/2026-11-29-guider-first-light-rig2/README.md)
+  (the same devices): a calibration on the east pier side, guiding at
+  0.45″ to 0.61″ total RMS on the defaults, an hour at 0.47″ with no
+  star lost, and the flux floor holding a star lost through a test
+  dimming.
 
 ## MVP Scope
 
@@ -1559,15 +2232,25 @@ clients as they cover `rp`'s.
 - Dither with settling and abort.
 - The mount check and the stop reasons.
 - Arcseconds beside pixels.
+- The dark library: subtraction, and a defect map from each master,
+  built by the `guide-darks` provider (stage G8).
 - The guide log in PHD2's format.
 - The setup page, `guider doctor`, packaging and sentinel supervision
   on Linux, macOS and Windows.
 
 ### Deferred
 
-- **Subframes.** Every frame is the full frame. Stage G1 measures what
-  that costs.
-- **Dark frames and a defect map.**
+- **Subframes.** Every frame is the full frame. On the guide cameras a
+  512 × 512 subframe would cut the SDK's readout from about 460 ms to
+  264–305 ms, and the full frame already reaches a client within 0.7 s
+  of its exposure's end
+  ([native-guider.md § Staging](../plans/native-guider.md#staging),
+  "What G1 found").
+- **Cold and dead pixels in the defect map.** The map holds the pixels
+  that stand above the dark around them. A dead pixel makes no star; it
+  pulls a centroid it falls in a little.
+- **A dark scaled to another exposure.** A master serves only frames of
+  its own exposure.
 - **Hardware-binned colour frames** and sensor types other than
   `Monochrome` and `RGGB`.
 - **Pulses through the camera's ST4 port**, and pulses on both axes at
@@ -1590,6 +2273,9 @@ clients as they cover `rp`'s.
   — the decision this service implements.
 - [`docs/plans/native-guider.md`](../plans/native-guider.md) — the
   options study and the staging.
+- [ADR-029](../decisions/029-the-guide-camera-s-darks-are-built-by-a-provider-through-rp.md)
+  and [guide-darks.md](guide-darks.md) — who builds the dark library,
+  and how.
 - [rp.md § Component Categories](rp.md#component-categories),
   [§ Guider Service](rp.md#guider-service),
   [§ The guide camera guard](rp.md#the-guide-camera-guard),
@@ -1597,6 +2283,11 @@ clients as they cover `rp`'s.
   [§ Train Lease](rp.md#train-lease) — where `rp` places the guider,
   what it expects of one and how it keeps its own captures through the
   guide camera apart from the guider's runs.
+- [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+  and [`docs/plans/train-leases.md`](../plans/train-leases.md) — the
+  train lease as a workflow's claim on the guiding train, under which
+  guiding runs, and the retirement of the guide camera guard at stage
+  L6.
 - [star-adventurer-gti.md § PulseGuide lifecycle](star-adventurer-gti.md#pulseguide-lifecycle)
   — what a guide pulse is on the pier1 mount.
 - [sentinel.md § Service health supervision](sentinel.md#service-health-supervision).

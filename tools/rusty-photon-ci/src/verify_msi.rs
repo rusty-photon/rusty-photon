@@ -13,10 +13,12 @@
 //! - a [`GATED`] service with no config, started on install like the rest,
 //!   stops at once with exit code 0, which the failure actions leave alone,
 //!   and its log says why;
-//! - a [`SERIAL`] driver writes its config and logs its handshake attempt,
+//! - a serial driver that is not gated ([`tries_device_at_start`]) writes
+//!   its config and logs its handshake attempt,
 //!   and the first of them a second attempt, which only a restart makes;
-//! - the rest run, write their config and answer their port, and
-//!   ui-htmx's config names rp and no drivers. qhy-camera is one of them
+//! - the rest run, write their config and answer their port, an
+//!   [`UNCONFIGURED_503`] service's `/health` with 503 while its config
+//!   names no device, and ui-htmx's config names rp and no drivers. qhy-camera is one of them
 //!   whether or not `qhyccd.dll`, the operator's, is installed: without it
 //!   the service serves no camera, and its log must name the DLL. A loader
 //!   crash, which its delay-load link prevents, would neither run nor serve;
@@ -47,7 +49,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::packaging::{self, io, GATED, HEALTH_PROBED, SERIAL};
+use crate::packaging::{
+    self, io, tries_device_at_start, GATED, HEALTH_PROBED, SERIAL, UNCONFIGURED_503,
+};
 use crate::process::{self, Clock, Cmd, Runner};
 
 /// The MSI a run verifies, and how.
@@ -473,8 +477,8 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
     }
 
     /// One Programs and Features entry remains after the upgrade, the new
-    /// MSI's: `RemoveExistingProducts` took the old one rather than
-    /// installing beside it.
+    /// MSI's: `RemoveExistingProducts` removes the earlier product rather
+    /// than installing the new one beside it.
     fn upgraded_in_place(&mut self, msi: &Path) -> Result<(), Error> {
         let entries: Vec<String> = self
             .powershell(ARP)?
@@ -612,7 +616,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             &format!("StartType is {start}, expected Automatic"),
         )?;
         // The flag makes a clean error exit, a serial driver's on its absent
-        // device, a failure Windows restarts after (ADR-015).
+        // device, a failure Windows restarts after (installer/README.md).
         let actions = self.sc(&["qfailure", &name])?;
         self.require(
             actions.contains("RESTART -- Delay = 5000"),
@@ -672,8 +676,9 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         )
     }
 
-    /// ui-htmx's config names rp, its one required target, and none of the
-    /// drivers it no longer keeps.
+    /// ui-htmx's config names rp, its one required target, and holds no
+    /// `drivers` map, a retired key
+    /// ([ui-htmx.md § Configuration](../../../docs/services/ui-htmx.md#configuration)).
     fn ui_config(&self) -> Result<(), Error> {
         let path = self.config("ui-htmx");
         let config = fs::read_to_string(&path)
@@ -752,11 +757,25 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         if let Some(credential) = &credential {
             args.extend(["-K", credential]);
         }
-        args.extend(["-fsS", &url]);
-        let probe = Cmd::new("curl", &args);
-        let answered = self.wait_until(60, |run| {
-            run.runner.code(&probe).is_ok_and(|code| code == Some(0))
-        });
+        let answered = if UNCONFIGURED_503.contains(&service) {
+            // Its config names no device on a fresh install, so its
+            // `/health` answers 503, which still shows the listener serves.
+            args.extend(["-s", "-w", "%{http_code}", &url]);
+            let probe = Cmd::new("curl", &args);
+            self.wait_until(60, |run| {
+                run.runner
+                    .read(&probe)
+                    .ok()
+                    .and_then(|code| code.trim().parse::<u16>().ok())
+                    .is_some_and(|code| code == 200 || code == 503)
+            })
+        } else {
+            args.extend(["-fsS", &url]);
+            let probe = Cmd::new("curl", &args);
+            self.wait_until(60, |run| {
+                run.runner.code(&probe).is_ok_and(|code| code == Some(0))
+            })
+        };
         self.require(
             answered,
             service,
@@ -916,7 +935,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         Ok(())
     }
 
-    /// Removing one zwo feature leaves the other whole (ADR-014).
+    /// Removing one zwo feature leaves the other whole.
     fn remove_zwo_camera(&mut self, msi: &str) -> Result<(), Error> {
         println!("== modify: REMOVE=ZwoCamera");
         let code = self.msiexec(&["/i", msi, "/qn", "/norestart", "REMOVE=ZwoCamera"])?;
@@ -1108,8 +1127,12 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
     }
 }
 
-/// The services by kind: the [`GATED`] ones but those `configured`, the
-/// [`SERIAL`] drivers, and the rest, which all run and serve.
+/// The services by kind, each in one: the [`GATED`] ones but those
+/// `configured`, the serial drivers that try their device at start
+/// ([`tries_device_at_start`]), and the rest, which all run and serve. A
+/// gated serial service sorts as gated: without its config it starts
+/// nothing. The serial list keeps [`SERIAL`]'s order, because its first is
+/// the restart probe, which must exit on an absent device.
 fn kinds(services: &[String], configured: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let gated: Vec<String> = services
         .iter()
@@ -1118,7 +1141,9 @@ fn kinds(services: &[String], configured: &[String]) -> (Vec<String>, Vec<String
         .collect();
     let serial: Vec<String> = SERIAL
         .iter()
-        .filter(|service| services.iter().any(|name| name == *service))
+        .filter(|service| {
+            tries_device_at_start(service) && services.iter().any(|name| name == *service)
+        })
         .map(|service| (*service).to_owned())
         .collect();
     let active = services
@@ -1240,6 +1265,7 @@ mod tests {
     const SERVICES: &[&str] = &[
         "filemonitor",
         "focus-model",
+        "guider",
         "ppba-driver",
         "qhy-camera",
         "sentinel",
@@ -1655,7 +1681,7 @@ mod tests {
         let fixture = Fixture::new();
         let sim = fixture.sim();
         let (result, lines) = fixture.verify(&sim, Script::default(), &Request::default());
-        assert_eq!(result.unwrap(), 9, "svbony-camera is not in the MSI");
+        assert_eq!(result.unwrap(), 10, "svbony-camera is not in the MSI");
         let msi = "<dist>/0.1.0/rusty-photon-0.1.0-x64.msi";
         assert_eq!(
             lines,
@@ -1664,6 +1690,7 @@ mod tests {
                 powershell(SERVICES_PS),
                 format!("msiexec /i {msi} /qn /norestart /l*v <temp>/rusty-photon-msi-install.log ADDLOCAL=ALL"),
                 curl(11111, "/management/apiversions"),
+                "curl --max-time 5 -o NUL -s -w %{http_code} http://127.0.0.1:11129/health".to_owned(),
                 curl(11121, "/management/apiversions"),
                 curl(11114, "/health"),
                 curl(11120, "/health"),
@@ -1757,6 +1784,8 @@ mod tests {
             (Box::new(|sim| sim.broken = Some(Broken::GatedConfig)), Script::default(), "FAIL [focus-model]: config exists on a fresh install of a gated service"),
             (Box::new(|sim| sim.broken = Some(Broken::NoConfig("filemonitor"))), Script::default(), "FAIL [filemonitor]: timed out after 30s waiting for config self-created at "),
             (Box::new(|sim| sim.broken = Some(Broken::NoConfig("qhy-camera"))), Script::default(), "FAIL [qhy-camera]: timed out after 30s waiting for config self-created at "),
+            (Box::new(|sim| sim.broken = Some(Broken::NoConfig("guider"))), Script::default(), "FAIL [guider]: timed out after 30s waiting for config self-created at "),
+            (Box::new(|_| ()), Script::default().on("curl --max-time 5 -o NUL -s -w", || Ok("500".to_owned())), "FAIL [guider]: timed out after 60s waiting for an HTTP response on http://127.0.0.1:11129/health"),
             (Box::new(|sim| sim.broken = Some(Broken::NoLog)), Script::default(), "FAIL [zwo-focuser]: no rolling log file under "),
             (Box::new(|sim| sim.broken = Some(Broken::FeatureRemoveKeeps("rusty-photon-zwo-camera.exe"))), Script::default(), "FAIL [zwo-camera]: exe still present after feature remove"),
             (Box::new(|sim| sim.broken = Some(Broken::FeatureRemoveTakes("EAF_focuser.dll"))), Script::default(), "FAIL [zwo-focuser]: EAF_focuser.dll disappeared with the zwo-camera feature"),
@@ -1792,7 +1821,7 @@ mod tests {
         };
         assert_eq!(
             doctor("--json", 1).unwrap(),
-            9,
+            10,
             "a diagnosis with problems passes"
         );
         assert_eq!(
@@ -1874,7 +1903,7 @@ mod tests {
         let sim = fixture.sim();
         sim.borrow_mut().qhy_log = "Service started successfully\n";
         let (result, lines) = fixture.verify(&sim, Script::default(), &Request::default());
-        assert_eq!(result.unwrap(), 9, "{lines:#?}");
+        assert_eq!(result.unwrap(), 10, "{lines:#?}");
     }
 
     #[test]
@@ -1943,7 +1972,7 @@ mod tests {
             Ok(String::new())
         });
         let (result, lines) = fixture.verify(&sim, script, &upgrade(&fixture));
-        assert_eq!(result.unwrap(), 9);
+        assert_eq!(result.unwrap(), 10);
         assert_eq!(sim.borrow().logs_cleared_at_install, Some(true));
         assert_eq!(*credential.borrow(), "user = \"observatory:s3cret\"\n");
         let msi = format!("<dist>/{NIGHTLY}/rusty-photon-{NIGHTLY}-x64.msi");
@@ -1971,6 +2000,7 @@ mod tests {
         for service in [
             "filemonitor",
             "focus-model",
+            "guider",
             "qhy-camera",
             "sentinel",
             "ui-htmx",
@@ -2140,7 +2170,7 @@ mod tests {
                 let path = format!("{}: ", logs.display());
                 assert!(error.starts_with(&path), "{error}");
             } else {
-                assert_eq!(result.unwrap(), 9);
+                assert_eq!(result.unwrap(), 10);
             }
         }
     }
@@ -2178,7 +2208,7 @@ mod tests {
             ..Request::default()
         };
         let (result, lines) = fixture.verify(&sim, Script::default(), &request);
-        assert_eq!(result.unwrap(), 9);
+        assert_eq!(result.unwrap(), 10);
         assert!(sim.borrow().installed);
         assert!(
             lines.last().unwrap().ends_with("REMOVE=ZwoCamera"),
@@ -2307,6 +2337,7 @@ mod tests {
             active,
             [
                 "filemonitor",
+                "guider",
                 "qhy-camera",
                 "sentinel",
                 "ui-htmx",
@@ -2314,6 +2345,33 @@ mod tests {
                 "zwo-focuser"
             ]
         );
+    }
+
+    /// A gated serial service sorts once, as gated, and is neither tried
+    /// as a serial driver nor expected to serve.
+    #[test]
+    fn sorts_a_gated_serial_service_once_as_gated() {
+        let services: Vec<String> = ["ap-mount", "ppba-driver", "filemonitor"]
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect();
+        let (gated, serial, active) = kinds(&services, &[]);
+        assert_eq!(gated, ["ap-mount"]);
+        assert_eq!(serial, ["ppba-driver"]);
+        assert_eq!(active, ["filemonitor"]);
+    }
+
+    /// The first serial driver is the one `restarted_after_error` probes, so
+    /// it must exit on an absent device: ppba-driver, not dsd-fp2, which
+    /// serves unpowered, though the services come in alphabetical order.
+    #[test]
+    fn the_restart_probe_is_a_driver_that_exits_on_an_absent_device() {
+        let services: Vec<String> = ["ap-mount", "dsd-fp2", "ppba-driver"]
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect();
+        let (_, serial, _) = kinds(&services, &[]);
+        assert_eq!(serial.first().map(String::as_str), Some("ppba-driver"));
     }
 
     /// A gated service with its config runs and serves like the rest.

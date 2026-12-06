@@ -310,6 +310,10 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
     };
     let catalog = vec![
         spec(
+            "get_train_info",
+            object_schema(json!({ "train_id": { "type": "string" } }), &["train_id"]),
+        ),
+        spec(
             "get_camera_info",
             object_schema(json!({ "camera_id": { "type": "string" } }), &["camera_id"]),
         ),
@@ -330,18 +334,18 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
         spec(
             "set_filter",
             object_schema(
-                json!({ "filter_wheel_id": { "type": "string" },
+                json!({ "train_id": { "type": "string" },
                          "filter_name": { "type": "string" } }),
-                &["filter_wheel_id", "filter_name"],
+                &["train_id", "filter_name"],
             ),
         ),
         spec(
             "capture",
             object_schema(
-                json!({ "camera_id": { "type": "string" },
+                json!({ "train_id": { "type": "string" },
                          "duration": { "type": "string" },
                          "light_source": { "type": "string", "enum": ["panel", "sky"] } }),
-                &["camera_id", "duration"],
+                &["train_id", "duration"],
             ),
         ),
         spec(
@@ -485,4 +489,116 @@ fn test_a_value_constraining_one_of_is_left_to_the_literal_check() {
         issues[0].1.contains("parameter schema"),
         "the value combinator must reach the literal check: {issues:?}"
     );
+}
+
+/// A `focus_train`-like schema as schemars publishes it: the optional
+/// `center` an `anyOf` of a `$ref` to a closed `$defs` object and null.
+fn focus_train_spec() -> ToolSpec {
+    spec(
+        "focus_train",
+        json!({
+            "$defs": {
+                "Center": {
+                    "type": "object",
+                    "properties": {
+                        "train_id": { "type": "string" },
+                        "ra": { "type": "number" },
+                        "dec": { "type": "number" },
+                        "duration": { "type": "string" }
+                    },
+                    "required": ["train_id", "ra", "dec", "duration"],
+                    "additionalProperties": false
+                }
+            },
+            "type": "object",
+            "properties": {
+                "train_id": { "type": "string" },
+                "center": { "anyOf": [{ "$ref": "#/$defs/Center" }, { "type": "null" }] }
+            },
+            "required": ["train_id"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn focus_call(center: Value) -> Document {
+    doc_with_root(json!({
+        "tool": "focus_train",
+        "args": { "train_id": "main", "center": center }
+    }))
+}
+
+#[test]
+fn test_an_object_argument_with_expr_members_passes_by_its_literal_members() {
+    let document = focus_call(json!({
+        "train_id": "main",
+        "ra": { "$expr": "session.target_ra" },
+        "dec": { "$expr": "session.target_dec" },
+        "duration": "5s"
+    }));
+    assert_eq!(findings(&document, &[focus_train_spec()]), vec![]);
+}
+
+#[test]
+fn test_a_literal_member_of_an_object_argument_is_type_checked() {
+    let document = focus_call(json!({
+        "train_id": 7,
+        "ra": { "$expr": "session.target_ra" },
+        "dec": 1.5,
+        "duration": "5s"
+    }));
+    let found = findings(&document, &[focus_train_spec()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "/root/args/center/train_id");
+}
+
+#[test]
+fn test_an_object_argument_missing_a_required_member_is_reported() {
+    let document = focus_call(json!({
+        "train_id": "main",
+        "ra": { "$expr": "session.target_ra" },
+        "duration": "5s"
+    }));
+    assert_eq!(
+        findings(&document, &[focus_train_spec()]),
+        vec![(
+            "/root/args/center".to_owned(),
+            "argument `center` of tool `focus_train` requires member `dec`".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn test_an_undeclared_expr_member_of_a_closed_object_argument_is_reported() {
+    let document = focus_call(json!({
+        "train_id": "main",
+        "ra": { "$expr": "session.target_ra" },
+        "dec": 1.5,
+        "duration": "5s",
+        "decc": { "$expr": "session.target_dec" }
+    }));
+    assert_eq!(
+        findings(&document, &[focus_train_spec()]),
+        vec![(
+            "/root/args/center/decc".to_owned(),
+            "argument `center` of tool `focus_train` has no member `decc`".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn test_an_object_argument_whose_schema_is_no_one_object_is_checked_by_name_only() {
+    let catalog = [spec(
+        "focus_train",
+        json!({
+            "type": "object",
+            "properties": {
+                "train_id": { "type": "string" },
+                "center": { "anyOf": [{ "type": "object" }, { "type": "string" }] }
+            },
+            "additionalProperties": false
+        }),
+    )];
+    let document = focus_call(json!({ "ra": { "$expr": "session.target_ra" }, "dec": "x" }));
+    assert_eq!(findings(&document, &catalog), vec![]);
 }

@@ -1,12 +1,11 @@
-//! Reference-value tests: compare `ErfarsEphemeris` against canonical
-//! Astropy-computed values committed under `refvals/*.json`.
+//! Reference-value tests: compare `ErfarsEphemeris`'s `alt_az` against
+//! Astropy's values in `refvals/*.json`, within 1e-4°, and its
+//! `moon_position`'s alt/az against Astropy's topocentric Moon, within 10″.
 //!
-//! The JSON files are produced by hand via `refvals/gen.py` (see the
-//! README in that directory). If no JSON files are present (e.g. on a
-//! fresh checkout where the contributor has not yet run the script),
-//! the test is a no-op — the unit tests in the crate cover correctness;
-//! these tests cover *cross-validation* against an independent
-//! implementation.
+//! `refvals/gen.py`, run by hand, writes those files, and they are
+//! committed (see the README in that directory). The test cross-validates
+//! the crate against an independent implementation, which the unit tests
+//! do not, and fails when it finds no file to check.
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
 #![allow(
@@ -52,6 +51,11 @@ struct TargetEntry {
 }
 
 #[derive(Debug, Deserialize)]
+struct MoonRef {
+    alt_az: AltAzRef,
+}
+
+#[derive(Debug, Deserialize)]
 struct SiteRef {
     latitude_degrees: f64,
     longitude_degrees: f64,
@@ -63,57 +67,72 @@ struct RefvalsFile {
     time_utc: String,
     time_label: String,
     targets: HashMap<String, TargetEntry>,
+    moon: MoonRef,
 }
 
+/// `refvals/`, under the crate's directory as the test runs: Cargo sets
+/// `CARGO_MANIFEST_DIR` for the test, and Bazel sets it to the crate's
+/// path in the test's runfiles.
 fn refvals_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("refvals")
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+        .join("refvals")
+}
+
+/// Every `refvals/*.json`, parsed, or why not: an error names the file,
+/// and finding none is an error too.
+fn load_refvals() -> Result<Vec<RefvalsFile>, String> {
+    let dir = refvals_dir();
+    let files = fs::read_dir(&dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .map(|path| {
+            let body = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_str(&body).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .collect::<Result<Vec<RefvalsFile>, String>>()?;
+    if files.is_empty() {
+        return Err(format!(
+            "no refvals/*.json in {}: run refvals/gen.py and commit its output",
+            dir.display()
+        ));
+    }
+    Ok(files)
+}
+
+/// Great-circle angle between two alt/az directions, in degrees, by the
+/// haversine formula, which keeps its precision at small angles.
+fn separation_degrees(alt1: f64, az1: f64, alt2: f64, az2: f64) -> f64 {
+    let (p1, p2) = (alt1.to_radians(), alt2.to_radians());
+    let half_dp = (p2 - p1) / 2.0;
+    let half_dl = (az2 - az1).to_radians() / 2.0;
+    let h = half_dp.sin().powi(2) + p1.cos() * p2.cos() * half_dl.sin().powi(2);
+    2.0 * h.sqrt().asin().to_degrees()
 }
 
 #[test]
 fn alt_az_matches_astropy_within_tight_tolerance() {
     // Astropy uses ERFA internally and `gen.py` passes the same
-    // 1013.25 mbar / 10 °C / 50 % / 0.55 µm refraction model that
-    // `ErfarsEphemeris` hard-codes, so end-to-end agreement should
-    // be near-perfect. 1e-4 ° = 0.36″ is well below any meaningful
-    // pointing tolerance and far above the f64 numerical noise the
-    // two paths could plausibly accumulate; tighter than this would
-    // start tripping on the last bit of double-precision rounding.
+    // 1013.25 mbar / 10 °C / 50 % / 0.55 µm refraction model, and the same
+    // zero ΔUT1 and polar motion, that `ErfarsEphemeris` hard-codes; the
+    // committed values agree with ERFA to about 1e-11°. 1e-4° = 0.36″ is
+    // far below any pointing tolerance, and its margin over that agreement
+    // is room for an Astropy or ERFA point release to move the last digits.
     const ALT_TOL_DEG: f64 = 1e-4;
     const AZ_TOL_DEG: f64 = 1e-4;
 
-    let dir = refvals_dir();
-    let entries: Vec<_> = match fs::read_dir(&dir) {
-        Ok(it) => it
-            .filter_map(Result::ok)
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-            })
-            .collect(),
-        Err(_) => return, // refvals dir absent — nothing to check
-    };
-
-    if entries.is_empty() {
-        // Treat empty refvals/ as a soft skip. The README documents the
-        // gen.py workflow; CI relying solely on this assertion would
-        // hide refvals erosion. An audit gate that fails if entries==0
-        // for *too long* belongs in the project plan tracking, not in
-        // a unit test.
-        eprintln!("no refvals/*.json present at {dir:?} — run refvals/gen.py to populate");
-        return;
-    }
-
     let eph = ErfarsEphemeris::new();
-    for entry in entries {
-        let body = fs::read_to_string(entry.path()).unwrap();
-        let refs: RefvalsFile = serde_json::from_str(&body).unwrap();
+    for refs in load_refvals().unwrap() {
         let site = Site::new(refs.site.latitude_degrees, refs.site.longitude_degrees).unwrap();
         let when: DateTime<Utc> = refs.time_utc.parse().unwrap();
         for (name, target) in refs.targets {
-            // Sun + Moon entries embed their own ICRS in the file —
-            // for fixed stars that's just the catalog entry. Either
-            // way the trait's alt_az takes ICRS as given.
+            // Each entry carries the catalog ICRS place `gen.py` gave
+            // Astropy, which the trait's alt_az takes as given.
             let coords = IcrsCoord {
                 ra_hours: target.ra_hours,
                 dec_degrees: target.dec_degrees,
@@ -136,5 +155,42 @@ fn alt_az_matches_astropy_within_tight_tolerance() {
                 target.alt_az.azimuth_degrees
             );
         }
+    }
+}
+
+#[test]
+fn moon_alt_az_matches_astropy_de440s_within_10_arcsec() {
+    // `gen.py` takes the Moon from JPL's DE440s, seen from the site, so the
+    // disagreement here is algorithmic: `Moon98` is a truncated lunar
+    // theory, and agrees with DE440s to about 4″ at these times. 10″ leaves
+    // room for that, and is far below the Moon's parallax, which moves it by
+    // at least half a degree at every one of these times.
+    const TOL_ARCSEC: f64 = 10.0;
+
+    let eph = ErfarsEphemeris::new();
+    for refs in load_refvals().unwrap() {
+        let site = Site::new(refs.site.latitude_degrees, refs.site.longitude_degrees).unwrap();
+        let when: DateTime<Utc> = refs.time_utc.parse().unwrap();
+        let ours = eph.moon_position(&site, when).alt_az;
+        let theirs = &refs.moon.alt_az;
+        let off_arcsec = separation_degrees(
+            ours.altitude_degrees,
+            ours.azimuth_degrees,
+            theirs.altitude_degrees,
+            theirs.azimuth_degrees,
+        ) * 3600.0;
+        assert!(
+            off_arcsec < TOL_ARCSEC,
+            "Moon {off_arcsec:.2}\" from Astropy at {} ({}), lat {} lon {}: \
+             erfars alt {:.5}° az {:.5}°, astropy alt {:.5}° az {:.5}°",
+            refs.time_label,
+            refs.time_utc,
+            refs.site.latitude_degrees,
+            refs.site.longitude_degrees,
+            ours.altitude_degrees,
+            ours.azimuth_degrees,
+            theirs.altitude_degrees,
+            theirs.azimuth_degrees
+        );
     }
 }

@@ -11,6 +11,8 @@
 //!   and stays open until `shutdown()`. `Hooks::on_last_disconnect` runs
 //!   once on the cold start and on every 1→0, and the port stays open.
 //!   `Hooks::shutdown` runs once from `shutdown()`.
+//! - A cold `start()` runs `Hooks::on_cold_start` after the no-client
+//!   assertion and before the publish, and nothing else runs it.
 //!
 //! The reconnect supervisor and `reconnect_now` have their own file,
 //! `reconnect.rs`.
@@ -45,8 +47,9 @@ use std::time::Duration;
 use common::{
     build_with_factory_and_hooks, handshake_tolerating_a_wire_failure,
     last_disconnect_panicking_on, shutdown_failing_on_the_wire, shutdown_panicking,
-    while_open_constructor_panicking_on, yield_briefly, CountingHooks, ExclusiveFactory,
-    FactoryConfig, ParkingHandshake, ProgrammableFactory, SafetyStopHooks, WhileOpenHooks,
+    while_open_constructor_panicking_on, yield_briefly, ColdStartHooks, CountingHooks,
+    ExclusiveFactory, FactoryConfig, ParkingHandshake, ProgrammableFactory, SafetyStopHooks,
+    WhileOpenHooks,
 };
 use rusty_photon_shared_transport::TransportFactory;
 
@@ -75,6 +78,35 @@ async fn start_opens_transport_and_runs_handshake() {
         "start() must run the handshake exactly once"
     );
     assert!(st.is_available());
+}
+
+#[tokio::test]
+async fn the_mode_reads_service_lifetime_only_once_a_start_has_published() {
+    let cfg = FactoryConfig::failing();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+    assert!(!st.is_service_lifetime(), "no start has run yet");
+
+    st.start().await.unwrap_err();
+    assert!(
+        !st.is_service_lifetime(),
+        "a start that failed published nothing"
+    );
+
+    cfg.set_fail(false);
+    let lazy = st.acquire().await.unwrap();
+    assert!(!st.is_service_lifetime(), "a lazy open is not a start");
+    lazy.close().await.unwrap();
+
+    st.start().await.unwrap();
+    assert!(st.is_service_lifetime());
+
+    st.shutdown().await.unwrap();
+    assert!(
+        st.is_service_lifetime(),
+        "a shutdown keeps the mode, so a later acquire refuses"
+    );
 }
 
 #[tokio::test]
@@ -1327,4 +1359,197 @@ async fn a_session_that_outlives_shutdown_cannot_reach_the_closed_conduit() {
     // detached, so letting it fall off the end here would leave the
     // teardown running against a runtime already going away.
     session.close().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The cold-start hook
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_cold_start_hook_runs_after_the_no_client_assertion_and_before_the_publish() {
+    // The no-client assertion keeps its place, so what the startup
+    // gate guarantees holds with a cold-start hook too; and the hook
+    // runs before the poll task, which is spawned after the publish,
+    // so no client can have commanded anything it acts on.
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::default();
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+
+    st.start().await.unwrap();
+    yield_briefly().await;
+
+    assert_eq!(cold.journal(), ["last-disconnect", "cold-start", "poll"]);
+    assert_eq!(
+        cold.reached_the_wire.load(Ordering::SeqCst),
+        1,
+        "the hook runs on the live conduit the start opened"
+    );
+    assert!(st.is_available());
+
+    st.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cold_start_hook_failing_on_the_wire_fails_the_start_with_nothing_published() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::failing_on_the_wire(cfg.fail_recvs.clone());
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+
+    let refused = st.start().await.unwrap_err();
+
+    assert!(
+        refused
+            .to_string()
+            .contains("the cold-start state did not land on the fresh conduit"),
+        "the caller must be told the link failed under the hook, got: {refused}"
+    );
+    assert!(!st.is_available(), "nothing is published");
+    assert!(!st.is_service_lifetime());
+    assert_eq!(
+        cfg.dropped_count().await,
+        1,
+        "the conduit is closed, so the port is free for the next try"
+    );
+    assert_eq!(cold.journal(), ["last-disconnect", "cold-start"]);
+}
+
+#[tokio::test]
+async fn a_cold_start_hook_that_refuses_fails_the_start_in_the_other_wording() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::default().refusing();
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+
+    let refused = st.start().await.unwrap_err();
+
+    assert_eq!(
+        cold.reached_the_wire.load(Ordering::SeqCst),
+        1,
+        "the hook's request completed: this is the verdict's path, not the wire's"
+    );
+    assert!(
+        refused.to_string().contains(
+            "the cold-start state was not asserted on the fresh conduit \
+             and no request failed on the wire"
+        ),
+        "got: {refused}"
+    );
+    assert!(!st.is_available(), "nothing is published");
+    assert_eq!(cfg.dropped_count().await, 1, "the conduit is closed");
+}
+
+#[tokio::test]
+async fn a_failed_cold_start_hook_leaves_the_safety_debt_alone() {
+    // The debt is the no-client state's, and that assertion landed. An
+    // open after the failed start is a client's connect, owes no
+    // replay, and is no start either.
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::default().refusing();
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+    st.start().await.unwrap_err();
+
+    let client = st.acquire().await.unwrap();
+
+    assert_eq!(
+        cold.last_disconnects.load(Ordering::SeqCst),
+        1,
+        "the lazy open replays nothing: no stop is owed"
+    );
+    assert_eq!(
+        cold.cold_starts.load(Ordering::SeqCst),
+        1,
+        "and runs no cold-start hook"
+    );
+    assert_eq!(client.request(b"ping".to_vec()).await.unwrap(), b"ping");
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_panicking_cold_start_hook_unwinds_out_of_start_with_nothing_published() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::default().panicking();
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+
+    let starting = std::sync::Arc::clone(&st);
+    let outcome = tokio::spawn(async move { starting.start().await }).await;
+
+    assert!(
+        outcome.unwrap_err().is_panic(),
+        "the panic unwinds out of start()"
+    );
+    assert!(!st.is_available(), "nothing is published");
+    assert!(!st.is_service_lifetime());
+    assert!(!st.is_reconnecting(), "and no retry is promised");
+    assert_eq!(
+        cfg.dropped_count().await,
+        1,
+        "the unwind drops the conduit, which nothing else holds yet"
+    );
+}
+
+#[tokio::test]
+async fn the_cold_start_hook_runs_on_every_cold_start_and_nowhere_else() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::default();
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+
+    st.start().await.unwrap();
+    assert_eq!(cold.cold_starts.load(Ordering::SeqCst), 1);
+
+    // A client's connect, its requests and its release.
+    let client = st.acquire().await.unwrap();
+    client.request(b"ping".to_vec()).await.unwrap();
+    client.close().await.unwrap();
+    // A reconnect.
+    st.reconnect_now().await.unwrap();
+    // A shutdown.
+    st.shutdown().await.unwrap();
+    assert_eq!(
+        cold.cold_starts.load(Ordering::SeqCst),
+        1,
+        "an acquire, a release, a reconnect and a shutdown are not a start"
+    );
+    assert_eq!(
+        cold.last_disconnects.load(Ordering::SeqCst),
+        3,
+        "while the no-client state was asserted at the start, the release and the reconnect"
+    );
+
+    st.start().await.unwrap();
+    assert_eq!(
+        cold.cold_starts.load(Ordering::SeqCst),
+        2,
+        "the next cold start runs it again"
+    );
+    st.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn neither_a_lazy_open_nor_a_promotion_runs_the_cold_start_hook() {
+    // A lazy 0→1 is a client's connect, and a promotion's conduit may
+    // have that client on it.
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let cold = ColdStartHooks::default();
+    let st = build_with_factory_and_hooks(factory, cold.hooks());
+
+    let client = st.acquire().await.unwrap();
+    st.start().await.unwrap();
+
+    assert_eq!(cold.cold_starts.load(Ordering::SeqCst), 0);
+
+    client.close().await.unwrap();
+    st.shutdown().await.unwrap();
 }

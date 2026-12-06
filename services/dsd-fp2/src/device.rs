@@ -87,6 +87,15 @@ impl Device for DsdFp2Device {
     }
 
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
+        if connected {
+            // The manager runs the start the one at startup left undone
+            // (the panel unpowered then), and refuses while the supervisor
+            // recovers a lost panel, so a connect that succeeds reads back
+            // as connected. It runs before the slot's lock is taken, so
+            // `Connected` reads do not wait on a start's open and
+            // handshake; `?` does DsdFp2Error → ASCOMError via error.rs.
+            self.manager.ensure_serving().await?;
+        }
         // Hold the write lock across the entire check-and-modify so two
         // concurrent `Connected=true` requests for this device can't both
         // observe `session.is_none()`, both call `transport.acquire()`,
@@ -489,6 +498,83 @@ mod mock_tests {
         assert!(!device.connected().await.unwrap());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn connected_answers_while_a_connect_runs_the_start() {
+        use crate::codec::Fp2Codec;
+        use rusty_photon_shared_transport::{Codec as _, TransportFactory};
+        use transport_doubles::HoldingFactory;
+
+        let factory = Arc::new(HoldingFactory::new(MockTransportFactory::default()));
+        let dyn_factory: Arc<dyn TransportFactory> = Arc::<HoldingFactory<_>>::clone(&factory);
+        let manager = FlatPanelManager::new(&test_config(), dyn_factory);
+        let device = Arc::new(DsdFp2Device::new(test_cover_calibrator(), manager));
+
+        // No start at startup: the connect runs it, and its handshake is
+        // held on the wire.
+        factory.hold_next_reply_to(Fp2Codec.encode(&Command::GetFirmware));
+        let connecting = tokio::spawn({
+            let device = Arc::clone(&device);
+            async move { device.set_connected(true).await }
+        });
+        factory.reply_held().await;
+
+        // On the paused clock the deadline fires as soon as every task
+        // waits, so a read queued behind the start fails here at once.
+        let connected = tokio::time::timeout(Duration::from_secs(1), device.connected())
+            .await
+            .expect("Connected waited on the start a connect is running")
+            .unwrap();
+        assert!(!connected, "the connect has not finished");
+
+        factory.release_reply();
+        connecting.await.unwrap().unwrap();
+        assert!(device.connected().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_connect_while_a_lost_panel_reconnects_is_refused_and_the_held_session_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let power_file = dir.path().join("panel-power");
+        std::fs::write(&power_file, b"").unwrap();
+        let factory = MockTransportFactory::default().with_power_file(&power_file);
+        let manager = FlatPanelManager::new(&test_config(), Arc::new(factory));
+        manager
+            .transport()
+            .set_reconnect_interval(Duration::from_millis(50))
+            .await;
+        let device = DsdFp2Device::new(test_cover_calibrator(), Arc::clone(&manager));
+        device.set_connected(true).await.unwrap();
+
+        // The panel loses its power, and the next command fails on the
+        // wire; the supervisor takes up the lost link.
+        std::fs::remove_file(&power_file).unwrap();
+        device.open_cover().await.unwrap_err();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !manager.transport().is_reconnecting() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the supervisor never took up the lost panel");
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+        assert!(!device.connected().await.unwrap());
+
+        // Power back: the supervisor's next attempt recovers the link, and
+        // the session the device held reads connected with no new connect.
+        std::fs::write(&power_file, b"").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !device.connected().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the held session never read connected again");
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn set_connected_is_idempotent() {
         let (device, _) = make_device();
@@ -708,7 +794,7 @@ mod mock_tests {
     }
 
     #[tokio::test]
-    async fn the_config_actions_are_gone() {
+    async fn no_action_is_offered_and_config_get_is_not_implemented() {
         let (device, _reload, _dir, _path) = device_with_setup_pages(test_config());
         assert_eq!(
             device.supported_actions().await.unwrap(),

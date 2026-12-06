@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{
     start_rp, write_temp_config_file, CameraConfig, FilterWheelConfig, FocuserConfig, GuiderConfig,
     GuiderStub, McpTestClient, MountConfig, OmniSimHandle, OpticalTrainConfig, WebhookReceiver,
@@ -27,8 +28,8 @@ use crate::world::{build_focus_model_config, FocusModelWorld};
 /// The registration name rp knows the provider by.
 const PROVIDER_NAME: &str = "focus-model";
 
-/// The tools the provider offers; the registration ungates all eight
-/// (docs/services/focus-model.md § Registration in rp).
+/// The tools the provider offers (docs/services/focus-model.md
+/// § Registration in rp).
 const PROVIDER_TOOLS: [&str; 8] = [
     "focus_train",
     "determine_filter_offsets",
@@ -40,8 +41,12 @@ const PROVIDER_TOOLS: [&str; 8] = [
     "reset_focus_model",
 ];
 
+/// The two the registration leaves gated: they re-centre the target
+/// after a sweep through the guide camera, which slews the mount.
+const GATED_TOOLS: [&str; 2] = ["focus_train", "determine_filter_offsets"];
+
 /// The rp tools the provider calls — the registration's `requires_tools`.
-const REQUIRED_RP_TOOLS: [&str; 15] = [
+const REQUIRED_RP_TOOLS: [&str; 17] = [
     "get_train_info",
     "get_refocus_plan",
     "get_focuser_position",
@@ -54,7 +59,9 @@ const REQUIRED_RP_TOOLS: [&str; 15] = [
     "get_guiding_stats",
     "pause_guiding",
     "resume_guiding",
-    "auto_focus",
+    "stop_guiding",
+    "start_guiding",
+    "center_on_target",
     "acquire_train_lease",
     "release_train_lease",
 ];
@@ -91,6 +98,13 @@ const fn focuser_microns_per_step(world: &mut FocusModelWorld, microns: f64) {
 #[given(expr = "the train is configured with an obstruction of {float} mm")]
 const fn train_obstruction(world: &mut FocusModelWorld, obstruction_mm: f64) {
     world.obstruction_mm_for_train = Some(obstruction_mm);
+}
+
+/// An aperture in place of the reference train's 100 mm, which moves
+/// the focal ratio of its 500 mm focal length.
+#[given(expr = "the train is configured with an aperture of {float} mm")]
+const fn train_aperture(world: &mut FocusModelWorld, aperture_mm: f64) {
+    world.configured_aperture_mm = Some(aperture_mm);
 }
 
 #[given(expr = "the filter wheel's {string} filter is configured at {int} nm")]
@@ -297,6 +311,28 @@ async fn rp_with_train_without_wheel(world: &mut FocusModelWorld) {
 }
 
 #[given(
+    "rp is running with a focus train whose filter wheel rp cannot reach and focus-model registered as a tool provider"
+)]
+async fn rp_with_unreachable_wheel(world: &mut FocusModelWorld) {
+    configure_rig(world, Some(APERTURE_MM));
+    // The wheel stays in the train and its names in rp's config, so
+    // get_train_info reports it as it reports a reachable one; only a
+    // read of it fails, as a powered-off wheel's does.
+    for wheel in &mut world.filter_wheels {
+        wheel.alpaca_url = "not-a-url".to_string();
+    }
+    push_train(
+        world,
+        vec![
+            "main-fw".to_string(),
+            "main-focuser".to_string(),
+            "main-cam".to_string(),
+        ],
+    );
+    start_provider_then_rp(world).await;
+}
+
+#[given(
     "rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider"
 )]
 async fn rp_with_shared_focuser(world: &mut FocusModelWorld) {
@@ -335,7 +371,6 @@ fn push_offline_guiding_train(world: &mut FocusModelWorld, devices: Vec<String>)
         focal_length_mm: None,
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
     // Guiding is mount-scoped, so the guider block needs a mount; it
     // is never actuated by these scenarios.
@@ -488,6 +523,23 @@ fn tool_list_includes(world: &mut FocusModelWorld, tool: String) {
     assert!(tools.contains(&tool), "tool list lacks {tool}: {tools:?}");
 }
 
+#[then(expr = "the safety status should list {string} as gated")]
+async fn safety_status_lists_gated(world: &mut FocusModelWorld, tool: String) {
+    ensure_mcp_client(world).await;
+    let status = world
+        .mcp()
+        .call_tool("get_safety_status", serde_json::json!({}))
+        .await
+        .expect("get_safety_status must answer whatever the conditions");
+    let gated = status["gated"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no gated array in {status}"));
+    assert!(
+        gated.iter().any(|t| t == &tool),
+        "{tool} is not in the gated list: {status}"
+    );
+}
+
 #[then(expr = "the safety status should not list {string} as gated")]
 async fn safety_status_does_not_list_gated(world: &mut FocusModelWorld, tool: String) {
     ensure_mcp_client(world).await;
@@ -603,6 +655,12 @@ fn stub_resume_request(world: &mut FocusModelWorld) {
     assert!(!resumes.is_empty(), "the stub received no resume request");
 }
 
+#[then("the stub guider should not have received a stop request")]
+fn stub_no_stop(world: &mut FocusModelWorld) {
+    let stops = world.guider().requests_to("/guiding/stop");
+    assert!(stops.is_empty(), "the guider was stopped: {stops:?}");
+}
+
 #[then("the stub guider should not have received a pause request")]
 fn stub_no_pause_request(world: &mut FocusModelWorld) {
     let pauses = world.guider().requests_to("/guiding/pause");
@@ -661,7 +719,9 @@ async fn seed(world: &mut FocusModelWorld, record: FocusRecord) {
 }
 
 /// The reference rig: camera `main-cam`, focuser `main-focuser` and
-/// filter wheel `main-fw` (Luminance, Ha), all on the simulator.
+/// filter wheel `main-fw` (Luminance, Ha), all on the simulator. A
+/// train with an aperture takes the one the scenario configured, when
+/// it configured one.
 fn configure_rig(world: &mut FocusModelWorld, aperture_mm: Option<f64>) {
     let alpaca_url = world.omnisim_url();
     world.cameras.push(CameraConfig {
@@ -686,7 +746,8 @@ fn configure_rig(world: &mut FocusModelWorld, aperture_mm: Option<f64>) {
         backlash: None,
         microns_per_step: world.focuser_microns_per_step,
     });
-    world.aperture_mm_for_train = aperture_mm;
+    world.aperture_mm_for_train =
+        aperture_mm.map(|reference| world.configured_aperture_mm.unwrap_or(reference));
 }
 
 fn push_train(world: &mut FocusModelWorld, devices: Vec<String>) {
@@ -699,20 +760,16 @@ fn push_train(world: &mut FocusModelWorld, devices: Vec<String>) {
         focal_length_mm: Some(FOCAL_LENGTH_MM),
         default_position_angle_degrees: None,
         devices,
-        auto_focus: None,
     });
 }
 
-/// Start focus-model, then rp with it registered. rp's port is
-/// reserved first (testing.md §5.1: a band port probed by connect,
-/// never a bind-and-drop) so the provider's config can name rp's MCP
+/// Start focus-model, then rp with it registered. rp's relay starts
+/// first (testing.md §5.1) so the provider's config can name rp's MCP
 /// URL before rp exists.
 pub async fn start_provider_then_rp(world: &mut FocusModelWorld) {
-    let rp_port = bdd_infra::reserved_test_port_async().await;
-    world.rp_port = Some(rp_port);
-
+    let relay = RestartRelay::start().await;
     let mut config = build_focus_model_config(
-        &format!("http://127.0.0.1:{rp_port}/mcp"),
+        &format!("{}/mcp", relay.base_url()),
         &world.store_path_string(),
     );
     for (key, value) in &world.provider_overrides {
@@ -726,6 +783,7 @@ pub async fn start_provider_then_rp(world: &mut FocusModelWorld) {
 
     let gate: serde_json::Map<String, Value> = PROVIDER_TOOLS
         .iter()
+        .filter(|tool| !GATED_TOOLS.contains(tool))
         .map(|tool| ((*tool).to_string(), Value::String("none".to_string())))
         .collect();
     world.plugin_configs.push(serde_json::json!({
@@ -738,7 +796,10 @@ pub async fn start_provider_then_rp(world: &mut FocusModelWorld) {
     }));
 
     let rp_config = world.build_rp_config();
-    world.rp = Some(start_rp(&rp_config).await);
+    let rp = start_rp(&rp_config).await;
+    relay.forward_to(rp.port());
+    world.rp_relay = Some(relay);
+    world.rp = Some(rp);
     assert!(
         world.wait_for_rp_healthy().await,
         "rp did not become healthy within timeout"

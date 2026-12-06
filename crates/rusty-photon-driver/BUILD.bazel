@@ -10,7 +10,6 @@ _INTRA_WORKSPACE_DEPS = [
     "//crates/rusty-photon-config:rusty-photon-config",
     "//crates/rusty-photon-service-lifecycle:rusty-photon-service-lifecycle",
     "//crates/rusty-photon-setup:rusty-photon-setup",
-    "//crates/rusty-photon-shared-transport:rusty-photon-shared-transport",
 ]
 
 # `claims` (the camera drivers' device claims) is on in every Bazel build:
@@ -46,7 +45,10 @@ rust_test(
     deps = _INTRA_WORKSPACE_DEPS + all_crate_deps(
         normal = True,
         normal_dev = True,
-    ),
+    ) + [
+        # The tests expand `driver_error!`, which names it in the expanding crate.
+        "//crates/rusty-photon-shared-transport",
+    ],
 )
 
 # No rust_doc_test here. On Windows this crate's rustdoc arguments are long

@@ -6,7 +6,7 @@
 // to leave the link out (docs/services/svbony-camera.md "Native dependency &
 // build gating"). Bazel's builds always leave it out.
 //
-// The SDK carries no license grant, so nothing we ship bundles it (ADR-018).
+// The SDK carries no license grant, so nothing we ship bundles it.
 // Its FFI is written by hand, with no bindgen, so it needs no libclang, and
 // it needs libusb-1.0 and no libudev: readelf -d of the vendored blobs shows
 // undefined libusb_* symbols and no NEEDED entry for libusb at all, which the
@@ -36,11 +36,12 @@
 // Windows takes SVBony's own SDK, whose download from svbony.com sits behind
 // a CAPTCHA, and INDI's packaging has no Windows build. CI fetches the
 // operator's copy of the vendor zip from the project's private mirror,
-// token-gated on every request and never republished (ADR-018 §7,
-// tools/private-mirror-worker/), and checks it against the SHA-256 of the
-// vendor's original: the mirror is trusted for availability, not integrity.
-// So the zip goes into no cache, which a fork's pull request could restore,
-// and the developer's install offers no Windows SDK.
+// token-gated on every request and never republished
+// (docs/services/svbony-camera.md "Windows", tools/private-mirror-worker/),
+// and checks it against the SHA-256 of the vendor's original: the mirror is
+// trusted for availability, not integrity. So the zip goes into no cache,
+// which a fork's pull request could restore, and the developer's install
+// offers no Windows SDK.
 
 import { copyFile, mkdir, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -137,8 +138,7 @@ export function resolve({ runner, server = 'https://github.com' }) {
 
 /**
  * The INDI repository's files through GitHub's raw links, and the private
- * mirror, with retries for a 429 or a timeout, as curl's --retry 3
- * --retry-delay 2 had them.
+ * mirror, with retries for a 429 or a timeout.
  */
 export const DOWNLOAD = { attempts: 4, delayMs: 2_000 };
 
@@ -225,8 +225,7 @@ export async function fetchWindows([asset], lib, { token, download: options, run
   if (!token) {
     throw new Error(
       'windows-mirror-token is empty. Pass the PRIVATE_MIRROR_TOKEN repository secret, or, in a job that can build ' +
-        'without the real link, such as a fork\'s, skip install-svbony-sdk and set SVBONY_SKIP_NATIVE_LINK=1 instead ' +
-        '(ADR-018 §7)',
+        'without the real link, such as a fork\'s, skip install-svbony-sdk and set SVBONY_SKIP_NATIVE_LINK=1 instead',
     );
   }
   setSecret(token);
@@ -328,7 +327,7 @@ export async function installAt(dir, { runner, assets }, { download: options, ru
   const { suffix, windows } = forRunner(RUNNERS, runner, 'The SVBony SDK');
   if (windows) {
     throw new Error(
-      "the SVBony SDK for Windows comes from the project's private mirror, which developers are not given (ADR-018 §7). " +
+      "the SVBony SDK for Windows comes from the project's private mirror, which developers are not given. " +
         `Download SVBony's SDK for Windows, v${WINDOWS_SDK_VERSION}, from svbony.com, unpack it, and point SVBONY_SDK_LIB_DIR ` +
         `at its ${WINDOWS_LIB.join('\\')} folder, which a binary that loads the DLL also needs on PATH`,
     );

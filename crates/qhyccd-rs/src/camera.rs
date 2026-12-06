@@ -2170,6 +2170,11 @@ impl Camera {
                     // Position carried as its hex-ASCII code (see `cfw_slot_to_ascii`),
                     // or the CFW's moving code while the wheel travels; reading
                     // advances the simulated move one poll toward the target.
+                    // A wheel with no power reads as one in transit, as the
+                    // Windows SDK reports a homing CFW.
+                    if !state.cfw_powered() {
+                        return Ok(f64::from(CFW_MOVING_CODE));
+                    }
                     let slot = match state.poll_filter_wheel() {
                         CfwStatus::Moving => return Ok(f64::from(CFW_MOVING_CODE)),
                         CfwStatus::Slot(slot) => slot,
@@ -2181,7 +2186,12 @@ impl Camera {
                     };
                     Ok(f64::from(ascii))
                 }
-                ControlType::CfwSlotsNum => Ok(f64::from(state.config.filter_wheel_slots)),
+                ControlType::CfwSlotsNum => {
+                    if !state.cfw_powered() {
+                        return Err(QHYError::GetParameter { control });
+                    }
+                    Ok(f64::from(state.config.filter_wheel_slots))
+                }
                 ControlType::CurTemp => {
                     if let Some(reading) = state.scripted_temperature() {
                         return reading;
@@ -2388,7 +2398,8 @@ impl Camera {
             }
             state.cfw_plug_asks = state.cfw_plug_asks.saturating_add(1);
             Ok(state.config.filter_wheel_slots > 0
-                && state.cfw_plug_asks > state.config.cfw_plug_misses)
+                && state.cfw_plug_asks > state.config.cfw_plug_misses
+                && state.cfw_powered())
         }
     }
 

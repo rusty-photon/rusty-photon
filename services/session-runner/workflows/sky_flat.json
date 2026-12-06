@@ -1,10 +1,9 @@
 {
   "version": 1,
   "name": "sky-flat",
-  "description": "Twilight sky flats at the zenith: slew to the local sidereal time (declination = site latitude), stop tracking, then per filter capture flats while re-scaling the exposure after every frame against the measured median — the sky, unlike a flat panel, keeps changing. In-band frames count toward the filter's plan; a sky pinned against the operator's exposure bounds drives the twilight-window logic (at dusk a too-bright sky at the floor waits for the sky to dim, a too-dark sky at the ceiling ends the run; at dawn the reactions swap) and the session completes with a partial report rather than failing — partial flats are usable. See docs/services/session-runner.md § sky_flat.json.",
+  "description": "Twilight sky flats at the zenith: slew to the local sidereal time (declination = site latitude), stop tracking, then per filter capture flats while re-scaling the exposure after every frame against the measured median — the sky, unlike a flat panel, keeps changing. In-band frames count toward the filter's plan; a sky pinned against the operator's exposure bounds drives the twilight-window logic (at dusk a too-bright sky at the floor waits for the sky to dim, a too-dark sky at the ceiling ends the run; at dawn the reactions swap) and the session completes with a partial report rather than failing — partial flats are usable. Addressed by optical train: train_id names the imaging train, whose camera and sole filter wheel rp resolves for capture and set_filter, and whose camera get_train_info names for its exposure limits. See docs/services/session-runner.md § sky_flat.json.",
   "parameters": {
-    "camera_id": { "type": "string", "required": true },
-    "filter_wheel_id": { "type": "string", "required": true },
+    "train_id": { "type": "string", "required": true },
     "filters": { "type": "array", "required": true },
     "site_latitude_degrees": { "type": "number", "required": true },
     "ra_offset_hours": { "type": "number", "default": 0 },
@@ -23,9 +22,14 @@
   "root": {
     "sequence": [
       {
+        "id": "train-info",
+        "tool": "get_train_info",
+        "args": { "train_id": { "$expr": "params.train_id" } }
+      },
+      {
         "id": "camera-info",
         "tool": "get_camera_info",
-        "args": { "camera_id": { "$expr": "params.camera_id" } }
+        "args": { "camera_id": { "$expr": "result.camera_id" } }
       },
       {
         "set": {
@@ -39,7 +43,9 @@
       },
       {
         "set": {
-          "session.duration": "clamp(has(session.duration) ? session.duration : seconds(params.initial_duration), session.exp_min, session.exp_max)"
+          "session.duration": "clamp(has(session.duration) ? session.duration : seconds(params.initial_duration), session.exp_min, session.exp_max)",
+          "session.band_low_milli_adu": "round(session.target_adu * (1 - params.tolerance) * 1000)",
+          "session.band_high_milli_adu": "round(session.target_adu * (1 + params.tolerance) * 1000)"
         }
       },
       {
@@ -87,7 +93,7 @@
               {
                 "tool": "set_filter",
                 "args": {
-                  "filter_wheel_id": { "$expr": "params.filter_wheel_id" },
+                  "train_id": { "$expr": "params.train_id" },
                   "filter_name": { "$expr": "params.filters[session.filter_index].name" }
                 }
               },
@@ -107,7 +113,7 @@
                   {
                     "tool": "capture",
                     "args": {
-                      "camera_id": { "$expr": "params.camera_id" },
+                      "train_id": { "$expr": "params.train_id" },
                       "duration": { "$expr": "humantime(session.duration)" },
                       "light_source": "sky"
                     }
@@ -116,9 +122,9 @@
                     "tool": "compute_image_stats",
                     "args": { "document_id": { "$expr": "result.document_id" } }
                   },
-                  { "set": { "session.median_adu": "result.median_adu" } },
+                  { "set": { "session.median_adu": "result.median_adu", "session.median_milli_adu": "round(result.median_adu * 1000)" } },
                   {
-                    "if": "abs(session.median_adu - session.target_adu) / session.target_adu <= params.tolerance",
+                    "if": "session.median_milli_adu >= session.band_low_milli_adu && session.median_milli_adu <= session.band_high_milli_adu",
                     "then": [
                       {
                         "set": {
@@ -142,7 +148,7 @@
                   },
                   {
                     "id": "sky-too-bright",
-                    "if": "session.median_adu > session.target_adu * (1 + params.tolerance) && session.duration <= session.exp_min",
+                    "if": "session.median_milli_adu > session.band_high_milli_adu && session.duration <= session.exp_min",
                     "then": [
                       {
                         "if": "params.dawn == true",
@@ -164,7 +170,7 @@
                   },
                   {
                     "id": "sky-too-dark",
-                    "if": "session.median_adu < session.target_adu * (1 - params.tolerance) && session.duration >= session.exp_max",
+                    "if": "session.median_milli_adu < session.band_low_milli_adu && session.duration >= session.exp_max",
                     "then": [
                       {
                         "if": "params.dawn == true",

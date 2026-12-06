@@ -1,26 +1,60 @@
 //! MCP client for calling rp's built-in tools, built on the standard
-//! `rp-mcp-client` crate (ADR-017): CA-pinned TLS and the observatory
-//! credential over verified HTTPS only.
+//! `rp-mcp-client` crate: CA-pinned TLS and the observatory credential
+//! over verified HTTPS only.
 //!
 //! Unit traps this wrapper normalizes for its callers: rp's `slew`
 //! takes RA in decimal hours while `plate_solve` returns and hints in
 //! decimal degrees. Everything crossing this module's public surface
 //! is degrees; the hours conversion happens here.
+//!
+//! A run's client carries its train lease
+//! (docs/services/polar-align.md § The train lease) on every call that
+//! acts on the train or the mount: `unpark`, `set_tracking`, `slew` and
+//! `capture`. A call `rp` refuses because the lease ended at the unsafe
+//! transition, idle or with a restart of `rp` is sent again under a
+//! fresh lease; a release, or a re-acquire `rp` refuses, is the call's
+//! answer, and ends the run. The cleanup's `abort_slew`, a securing
+//! call, goes whether or not the lease is held.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
+use rp_mcp_client::lease::{Call, Carry, Met, RunLease};
 use rp_mcp_client::{ClientAuthConfig, RpMcpClient};
 use serde::Deserialize;
 use serde_json::Value;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::error::{PolarAlignError, Result};
 use crate::math::WcsMatrix;
 
-/// MCP client for one `rp` session.
+/// How often one call meets the end of the run's lease before it is
+/// answered as a failure.
+const MAX_TAKES: usize = 3;
+
+/// What a call of `tool` does, for the run's lease: `None` for a read,
+/// which carries no lease.
+fn call_kind(tool: &str) -> Option<Call> {
+    match tool {
+        "unpark" | "set_tracking" | "slew" | "capture" => Some(Call::Acting),
+        "abort_slew" => Some(Call::Securing),
+        _ => None,
+    }
+}
+
+/// MCP client for one run's connection to `rp`, carrying the run's
+/// train lease when it has one.
 pub struct McpClient {
     inner: RpMcpClient,
+    lease: Option<Arc<RunLease>>,
+}
+
+/// Result from the `get_train_info` tool, as far as the run reads it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrainInfo {
+    #[serde(default)]
+    pub camera_id: Option<String>,
 }
 
 /// Result from the `capture` tool.
@@ -126,7 +160,7 @@ pub struct DetectedStars {
 
 impl McpClient {
     /// Connect to an MCP server at the given URL, presenting
-    /// `service_auth` per the ADR-017 credential policy.
+    /// `service_auth` only over verified HTTPS.
     ///
     /// # Errors
     ///
@@ -141,20 +175,91 @@ impl McpClient {
         let inner = RpMcpClient::connect(mcp_url, service_auth, ca_cert)
             .await
             .map_err(|e| PolarAlignError::ToolCall(format!("MCP connect: {e}")))?;
-        Ok(Self { inner })
+        Ok(Self { inner, lease: None })
     }
 
-    /// Capture one frame of `duration` on `camera_id`.
+    /// The same client, its calls on the train and the mount made under
+    /// `lease`.
+    #[must_use]
+    pub fn with_lease(mut self, lease: Arc<RunLease>) -> Self {
+        self.lease = Some(lease);
+        self
+    }
+
+    /// Take the run's lease, before anything else is called.
+    ///
+    /// # Errors
+    ///
+    /// `rp`'s refusal, which names the lease that holds the train or
+    /// claims the mount, or a failure to reach `rp`.
+    pub async fn acquire_lease(&self) -> Result<()> {
+        let Some(lease) = self.lease.as_deref().filter(|lease| lease.is_own()) else {
+            return Ok(());
+        };
+        let granted: Result<Value> = self.send("acquire_train_lease", lease.acquire_args()).await;
+        if granted.is_err() {
+            lease.end();
+        }
+        granted.map(|_| ())
+    }
+
+    /// Start the idle window of the run's lease again, while one is held.
+    /// A renewal `rp` refuses is left to the next call.
+    pub async fn renew_lease(&self) {
+        let Some(args) = self.lease.as_deref().and_then(RunLease::renew_args) else {
+            return;
+        };
+        if let Err(e) = self.send::<Value>("renew_train_lease", args).await {
+            debug!(error = %e, "a renewal of the train lease failed");
+        }
+    }
+
+    /// Release the run's lease, the id last sent, whether or not `rp`
+    /// holds it. A release that fails is logged: the lease ends one idle
+    /// window after the run's last call.
+    pub async fn release_lease(&self) {
+        let Some(args) = self.lease.as_deref().and_then(RunLease::release_args) else {
+            return;
+        };
+        if let Err(e) = self.send::<Value>("release_train_lease", args).await {
+            warn!(error = %e, "could not release the train lease; it ends one idle window after the run's last call");
+        }
+    }
+
+    /// Whether the run holds its lease now, or works under none. A run
+    /// that lost it leaves the train and the mount to whoever holds them.
+    #[must_use]
+    pub fn holds_lease(&self) -> bool {
+        self.lease
+            .as_deref()
+            .is_none_or(|lease| matches!(lease.carry(Call::Securing), Carry::Under(_)))
+    }
+
+    /// The camera of `train_id`, as `get_train_info` names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolarAlignError::ToolCall`] if the `get_train_info` call
+    /// fails or its result does not parse as a [`TrainInfo`].
+    pub async fn get_train_info(&self, train_id: &str) -> Result<TrainInfo> {
+        self.call_tool(
+            "get_train_info",
+            serde_json::json!({ "train_id": train_id }),
+        )
+        .await
+    }
+
+    /// Capture one frame of `duration` through `train_id`'s camera.
     ///
     /// # Errors
     ///
     /// Returns [`PolarAlignError::ToolCall`] if the `capture` call fails or
     /// its result does not parse as a [`CaptureResult`].
-    pub async fn capture(&self, camera_id: &str, duration: Duration) -> Result<CaptureResult> {
+    pub async fn capture(&self, train_id: &str, duration: Duration) -> Result<CaptureResult> {
         self.call_tool(
             "capture",
             serde_json::json!({
-                "camera_id": camera_id,
+                "train_id": train_id,
                 "duration": humantime::format_duration(duration).to_string(),
             }),
         )
@@ -357,8 +462,56 @@ impl McpClient {
         .await
     }
 
-    /// Generic helper: call tool, check for errors, deserialize result.
+    /// Call a tool under the run's lease when it acts on the train or the
+    /// mount (see the module docs), check for errors, deserialize.
     async fn call_tool<T: serde::de::DeserializeOwned>(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<T> {
+        let (Some(lease), Some(call)) = (self.lease.as_deref(), call_kind(tool_name)) else {
+            return self.send(tool_name, arguments).await;
+        };
+        for _ in 0..MAX_TAKES {
+            let id = match lease.carry(call) {
+                Carry::Under(id) => id,
+                Carry::Bare => return self.send(tool_name, arguments).await,
+                Carry::Withheld(refusal) => {
+                    return Err(PolarAlignError::LeaseEnded(format!(
+                        "{tool_name}: not sent, the operator who released the train lease holds the devices now: {refusal}"
+                    )));
+                }
+            };
+            let mut carried = arguments.clone();
+            if let Some(map) = carried.as_object_mut() {
+                map.insert("lease_id".to_owned(), Value::String(id.clone()));
+            }
+            let answer = self.send(tool_name, carried).await;
+            let Err(PolarAlignError::ToolCall(message)) = &answer else {
+                return answer;
+            };
+            match lease.meet(message, &id, call) {
+                Met::Answer | Met::Bare => return answer,
+                Met::Ended => return Err(PolarAlignError::LeaseEnded(message.clone())),
+                Met::TakeAgain => {
+                    debug!(tool = tool_name, %message, "the run's train lease ended; taking it again");
+                    let granted: Result<Value> = self
+                        .send("acquire_train_lease", lease.fresh_acquire())
+                        .await;
+                    if let Err(refused) = granted {
+                        lease.end();
+                        return Err(PolarAlignError::LeaseEnded(refused.to_string()));
+                    }
+                }
+            }
+        }
+        Err(PolarAlignError::ToolCall(format!(
+            "{tool_name}: the train lease ended under the call {MAX_TAKES} times running"
+        )))
+    }
+
+    /// Call a tool as given, check for errors, deserialize.
+    async fn send<T: serde::de::DeserializeOwned>(
         &self,
         tool_name: &str,
         arguments: Value,

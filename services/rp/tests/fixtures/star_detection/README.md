@@ -41,8 +41,8 @@ format as the crop above.
   a background whose standard deviation is about 9 ADU, so it lies near the
   detection threshold and fragments there.
   - At `threshold_sigma 8`, `min_area 6` and `max_area 5000`:
-    - The detector reports 32 components, with a median component HFR of
-      1.51 px.
+    - The detector reports 31 components, with a median component HFR of
+      1.55 px.
     - `measure_basic` reports one star, at an aperture HFR of 38.2 px.
   - At `max_area` below about 4600 the star's half-flux disc is larger than
     `max_area`, and `measure_basic` reports no star: the spots on the disc,

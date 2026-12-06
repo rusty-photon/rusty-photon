@@ -89,8 +89,8 @@ it then runs as root, so the config lives under root's home; see
 Configuration below).
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
-`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`) have
-no sensible default config.
+`calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
+`guide-darks`, `ap-mount`) have no sensible default config.
 There is no launchd condition mechanism and none is needed: simply write
 the config first, then `brew services start` it. Started without a
 config they exit immediately and launchd respawn-loops them — harmless,
@@ -98,14 +98,18 @@ but noisy.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`,
 `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-`pa-scops-oag`, `dsd-fp2`, `star-adventurer-gti`)
+`pa-scops-oag`, `star-adventurer-gti`, and the config-gated `ap-mount`)
 validate their hardware eagerly at startup and exit if the device is
 missing — by design, so a broken device is never advertised on the
 network. Until the device is attached (and its path matches the config —
 serial devices appear as `/dev/tty.usbserial-*` / `/dev/cu.*` on macOS),
 launchd respawns the service every ~10 s; it comes up by itself once the
-hardware appears. The cameras and the network-only services serve with no
-hardware attached.
+hardware appears. `dsd-fp2` validates its flat panel at startup too, but
+serves the panel as not connected when that fails, and opens it at a
+client's connect. The cameras and the network-only services serve with no
+hardware attached. `ap-mount` is gated first: without its config it starts nothing;
+once the config exists, a controller that does not answer, over TCP or
+serial, fails its start the same way.
 
 Because brew-installed binaries are downloaded by Homebrew's curl (no
 quarantine xattr) and Rust's linker ad-hoc-signs arm64 binaries, nothing
@@ -148,8 +152,8 @@ there is no `~/.config` here and no `/etc/rusty-photon` symlink. Under
 `sudo brew services` (LaunchDaemon, runs as root) the same path is under
 root's home: `/var/root/Library/Application Support/rusty-photon/`.
 
-The config-gated six are the exception, as on Linux: they never write
-one.
+The config-gated services are the exception, as on Linux: they never
+write one.
 
 To change settings, edit the file and restart (there is no `systemctl
 reload` equivalent under `brew services`; a restart is always safe):
@@ -248,13 +252,18 @@ validation pass.
 **qhy-camera** — QHYCCD's proprietary SDK is linked statically (never
 redistributed as files; the mac SDK embeds the camera firmware images
 *inside* the library, so there is no firmware file to install either). The formula
-depends on Homebrew's `libusb`. **Caveat:** a factory-fresh ("cold") QHY
-camera needs a one-time firmware upload. On Linux that is udev + fxload
-(the firmware-install helper); on macOS the SDK instead exposes in-process
-entry points (`OSXInitQHYCCDFirmware*`), which qhy-camera does not
-call, so a cold camera will not enumerate on a Mac. A camera that has been
-flashed since its last power-cycle (e.g. first plugged into a Linux host,
-or previously used by another macOS app) works normally.
+depends on Homebrew's `libusb`. A "cold" QHY camera — any camera since its
+last power-up — needs its firmware loaded before it shows up as a camera.
+On Linux that is udev + fxload (the firmware-install helper); on macOS the
+SDK does it inside the service: its first initialisation loads every cold
+camera on the bus, and its hot-plug thread loads one plugged in later.
+qhy-camera opens the SDK before it takes its USB scan, so a camera cold at
+start is served by that start, unless it is still coming back from its
+loader when the scan runs; that camera, and one plugged in cold later, is
+served from the next reload, as on Linux
+([qhy-camera.md](services/qhy-camera.md) C0). This is the SDK's code as
+read: no cold camera has yet been plugged into a Mac, and the physical-Mac
+validation pass includes one.
 
 **svbony-camera — not available on macOS today.** indi-3rdparty's
 `libsvbony` packaging ships no `mac_arm64` blob (Intel/`mac64` only), and
@@ -331,7 +340,8 @@ does, with `file://` URLs into a scratch tap and, per service: install →
 `brew test` → `brew services start` → HTTP probe → config self-created →
 stop → uninstall clean — with the same class exceptions as
 `cargo ci verify-packages` (gated services are never started; serial drivers
-verify config + handshake-attempted from the log; the zwo binaries prove
+verify config + handshake-attempted from the log; the guider's probe takes
+a `503` from `/health`, since it names no device yet; the zwo binaries prove
 via `otool` that each loads exactly its own bundled dylib). An interrupted
 run leaves its scratch formulas installed; the next run refuses to start
 and names the commands that remove them. The nightly

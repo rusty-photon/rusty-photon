@@ -521,6 +521,44 @@ fn probe_leaves_the_camera_closed() {
     assert!(!camera.is_open().unwrap());
 }
 
+fn camera_ids(sdk: &Sdk) -> Vec<String> {
+    sdk.cameras()
+        .map(|camera| camera.id().to_string())
+        .collect()
+}
+
+#[test]
+fn rescan_lists_a_camera_that_came_onto_the_bus_after_the_scan() {
+    let mut sdk = Sdk::new_simulated();
+    sdk.add_simulated_camera(SimulatedCameraConfig::default().with_id("FIRST"));
+    sdk.add_simulated_camera_on_rescan(SimulatedCameraConfig::default().with_id("LATE"));
+    assert_eq!(camera_ids(&sdk), ["FIRST"]);
+
+    sdk.rescan().unwrap();
+
+    assert_eq!(camera_ids(&sdk), ["FIRST", "LATE"]);
+}
+
+#[test]
+fn rescan_keeps_a_listed_camera_as_it_is() {
+    // The scan finds the listed camera again: a rescan that took the found
+    // one in its place would list a closed camera, or list it twice.
+    let mut sdk = Sdk::new_simulated();
+    sdk.add_simulated_camera(SimulatedCameraConfig::default().with_id("CAM"));
+    sdk.add_simulated_camera_on_rescan(SimulatedCameraConfig::default().with_id("CAM"));
+    let camera = sdk.cameras().next().unwrap().clone();
+    camera.open().unwrap();
+
+    sdk.rescan().unwrap();
+
+    assert_eq!(camera_ids(&sdk), ["CAM"]);
+    assert!(
+        sdk.cameras().next().unwrap().is_open().unwrap(),
+        "the rescan replaced the open camera"
+    );
+    camera.close().unwrap();
+}
+
 #[test]
 fn probe_opens_only_the_cameras_it_is_given() {
     // The unnamed camera cannot close: a probe that opened it would leave it
@@ -2197,4 +2235,64 @@ fn a_temperature_file_that_holds_no_number_fails_the_read() {
         "unexpected error: {error:?}"
     );
     std::fs::remove_file(&file).unwrap();
+}
+
+/// A wheel whose 12 V is cut drops every command and answers as a CFW that
+/// does not respond; restored, it has homed to slot 0.
+#[test]
+fn a_wheel_without_power_drops_commands_and_has_homed_once_it_returns() {
+    let power = departure_file("cfw_power_cut");
+    let camera = Camera::new_simulated(
+        SimulatedCameraConfig::default()
+            .with_filter_wheel(7)
+            .with_cfw_power_file(&power),
+    );
+    camera.open().unwrap();
+    camera.set_cfw_position(3).unwrap();
+    cfw_arrive(&camera, 3);
+    std::fs::write(&power, b"off").unwrap();
+
+    camera.set_cfw_position(5).unwrap();
+
+    assert_eq!(camera.cfw_position().unwrap(), CfwStatus::Moving);
+    assert!(!camera.is_cfw_plugged_in().unwrap());
+    assert!(camera.cfw_slot_count().is_err());
+    std::fs::write(&power, b"on 1").unwrap();
+    assert_eq!(
+        camera.cfw_position().unwrap(),
+        CfwStatus::Slot(0),
+        "the wheel homed, and the command sent without power was dropped"
+    );
+    assert!(camera.is_cfw_plugged_in().unwrap());
+    assert_eq!(camera.cfw_slot_count().unwrap(), 7);
+    camera.close().unwrap();
+    let _ = std::fs::remove_file(&power);
+}
+
+/// A cut and a restore with no wheel call between them home the wheel too.
+#[test]
+fn a_wheel_whose_power_was_cut_unseen_has_homed() {
+    let power = departure_file("cfw_power_cut_unseen");
+    let camera = Camera::new_simulated(
+        SimulatedCameraConfig::default()
+            .with_filter_wheel(7)
+            .with_cfw_power_file(&power),
+    );
+    camera.open().unwrap();
+    camera.set_cfw_position(3).unwrap();
+    cfw_arrive(&camera, 3);
+
+    std::fs::write(&power, b"off").unwrap();
+    std::fs::write(&power, b"on 1").unwrap();
+
+    assert_eq!(camera.cfw_position().unwrap(), CfwStatus::Slot(0));
+    camera.set_cfw_position(3).unwrap();
+    cfw_arrive(&camera, 3);
+    assert_eq!(
+        camera.cfw_position().unwrap(),
+        CfwStatus::Slot(3),
+        "a restore already read does not home the wheel again"
+    );
+    camera.close().unwrap();
+    let _ = std::fs::remove_file(&power);
 }

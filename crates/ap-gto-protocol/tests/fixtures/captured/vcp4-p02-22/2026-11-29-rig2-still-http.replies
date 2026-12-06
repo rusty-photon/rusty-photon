@@ -1,0 +1,17 @@
+# controller: VCP4-P02-22 (GTOCP4, rig2's Mach 1 GTO)
+# path: http
+# state: still
+# source: APCC Pro's command log on rig2 (not in the repository), its first start after the firmware upgrade, 2026-11-29 18:05:05 to 18:05:08 CST, log lines 0000055 to 0000289, redacted
+# note: the same start, after APCC's :PO#, :RT3#, :RT2# and :RT9#; only the commands of the crate's set are kept: the batch's :GH# and :Gh# (-06:00:00.34#), :GM# (00:00:00.00#), :HRG# (-69*31:38.1#), :HDG# (+239*21:18.4#) and :GP# (00:04:57.57#) are in docs/references/astro-physics-gto-command-set.md
+@ 2026-11-29T18:05:07.938-06:00 APCC's status batch after the park-off and tracking off
+:GOS#	199000271P000039#\x0a
+:GR#	04:03:09.11#\x0a
+:GD#	+89*59:59.0#\x0a
+:pS#	West#\x0a
+:GS#	22:03:08.77#\x0a
+:Rr#	-54148#\x0a
+:Rd#	0#
+@ 2026-11-29T18:05:07.940-06:00 APCC's clock batch
+:GL#	18:05:08.05#\x0a
+:GG#	06:00:00.00#\x0a
+:GC#	11/29/26#
