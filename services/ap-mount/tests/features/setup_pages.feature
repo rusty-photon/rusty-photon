@@ -46,3 +46,33 @@ Feature: Setup pages
     And the page links to the setup page of device "telescope" 0
     When I open the setup page of device "telescope" 0
     Then the page shows an input named "mount.unique_id" with value "5f0a3b8e-6c1d-4e2f-9a7b-1c2d3e4f5a6b"
+
+  # Stage A8: the guard's tables are file-only, drawn with their entries,
+  # and a single value a table replaces is labelled unused.
+
+  @wip
+  Scenario: The mount's page shows the horizon profile read-only with its points
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 0.0, "altitude_degrees": 10.0 },
+        { "azimuth_degrees": 120.0, "altitude_degrees": 25.0 }
+      ]
+      """
+    And a running ap-mount service
+    When I open the setup page of device "telescope" 0
+    Then the page shows no input named "mount.guard.horizon"
+    And the page shows the file-only list "mount.guard.horizon" with an entry showing "120"
+    And the field "mount.guard.min_altitude_degrees" has the hint "unused"
+
+  @wip
+  Scenario: A save keeps a table added to the file by hand
+    Given the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [ { "declination_degrees": 0.0, "west_hours": 1.0, "east_hours": 0.5 } ]
+      """
+    And a running ap-mount service
+    And the bound port is pinned in the configuration file so a reload keeps the address
+    When I submit the setup page of device "telescope" 0 setting "mount.settle_after_slew" to "2s"
+    Then the page reports the configuration was saved and the service is reloading
+    And the configuration file holds "mount.guard.meridian_limits"

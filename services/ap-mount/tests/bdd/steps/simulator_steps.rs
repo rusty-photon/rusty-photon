@@ -8,7 +8,8 @@ use cucumber::{given, then, when};
 use serde_json::{json, Map, Value};
 
 use crate::world::{
-    is_forbidden_on_any_event, is_read, json_value, may_end_park, mount_state, ApMountWorld,
+    hour_angle_and_declination, is_forbidden_on_any_event, is_read, json_value, may_end_park,
+    mount_state, ApMountWorld,
 };
 
 fn table_patch(step: &Step) -> Value {
@@ -34,6 +35,33 @@ fn controller_seeded_with(world: &mut ApMountWorld, step: &Step) {
 #[when("the controller changes with:")]
 async fn controller_changes_with(world: &mut ApMountWorld, step: &Step) {
     world.put_state(&table_patch(step)).await;
+}
+
+/// A tracking mount pointed at `azimuth` and `altitude` from the
+/// simulator's latitude, on the side a goto takes for that hour angle
+/// (`West` east of the meridian), where its counterweights are down and
+/// the meridian limits have nothing to judge.
+#[when(
+    expr = "the controller changes to tracking at azimuth {float} degrees and altitude {float} degrees"
+)]
+async fn controller_changes_to_azimuth_and_altitude(
+    world: &mut ApMountWorld,
+    azimuth: f64,
+    altitude: f64,
+) {
+    let latitude = world.state().await["site_latitude_degrees"]
+        .as_f64()
+        .expect("the simulator reports its latitude");
+    let (ha, dec) = hour_angle_and_declination(azimuth, altitude, latitude);
+    let side = if ha < 0.0 { "west" } else { "east" };
+    world
+        .put_state(&json!({
+            "mount": "tracking",
+            "hour_angle_hours": ha,
+            "declination_degrees": dec,
+            "pier_side": side,
+        }))
+        .await;
 }
 
 #[given(expr = "the controller changes to {string}")]

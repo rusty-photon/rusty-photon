@@ -687,3 +687,22 @@ async fn acquire_mount(handle: &ServiceHandle) -> Arc<dyn Telescope> {
     }
     panic!("ap-mount did not serve Telescope 0 within 30 seconds");
 }
+
+/// The hour angle (hours) and declination (degrees) of the point at
+/// `azimuth` (degrees from north through east) and `altitude` (degrees)
+/// from a site at `latitude` (degrees): east of the meridian reads a
+/// negative hour angle.
+pub fn hour_angle_and_declination(azimuth: f64, altitude: f64, latitude: f64) -> (f64, f64) {
+    let (az, alt, lat) = (
+        azimuth.to_radians(),
+        altitude.to_radians(),
+        latitude.to_radians(),
+    );
+    let dec = (alt.sin() * lat.sin() + alt.cos() * lat.cos() * az.cos())
+        .clamp(-1.0, 1.0)
+        .asin();
+    let cos_ha = ((alt.sin() - lat.sin() * dec.sin()) / (lat.cos() * dec.cos())).clamp(-1.0, 1.0);
+    let ha = cos_ha.acos().to_degrees() / 15.0;
+    let ha = if az.sin() > 0.0 { -ha } else { ha };
+    (ha, dec.to_degrees())
+}

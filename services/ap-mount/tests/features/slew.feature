@@ -125,3 +125,79 @@ Feature: Slews and a goto's reply
     Then Slewing reads "true"
     When 4 seconds pass
     Then Slewing reads "false"
+
+  # Stage A8: a target judged against the horizon profile at its azimuth.
+
+  @wip
+  Scenario: A target below the horizon profile at its azimuth is refused, naming both
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 0.0, "altitude_degrees": 0.0 },
+        { "azimuth_degrees": 90.0, "altitude_degrees": 40.0 },
+        { "azimuth_degrees": 180.0, "altitude_degrees": 0.0 }
+      ]
+      """
+    And a setup-page save reloads the service
+    And a client is connected
+    And the command log is noted
+    When a client slews to a target at azimuth 90.0 degrees and altitude 30.0 degrees
+    Then the request fails with INVALID_VALUE
+    And the error names "horizon"
+    And the controller received nothing but reads since the note
+
+  @wip
+  Scenario: A target above the horizon profile at its azimuth is slewed to
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 0.0, "altitude_degrees": 0.0 },
+        { "azimuth_degrees": 90.0, "altitude_degrees": 40.0 },
+        { "azimuth_degrees": 180.0, "altitude_degrees": 0.0 }
+      ]
+      """
+    And a setup-page save reloads the service
+    And a client is connected
+    When a client slews to a target at azimuth 270.0 degrees and altitude 30.0 degrees
+    Then the request succeeds
+
+  # Stage A8, and A0's capture of the meridian delay's read: the driver
+  # judges a slew under a meridian delay only once it can read one, so
+  # these stay @wip until the simulator answers that read.
+
+  @wip
+  Scenario: Under a meridian delay, a target the controller would take past the east limit is refused
+    Given the controller changes with:
+      | field                | value |
+      | meridian_delay_hours | -2.0  |
+    And the command log is noted
+    When a client slews to hour angle -1.0 h and declination 20.0 degrees
+    Then the request fails with INVALID_OPERATION
+    And the controller received nothing but reads since the note
+
+  @wip
+  Scenario: Under a meridian delay, a target within the east limit is slewed to
+    Given the controller changes with:
+      | field                | value |
+      | meridian_delay_hours | -2.0  |
+    When a client slews to hour angle -0.3 h and declination 20.0 degrees
+    Then the request succeeds
+
+  @wip
+  Scenario: Under a meridian delay, a target that would land in the guard's zone where :pS# reads East is refused
+    Given the configuration sets "mount.guard.meridian_limits" to:
+      """
+      [
+        { "declination_degrees": 0.0, "west_hours": 0.5, "east_hours": 0.5 },
+        { "declination_degrees": 40.0, "west_hours": 2.0, "east_hours": 2.0 }
+      ]
+      """
+    And a setup-page save reloads the service
+    And a client is connected
+    And the controller changes with:
+      | field                | value |
+      | meridian_delay_hours | -2.0  |
+    And the command log is noted
+    When a client slews to hour angle -1.0 h and declination 40.0 degrees
+    Then the request fails with INVALID_OPERATION
+    And the controller received nothing but reads since the note
