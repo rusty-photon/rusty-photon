@@ -1,0 +1,23 @@
+[16:05:18Z] msiexec ADDLOCAL=GuideDarks from rusty-photon-0.1.0+nightly.202612060447.g42b0863-x64.msi
+[16:05:22Z] msiexec exit 0
+[16:05:22Z] wrote C:\ProgramData\rusty-photon\guide-darks.json (rp https://rp.pier2.outthereobservatory.com:11115/mcp, guider https://guider.pier2.outthereobservatory.com:11129)
+[16:05:22Z] hosts: added 127.0.0.1 guide-darks.pier2.outthereobservatory.com
+[16:05:22Z] backup C:\ProgramData\rusty-photon\rp.json.bak-guide-darks-20261206-100518
+[16:05:22Z] rp.json: guide-darks plugin entry added
+[16:05:22Z] guide-darks doctor:
+  rusty-photon-guide-darks doctor 0.1.0 — config: C:\ProgramData\rusty-photon\guide-darks.json
+  summary: 1 ok, 0 warn, 0 fail
+[16:05:23Z] doctor (read-only):
+  rusty-photon-doctor 0.1.0 — mode: packaged, config dir: C:\ProgramData\rusty-photon
+  WARN tls.absent (guide-darks): guide-darks has no server.tls block — it serves plain HTTP
+       fix: run `doctor --fix` to point server.tls at the ACME wildcard pair (services pick it up at next restart)
+  WARN auth.absent (guide-darks): guide-darks has no server.auth block — it answers unauthenticated
+       fix: run `doctor --fix` to mint the observatory credential and turn auth on (services pick it up at next restart)
+  FAIL joins.client-transport (rp): plugins.2.mcp_server_url uses https, but guide-darks does not serve TLS — every request will fail
+       fix: run `doctor --fix` to align the client with its target's TLS state
+  WARN joins.client-auth (guide-darks): guider requires authentication, but guider.url carries no credential — every request will get 401
+       fix: run `doctor --fix` to wire the observatory credential
+  WARN server.advertised-url (guide-darks): guide-darks has no server.advertised_url — its MCP Host allowlist then holds only the bind-derived names, which the ACME wildcard certificate can never match, so rp, which dials it by that name at startup, is refused and does not start; this install's derivable value is https://guide-darks.pier2.outthereobservatory.com:11174
+       fix: run `doctor --fix` to write server.advertised_url (guide-darks picks it up at next restart)
+  summary: 66 ok, 4 warn, 1 fail
+[16:05:27Z] phase A done; stamp 20261206-100518
