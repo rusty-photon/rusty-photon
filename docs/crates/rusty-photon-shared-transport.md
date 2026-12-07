@@ -123,8 +123,9 @@ the moment after: the transport can be out of service again by the time
 a request goes out. The GTi's power watch waits this way for the power-up
 check a reconnect's handshake left owed, because that handshake runs
 before the transport serves again. `ap-mount` refuses its own page
-commands and its initialization while `is_serving()` is false, and counts
-its safety work as stalled only while it is true.
+commands and its initialization while `is_serving()` is false. Its
+safety-work stall still reads the two flags, because the poll it measures
+goes past the request gate and runs whenever the conduit is up.
 
 A disconnect closes the session with `close().await` rather than
 dropping it, so the last-disconnect hook has run before the ASCOM call
@@ -1127,8 +1128,8 @@ The crate's timing tests use a 41 ms reply delay for that reason.
 
 Unit tests sit with what they pin: in `shared.rs` the request gate,
 and `is_serving()` agreeing with it, against flags set by hand to a state
-no caller can schedule, the publish gate, a withheld recovery leaving a
-wait for the transport to serve unended, the outage counts, `Notify`'s
+no caller can schedule, the publish gate, a withheld recovery waking
+nobody and leaving a wait for the transport to serve unended, the outage counts, `Notify`'s
 permit semantics, and `notify_waiters` waking a `Notified` that has not
 yet been polled; in
 `connection.rs` the exchange outliving its caller, the instants, the

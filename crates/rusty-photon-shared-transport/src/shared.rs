@@ -2891,25 +2891,34 @@ mod tests {
         st.shutdown().await.unwrap();
     }
 
-    /// A wait ends only on a transport that serves: a recovery the
-    /// publish gate withholds does not end it, and the one it lets
-    /// through does.
+    /// A recovery the publish gate withholds wakes nobody and leaves a
+    /// wait for the transport to serve waiting; the recovery it lets
+    /// through ends the wait.
     #[tokio::test]
-    async fn a_withheld_recovery_does_not_end_a_wait_for_the_transport_to_serve() {
+    async fn a_withheld_recovery_wakes_nobody_and_leaves_a_wait_waiting() {
         let st = transport();
         st.reconnecting.store(true, Ordering::SeqCst);
         st.safety_debt_incurred.fetch_add(1, Ordering::SeqCst);
         let waiting = Arc::clone(&st);
         let waiter = tokio::spawn(async move { waiting.wait_until_serving().await });
+        // Over a window that also lets the waiter reach its wait.
+        let still_waiting = async |waiter: &tokio::task::JoinHandle<()>| {
+            for _ in 0..20 {
+                assert!(
+                    !waiter.is_finished(),
+                    "the wait ended on a transport that does not serve"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        still_waiting(&waiter).await;
 
+        let woken = st.serving.notified();
         assert!(!st.publish_recovery(), "precondition: a stop is owed");
-        for _ in 0..20 {
-            assert!(
-                !waiter.is_finished(),
-                "the wait ended on a transport that does not serve"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::timeout(Duration::from_millis(50), woken)
+            .await
+            .expect_err("a withheld recovery woke the waiters");
+        still_waiting(&waiter).await;
 
         st.safety_debt_paid.fetch_add(1, Ordering::SeqCst);
         assert!(st.publish_recovery());
