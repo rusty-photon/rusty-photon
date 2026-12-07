@@ -776,7 +776,9 @@ in-flight call fails with `cancelled: safety`, and its next gated call
 or sky capture fails with the safety error. Both are the engine's
 **safety pause**, and so is a third, for a run of the night's: the
 night's securing pausing it at its next safe point, once a spell has
-outlasted `secure_after` ([An unsafe spell](#an-unsafe-spell)).
+outlasted `secure_after`, or cancelling the call still in flight 10
+minutes later, whose `cancelled: client disconnected` answer is then
+the pause, not a workflow error ([An unsafe spell](#an-unsafe-spell)).
 Because `rp` refuses the next sky capture, a run
 pauses wherever the transition lands, between two frames as well as
 during one: `deep_sky.json`'s capture loop calls only ungated tools
@@ -1382,9 +1384,16 @@ night's run pauses for safety at its next gated call
    last run, or with its run paused. A run of the night's still running
    — in a `wait` for a target to rise, or on darks or panel flats, which
    `rp` lets through while unsafe — is paused at its next safe point,
-   where a stop would end it (the call in flight completes first): a
-   safety pause, with no `finally` blocks and its blackboard kept
-   ([Safety Behavior](#safety-behavior)). From then until the night
+   where a stop would end it: a safety pause, with no `finally` blocks
+   and its blackboard kept ([Safety Behavior](#safety-behavior)). The
+   call in flight completes first, for 10 minutes at most, as dawn waits
+   for a run to end. A call still in flight then, a long provider call
+   such as a darks build, is cancelled with `notifications/cancelled`,
+   which `rp` relays to its provider
+   ([rp.md § How a proxied call behaves](rp.md#how-a-proxied-call-behaves)),
+   and the engine takes its `cancelled: client disconnected` answer as
+   the pause; the document runs the call again when the run resumes.
+   From then until the night
    comes back, no run starts: the paused run keeps the run slot, and
    with none paused the schedule holds the slot itself. The schedule
    holds the night's lease ([The night's lease](#the-nights-lease)): it
@@ -2110,9 +2119,9 @@ The full document lives in `workflows/deep_sky.json`; the shape:
        resume re-runs this step and learns it */
     /* get_train_info for the imaging train; when it names a cover
        calibrator, get_cover_state on the train, and open_cover on it,
-       retried 3 × 30 s, unless the cover reads Open or NotPresent — a
-       resume after rp's unsafe transition closed the cover opens it
-       again */
+       retried 3 × 30 s, unless the cover reads Open or NotPresent or
+       the read fails (try-wrapped, logged at warn) — a resume after
+       rp's unsafe transition closed the cover opens it again */
     /* unpark, set_tracking, start_cooldown — all idempotent (a resume
        adopts the rung the cooler already holds) */
     { "try": [
@@ -2410,8 +2419,12 @@ the covers again before the run resumes
 ([An unsafe spell](#an-unsafe-spell)); for a run outside a night the
 call is the only reopening there is. `open_cover` is gated, so a start
 while conditions are unsafe pauses the run there. A train with no cover
-calibrator skips the call, and a cover that still does not open after
-the retries fails the run: every frame through it would be dark.
+calibrator skips the call, and so does a cover whose `get_cover_state`
+fails, logged at `warn!`: a calibrator unpowered, removed or with no
+session in `rp` is one the unsafe transition skipped too, so it closed
+nothing there, and the run images as it would without the step. A
+cover the call is made for that still does not open after the retries
+fails the run: every frame through it would be dark.
 
 ### `sky_flat.json` (the twilight-adaptation document)
 
@@ -2444,7 +2457,8 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
 - **The cover opens at every start.** After `get_train_info`, a train
   that names a cover calibrator has its cover opened as
   `deep_sky.json`'s is (`open_cover` on the train, retried, unless
-  `get_cover_state` reads `Open` or `NotPresent`) before the pointing steps,
+  `get_cover_state` reads `Open` or `NotPresent` or fails) before the
+  pointing steps,
   for the reason `deep_sky.json` gives: `rp`'s unsafe transition closed
   it and opens nothing again. A sky flat through a closed cover never
   reaches the band; the rescale would climb to the ceiling and close the
