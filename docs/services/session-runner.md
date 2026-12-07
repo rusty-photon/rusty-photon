@@ -777,8 +777,9 @@ or sky capture fails with the safety error. Both are the engine's
 **safety pause**, and so is a third, for a run of the night's: the
 night's securing pausing it at its next safe point, once a spell has
 outlasted `secure_after`, or cancelling the call still in flight 10
-minutes later, whose `cancelled: client disconnected` answer is then
-the pause, not a workflow error ([An unsafe spell](#an-unsafe-spell)).
+minutes later; that cancel is itself the pause, not a workflow error,
+since the client receives no answer to a request it cancelled
+([An unsafe spell](#an-unsafe-spell)).
 Because `rp` refuses the next sky capture, a run
 pauses wherever the transition lands, between two frames as well as
 during one: `deep_sky.json`'s capture loop calls only ungated tools
@@ -1390,9 +1391,10 @@ night's run pauses for safety at its next gated call
    for a run to end. A call still in flight then, a long provider call
    such as a darks build, is cancelled with `notifications/cancelled`,
    which `rp` relays to its provider
-   ([rp.md § How a proxied call behaves](rp.md#how-a-proxied-call-behaves)),
-   and the engine takes its `cancelled: client disconnected` answer as
-   the pause; the document runs the call again when the run resumes.
+   ([rp.md § How a proxied call behaves](rp.md#how-a-proxied-call-behaves)).
+   The engine's own cancel is the pause: the client ends the call there,
+   and receives no answer to a request it cancelled. The document runs
+   the call again when the run resumes.
    From then until the night
    comes back, no run starts: the paused run keeps the run slot, and
    with none paused the schedule holds the slot itself. The schedule
