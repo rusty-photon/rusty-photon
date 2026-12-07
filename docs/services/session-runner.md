@@ -1403,7 +1403,8 @@ night's run pauses for safety at its next gated call
    call of its dusk or of its run met the lease the unsafe transition
    ended, and takes it again with a fresh id when `rp` reads it not
    held. It writes the phase `secured` to `night.json` with that lease's
-   id, records there that it sends its `power_down` before it sends it,
+   id and the phase it took over, records there that it sends its
+   `power_down` before it sends it,
    as the lease's id is written before its acquire, and runs dawn's
    steps 1 to 5: `start_warmup`, `park`,
    `close_cover` for each calibrator the power map lists, the wait for
@@ -1419,7 +1420,11 @@ night's run pauses for safety at its next gated call
      opened the covers (step 4), it holds its lease as the securing does
      and opens the covers again: `open_cover` for each calibrator the
      power map lists on an output that reads on, a cover that fails to
-     open taking step 4's retries. A run that kept running through the
+     open taking step 4's retries. A cover `rp` has reported a
+     `close_cover_complete` for since the night last opened it stays
+     closed, as step 4 leaves such a cover: the unsafe transition's own
+     close emits no event, so that close was the run's, for darks or
+     panel flats. A run that kept running through the
      spell, on darks or panel flats behind a cover it closed, never
      paused, and the night leaves the covers to it;
    - from a securing still under way, it ends the securing at once, its
@@ -1427,7 +1432,10 @@ night's run pauses for safety at its next gated call
      so it comes back as
      from the grace, under the lease the securing holds, and calls
      `start_cooldown` after the covers, since the warm-up has begun.
-     After `power_down` it comes back as from a secured rig;
+     After `power_down` it comes back as from a secured rig, and so does
+     a securing that took over from dusk's `power_up` or `camera_check`,
+     whatever it reached: dusk still had steps to take, and the return's
+     power-up and camera check take them;
    - from a secured rig, it comes back as dusk does from its lease on:
      the lease, renewed while the securing still holds it and otherwise
      taken again with a fresh id, tried again every minute while another
@@ -1532,8 +1540,12 @@ once, naming the night ([docs/plans/train-leases.md](../plans/train-leases.md)).
   ends the night; the back from a secured rig, whose lease the night
   released itself, is not a re-acquire, and tries again instead.
 - **An operator's release ends the night.** A refusal whose why is
-  `released` is an operator's force release, made to recover a device by
-  hand.
+  `released by an operator` is an operator's force release, made to
+  recover a device by hand ([rp.md § Train Lease](rp.md#train-lease)).
+  One whose why is `released by its holder` names a lease the night
+  released itself, after a spell's securing or a dawn, and ends nothing:
+  the night takes the lease again with a fresh id when it next needs
+  one.
 - **A night that ends** ends its active run as `failed`, with the
   refusal as its error, starts no other, stops its covers' retries, and
   logs the refusal at `warn!`; a refused re-acquire's names the lease
@@ -1621,7 +1633,8 @@ dusk and dawn, its phase (`day`, `dusk`, `power_up`, `camera_check`,
 and the cooldown, `runs` is written once the cooldown has begun, and a
 night coming back from a secured spell goes through `power_up` and
 `camera_check` again), the start of the unsafe spell the night holds
-its run for, whether the securing has reached its `power_down`, the
+its run for, the phase the securing took over and whether it has
+reached its `power_down`, the
 daily outputs that did not read on before
 the night's power-up, the index of the next run to start (moved on as each run ends), the
 covers still to open, the cameras it gave up, the
@@ -1690,7 +1703,9 @@ taken in order, and the first that matches decides:
    under way: while the spell lasts the schedule takes it
    up from its first step under the lease whose id the file holds,
    every step being idempotent as dawn's are, and once the roof reads
-   safe it comes back as from the grace, with `start_cooldown`. Once
+   safe it comes back as from the grace, with `start_cooldown`, or as
+   from a secured rig when the phase it took over is dusk's `power_up`
+   or `camera_check`. Once
    `power_down` is recorded, the rig is secured, whether or not the call
    reached `rp` before the restart: the schedule
    goes on with the checks of the outputs it left on, and once the roof
@@ -1714,7 +1729,10 @@ run's resume included ([Self-resume on startup](#self-resume-on-startup)).
 Once it has ended, at the unsafe transition, idle or with a restart of
 `rp`, the night takes it again with a fresh id, as after an unsafe
 spell. A re-acquire `rp` refuses ends the night, and so does a lease
-`rp` reads `released` ([The night's lease](#the-nights-lease)). In phase
+`rp` reads `released by an operator`. One it reads `released by its
+holder` the night released itself, the restart coming before it removed
+the id, and the night removes the id and goes on as after that release
+([The night's lease](#the-nights-lease)). In phase
 `dusk`, and in phase `secured` once the securing's `power_down` is
 recorded, an id `rp` does not hold is that of an acquire the
 last process sent: the night releases it and goes back to its attempts
@@ -2121,9 +2139,10 @@ The full document lives in `workflows/deep_sky.json`; the shape:
        resume re-runs this step and learns it */
     /* get_train_info for the imaging train; when it names a cover
        calibrator, get_cover_state on the train, and open_cover on it,
-       retried 3 × 30 s, unless the cover reads Open or NotPresent or
-       the read fails (try-wrapped, logged at warn) — a resume after
-       rp's unsafe transition closed the cover opens it again */
+       retried 3 × 30 s, unless the cover reads Open or NotPresent; a
+       read that fails gets one open_cover, try-wrapped, its failure
+       logged at warn — a resume after rp's unsafe transition closed the
+       cover opens it again */
     /* unpark, set_tracking, start_cooldown — all idempotent (a resume
        adopts the rung the cooler already holds) */
     { "try": [
@@ -2421,10 +2440,13 @@ the covers again before the run resumes
 ([An unsafe spell](#an-unsafe-spell)); for a run outside a night the
 call is the only reopening there is. `open_cover` is gated, so a start
 while conditions are unsafe pauses the run there. A train with no cover
-calibrator skips the call, and so does a cover whose `get_cover_state`
-fails, logged at `warn!`: a calibrator unpowered, removed or with no
-session in `rp` is one the unsafe transition skipped too, so it closed
-nothing there, and the run images as it would without the step. A
+calibrator skips the call. A cover whose `get_cover_state` fails gets
+one `open_cover`, inside a `try` whose failure is logged at `warn!` and
+lets the run go on: a calibrator unpowered, removed or with no session
+in `rp` is one the unsafe transition skipped too, so it closed nothing
+there, and the run images as it would without the step, while one whose
+read alone fails is one `rp` still closed, since its step 6 sends the
+close when the read fails, and the open reopens it. A
 cover the call is made for that still does not open after the retries
 fails the run: every frame through it would be dark.
 
@@ -2459,8 +2481,8 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
 - **The cover opens at every start.** After `get_train_info`, a train
   that names a cover calibrator has its cover opened as
   `deep_sky.json`'s is (`open_cover` on the train, retried, unless
-  `get_cover_state` reads `Open` or `NotPresent` or fails) before the
-  pointing steps,
+  `get_cover_state` reads `Open` or `NotPresent`, and once, its failure
+  logged, when the read fails) before the pointing steps,
   for the reason `deep_sky.json` gives: `rp`'s unsafe transition closed
   it and opens nothing again. A sky flat through a closed cover never
   reaches the band; the rescale would climb to the ceiling and close the
