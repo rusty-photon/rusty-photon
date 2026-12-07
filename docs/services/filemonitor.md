@@ -101,7 +101,8 @@ no command-line overrides beyond `--config` / `--log-level`, so
 A save that changes something reloads the service. `rp` reads a
 monitor it cannot read as unsafe, and its unsafe transition cancels
 in-flight sky work, aborts the exposures that need the sky, stops
-guiding and **parks the mount**, whatever is running. So the reload
+guiding, **parks the mount** and closes the covers, whatever is
+running. So the reload
 keeps its clients: it keeps their connections, and reconnects its
 rebuilt device when the old one was connected. A read made during the
 reload is answered, with the old configuration's reading until the

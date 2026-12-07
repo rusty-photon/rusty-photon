@@ -2254,7 +2254,9 @@ cover itself, closed for darks or panel flats, rather than reopen it
 mid-frame. A call refused before the device is touched — addressing
 that does not resolve, an unknown calibrator, one not connected, or a
 gated `open_cover` refused as `SafetyUnsafe` — emits no event: nothing
-moved. `open_cover_started` and `close_cover_started` carry no deadline
+moved. The unsafe transition's own close of every cover is not a call,
+and emits none either (§ [SafetyMonitor
+Polling](#safetymonitor-polling), step 6). `open_cover_started` and `close_cover_started` carry no deadline
 fields, because a move's only bound is the fixed 60 s ceiling, not a
 prediction ([Event Envelope](#event-envelope)); the Sentinel watchdog
 tracks the move open with no timer, and the ceiling ends it.
@@ -6210,9 +6212,9 @@ the format and engine are specified in
 - **Safety enforcement** — polls SafetyMonitors. On an unsafe
   transition, `rp` cancels every in-flight gated call, a capture that
   needs the sky among them, aborts any other exposure but a dark, a
-  bias or a panel flat, stops guiding, parks the mount, and refuses
-  gated tools and captures that need the sky until conditions are safe
-  again. The orchestrator cannot prevent or delay this; it learns of
+  bias or a panel flat, stops guiding, parks the mount, closes the
+  covers, and refuses gated tools and captures that need the sky until
+  conditions are safe again. The orchestrator cannot prevent or delay this; it learns of
   it from the `cancelled: safety` tool error, the `SafetyUnsafe`
   refusal and the `safety_changed` event (see [Safety](#safety)).
 - **Progress** — derived from the frames on disk, so no client has to
@@ -6255,7 +6257,8 @@ An operator (or a scheduler) starts a run at the orchestrator
 Safety event (unsafe transition)
   → rp cancels in-flight gated calls and sky captures ("cancelled:
     safety"), aborts other exposures but darks, bias and panel flats,
-    stops guiding, parks the mount, and closes the gate
+    stops guiding, parks the mount, closes the covers, and closes the
+    gate
   → the orchestrator pauses its run and waits (session-runner: state
     "paused", reason "safety"); its own persisted state survives
   → on the safe transition rp opens the gate and emits safety_changed;
@@ -7839,28 +7842,60 @@ On the overall safe → unsafe transition:
    4 log their outcomes at `debug!`: an abort's usual failure is a
    camera with no exposure to abort, and the park follows a failed
    guiding stop regardless.
+6. Close every cover (best-effort, fire-and-forget like the park: the
+   Alpaca `CloseCover` is issued and logged, but `rp` does not block
+   on `CoverState` reading `Closed`). A cover calibrator held out
+   through `disconnect_device` is skipped, and so is one with no
+   device session. `rp` reads each calibrator's `CoverState` first
+   and skips one that reads `NotPresent`, a panel with no cover to
+   close; a read that fails still sends the close. A cover step 2
+   halted as it opened is closed here with the others. The
+   calibrator's light is left alone, so a panel flat in flight runs to
+   its end: a flip-flat's panel lights the inside of its closed cover.
+   The step's outcome is in the log at the default level, as the
+   park's is, because that log is where an operator checks whether
+   the optics were covered when the roof closed: a commanded close
+   logs at `info!`, and a close that failed or was skipped logs at
+   `warn!`; a calibrator with no cover logs at `debug!`. Like the
+   park, the step emits no events: the `close_cover` triple
+   ([CoverCalibrator Tool Details](#covercalibrator-tool-details)) is
+   the tool's, and a client reads where a cover went with
+   `get_cover_state`.
 
 The hardware steps run in that order deliberately: the mount must not
 move under a sky frame or an active guide loop, and a cancelled body's
 abort must not land on the park that follows. A dark, a bias or a
 panel flat goes on exposing through the park, which cannot spoil it.
+The covers close last because the park is what a closing roof needs
+first, and a cover's own motor closes it in seconds whatever the mount
+is doing. A closed cover protects the optics whatever the roof does: a
+roof can close slowly, close part of the way or fail to close, a
+sliding roof can drip, and dust and dew settle on optics left
+uncovered.
 
 On the overall unsafe → safe transition:
 
 1. Open the safety gate: gated tools answer again.
 2. Nothing else. The per-monitor `safety_changed` event
    (`new_state: "safe"`) is the only signal; `rp` re-invokes nobody
-   and restores nothing, because it kept nothing. An orchestrator
+   and restores nothing, because it kept nothing: it opens no cover
+   the unsafe transition closed and unparks no mount. An orchestrator
    that paused on the unsafe transition watches for that event (or
    polls `get_safety_status`), confirms an overall safe reading, and
-   decides how to resume — verify pointing, re-acquire guiding,
-   continue from its own persisted progress.
+   decides how to resume — open the covers its frames need, verify
+   pointing, re-acquire guiding, continue from its own persisted
+   progress. `session-runner`'s night opens the covers its power map
+   lists before its run resumes, and its shipped documents open their
+   train's cover at every start ([session-runner.md § An unsafe
+   spell](session-runner.md#an-unsafe-spell)).
 
 There is no debounce knob: the gate follows each poll. Flapping
 conditions produce repeated close/open cycles, each of which is safe by
 construction; whether to wait out a flap before resuming is the
 orchestrator's call (`session-runner` confirms a safe reading before
-every resume, and its re-entrancy contract makes resume idempotent).
+every resume, and its re-entrancy contract makes resume idempotent),
+and so is how long a spell lasts before the rig is warmed and powered
+down (`session-runner`'s `night.secure_after`).
 
 ### In-Flight Tool Calls
 

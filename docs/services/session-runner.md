@@ -15,9 +15,11 @@ addition, not a replacement.
 
 When its configuration carries a `night` block, `session-runner` also
 runs the rig's night: it powers the rig up through `rp` at dusk, starts
-the configured documents one after another, and at dawn ends whatever
-run is active and powers the rig down, all under one train lease on
-every train and the mount ([Night Schedule](#night-schedule)).
+the configured documents one after another, warms and powers the rig
+down through an unsafe spell that outlasts its grace and back up once
+the roof reads open, and at dawn ends whatever run is active and powers
+the rig down, all under one train lease on every train and the mount
+([Night Schedule](#night-schedule)).
 
 ### Tenets
 
@@ -730,7 +732,10 @@ Resume behavior — on every in-process resume (a safety pause lifting,
 `rp` back after an outage, a `session-runner` restart; § Runs):
 
 1. Confirm safe conditions (`get_safety_status`) — a resume never
-   re-executes into a closed gate (§ Safety Behavior).
+   re-executes into a closed gate (§ Safety Behavior). A run of the
+   night's waits, besides, for the night to come back from an unsafe
+   spell ([An unsafe spell](#an-unsafe-spell)), so it re-executes onto
+   powered devices and open covers.
 2. Hold the run's lease ([The run's lease](#the-runs-lease)): renew it, and take it again with a fresh id when `rp`
    reads it not held. The unsafe transition ended it, an `rp` restart
    forgot it, and a `session-runner` restart finds it live until its
@@ -752,8 +757,9 @@ Resume behavior — on every in-process resume (a safety pause lifting,
 On an unsafe transition `rp` — not `session-runner` — cancels the run's
 in-flight *gated* tool call (a `slew` aborts its motion, a `capture` of
 a frame that needs the sky aborts its exposure, and either answers the
-tool error `cancelled: safety`), stops guiding, parks the mount, ends
-every train lease, the run's among them, and answers the run's further
+tool error `cancelled: safety`), stops guiding, parks the mount, closes
+every cover, ends every train lease, the run's among them, and answers
+the run's further
 gated calls with the `SafetyUnsafe` JSON-RPC error while conditions stay
 unsafe. A `capture` of a frame that needs
 the sky is gated for its call: a `Light`, and a `Flat` or an untyped
@@ -809,12 +815,18 @@ On a safety pause the engine:
    the run is paused, not over. `rp` has already secured the equipment,
    and a `finally` that warmed the camera or opened the cover on every
    passing cloud would thermal-cycle the sensor and expose the optics
-   for nothing; the blocks run when the run really ends.
+   for nothing; the blocks run when the run really ends. A spell long
+   enough to be worth a warm-up is the night schedule's to secure, after
+   its grace ([An unsafe spell](#an-unsafe-spell)).
 3. Keeps the blackboard (already current, by the write-on-mutation
    invariant) and the run manifest.
 4. Waits, in-process, for safe conditions: `get_safety_status` every
    `safety_poll_interval`, woken early by a `safety_changed` event with
-   `new_state: "safe"` on the SSE stream. `GET /runs/{id}` reports
+   `new_state: "safe"` on the SSE stream. A run of the night's waits,
+   besides, for the night to come back: to open the covers again after
+   a spell within its grace, or to power up, check the cameras, open the
+   covers and cool after a secured one
+   ([An unsafe spell](#an-unsafe-spell)). `GET /runs/{id}` reports
    `state: "paused"`, `paused_reason: "safety"` meanwhile.
 5. Resumes through the [re-entrancy contract](#re-entrancy-contract):
    takes the run's lease again, which the unsafe transition ended,
@@ -1068,7 +1080,9 @@ startup, with `resume_on_start` (default `true`), every run manifest in
 server starts serving, so a `POST /runs` arriving at boot cannot take
 the slot from it: the service waits for a reachable `rp` (backing off
 1 s → 30 s, unbounded — the boot order is not the run's fault) and for
-safe conditions, then re-executes the document from the root with
+safe conditions, a run of the night's for the night to come back from
+an unsafe spell as well ([An unsafe spell](#an-unsafe-spell)), then
+re-executes the document from the root with
 `params._recovery.reason = "engine_restart"`, under the run's original
 `run_id` and `session_id`. With `resume_on_start: false` the manifests
 are left in place and logged.
@@ -1114,11 +1128,15 @@ POST /runs ─► running ──(safety: cancelled / SafetyUnsafe)──► paus
 With a `night` block in its configuration, `session-runner` runs the
 rig's night itself. At dusk it has `rp` power the rig up, checks each
 camera for a wedge, opens the covers and starts the cooldown, then
-starts the configured runs one after another. At dawn it ends whatever run is active, warms
+starts the configured runs one after another. An unsafe spell that
+outlasts `secure_after` is secured as dawn secures the rig, and the
+night comes back as at dusk once the roof reads open, its paused run
+resuming then ([An unsafe spell](#an-unsafe-spell)). At dawn it ends whatever run is active, warms
 the cameras, parks the mount, closes the covers and has `rp` power the
 rig down. All of it runs under one train lease on every train and the
 mount, taken once dusk's wait for safe conditions ends and released
-after dawn's last step ([The night's lease](#the-nights-lease)). A night
+after dawn's last step, and released for a secured spell too
+([The night's lease](#the-nights-lease)). A night
 with no configured run does nothing at dusk. Without a `night` block
 nothing is scheduled, and a run starts only on `POST /runs`.
 
@@ -1142,6 +1160,7 @@ decision 12).
   "dawn_offset": "0s",
   "settle": "30s",
   "warmup_timeout": "45m",
+  "secure_after": "10m",
   "runs": [
     { "workflow": "sky_flat",
       "params": { "train_id": "main", "site_latitude_degrees": 47.6,
@@ -1157,6 +1176,7 @@ decision 12).
 | `dawn_offset` | signed duration | `"0s"` | When dawn starts, from the morning end of civil twilight (`get_twilight`'s `end_utc`) |
 | `settle` | duration | `"30s"` | Passed to `power_up`: the time the devices get between their outputs going on and their services restarting |
 | `warmup_timeout` | duration | `"45m"` | How long dawn waits for the cameras' coolers to stop before it applies the cut rules, how long an output whose camera cannot be read stays on after dawn's `start_warmup`, and how long dusk waits for a cooler left running to stop before its power-up |
+| `secure_after` | duration | `"10m"` | How long an unsafe spell lasts, from its first overall unsafe reading, before the schedule secures the rig as dawn does: warms the cameras, parks, closes the covers and powers the rig down ([An unsafe spell](#an-unsafe-spell)). A spell that ends sooner leaves the rig as `rp`'s safety response left it, parked with its covers closed. `"0s"` secures at the spell's first reading |
 | `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body. With none, dusk does nothing ([A night](#a-night), step 1) |
 
 The block is checked at load as far as `session-runner` can check it
@@ -1254,7 +1274,9 @@ with no civil darkness that night) is skipped with a `warn!`.
    `warn!`, and the next starts. No run an operator starts can begin
    in between: its own lease would name trains the night's holds.
    Once the list is done, the schedule waits for dawn, renewing the
-   lease.
+   lease. An unsafe spell meanwhile, or during the steps above once the
+   night holds its lease, takes the course
+   [An unsafe spell](#an-unsafe-spell) sets out.
 7. **Dawn.** At dawn the schedule ends the active run as
    `POST /runs/{id}/stop` ends it, the operator's included: a running run
    at its next safe point with its `finally` blocks, a paused one at once.
@@ -1329,6 +1351,91 @@ with no civil darkness that night) is skipped with a `warn!`.
 The schedule learns the daily outputs and the devices on them from
 `get_power_map`.
 
+### An unsafe spell
+
+From the moment dusk takes the night's lease until dawn, the schedule
+watches `rp`'s overall safety: `get_safety_status` every
+`safety_poll_interval`, woken early by every `safety_changed` event. A
+**spell** begins at the first overall `unsafe` reading and ends at the
+first overall `safe` reading after it. A read that fails at the request
+level is neither, and leaves the spell as it was (§ [Errors](#errors)).
+`rp`'s unsafe transition has already done what cannot wait: it has
+cancelled the run's sky work, parked the mount, closed every cover and
+ended the night's lease
+([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling)). The
+night's run pauses for safety at its next gated call
+([Safety Behavior](#safety-behavior)).
+
+1. **Grace.** For the spell's first `secure_after` the schedule leaves
+   the rig as `rp` left it. A cloud that passes, or a monitor `rp`
+   cannot read while its service restarts, costs no warm-up and no
+   power cycle.
+2. **Securing.** Once the spell has lasted `secure_after`, the schedule
+   secures the rig as dawn does, as soon as no run of the night's is
+   running: its run paused or ended, between two runs, waiting for dawn
+   after the last, or between two of dusk's steps. A run still taking
+   darks or panel flats under the spell goes on with them, and the
+   securing waits for it to pause or end: the run is spending the
+   unsafe hour as `rp` lets it. From then until the night comes back,
+   no run starts: the paused run keeps the run slot, and with none
+   paused the schedule holds the slot itself. The schedule writes the
+   phase `secured` to `night.json`, takes the night's lease again with a
+   fresh id ([The night's lease](#the-nights-lease)) and runs dawn's
+   steps 1 to 5: `start_warmup`, `park`, `close_cover` for each
+   calibrator the power map lists, the wait for the coolers, and the cut
+   rules with `power_down` ([A night](#a-night), step 7). It releases
+   the lease once `power_down` has returned, or once the cut rules
+   allowed no output, and checks each output it left on every 5
+   minutes, as the after-dawn checks do, until the spell ends. The
+   paused run stays paused, its blackboard kept.
+3. **Back.** At the spell's end, a night with a run paused or still to
+   start comes back to it:
+   - from the grace, once its dusk has opened the covers (step 4), it
+     takes its lease again and opens them again: `open_cover` for each
+     calibrator the power map lists on an output that reads on, a cover
+     that fails to open taking step 4's retries;
+   - from the securing, it comes back as dusk does from its lease on:
+     the lease, tried again every minute while another workflow holds
+     one of its trains or the mount, then the power-up, the camera
+     check, the covers and the cooldown ([A night](#a-night), steps 1
+     to 5). The power-up records the daily outputs that do not read on
+     before it, in place of dusk's record: the securing cut each under
+     the cut rules, so none feeds a running cooler, as none unpowered
+     all day does. A spell that ends while the securing is still going,
+     in its wait for the coolers typically, ends the securing there,
+     and the night comes back the same way.
+
+   Then its paused run resumes ([Re-entrancy
+   Contract](#re-entrancy-contract)), or its next run starts. A night
+   whose runs are done comes back to nothing: the rig stays as the
+   spell left it until dawn.
+
+A run of the night's that paused for safety resumes only once the night
+has come back: the engine's wait for safe conditions waits for the
+night as well ([Safety Behavior](#safety-behavior)), so the run's first
+light frame never meets a closed cover or an unpowered camera. A night
+with no spell in progress counts as back, so a pause the schedule never
+saw as a spell waits for safe conditions alone. The
+shipped documents open their own train's cover at every start too
+([`deep_sky.json`](#deep_skyjson-the-night-cycle-document),
+[`sky_flat.json`](#sky_flatjson-the-twilight-adaptation-document)),
+which covers a run outside a night and a spell too short for the
+schedule to see between two polls with its event stream down.
+
+The securing's re-acquire is the night's first call after the unsafe
+transition ended its lease, and a refusal ends the night, as any
+refused re-acquire does ([The night's lease](#the-nights-lease)): the
+spell then stays as `rp`'s safety response left it, and dawn secures
+the rig at its time. The back's acquire is tried again instead: the
+securing released the lease on purpose, so that an operator can work
+the rig by hand while the roof is shut, and the night waits for that
+work as dusk waits for another workflow's.
+
+Dawn comes whatever the spell. It ends the paused run at once, as it
+ends any paused run, and runs every step; on a secured rig each finds
+its work done or its output off, and the after-dawn checks take over
+the outputs the securing left on.
+
 ### The night's lease
 
 The night holds one train lease ([rp.md § Train Lease](rp.md#train-lease))
@@ -1352,31 +1459,37 @@ once, naming the night ([docs/plans/train-leases.md](../plans/train-leases.md)).
   meanwhile. While another workflow holds one of the trains or the
   mount, `rp` refuses the acquire, naming that lease, and the night
   tries again every minute, each attempt under a fresh id, until it is
-  granted or dawn comes.
+  granted or dawn comes. A spell takes it again twice
+  ([An unsafe spell](#an-unsafe-spell)): to secure the rig, an acquire
+  whose refusal ends the night as any refused re-acquire does, and to
+  come back, an acquire tried again every minute as dusk's is.
 - **Every call carries it.** Each call the night makes on what the lease
   holds carries its id: `power_up`, `check_camera`, the wedge retry's
   `power_down` and `power_up`, `open_cover` and its retries,
-  `start_cooldown`, and dawn's `power_down`. The night's runs work under
+  `start_cooldown`, dawn's `power_down`, and a spell's: the securing's
+  `power_down` and the calls that bring the night back. The night's runs work under
   it, and the engine passes its id on every call of theirs that takes
   one, the provider tools included, which then run under it
-  ([The run's lease](#the-runs-lease)). Dawn's warm-up, park and cover
-  closing are securing calls, which pass every lease; they carry its
-  id, so the lease stays alive through them.
+  ([The run's lease](#the-runs-lease)). Dawn's and the securing's
+  warm-up, park and cover closing are securing calls, which pass every
+  lease; they carry its id, so the lease stays alive through them.
 - **Renewal.** A call under the lease renews it when it ends. While no
   call under it is in flight, `session-runner` renews it every minute:
   through dusk's wait for a running cooler, a document's waits, the wait
-  for dawn after the last run, and dawn's waits for the run to end and
-  for the coolers to stop.
+  for dawn after the last run, the securing's wait for the coolers, and
+  dawn's waits for the run to end and for the coolers to stop.
 - **After an unsafe spell, an idle end or an `rp` restart.** The unsafe
   transition ends the lease, a restart of `rp` forgets it, and renewals
   that cannot reach `rp` for the whole idle window let it end idle. The night learns of
   it from the refusal of its next call or renewal
   (`lease '<lease_id>' is not held: <why>`), and takes the lease again,
-  with a fresh id, before its next call that needs it: when a run paused
-  for safety resumes ([Re-entrancy Contract](#re-entrancy-contract)), at
-  once in the middle of dusk's steps, and at dawn for a night waiting for
-  it. A re-acquire that `rp` refuses, because another workflow took a
-  train in between, ends the night.
+  with a fresh id, before its next call that needs it: when it secures
+  the rig for a spell or comes back from one, before its paused run
+  resumes ([An unsafe spell](#an-unsafe-spell)), at once in the middle
+  of dusk's steps, and at dawn for a night waiting for it. A re-acquire
+  that `rp` refuses, because another workflow took a train in between,
+  ends the night; the back from a secured spell, whose lease the night
+  released itself, is not a re-acquire, and tries again instead.
 - **An operator's release ends the night.** A refusal whose why is
   `released` is an operator's force release, made to recover a device by
   hand.
@@ -1387,8 +1500,9 @@ once, naming the night ([docs/plans/train-leases.md](../plans/train-leases.md)).
   start. Dawn
   still runs at its time, under a lease it takes then ([A night](#a-night),
   step 7).
-- **The release.** After dawn's last step; the after-dawn checks run
-  without the lease.
+- **The release.** After dawn's last step, and after a spell's securing
+  ([An unsafe spell](#an-unsafe-spell)); the after-dawn checks, and the
+  checks of the outputs the securing left on, run without the lease.
 - **The id in `night.json`.** The night writes each id to `night.json`
   before it sends the acquire, so a crash in the middle of one still
   knows it, and removes it once the release has answered
@@ -1401,8 +1515,8 @@ call, while a restart that takes less finds the lease live.
 
 ### The cut rules
 
-Before it calls `power_down`, at dawn, after dawn and for a wedge
-retry, the schedule takes off its list:
+Before it calls `power_down`, at dawn, after dawn, at a spell's
+securing and for a wedge retry, the schedule takes off its list:
 
 - every output that feeds a camera whose `cooler_running` reads `true`:
   its TEC is still driving the sensor cold. A cut is the TEC switching
@@ -1420,7 +1534,7 @@ retry, the schedule takes off its list:
 - every output that feeds a camera the schedule cannot read: one `rp`
   holds no session with, after a `connect_device` for it has failed, or
   one whose `get_camera_info` fails. It stays on until `warmup_timeout`
-  has passed since dawn's `start_warmup`, and is cut then: an unreadable
+  has passed since dawn's `start_warmup`, or the securing's, and is cut then: an unreadable
   camera has had the warm-up's whole time to warm, and holding its output
   for good would keep a wedged camera wedged and its fan running all day;
 - every output that feeds the mount while `get_park_state` reads
@@ -1434,12 +1548,14 @@ retry, the schedule takes off its list:
 The mount's output is cut only when `park_matches_power_up_pose` reads
 `true`: `null`, a mount whose driver offers no such check and whose `rp`
 entry sets no `power_cut_keeps_pose`, keeps its power through the day.
-For a wedge retry at dusk, an output `night.json` records as not
-reading on before dusk's first `power_up` feeds no running cooler and no camera
-that warmed by day, since every camera on it was unpowered all day, so
+For a wedge retry, an output `night.json` records as not reading on
+before the night's power-up, dusk's first `power_up` or the one that
+brings the night back from a secured spell, feeds no running cooler and
+no camera that warmed by day, since every camera on it was unpowered
+until that power-up, so
 only the mount's and the cover's rules can hold it; the camera rules,
 the unreadable camera's among them, do not apply to it. On such an output the mount's rule
-skips `at_park`: the night has not moved the mount since dusk's power-up
+skips `at_park`: the night has not moved the mount since that power-up
 seeded it, and a driver restarted by the power-up need not remember that
 it was parked (`star-adventurer-gti` reads `AtPark` false in a new
 process); `park_matches_power_up_pose` reading anything but `true`, or
@@ -1460,12 +1576,15 @@ mount cut away from its power-up pose comes back with its position lost.
 The schedule keeps its place in `<state_dir>/night.json`, written with
 the workspace atomic-write pattern at every change: the night's date,
 dusk and dawn, its phase (`day`, `dusk`, `power_up`, `camera_check`,
-`runs`, `dawn`, `after_dawn`; `camera_check` lasts through the covers
-and the cooldown, and `runs` is written once the cooldown has begun),
-the daily outputs that did not read on before
-dusk's first `power_up`, the index of the next run to start (moved on as each run ends), the
+`runs`, `secured`, `dawn`, `after_dawn`; `camera_check` lasts through the covers
+and the cooldown, `runs` is written once the cooldown has begun, and a
+night coming back from a secured spell goes through `power_up` and
+`camera_check` again), the start of the unsafe spell in progress, the
+daily outputs that did not read on before
+the night's power-up, the index of the next run to start (moved on as each run ends), the
 covers still to open, the cameras it gave up, the
-time of dawn's `start_warmup`, the outputs dawn left on, and the id of
+time of dawn's or the securing's `start_warmup`, the outputs dawn or
+the securing left on, and the id of
 the night's lease from just before its acquire until its release
 ([The night's lease](#the-nights-lease)). A start reads it and
 carries on, at any time of day. A start whose offsets or site move the
@@ -1505,8 +1624,12 @@ taken in order, and the first that matches decides:
    check of every camera not already given up, and the steps that follow
    it. A second round of service restarts at dusk costs seconds, and
    leaves no service on an SDK that saw its device go. The outputs
-   recorded as not reading on before the first `power_up` stay recorded, so a wedge
-   retry still treats them as powered up this dusk.
+   recorded as not reading on before the night's power-up stay recorded, so a wedge
+   retry still treats them as powered up this dusk. A self-resumed run
+   that counts as the night's, as case 6 counts one, is the run a spell
+   paused, not an operator's: the schedule does not wait for it, and it
+   resumes once the night has come back
+   ([An unsafe spell](#an-unsafe-spell)).
 6. **`runs`:** a run the self-resume picks up
    ([Self-resume on startup](#self-resume-on-startup)) names its own
    index in its session id, `night-<date>-<n>`, and counts as the
@@ -1521,6 +1644,17 @@ taken in order, and the first that matches decides:
    run's manifest stays where it is, and the schedule goes on with the
    run after the one the manifest names. The retries of the covers
    `night.json` records as still to open go on.
+7. **`secured`:** while the spell lasts, the schedule takes the securing
+   up from its first step, every step of which is idempotent as dawn's
+   are, and then the checks of the outputs it left on; once the roof
+   reads safe, it comes back ([An unsafe spell](#an-unsafe-spell)). A
+   run the self-resume picks up counts as the night's as in case 6, and
+   stays paused until the night has come back.
+
+A spell whose start the file records goes on across the restart, in
+any phase from `power_up` to `runs`: its grace counts from that start,
+not from the restart, and a start that reads the roof safe ends it, the
+night coming back from the grace.
 
 **The lease across a restart.** A restart of `session-runner` leaves the
 night's lease live in `rp` until its idle window has passed, so a start
@@ -1543,10 +1677,11 @@ block.
 
 ```jsonc
 {
-  "phase": "runs",                 // off | day | dusk | power_up | camera_check | runs | dawn | after_dawn
+  "phase": "runs",                 // off | day | dusk | power_up | camera_check | runs | secured | dawn | after_dawn
   "night": "2026-11-23",
   "dusk": "2026-11-23T16:58:00Z",
   "dawn": "2026-11-24T06:31:00Z",
+  "spell_since": null,             // the first unsafe reading of the spell in progress
   "run_id": "run-6f1c0e2a…",       // the run the schedule started, while it is active
   "cameras_given_up": [ "main-cam" ],
   "outputs_left_on": [
@@ -1558,13 +1693,17 @@ block.
 `phase` is `off` without a `night` block, and the other fields are then
 absent. `night`, `dusk` and `dawn` are `null` until the schedule knows
 its night, from the `night.json` the last process left or from `rp`'s
-twilight.
+twilight. `spell_since` is `null` while no unsafe spell lasts
+([An unsafe spell](#an-unsafe-spell)); with it set and `phase` not yet
+`secured`, the spell is in its grace.
 
 ### Errors
 
 - **`rp` unreachable.** A step whose call fails at the request level
   is retried, backing off from 1 s to 30 s, until the phase's deadline:
-  dusk's steps until dawn, dawn's until the next dusk.
+  dusk's steps, a spell's securing and the steps that bring the night
+  back until dawn, dawn's until the next dusk. A safety read that fails
+  this way leaves a spell as it was: it neither begins one nor ends one.
 - **A tool error** at a step is logged at `warn!`, and the night goes
   on. A `power_up` refused as a whole leaves the night without its runs.
   Dawn still runs. A power map `rp` cannot read leaves every output as
@@ -1585,8 +1724,10 @@ twilight.
 ### Not in this stage
 
 A route that skips a night or ends one early, a `ui-htmx` view of the
-schedule, nights that differ by weekday, and dew-heater levels other than
-on and off. Until the first lands, an operator ends a night's power cycle
+schedule, nights that differ by weekday, dew-heater levels other than
+on and off, and a margin before dawn inside which a spell's end leaves
+the rig down rather than powering it up and cooling it for minutes of
+imaging. Until the first lands, an operator ends a night's power cycle
 by removing the `night` block, which takes effect at the service's next
 start.
 
@@ -1780,7 +1921,7 @@ state a document cannot carry across nights. The tool contracts are in
 ### `deep_sky.json` (the night-cycle document)
 
 The classic deep-sky session as a shipped first-party document: startup
-(unpark, tracking, `start_cooldown` — rp cools the camera to its
+(open the imaging train's cover, unpark, tracking, `start_cooldown` — rp cools the camera to its
 dark-library rung in the background while the run carries on) → a
 dispatch loop (`get_next_target` → `set_filter`
 whenever the recommended filter differs from the wheel's current one,
@@ -1923,6 +2064,10 @@ The full document lives in `workflows/deep_sky.json`; the shape:
        refocus-on-temperature trigger listens to; try-wrapped, a
        failure logs and leaves the temperature rule off until a
        resume re-runs this step and learns it */
+    /* get_train_info for the imaging train, and open_cover on the
+       train when it names a cover calibrator, retried 3 × 30 s — a
+       resume after rp's unsafe transition closed the cover opens it
+       again */
     /* unpark, set_tracking, start_cooldown — all idempotent (a resume
        adopts the rung the cooler already holds) */
     { "try": [
@@ -2194,7 +2339,8 @@ a correction, so the trigger would be untested. The engine's synthetic
 blackboard + the planner: after a crash or safety interruption the same
 loop continues from the persisted blackboard and the progress `rp`
 derives from the frames on disk, with **zero** `once` markers.
-Startup is idempotent (unpark on an unparked mount is a no-op, tracking
+Startup is idempotent (`open_cover` on an open cover changes nothing,
+unpark on an unparked mount is a no-op, tracking
 and filter re-assert their state, `start_cooldown` adopts a cooler
 already regulating at its rung), and a resume nulls
 `session.target_name` and clears `session.guiding` (rp already stopped
@@ -2203,6 +2349,21 @@ re-slew, re-center, re-focus, re-start guiding — before capturing
 again, regardless of what the interruption did to the mount. A stale
 `session.guiding` flag costs at most one `stop_guiding` call, which is
 idempotent by rp's contract.
+
+**The cover opens at every start.** Startup reads `get_train_info` for
+the imaging train and, when it names a cover calibrator, calls
+`open_cover` on the train before it unparks, retried three times 30 s
+apart. `rp`'s unsafe transition closes every cover and opens none again
+([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling)), so a
+resume after it finds the cover closed, whatever the resume's reason;
+a first start under a night whose dusk opened the cover finds it open,
+and the call changes nothing. Under a night the schedule has opened
+the covers again before the run resumes
+([An unsafe spell](#an-unsafe-spell)); for a run outside a night the
+call is the only reopening there is. `open_cover` is gated, so a start
+while conditions are unsafe pauses the run there. A train with no cover
+calibrator skips the call, and a cover that still does not open after
+the retries fails the run: every frame through it would be dark.
 
 ### `sky_flat.json` (the twilight-adaptation document)
 
@@ -2231,7 +2392,14 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   takes as a required parameter (`site_latitude_degrees`).
   `slew` requires tracking, so the order is unpark → tracking on →
   `start_cooldown` → slew → tracking **off** (stars trail through
-  untracked flats and median-combine away in the stack). The flats and
+  untracked flats and median-combine away in the stack).
+- **The cover opens at every start.** After `get_train_info`, a train
+  that names a cover calibrator has its cover opened (`open_cover` on
+  the train, retried as `deep_sky.json`'s is) before the pointing steps,
+  for the reason `deep_sky.json` gives: `rp`'s unsafe transition closed
+  it and opens nothing again. A sky flat through a closed cover never
+  reaches the band; the rescale would climb to the ceiling and close the
+  window for nothing. The flats and
   the park sit in a `try` whose `finally` calls `start_warmup`.
 - **The exposure window belongs to the operator.** `min_exposure_duration` /
   `max_exposure_duration` parameters are intersected with the camera's own
@@ -2282,8 +2450,9 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   flats are usable, and the session-level report
   (`session.report.total_frames`, `session.report.window_over`) says
   what happened.
-- **Re-entrancy without a recovery branch.** The pointing steps are
-  idempotent and simply re-run on resume (a fresh LST, a fresh slew —
+- **Re-entrancy without a recovery branch.** The cover's open and the
+  pointing steps are idempotent and simply re-run on resume (the cover
+  the unsafe transition closed opened again, a fresh LST, a fresh slew —
   wherever the safety park left the mount); `session.filter_index` is
   the totals-traversal cursor; the per-filter frame counter resets via
   an **index marker** (`session.counting_index`) instead of
@@ -2318,7 +2487,7 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Loop `max_iterations` exhausted (`until`/`while`) | Loop completes with `result.converged = false`; not an error. |
 | SSE stream drops | Reconnect with `Last-Event-ID`; exact replay within `rp`'s 512-event retention; on `stream_gap`, log and continue (§ Event Subscription). |
 | Poll-trigger tool call fails | `debug!` log, skip cycle. |
-| `rp` cancelled or refused the run's call for safety | Safety pause: no `finally`, blackboard kept, wait for safe conditions in-process, then re-execute from the root with `_recovery.reason = "safety_interruption"` (§ Safety Behavior). |
+| `rp` cancelled or refused the run's call for safety | Safety pause: no `finally`, blackboard kept, wait for safe conditions in-process, and for a run of the night's for the night to come back from the spell, then re-execute from the root with `_recovery.reason = "safety_interruption"` (§ Safety Behavior). |
 | `rp` unreachable (request-level failure) | Outage pause: reconnect with backoff up to `rp_outage_grace`, confirm safe conditions, re-execute from the root with `_recovery.reason = "rp_outage"`; grace spent → the run fails. |
 | `rp` refused the run's call because its lease is not held | After the unsafe transition, an `rp` restart or an idle end, the lease is taken again with a fresh id. A call `rp` refused itself is sent again under it: an ungated call goes on, and a gated one meets the safety gate, a safety pause while conditions stay unsafe. A call whose refusal came from inside it, a provider tool's, is a workflow error, retryable and catchable. A release, or a re-acquire `rp` refuses, ends the run `failed`, and a run of the night's ends the night (§ The run's lease). |
 | `POST /runs/{id}/stop` | Next safe point (in-flight call completes), `finally` best-effort, run ends `stopped`; a paused run ends at once. |
@@ -2328,6 +2497,7 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Night schedule: a tool error at a step | Logged at `warn!`; the night goes on with its next step, and dawn runs whatever happened at dusk. |
 | Night schedule: `session-runner` restarts | `night.json` carries the night on from its phase, at any time of day (§ Night Schedule → Restarts), under the lease whose id it keeps while that lease is live. |
 | Night schedule: another workflow holds a train or the mount at dusk | The acquire is tried again every minute until dawn; a night that never gets its lease powers nothing and starts no run (§ Night Schedule → The night's lease). |
+| Night schedule: an unsafe spell once dusk holds the night's lease | Within `secure_after`, the rig stays as `rp` left it, and the night opens the covers again before its run resumes; past it, the rig is secured as at dawn and the lease released, and the night comes back as at dusk once the roof reads safe, its paused run resuming then (§ Night Schedule → An unsafe spell). |
 | Night schedule: another workflow holds a train or the mount at a dawn without a lease | Dawn's acquire is tried again every minute until the next dusk, and dawn secures the rig once it holds the lease (§ Night Schedule → A night, step 7). |
 
 ## Limits of format version 1
