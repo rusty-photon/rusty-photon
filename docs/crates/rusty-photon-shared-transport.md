@@ -105,6 +105,27 @@ boot left undone. A device that already holds a session keeps it; the
 session follows the recovered link, and the device reads connected again
 with no second connect.
 
+Work that must not reach the device until the transport serves asks the
+transport, not its two flags. `is_serving()` is `true` while a session's
+request goes on the wire: available, not reconnecting, and no
+[safety debt](#the-safety-debt) outstanding, which is what
+[the request gate](#the-request-gate) checks. Reading the flags alone
+misses a debt that a publish has not yet seen. `wait_until_serving()`
+resolves once `is_serving()` holds: at once on a serving transport, and
+otherwise at the publication that makes it serve, which is a cold start,
+a lazy 0→1 or a recovery the [publish gate](#the-publish-gate) lets
+through. A withheld recovery wakes nobody. Each of those publications
+wakes every waiter through a `Notify`, and the waiter registers before it
+reads the state, so a publication between the read and the wait still
+ends it. A transport that never serves again never ends the wait, so a
+caller selects it against whatever else ends its own. Neither promises
+the moment after: the transport can be out of service again by the time
+a request goes out. The GTi's power watch waits this way for the power-up
+check a reconnect's handshake left owed, because that handshake runs
+before the transport serves again. `ap-mount` refuses its own page
+commands and its initialization while `is_serving()` is false, and counts
+its safety work as stalled only while it is true.
+
 A disconnect closes the session with `close().await` rather than
 dropping it, so the last-disconnect hook has run before the ASCOM call
 returns, and fallible work after `acquire()` closes the session the
@@ -746,7 +767,8 @@ is the driver's to confirm.
 
 `Session::request` refuses with `TransportError::Reconnecting` while
 the reconnecting flag is set or a debt is outstanding, reading the debt
-itself. The flags publish the debt and can briefly disagree with it: a
+itself. `is_serving()` answers the same question without a request
+([The device side](#the-device-side)). The flags publish the debt and can briefly disagree with it: a
 1→0 landing as a recovery is advertised records its debt and takes the
 transport out of service, and the advertisement, which cannot take
 `acquire_lock`, can write healthy flags over that. The request checks
@@ -1103,9 +1125,12 @@ The crate's timing tests use a 41 ms reply delay for that reason.
 
 ## Testing
 
-Unit tests sit with what they pin: in `shared.rs` the request gate
-against flags set by hand to a state no caller can schedule, the
-publish gate, the outage counts and `Notify`'s permit semantics; in
+Unit tests sit with what they pin: in `shared.rs` the request gate,
+and `is_serving()` agreeing with it, against flags set by hand to a state
+no caller can schedule, the publish gate, a withheld recovery leaving a
+wait for the transport to serve unended, the outage counts, `Notify`'s
+permit semantics, and `notify_waiters` waking a `Notified` that has not
+yet been polled; in
 `connection.rs` the exchange outliving its caller, the instants, the
 discard and the undecodable skip, that `Silent`, `Late` and `Nothing`
 count no wire failure and raise no signal, that the skip budget runs
@@ -1127,6 +1152,7 @@ on a paused clock, as the retry ladder is.
 | `while_open.rs` | The poll task's lifetime in `LazyAcquire`; the abort of one that ignores cancellation |
 | `lifecycle.rs` | `start` and `shutdown`, the startup gate's two failures, promotion, the `ServiceLifetime` release, releasing the port with sessions alive, panicking hooks, the quiesce before a cold open, tolerated probes; the cold-start hook after the no-client assertion and before the publish, its two failures, the debt it leaves alone, and the paths that never run it: promotion, `acquire`, the lazy 0→1, a reconnect, a release and `shutdown()` |
 | `reconnect.rs` | The supervisor and `reconnect_now`: the cell swap, `Reconnecting`, recovery by signal and by tick, close-before-open, the no-client replay, the debt across reconnects and lazy opens, refused stops, the cadence floor, panics mid-attempt |
+| `serving.rs` | `is_serving()` from a start through a failed and a successful reconnect to `shutdown()`; a wait for the transport to serve that ends at once, at a cold start, at a lazy open and at the supervisor's recovery, each after a window where it must not end |
 | `tcp.rs` | `open_tcp_stream` and the stream transport against a local listener: `TCP_NODELAY` on what it returns, a refused connect as `Open`, a reset and an EOF waking the supervisor, a fresh connection after each, and a silence-bounded exchange and the filler on a live socket |
 
 `tests/common/mod.rs` holds an echo codec and transport, a counting

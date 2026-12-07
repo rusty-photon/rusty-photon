@@ -90,9 +90,10 @@ pub(super) fn spawn_power_watch(device: MountDevice, polling_interval: Duration)
         // A power-up check the last restart left to this connection. The
         // restore announces the restart from inside the reconnect attempt,
         // and the transport refuses requests until that attempt returns,
-        // so the check runs at the first pass that finds it serving.
+        // so the check waits for the transport to serve.
         let mut check_owed = false;
         loop {
+            let transport = device.manager.transport();
             tokio::select! {
                 changed = restarts.changed() => {
                     if changed.is_err() {
@@ -107,13 +108,14 @@ pub(super) fn spawn_power_watch(device: MountDevice, polling_interval: Duration)
                         debug!("power-up check owed; it runs once the transport serves");
                     }
                 }
+                () = transport.wait_until_serving(), if check_owed => {}
                 _ = ticker.tick() => {}
             }
             if device.session.read().await.is_none() {
                 debug!("power watch: session closed, exiting");
                 return;
             }
-            if check_owed && device.manager.is_serving() {
+            if check_owed && transport.is_serving() {
                 check_owed = false;
                 // A sync, or the recovery from a named park, may have
                 // settled the position since the restart.

@@ -3125,8 +3125,8 @@ and loses the position at once:
 
 For a record that says at rest, or already awaits the check, the restore
 leaves `awaiting_check` with the same ticks, and the check stays pending
-until it runs. With a client connected, it runs within a polling interval
-of the transport serving again. The restore runs inside the reconnect, before the transport
+until it runs. With a client connected, it runs as soon as the transport
+serves again. The restore runs inside the reconnect, before the transport
 carries a client's requests, and the check's seed is one of those
 requests. Otherwise, or when the client disconnects before then, the check
 runs at the next connect, in this process or a later one. The record holds the check,

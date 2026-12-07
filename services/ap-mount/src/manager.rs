@@ -313,8 +313,8 @@ impl MountManager {
     /// logged once at `warn!`, until the next completed tick.
     #[must_use]
     pub fn safety_work_stopped(&self) -> bool {
-        let serving = self.transport.is_available() && !self.transport.is_reconnecting();
-        let stopped = serving && self.context.since_beat() >= self.context.safety_work_stall;
+        let stopped = self.transport.is_serving()
+            && self.context.since_beat() >= self.context.safety_work_stall;
         if stopped && !self.context.stall_logged.swap(true, Ordering::SeqCst) {
             warn!(
                 "the safety work has stopped: no poll completed within {:?}; no motion but Park \

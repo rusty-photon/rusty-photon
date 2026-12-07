@@ -537,17 +537,6 @@ impl MountManager {
         self.transport.is_available()
     }
 
-    /// Cheap, non-blocking snapshot — true while the transport serves
-    /// sessions' requests rather than answering `Reconnecting`. A
-    /// reconnect attempt runs the handshake before the transport serves
-    /// again, and the transport publishes the recovery once the attempt
-    /// returns, setting `available` before it clears `reconnecting`, so
-    /// this reads both.
-    #[must_use]
-    pub fn is_serving(&self) -> bool {
-        self.transport.is_available() && !self.transport.is_reconnecting()
-    }
-
     /// Latest cached parameters. `None` until handshake completes.
     pub async fn parameters(&self) -> Option<MountParameters> {
         *self.parameters.read().await
