@@ -11,7 +11,8 @@ Feature: A power cut while serving
   Tracking stays off until a client turns it on. After a longer outage
   someone may have moved the mount: the last position is still written
   back, as an estimate whose pier side a sync can read, but the mount
-  state record decides, as at a power-up. An ap_park_0 mount names no
+  state record decides, as at a power-up. With a client connected, that
+  check runs once the transport serves again. An ap_park_0 mount names no
   pose to check against, and loses its position. If the mount was slewing at the cut, the position written back is
   only an estimate and the position is lost: slews, tracking and guide
   pulses are refused, and Park parks in place. A plate-solve sync, or the

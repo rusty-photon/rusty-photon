@@ -87,6 +87,11 @@ pub(super) fn spawn_power_watch(device: MountDevice, polling_interval: Duration)
         // The record whose write last failed: warned about once, and
         // retried every tick until it lands.
         let mut failed: Option<MountStateRecord> = None;
+        // A power-up check the last restart left to this connection. The
+        // restore announces the restart from inside the reconnect attempt,
+        // and the transport refuses requests until that attempt returns,
+        // so the check runs at the first pass that finds it serving.
+        let mut check_owed = false;
         loop {
             tokio::select! {
                 changed = restarts.changed() => {
@@ -97,8 +102,9 @@ pub(super) fn spawn_power_watch(device: MountDevice, polling_interval: Duration)
                     // writer's back.
                     written = None;
                     device.drop_what_the_cut_ended().await;
-                    if device.manager.power().position() == Position::AwaitingCheck {
-                        device.check_power_up_while_connected().await;
+                    check_owed = device.manager.power().position() == Position::AwaitingCheck;
+                    if check_owed {
+                        debug!("power-up check owed; it runs once the transport serves");
                     }
                 }
                 _ = ticker.tick() => {}
@@ -106,6 +112,14 @@ pub(super) fn spawn_power_watch(device: MountDevice, polling_interval: Duration)
             if device.session.read().await.is_none() {
                 debug!("power watch: session closed, exiting");
                 return;
+            }
+            if check_owed && device.manager.is_serving() {
+                check_owed = false;
+                // A sync, or the recovery from a named park, may have
+                // settled the position since the restart.
+                if device.manager.power().position() == Position::AwaitingCheck {
+                    device.check_power_up_while_connected().await;
+                }
             }
             let power = device.manager.power();
             let Some(store) = power.record() else {

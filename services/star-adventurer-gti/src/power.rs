@@ -45,7 +45,8 @@ pub enum Position {
     /// The controller restarted after an outage too long to trust the
     /// last sample, and its encoders hold power-up values. The power-up
     /// check against the mount state record decides: at the next
-    /// connect, or at once when a client is connected.
+    /// connect, or, when a client is connected, once the transport serves
+    /// again.
     AwaitingCheck,
     /// Lost: only a sync or the recovery from a named park clears it.
     Lost,

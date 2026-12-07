@@ -2669,6 +2669,109 @@ async fn a_power_up_check_pending_across_a_restart_loses_a_mount_at_rest_elsewhe
     second.set_connected(false).await.unwrap();
 }
 
+/// The restore after a long cut announces the restart from inside the
+/// reconnect attempt, and the transport refuses requests until that
+/// attempt returns. The test holds the transport there, with the mock
+/// unpowered, across the announcement: the connected device's power-up
+/// check waits for the transport to serve, and then seeds the power-up
+/// pose the mount state record places the mount at.
+#[tokio::test]
+async fn a_power_up_check_announced_before_the_transport_serves_runs_once_it_serves() {
+    let mock = CapturingMockFactory::new().state;
+    let dir = tempfile::TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let mut cfg = base_config();
+    cfg.mount.unpark_from_ap_position = ApPark::ApPark3;
+    cfg.mount.cw_exclusion_zone = CwExclusionZone::Disabled;
+    cfg.mount.min_altitude_degrees = MinAltitudeDegrees::new(-90.0);
+    if let crate::config::TransportConfig::Usb(usb) = &mut cfg.transport {
+        usb.polling_interval = Duration::from_millis(20);
+    }
+    std::fs::write(&config_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    let factory = CapturingMockFactory {
+        state: Arc::clone(&mock),
+    };
+    let manager =
+        MountManager::with_config_file_path(&cfg, Arc::new(factory), Some(config_path.as_path()));
+    manager
+        .transport()
+        .set_reconnect_interval(Duration::from_millis(50))
+        .await;
+    manager.transport().start().await.unwrap();
+    let d = MountDevice::with_config_file_path(
+        cfg.mount,
+        Arc::clone(&manager),
+        Some(config_path.clone()),
+    );
+    d.set_connected(true).await.unwrap();
+    let at_rest = wait_for_record(&d, |r| {
+        matches!(r, ReadRecord::Record(MountStateRecord::AtRest { .. }))
+    })
+    .await;
+    assert!(
+        d.state.read().await.frame_anchored,
+        "precondition: the named power-up pose anchors the frame"
+    );
+
+    // The port does not open while the controller has no power, so the
+    // transport refuses every request until the test powers it on.
+    mock.lock().await.power_off();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !manager.transport().is_reconnecting() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the supervisor never took up the lost link");
+
+    // What the restore after a long cut leaves before its attempt
+    // returns: the check pending, and the restart announced.
+    manager.power().await_power_up_check();
+    manager.power().record_restart();
+    // The watch has taken up the restart once it has dropped what the cut
+    // ended, the frame's anchor included.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while d.state.read().await.frame_anchored {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the power watch never took up the restart");
+    for _ in 0..100 {
+        assert_eq!(
+            manager.power().position(),
+            crate::power::Position::AwaitingCheck,
+            "the power-up check ran against a transport that refuses requests"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        manager.transport().is_reconnecting(),
+        "precondition: the transport refused requests throughout the window"
+    );
+
+    mock.lock().await.power_on();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while manager.power().position() == crate::power::Position::AwaitingCheck {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the power-up check never ran once the transport served");
+    assert_eq!(
+        manager.power().position(),
+        crate::power::Position::Known,
+        "the record places the mount at its power-up pose, so the check seeds it"
+    );
+    assert_eq!(
+        manager.power().record().unwrap().lock().await.read().await,
+        at_rest,
+        "the check's outcome replaces the pending check"
+    );
+    d.set_connected(false).await.unwrap();
+    manager.transport().shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn debug_impl_includes_config_file_path() {
     // Pins the `derive_more::Debug` derive — adding a new field
