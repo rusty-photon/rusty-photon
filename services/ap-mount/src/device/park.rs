@@ -840,7 +840,7 @@ impl MountDevice {
             ));
         }
         let transport = self.manager.transport();
-        if !transport.is_available() || transport.is_reconnecting() {
+        if !transport.is_serving() {
             return Err(refused(
                 "the transport is not serving: no initialization is sent",
             ));

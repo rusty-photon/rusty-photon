@@ -313,8 +313,12 @@ impl MountManager {
     /// logged once at `warn!`, until the next completed tick.
     #[must_use]
     pub fn safety_work_stopped(&self) -> bool {
-        let serving = self.transport.is_available() && !self.transport.is_reconnecting();
-        let stopped = serving && self.context.since_beat() >= self.context.safety_work_stall;
+        // The poll goes past the request gate, so the stall counts while
+        // its conduit is up — the two flags — and not only while clients'
+        // requests are served: a stop owed under healthy flags still
+        // leaves a poll that should be ticking.
+        let conduit_up = self.transport.is_available() && !self.transport.is_reconnecting();
+        let stopped = conduit_up && self.context.since_beat() >= self.context.safety_work_stall;
         if stopped && !self.context.stall_logged.swap(true, Ordering::SeqCst) {
             warn!(
                 "the safety work has stopped: no poll completed within {:?}; no motion but Park \

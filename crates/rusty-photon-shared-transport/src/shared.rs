@@ -388,6 +388,11 @@ pub struct SharedTransport<C: Codec> {
     /// whose stop did not land. The supervisor
     /// `tokio::select!`s between this and its periodic ticker.
     reconnect_signal: Arc<Notify>,
+    /// Woken, every waiter at once, each time the transport publishes a
+    /// conduit as serving: a cold start, a lazy 0→1 and a recovery the
+    /// publish gate lets through. [`wait_until_serving`](Self::wait_until_serving)
+    /// waits on it.
+    serving: Notify,
     /// Period between reconnect attempts while in the `Reconnecting`
     /// state. Configurable per service via
     /// [`SharedTransport::set_reconnect_interval`]. Default
@@ -427,6 +432,7 @@ impl<C: Codec> SharedTransport<C> {
             supervisor_state: Mutex::new(None),
             supervisor_live: AtomicBool::new(false),
             reconnect_signal: Arc::new(Notify::new()),
+            serving: Notify::new(),
             reconnect_interval: Mutex::new(DEFAULT_RECONNECT_INTERVAL),
             attempt_reconnect_lock: Mutex::new(()),
         })
@@ -473,6 +479,42 @@ impl<C: Codec> SharedTransport<C> {
     /// a dying transport with [`TransportError::Reconnecting`].
     pub fn is_reconnecting(&self) -> bool {
         self.reconnecting.load(Ordering::SeqCst)
+    }
+
+    /// Returns `true` while a session's request goes on the wire rather
+    /// than being refused: the transport is available, not reconnecting,
+    /// and owes no safety stop — what [`Session::request`] checks. The
+    /// flags alone can read healthy while a stop is owed, for as long
+    /// as a publish takes to see the debt and withdraw itself, so this
+    /// reads the debt too.
+    ///
+    /// Cheap, non-blocking, and a moment-in-time snapshot like
+    /// [`is_available`](Self::is_available).
+    pub fn is_serving(&self) -> bool {
+        self.is_available() && !self.is_reconnecting() && !self.safety_debt_outstanding()
+    }
+
+    /// Resolves once [`is_serving`](Self::is_serving) reads `true`: at
+    /// once on a serving transport, and otherwise at the publication
+    /// that makes it serve — a cold [`start`](Self::start), a lazy 0→1
+    /// [`acquire`](Self::acquire) or a recovery. A transport that never
+    /// serves again never resolves it, so a caller selects it against
+    /// whatever else ends its wait.
+    ///
+    /// Like `is_serving`, it says nothing about the moment after: the
+    /// transport can be out of service again by the time the caller's
+    /// request goes out.
+    pub async fn wait_until_serving(&self) {
+        loop {
+            // Registered before the read: `notify_waiters` wakes every
+            // `Notified` created before it, polled or not, so a
+            // publication between the read and the wait still ends it.
+            let published = self.serving.notified();
+            if self.is_serving() {
+                return;
+            }
+            published.await;
+        }
     }
 
     /// Whether the transport is in `ServiceLifetime` mode: set once a
@@ -686,6 +728,7 @@ impl<C: Codec> SharedTransport<C> {
         self.available.store(true, Ordering::SeqCst);
         self.reconnecting.store(false, Ordering::SeqCst);
         self.service_lifetime.store(true, Ordering::SeqCst);
+        self.serving.notify_waiters();
 
         if let Some((fut, cancel)) = while_open_pending {
             let handle = tokio::spawn(fut);
@@ -950,6 +993,7 @@ impl<C: Codec> SharedTransport<C> {
             );
             return false;
         }
+        self.serving.notify_waiters();
         true
     }
 
@@ -2112,6 +2156,7 @@ impl<C: Codec> SharedTransport<C> {
             // flag that would short-circuit every request on it with
             // `Reconnecting` for the rest of the process's life.
             self.reconnecting.store(false, Ordering::SeqCst);
+            self.serving.notify_waiters();
 
             if let Some((fut, cancel)) = while_open_pending {
                 let handle = tokio::spawn(fut);
@@ -2795,5 +2840,91 @@ mod tests {
                 .is_ok(),
             "the notification must still be waiting for a real listener"
         );
+    }
+
+    /// `wait_until_serving` registers its `Notified` before it reads the
+    /// state and awaits it only after, so a publication in between must
+    /// still wake a future that has never been polled.
+    #[tokio::test]
+    async fn notify_waiters_wakes_a_notified_created_before_it_and_not_yet_polled() {
+        let signal = Notify::new();
+        let registered = signal.notified();
+        signal.notify_waiters();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), registered)
+                .await
+                .is_ok(),
+            "a publication between the read and the wait would be lost"
+        );
+    }
+
+    /// `is_serving` answers what the request gate does, including for a
+    /// stop owed under flags that read healthy: the state the request
+    /// gate's own test builds by hand.
+    #[tokio::test]
+    async fn the_transport_does_not_serve_while_a_stop_is_owed_whatever_the_flags_say() {
+        let st = SharedTransport::new(Arc::new(AlwaysOpens), NoCodec, Hooks::noop());
+        st.start().await.unwrap();
+        let session = st.acquire().await.unwrap();
+        assert!(
+            st.is_serving(),
+            "a started transport with nothing owed serves"
+        );
+        session.request(()).await.unwrap();
+
+        st.safety_debt_incurred.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            st.is_available() && !st.is_reconnecting(),
+            "the flags must read healthy, or this is not the window under test"
+        );
+        assert!(
+            !st.is_serving(),
+            "a stop is owed, so the transport must not read as serving"
+        );
+        assert!(session.request(()).await.is_err(), "and the gate agrees");
+
+        st.safety_debt_paid.fetch_add(1, Ordering::SeqCst);
+        assert!(st.is_serving());
+        session.request(()).await.unwrap();
+
+        session.close().await.unwrap();
+        st.shutdown().await.unwrap();
+    }
+
+    /// A recovery the publish gate withholds wakes nobody and leaves a
+    /// wait for the transport to serve waiting; the recovery it lets
+    /// through ends the wait.
+    #[tokio::test]
+    async fn a_withheld_recovery_wakes_nobody_and_leaves_a_wait_waiting() {
+        let st = transport();
+        st.reconnecting.store(true, Ordering::SeqCst);
+        st.safety_debt_incurred.fetch_add(1, Ordering::SeqCst);
+        let waiting = Arc::clone(&st);
+        let waiter = tokio::spawn(async move { waiting.wait_until_serving().await });
+        // Over a window that also lets the waiter reach its wait.
+        let still_waiting = async |waiter: &tokio::task::JoinHandle<()>| {
+            for _ in 0..20 {
+                assert!(
+                    !waiter.is_finished(),
+                    "the wait ended on a transport that does not serve"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        still_waiting(&waiter).await;
+
+        let woken = st.serving.notified();
+        assert!(!st.publish_recovery(), "precondition: a stop is owed");
+        tokio::time::timeout(Duration::from_millis(50), woken)
+            .await
+            .expect_err("a withheld recovery woke the waiters");
+        still_waiting(&waiter).await;
+
+        st.safety_debt_paid.fetch_add(1, Ordering::SeqCst);
+        assert!(st.publish_recovery());
+        tokio::time::timeout(Duration::from_secs(10), waiter)
+            .await
+            .expect("the published recovery never ended the wait")
+            .unwrap();
     }
 }

@@ -480,7 +480,7 @@ impl MountDevice {
         &self,
     ) -> Result<rusty_photon_shared_transport::Session<crate::codec::GtoCodec>, ApMountError> {
         let transport = self.manager.transport();
-        if !transport.is_available() || transport.is_reconnecting() {
+        if !transport.is_serving() {
             return Err(ApMountError::Refused(
                 "the transport is not serving: nothing is sent".to_owned(),
             ));
