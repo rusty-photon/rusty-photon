@@ -1372,7 +1372,10 @@ night's run pauses for safety at its next gated call
 1. **Grace.** For the spell's first `secure_after` the schedule leaves
    the rig as `rp` left it. A cloud that passes, or a monitor `rp`
    cannot read while its service restarts, costs no warm-up and no
-   power cycle.
+   power cycle. A spell during dusk's steps holds dusk at its next
+   step, so that no power-up, camera check, cover or cooldown starts
+   under a shut roof; a spell that ends within its grace lets dusk go
+   on from there.
 2. **Securing.** Once the spell has lasted `secure_after`, the schedule
    secures the rig as dawn does, at its next step boundary: between two
    of dusk's steps, between two runs, in its wait for dawn after the
@@ -1389,14 +1392,16 @@ night's run pauses for safety at its next gated call
    call of its dusk or of its run met the lease the unsafe transition
    ended, and takes it again with a fresh id when `rp` reads it not
    held. It writes the phase `secured` to `night.json` with that lease's
-   id, records there when it has sent its `power_down`, and runs dawn's
+   id, records there that it sends its `power_down` before it sends it,
+   as the lease's id is written before its acquire, and runs dawn's
    steps 1 to 5: `start_warmup`, `park`,
    `close_cover` for each calibrator the power map lists, the wait for
    the coolers, and the cut rules with `power_down` ([A night](#a-night),
    step 7). It releases the lease once `power_down` has returned, or
    once the cut rules allowed no output, and checks each output it left
-   on every 5 minutes, as the after-dawn checks do, until the spell
-   ends. The paused run stays paused, its blackboard kept.
+   on every 5 minutes, as the after-dawn checks do, until the night
+   comes back, or until dawn for a night with nothing to come back to.
+   The paused run stays paused, its blackboard kept.
 3. **Back.** At the spell's end, a night whose run paused, or with no
    run active and runs still to start, comes back:
    - from the grace, or before its securing has begun, once its dusk has
@@ -1406,8 +1411,9 @@ night's run pauses for safety at its next gated call
      open taking step 4's retries. A run that kept running through the
      spell, on darks or panel flats behind a cover it closed, never
      paused, and the night leaves the covers to it;
-   - from a securing still under way, it ends the securing at its next
-     step. Before `power_down` nothing went off, so it comes back as
+   - from a securing still under way, it ends the securing at once, its
+     wait for the coolers included. Before `power_down` nothing went off,
+     so it comes back as
      from the grace, under the lease the securing holds, and calls
      `start_cooldown` after the covers, since the warm-up has begun.
      After `power_down` it comes back as from a secured rig;
@@ -1417,9 +1423,10 @@ night's run pauses for safety at its next gated call
      workflow holds one of its trains or the mount, then the power-up,
      the camera check, the covers and the cooldown
      ([A night](#a-night), steps 1 to 5). The power-up records the daily
-     outputs that do not read on before it, in place of dusk's record:
-     the securing cut each under the cut rules, so none feeds a running
-     cooler, as none unpowered all day does.
+     outputs that do not read on before it, less those the securing left
+     on, in place of dusk's record: the securing cut each under the cut
+     rules, so none feeds a running cooler, as none unpowered all day
+     does.
 
    Then its paused run resumes ([Re-entrancy
    Contract](#re-entrancy-contract)), or its next run starts. A night
@@ -1603,7 +1610,7 @@ dusk and dawn, its phase (`day`, `dusk`, `power_up`, `camera_check`,
 and the cooldown, `runs` is written once the cooldown has begun, and a
 night coming back from a secured spell goes through `power_up` and
 `camera_check` again), the start of the unsafe spell the night holds
-its run for, whether the securing has sent its `power_down`, the
+its run for, whether the securing has reached its `power_down`, the
 daily outputs that did not read on before
 the night's power-up, the index of the next run to start (moved on as each run ends), the
 covers still to open, the cameras it gave up, the
@@ -1668,12 +1675,13 @@ taken in order, and the first that matches decides:
    run's manifest stays where it is, and the schedule goes on with the
    run after the one the manifest names. The retries of the covers
    `night.json` records as still to open go on.
-7. **`secured`:** before its `power_down` is recorded as sent, the
-   securing was under way: while the spell lasts the schedule takes it
+7. **`secured`:** before its `power_down` is recorded, the securing was
+   under way: while the spell lasts the schedule takes it
    up from its first step under the lease whose id the file holds,
    every step being idempotent as dawn's are, and once the roof reads
    safe it comes back as from the grace, with `start_cooldown`. Once
-   `power_down` is recorded as sent, the rig is secured: the schedule
+   `power_down` is recorded, the rig is secured, whether or not the call
+   reached `rp` before the restart: the schedule
    goes on with the checks of the outputs it left on, and once the roof
    reads safe it comes back as from a secured rig
    ([An unsafe spell](#an-unsafe-spell)). A run the self-resume picks
@@ -1697,7 +1705,7 @@ Once it has ended, at the unsafe transition, idle or with a restart of
 spell. A re-acquire `rp` refuses ends the night, and so does a lease
 `rp` reads `released` ([The night's lease](#the-nights-lease)). In phase
 `dusk`, and in phase `secured` once the securing's `power_down` is
-recorded as sent, an id `rp` does not hold is that of an acquire the
+recorded, an id `rp` does not hold is that of an acquire the
 last process sent: the night releases it and goes back to its attempts
 with a fresh id, at dusk as dusk makes them, after a secured spell as
 the return makes them.
@@ -1877,7 +1885,7 @@ rejected — it names the blackboard file.
   "service_auth": null,         // optional { "username", "password" } presented to rp
   "ca_cert": null,              // optional PEM CA path for a TLS-enabled rp
   "rp_outage_grace": "10m",     // reconnect window before a paused run fails
-  "safety_poll_interval": "10s",// get_safety_status cadence while paused for safety
+  "safety_poll_interval": "10s",// get_safety_status cadence: safety waits and the night's spell watch
   "resume_on_start": true,      // resume run manifests left by a previous process
   "night": null                 // the night schedule; null runs no night (§ Night Schedule)
 }
@@ -1891,7 +1899,7 @@ rejected — it names the blackboard file.
 | `mcp_server_url` | string or null | null | `rp`'s MCP endpoint — every `POST /runs` run and standalone `/validate` use it (a run cannot start without it). Doctor `--fix` moves it to `https://` once `rp` serves TLS ([doctor.md](doctor.md) §Client-target joins) |
 | `events_url` | string or null | null | Explicit SSE endpoint; null derives `<mcp origin>/api/events/subscribe`. When set, doctor judges and fixes it as it does `mcp_server_url` |
 | `rp_outage_grace` | duration | `"10m"` | How long a paused run keeps reconnecting after `rp` becomes unreachable before it fails (§ Safety Behavior). Startup self-resume waits unbounded |
-| `safety_poll_interval` | duration | `"10s"` | `get_safety_status` cadence while a run waits for safe conditions; a `safety_changed` event ends the wait sooner |
+| `safety_poll_interval` | duration | `"10s"` | `get_safety_status` cadence while a run waits for safe conditions, while dusk waits for them, and for the night's spell watch from dusk's lease to dawn ([An unsafe spell](#an-unsafe-spell)); a `safety_changed` event wakes each sooner |
 | `resume_on_start` | bool | `true` | Resume every run manifest in `state_dir` on startup (§ Runs → Self-resume on startup) |
 | `night` | object or null | null | The night schedule: dusk and dawn offsets, the settle and warm-up times, and the runs in order (§ Night Schedule → `night` configuration). Null schedules nothing |
 | `service_auth` | object or null | null | HTTP Basic credentials presented to `rp` — MCP calls and the event stream alike. The observatory credential; doctor `--fix` wires it (see [doctor.md](doctor.md) §Provisioning) |
