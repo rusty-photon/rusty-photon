@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "sky-flat",
-  "description": "Twilight sky flats at the zenith: slew to the local sidereal time (declination = site latitude), stop tracking, then per filter capture flats while re-scaling the exposure after every frame against the measured median — the sky, unlike a flat panel, keeps changing. In-band frames count toward the filter's plan; a sky pinned against the operator's exposure bounds drives the twilight-window logic (at dusk a too-bright sky at the floor waits for the sky to dim, a too-dark sky at the ceiling ends the run; at dawn the reactions swap) and the session completes with a partial report rather than failing — partial flats are usable. Addressed by optical train: train_id names the imaging train, whose camera and sole filter wheel rp resolves for capture and set_filter, and whose camera get_train_info names for its exposure limits. See docs/services/session-runner.md § sky_flat.json.",
+  "description": "Twilight sky flats at the zenith: open the train's cover at every start, as deep_sky.json does, then slew to the local sidereal time (declination = site latitude), stop tracking, then per filter capture flats while re-scaling the exposure after every frame against the measured median — the sky, unlike a flat panel, keeps changing. In-band frames count toward the filter's plan; a sky pinned against the operator's exposure bounds drives the twilight-window logic (at dusk a too-bright sky at the floor waits for the sky to dim, a too-dark sky at the ceiling ends the run; at dawn the reactions swap) and the session completes with a partial report rather than failing — partial flats are usable. Addressed by optical train: train_id names the imaging train, whose camera and sole filter wheel rp resolves for capture and set_filter, and whose camera get_train_info names for its exposure limits. See docs/services/session-runner.md § sky_flat.json.",
   "parameters": {
     "train_id": { "type": "string", "required": true },
     "filters": { "type": "array", "required": true },
@@ -62,12 +62,78 @@
           { "fail": { "message": "'the exposure window is empty — min_exposure_duration/max_exposure_duration do not overlap the camera limits'" } }
         ]
       },
-      { "tool": "unpark", "args": {} },
-      { "tool": "set_tracking", "args": { "enabled": true } },
-      { "tool": "start_cooldown", "args": {} },
       {
         "id": "flats",
         "try": [
+          {
+            "id": "read-cover",
+            "try": [
+              {
+                "tool": "get_train_info",
+                "args": { "train_id": { "$expr": "params.train_id" } }
+              },
+              {
+                "if": "has(result.calibrator_id)",
+                "then": [
+                  {
+                    "tool": "get_cover_state",
+                    "args": { "train_id": { "$expr": "params.train_id" } }
+                  },
+                  { "set": { "session.cover_state": "result.cover_state" } }
+                ],
+                "else": [{ "set": { "session.cover_state": "'none'" } }]
+              }
+            ],
+            "catch": [
+              { "set": { "session.cover_state": "'unreadable'" } },
+              {
+                "log": {
+                  "level": "info",
+                  "message": "the train's cover could not be read; opening it once and going on",
+                  "values": { "error": "error.message" }
+                }
+              }
+            ]
+          },
+          {
+            "id": "open-cover",
+            "if": "session.cover_state == 'unreadable'",
+            "then": [
+              {
+                "try": [
+                  {
+                    "tool": "open_cover",
+                    "args": { "train_id": { "$expr": "params.train_id" } }
+                  }
+                ],
+                "catch": [
+                  {
+                    "log": {
+                      "level": "info",
+                      "message": "open_cover failed on a cover that could not be read; the run goes on",
+                      "values": { "error": "error.message" }
+                    }
+                  }
+                ]
+              }
+            ],
+            "else": [
+              {
+                "if": "session.cover_state != 'none' && session.cover_state != 'Open' && session.cover_state != 'NotPresent'",
+                "then": [
+                  {
+                    "id": "open-cover-call",
+                    "tool": "open_cover",
+                    "args": { "train_id": { "$expr": "params.train_id" } },
+                    "retry": { "max_attempts": 3, "backoff": "30s" }
+                  }
+                ]
+              }
+            ]
+          },
+          { "tool": "unpark", "args": {} },
+          { "tool": "set_tracking", "args": { "enabled": true } },
+          { "tool": "start_cooldown", "args": {} },
           { "tool": "get_local_sidereal_time", "args": {} },
           {
             "set": {

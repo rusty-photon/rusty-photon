@@ -1,7 +1,8 @@
 @serial
 Feature: Deep-sky workflow document
   The shipped deep_sky.json drives a full night cycle against rp's real
-  planner: unpark, start tracking and start cooling the camera
+  planner: open the imaging train's cover, which rp's unsafe transition
+  closes and opens none again, then unpark, start tracking and start cooling the camera
   (start_cooldown — idempotent, so a resume adopts the rung the cooler
   already holds), then a dispatch loop that asks
   get_next_target after every frame — on a target change it slews,
@@ -58,6 +59,25 @@ Feature: Deep-sky workflow document
     # 3 light frames + 1 centering solve frame (converged on iteration 1).
     And the SSE stream should show exactly 4 "exposure_complete" events
     And the SSE stream should show exactly 1 "park_complete" event
+
+  Scenario: A closed cover on the imaging train is opened before the mount unparks
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And the simulator's cover starts closed
+    And rp is running with a camera, a mount, the simulator's cover in the imaging train, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 500ms |
+      | max_frames        | 1     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | true  |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 120 seconds
+    And the run should report "complete"
+    And the SSE stream should show exactly 1 "open_cover_complete" event
+    And at least 1 "unpark_complete" event should follow the first "open_cover_complete" on the stream
+    And the simulator's cover should be open
 
   Scenario: The planner's exposure plan drives the capture duration
     Given a running Alpaca simulator
