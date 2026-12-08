@@ -252,7 +252,7 @@
                     { "tool": "get_meridian_status", "args": {} },
                     {
                       "set": {
-                        "session.flip_outcome": "result.last_flip.operation_id == session.flip_operation_id ? result.last_flip.outcome : null"
+                        "session.flip_outcome": "result.last_flip.operation_id == session.flip_operation_id ? result.last_flip.outcome : (result.flip_state != 'flipping' ? 'lost' : null)"
                       }
                     }
                   ],

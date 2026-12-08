@@ -4136,9 +4136,39 @@ async fn test_golden_deep_sky_a_failed_flip_unparks_and_acquires_the_target_agai
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_flip_that_reports_no_outcome_gives_up_after_its_reads() {
-    let (tools, outcome, _) =
+async fn test_golden_deep_sky_a_flip_rp_forgot_is_given_up_at_the_first_read() {
+    // rp restarted mid-flip: no outcome under the flip's operation_id,
+    // and the watch, found the flip due again, runs no flip.
+    let (tools, outcome, session) =
         run_guide_focus(flip_during_the_first_frame(true, None), 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        from_the_acknowledgement(&tools, 4),
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "unpark",
+            "set_tracking"
+        ],
+        "one read tells the flip is gone: {names:?}"
+    );
+    assert_eq!(session["flip_outcome"], json!("lost"));
+    assert_eq!(count_calls(&tools, "slew"), 2, "{names:?}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_flip_that_reports_no_outcome_gives_up_after_its_reads() {
+    let (tools, outcome, _) = run_guide_focus(
+        GuideFocusScript {
+            flip_state: Some("flipping"),
+            ..flip_during_the_first_frame(true, None)
+        },
+        2,
+        json!({}),
+    )
+    .await;
 
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
