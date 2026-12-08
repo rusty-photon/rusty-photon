@@ -29,7 +29,8 @@ Feature: Safety enforcement
   hardware, best-effort: in-progress exposures are aborted except a
   dark, a bias or a panel flat that rp is taking, guiding is
   stopped through the configured guider service (emitting
-  "guide_stopped" with reason "safety"), and the mount is parked. The
+  "guide_stopped" with reason "safety"), the mount is parked, and then
+  every cover is closed. The
   safe transition opens the gate and does nothing else: rp keeps no
   session and re-invokes nobody — the "safety_changed" event each
   monitor transition emits is the signal an orchestrator resumes on
@@ -80,6 +81,18 @@ Feature: Safety enforcement
     And the mount should report parked on the simulator within 10 seconds
     And the test webhook receiver should receive a "guide_stopped" event
     And the "guide_stopped" event payload field "reason" should be "safety"
+
+  # rp.md § SafetyMonitor Polling, step 6. Both are read straight from
+  # the simulator: the transition's park and close emit no events.
+  Scenario: An unsafe transition parks the mount and closes the cover
+    Given a running Alpaca simulator
+    And a safety monitor on the simulator
+    And rp is running with a mount and a cover calibrator on the simulator
+    And the simulator's cover is open
+    And the mount is unparked
+    When the safety monitor reports unsafe
+    Then the mount should report parked on the simulator within 10 seconds
+    And the simulator's cover should report closed within 30 seconds
 
   # The refusal is a JSON-RPC error, not a tool error: the standard
   # client surfaces it as McpCallError::SafetyStopped, which the harness

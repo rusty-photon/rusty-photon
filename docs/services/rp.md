@@ -1229,8 +1229,8 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `meridian_flip_due` | side_of_pier, flip_to, ack_by | The [Meridian Flip Watch](#meridian-flip-watch) found the flip due and is waiting for `acknowledge_meridian_flip` until `ack_by` (RFC 3339). Point event, repeated every pass of the watch while the flip stays due and unacknowledged |
 | `meridian_flip_started` | side_of_pier, flip_to | An acknowledged flip begins moving the mount, once it holds the motion gate and has stopped guiding; carries the flip's deadline (§ [Meridian Flip Watch](#meridian-flip-watch)) |
 | `meridian_flip_complete` | side_of_pier, method (`slew` \| `set_side_of_pier`), ra, dec | The mount reports the other pier side, and where it points |
-| `meridian_flip_failed` | error | The flip did not happen. The watch's safety source reads unsafe, and `rp` parks the mount |
-| `meridian_flip_overdue` | side_of_pier, ack_by | No `acknowledge_meridian_flip` by `ack_by`. Point event; the watch's safety source reads unsafe, and `rp` parks the mount |
+| `meridian_flip_failed` | error | The flip did not happen. The watch's safety source reads unsafe, and `rp` parks the mount and closes the covers |
+| `meridian_flip_overdue` | side_of_pier, ack_by | No `acknowledge_meridian_flip` by `ack_by`. Point event; the watch's safety source reads unsafe, and `rp` parks the mount and closes the covers |
 | `safety_changed` | monitor, new_state | Safety source transition: a SafetyMonitor, or the [Meridian Flip Watch](#meridian-flip-watch) under the id `meridian-flip` |
 | `equipment_changed` | kind, device, connected | A device session was re-established (`connected: true`, emitted on every successful re-establishment) or lost (`connected: false`, once per transition) by the reconnect supervisor (§ [Device Session Recovery](#device-session-recovery)), connected by `connect_device`, or ended by `disconnect_device` (`connected: false` when its session was live; § [Power Switching](#power-switching)). `kind` is the device type (`camera`, `mount`, …); `device` is the config id, `null` for the singular mount |
 | `provider_changed` | provider, connected | A tool provider's MCP session was re-established (`connected: true`) by the reconnect supervisor's provider lane, or lost (`connected: false`, once per transition — on the first failed proxied call or a failed health check). `provider` is the registration's `name` (§ [Plugin-Provided Tools](#plugin-provided-tools)) |
@@ -4616,9 +4616,10 @@ and stops whatever the driver was doing for it, an exposure included. A
 held-out safety monitor reads unsafe, as an unreachable one does
 (§ [Safety](#safety)), and a held-out power box answers no `get_switch`
 or `set_switch`. A held-out mount is not parked by the unsafe
-transition: `rp` holds no handle to send the park through, and logs a
-warning that it skipped the mount. A workflow parks the mount before it
-holds it out, as dawn does.
+transition, and a held-out cover calibrator's cover is not closed:
+`rp` holds no handle to send the park or the close through, and logs a
+warning that it skipped the device. A workflow parks the mount and
+closes the covers before it holds them out, as dawn does.
 
 `connect_device {device_id}` releases the hold-out and connects the
 device there and then, with the connect routine's full budget, before it
@@ -9448,7 +9449,8 @@ Testing follows the conventions in `docs/skills/testing.md`.
   (transition detection, in-flight cancellation, the per-tool safety
   gate and its `SafetyUnsafe` error, the class of a `capture` call read
   from its arguments, the indoor slot a dark, a bias or a panel flat
-  holds and the exposure abort that skips its camera).
+  holds and the exposure abort that skips its camera, the park, and the
+  cover close after it with the calibrators it skips).
 - **Document**: Serialization round-trips, section merging, atomic persistence.
 - **Configuration**: Deserialization, validation, defaults.
 - **Config-time validation**: a required tool missing from the merged

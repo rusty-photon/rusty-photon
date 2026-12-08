@@ -75,6 +75,16 @@ async fn cover_starts(world: &mut CalibratorFlatsWorld, state: String) {
         .unwrap_or_else(|e| panic!("failed to preset the cover {state}: {e}"));
 }
 
+/// Open the cover straight through the simulator's Alpaca API, past
+/// `rp`'s safety gate, as a cover the unsafe transition failed to close
+/// is left.
+#[when("the cover is opened on the simulator")]
+async fn cover_opened_on_simulator(_world: &mut CalibratorFlatsWorld) {
+    OmniSimHandle::set_cover_closed(false)
+        .await
+        .expect("failed to open the simulator's cover");
+}
+
 #[given("a safety monitor on the simulator")]
 async fn safety_monitor_on_simulator(world: &mut CalibratorFlatsWorld) {
     ensure_omnisim(world).await;
@@ -401,19 +411,24 @@ async fn cover_should_be(_world: &mut CalibratorFlatsWorld, expected: String) {
     );
 }
 
-#[then(expr = "the cover should be open within {int} seconds")]
-async fn cover_open_within(_world: &mut CalibratorFlatsWorld, seconds: u64) {
+#[then(expr = "the cover should be {word} within {int} seconds")]
+async fn cover_within(_world: &mut CalibratorFlatsWorld, expected: String, seconds: u64) {
+    let target = if expected == "closed" {
+        COVER_CLOSED
+    } else {
+        COVER_OPEN
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
     loop {
         let state = OmniSimHandle::cover_state()
             .await
             .expect("failed to read the simulator's cover state");
-        if state == COVER_OPEN {
+        if state == target {
             return;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the cover did not open within {seconds}s (last CoverState {state})"
+            "the cover was not {expected} within {seconds}s (last CoverState {state})"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

@@ -191,6 +191,15 @@ async fn safety_monitor_reports_unsafe(_world: &mut RpWorld) {
         .expect("failed to flip OmniSim's safety monitor to unsafe");
 }
 
+/// Open `OmniSim`'s cover straight through its Alpaca API, not through
+/// rp: the scenario's subject is the cover rp closes on its own.
+#[given("the simulator's cover is open")]
+async fn simulator_cover_is_open(_world: &mut RpWorld) {
+    OmniSimHandle::set_cover_closed(false)
+        .await
+        .expect("failed to open OmniSim's cover");
+}
+
 #[when("the safety monitor reports safe again")]
 async fn safety_monitor_reports_safe(_world: &mut RpWorld) {
     OmniSimHandle::set_safety_monitor_is_safe(true)
@@ -203,6 +212,25 @@ async fn safety_monitor_reports_safe(_world: &mut RpWorld) {
 /// The safe transition's whole effect: a gated tool dispatches again.
 /// Called with no arguments, so the tool must be one that takes none
 /// (`unpark` on the parked-by-the-transition mount).
+/// Read `CoverState` straight from `OmniSim` rather than through rp: the
+/// unsafe transition's close is what is under test, and it emits no
+/// event to wait on.
+#[then(expr = "the simulator's cover should report closed within {int} seconds")]
+async fn simulator_cover_closed_within(_world: &mut RpWorld, seconds: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let state = OmniSimHandle::cover_state().await;
+        if state == Ok(1) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the simulator's cover did not report Closed within {seconds}s; last read: {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 #[then(expr = "the gated tool {string} should answer again")]
 async fn gated_tool_answers_again(world: &mut RpWorld, tool: String) {
     ensure_mcp_client(world).await;
