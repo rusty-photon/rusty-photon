@@ -27,14 +27,17 @@ these away, the decision is wrong.
    time.** `rp` is built to run the observatory on its own, so no
    operator or session has to be there for it: on an unsafe reading,
    and a safety monitor it cannot read counts as one, it stops the
-   work that needs the sky and parks the mount, whatever is running,
-   at its own startup included. An unparked scope under a closing roof
-   is the dangerous outcome, not the park
+   work that needs the sky, parks the mount and closes the covers,
+   whatever is running, at its own startup included. An unparked scope
+   or uncovered optics under a closing roof is the dangerous outcome,
+   not the park or the close
    ([rp.md § Safety](services/rp.md#safety)). **So is
    `session-runner`'s night schedule.** Configuring it is the operator's
    standing decision to run every night: power the rig up at dusk once
    the roof reads open, open its covers, cool it and start the configured
-   runs, and at
+   runs; through an unsafe spell that outlasts its grace, warm, park,
+   close the covers and power down, and once the roof reads open again
+   power up, open the covers and cool as at dusk; and at
    dawn warm, park, close the covers and power down. So all of it runs on
    the schedule's clock at any time, a start of `session-runner` included
    ([session-runner.md § Night Schedule](services/session-runner.md#night-schedule)).
