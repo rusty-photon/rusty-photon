@@ -739,8 +739,12 @@ Resume behavior — on every in-process resume (a safety pause lifting,
 2. Hold the run's lease ([The run's lease](#the-runs-lease)): renew it, and take it again with a fresh id when `rp`
    reads it not held. The unsafe transition ended it, an `rp` restart
    forgot it, and a `session-runner` restart finds it live until its
-   idle window has passed. A lease `rp` reads `released`, or a re-acquire
-   it refuses, ends the run as `failed` instead.
+   idle window has passed. A lease `rp` reads `released by an
+   operator`, or a re-acquire it refuses, ends the run as `failed`
+   instead. A run of the night's resumes under the night's current id,
+   which the night took again before it let the run go, so a lease the
+   night released itself (`released by its holder`) is never the run's
+   ([An unsafe spell](#an-unsafe-spell)).
 3. Reload the blackboard for `session_id`. A missing blackboard file is not
    an error — the document starts with an empty `session.*` (first-run
    equivalent), because a crash can predate the first `set`.
@@ -794,7 +798,7 @@ error mapping:
 | returns with the MCP `is_error` flag, or with a result violating the one-JSON-text-block convention | `Failed` | a **workflow error** — retryable per the instruction's `retry`, catchable by `try` |
 | is cancelled for safety (the exact text `cancelled: safety`) or refused while unsafe (`SafetyUnsafe`, `McpCallError::SafetyStopped`) | `SafetyStopped` | a **safety pause** — never retried, never caught |
 | fails at the request level — transport loss or a JSON-RPC protocol error (`rp` restarting, the network) | `Unavailable` | an **`rp` outage** — never retried in place, never caught |
-| is refused because the run's lease is not held (a tool error containing `lease '<lease_id>' is not held: <why>`) | `LeaseLost` | never retried in place, and by the why: when the unsafe transition ended the lease, an `rp` restart forgot it, or it ended idle because its renewals could not reach `rp` for its whole window, the run takes the lease again with a fresh id. A call `rp` refused itself is then sent again under the new id, so an ungated call, a dark or a panel flat, goes on, and a gated one meets the safety gate as any does. A call whose refusal came from inside it, a provider tool's or `center_on_target`'s that ran part of its work, is a **workflow error** carrying the refusal, retryable per the instruction's `retry` and catchable by `try`. When the lease was released, or the re-acquire is refused, it is the **end of the run**, `failed` with the refusal as its error, never caught, `finally` blocks run best-effort |
+| is refused because the run's lease is not held (a tool error containing `lease '<lease_id>' is not held: <why>`) | `LeaseLost` | never retried in place, and by the why: when the unsafe transition ended the lease, an `rp` restart forgot it, or it ended idle because its renewals could not reach `rp` for its whole window, the run takes the lease again with a fresh id. A call `rp` refused itself is then sent again under the new id, so an ungated call, a dark or a panel flat, goes on, and a gated one meets the safety gate as any does. A call whose refusal came from inside it, a provider tool's or `center_on_target`'s that ran part of its work, is a **workflow error** carrying the refusal, retryable per the instruction's `retry` and catchable by `try`. When an operator released the lease (`released by an operator`), or the re-acquire is refused, it is the **end of the run**, `failed` with the refusal as its error, never caught, `finally` blocks run best-effort. A run of the night's meets no release of the night's own (`released by its holder`): it resumes under the night's current id |
 
 A call `rp` refused itself is one whose error leads with its own tool's
 name: `rp` leads its refusal of a call's lease with the tool the call
@@ -1069,10 +1073,13 @@ Under either lease:
   when it is gated and conditions are unsafe. A call whose refusal came
   from inside it, a provider tool's, is a workflow error the document's
   `retry` and `try` decide on. A lease
-  `rp` reads `released`, or a re-acquire `rp` refuses because another
-  workflow took a train in between, ends the run as `failed` with the
-  refusal as its error, and a run of the night's ends the night with
-  it.
+  `rp` reads `released by an operator`, or a re-acquire `rp` refuses
+  because another workflow took a train in between, ends the run as
+  `failed` with the refusal as its error, and a run of the night's ends
+  the night with it. A run of the night's carries the night's current
+  id, which the night takes again before it lets a paused run resume,
+  so the night's own release after a spell's securing
+  (`released by its holder`) never reaches the run.
 - **The id stays the holder's.** It is kept in the run's manifest and
   in `night.json` alone. `GET /runs` and `GET /night` never show it,
   since whoever presents the id acts as the lease's holder.
@@ -1420,11 +1427,14 @@ night's run pauses for safety at its next gated call
      opened the covers (step 4), it holds its lease as the securing does
      and opens the covers again: `open_cover` for each calibrator the
      power map lists on an output that reads on, a cover that fails to
-     open taking step 4's retries. A cover `rp` has reported a
-     `close_cover_complete` for since the night last opened it stays
-     closed, as step 4 leaves such a cover: the unsafe transition's own
-     close emits no event, so that close was the run's, for darks or
-     panel flats. A run that kept running through the
+     open taking step 4's retries. A cover whose last move `rp`
+     reported (`open_cover_complete` or `close_cover_complete` for it)
+     was a close by a call that is not the night's own stays closed, as
+     step 4 leaves such a cover: the unsafe transition's own close emits
+     no event, so that close was the run's, for darks or panel flats. A
+     close by the night's own securing, which a securing cut short
+     before `power_down` leaves behind, does not count, and a run's
+     open after its close reverses it. A run that kept running through the
      spell, on darks or panel flats behind a cover it closed, never
      paused, and the night leaves the covers to it;
    - from a securing still under way, it ends the securing at once, its
