@@ -15490,3 +15490,43 @@ async fn an_acknowledged_flip_is_a_gated_entry_the_unsafe_transition_cancels() {
     .unwrap();
     assert_eq!(failed.payload["error"], "cancelled: safety");
 }
+
+/// An acknowledgement that lands after the unsafe transition swept the
+/// registry starts a flip that is already cancelled: it moves nothing.
+#[tokio::test]
+async fn an_acknowledgement_after_the_gate_closed_starts_a_cancelled_flip() {
+    let flip = meridian_flip_state();
+    let safety = Arc::new(crate::safety::SafetyStatus::default());
+    safety.set_overall(false);
+    let h = test_handler(mount_registry(
+        Arc::new(mount_past_the_meridian_on_pier_west()),
+        None,
+    ))
+    .with_safety_status(safety)
+    .with_meridian_flip(Some(flip.clone()));
+    flip.mark_due(crate::meridian_flip::Side::West);
+    let mut events = h.event_bus.subscribe();
+
+    let v = success_json(h.acknowledge_meridian_flip_inner(
+        &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+        &rmcp::model::RequestId::Number(11),
+    ));
+    assert_eq!(v["acknowledged"], true);
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let envelope = events.recv().await.unwrap();
+            assert_ne!(
+                envelope.event, "meridian_flip_started",
+                "a cancelled flip must not start moving the mount"
+            );
+            if envelope.event == "meridian_flip_failed" {
+                return envelope;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.payload["error"], "cancelled: safety");
+    assert_eq!(flip.state(), crate::meridian_flip::FlipState::Failed);
+}

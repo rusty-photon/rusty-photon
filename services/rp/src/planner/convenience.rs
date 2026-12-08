@@ -106,11 +106,14 @@ struct MeridianStatusView {
     mount_dec_degrees: f64,
     flip_state: Option<&'static str>,
     ack_by: Option<String>,
+    last_flip: Option<crate::meridian_flip::LastFlip>,
 }
 
-/// Status of the meridian flip: time-to-flip from the mount's current
-/// pointing for the side it reports, the side of pier, and the Meridian
-/// Flip Watch's state (`None` with the watch off).
+/// Status of the meridian flip.
+///
+/// Time-to-flip from the mount's current pointing for the side it
+/// reports, the side of pier, and the Meridian Flip Watch's state and
+/// last acknowledged flip (`None` with the watch off).
 #[must_use]
 pub fn meridian_status_view(
     site: &Site,
@@ -118,7 +121,7 @@ pub fn meridian_status_view(
     mount_dec_degrees: f64,
     now: DateTime<Utc>,
     pier_side: SideOfPier,
-    flip: Option<&crate::meridian_flip::FlipState>,
+    flip: Option<&crate::meridian_flip::FlipStatus>,
 ) -> Value {
     let eph = ErfarsEphemeris::new();
     let target = IcrsCoord {
@@ -126,7 +129,7 @@ pub fn meridian_status_view(
         dec_degrees: mount_dec_degrees,
     };
     let dur = eph.meridian_flip(site, target, now, pier_side);
-    let ack_by = match flip {
+    let ack_by = match flip.map(|status| &status.state) {
         Some(crate::meridian_flip::FlipState::Due { ack_by, .. }) => {
             Some(ack_by.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         }
@@ -137,8 +140,9 @@ pub fn meridian_status_view(
         side_of_pier: pier_side,
         mount_ra_hours,
         mount_dec_degrees,
-        flip_state: flip.map(crate::meridian_flip::FlipState::name),
+        flip_state: flip.map(|status| status.state.name()),
         ack_by,
+        last_flip: flip.and_then(|status| status.last_flip.clone()),
     };
     serde_json::to_value(view).unwrap_or(Value::Null)
 }
@@ -180,15 +184,19 @@ mod tests {
         assert!(v["time_to_flip_seconds"].as_i64().is_some());
         assert!(v["flip_state"].is_null());
         assert!(v["ack_by"].is_null());
+        assert!(v["last_flip"].is_null());
     }
 
     #[test]
     fn meridian_status_view_reports_a_due_flip_and_its_deadline() {
         let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
         let ack_by = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 15, 0).unwrap();
-        let due = crate::meridian_flip::FlipState::Due {
-            side: crate::meridian_flip::Side::West,
-            ack_by,
+        let due = crate::meridian_flip::FlipStatus {
+            state: crate::meridian_flip::FlipState::Due {
+                side: crate::meridian_flip::Side::West,
+                ack_by,
+            },
+            last_flip: None,
         };
         let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::West, Some(&due));
         assert_eq!(v["flip_state"], "due");
@@ -196,11 +204,21 @@ mod tests {
     }
 
     #[test]
-    fn meridian_status_view_names_the_state_without_a_deadline_when_not_due() {
+    fn meridian_status_view_names_the_state_and_the_last_flip_without_a_deadline_when_not_due() {
         let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
-        let idle = crate::meridian_flip::FlipState::Idle;
+        let idle = crate::meridian_flip::FlipStatus {
+            state: crate::meridian_flip::FlipState::Idle,
+            last_flip: Some(crate::meridian_flip::LastFlip {
+                operation_id: "op-3".to_owned(),
+                outcome: crate::meridian_flip::Outcome::Complete,
+            }),
+        };
         let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::East, Some(&idle));
         assert_eq!(v["flip_state"], "idle");
         assert!(v["ack_by"].is_null());
+        assert_eq!(
+            v["last_flip"],
+            serde_json::json!({ "operation_id": "op-3", "outcome": "complete" })
+        );
     }
 }

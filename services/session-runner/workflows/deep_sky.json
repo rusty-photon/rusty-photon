@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "deep-sky",
-  "description": "Classic multi-target deep-sky imaging session, addressed by optical train: unpark, start tracking and start cooling the camera to its dark-library setpoint (start_cooldown, idempotent — a resume adopts the rung the cooler already holds), then a dispatch loop that asks rp's planner for the best target after every frame — changing filter whenever the recommended one differs from the wheel's current (and, when focus is on and the pass keeps its target, focusing through the new filter with focus_train before the frame, since only a focus run applies focus-model's per-filter offset), acquiring on target change (stop guiding if active, slew, optional plate-solve centering, optional rotator move to the pass's effective position angle behind the rotate parameter, optional focus through focus-model's focus_train, optional start of guiding), capturing one frame per pass, reading its progress back via record_exposure (rp derives progress from the frames on disk, which is what rotates exposure plans, balances targets, and ends the session once every integration goal is met), and dithering every dither_every recorded frames — with reactive refocusing (after refocus_every frames, on HFR degradation, and on a temperature_changed from the imaging train's terminal focuser — learned once from get_train_info — that differs from the temperature the last focus recorded by refocus_temperature_delta or more), meridian-flip handling (acknowledge_meridian_flip on rp's meridian_flip_due, then, once rp has flipped the mount and emitted meridian_flip_complete, re-centring, restoring the rotator and starting guiding again), and rp's guide_focus_degraded answered by focus_train on the event's guiding train, which walks that train's refocus plan, stopping guiding before a sweep through the guide camera and re-centring the target and starting guiding again after it (a failed call that leaves guiding stopped acquires the target again), put off when the flip is within focus_flip_clearance and run instead at the next start of guiding, the flip's or an acquisition's — every focus_train passing center, the target and the centering parameters, when centering is on — and rp's guide-run-watch events answered by a new selection of guide stars where the mount points (guide_star_lost, while get_guiding_stats still reports star_lost) or by acquiring the target again from the slew on (a guide_stopped of reason guider; the stop that follows three such re-acquisitions with no light frame recorded between them fails the session), ending at the frame budget or when the planner declares the session over (end_of_session), stopping guiding and optionally parking, and — in a finally, so it runs however the run ends — warming the camera back up (start_warmup). The single train_id parameter names the imaging train: rp resolves the camera, filter wheel, and focuser through it, and every focus of it is focus-model's focus_train (proxied by rp, so focus-model must be registered with rp), which sizes the sweep from the train's optics or its focus-model.json block. get_next_target supplies the recommended target's first incomplete goal as a nested exposure object (exposure.filter/exposure.duration_secs), with the exposure_duration/filter parameters as fallback for plan-less targets (exposure null), and — passed the train_id — the pass's effective position angle (position_angle_degrees: target value, else the train's configured default, else 0.0 north-up), which the rotate parameter turns into train-addressed move_rotator calls after centering and after a meridian flip — see docs/services/session-runner.md § deep_sky.json.",
+  "description": "Classic multi-target deep-sky imaging session, addressed by optical train: unpark, start tracking and start cooling the camera to its dark-library setpoint (start_cooldown, idempotent — a resume adopts the rung the cooler already holds), then a dispatch loop that asks rp's planner for the best target after every frame — changing filter whenever the recommended one differs from the wheel's current (and, when focus is on and the pass keeps its target, focusing through the new filter with focus_train before the frame, since only a focus run applies focus-model's per-filter offset), acquiring on target change (stop guiding if active, slew, optional plate-solve centering, optional rotator move to the pass's effective position angle behind the rotate parameter, optional focus through focus-model's focus_train, optional start of guiding), capturing one frame per pass, reading its progress back via record_exposure (rp derives progress from the frames on disk, which is what rotates exposure plans, balances targets, and ends the session once every integration goal is met), and dithering every dither_every recorded frames — with reactive refocusing (after refocus_every frames, on HFR degradation, and on a temperature_changed from the imaging train's terminal focuser — learned once from get_train_info — that differs from the temperature the last focus recorded by refocus_temperature_delta or more), meridian-flip handling (acknowledge_meridian_flip on rp's meridian_flip_due, then, once get_meridian_status reports the flip's outcome under its operation_id, re-centring, restoring the rotator and starting guiding again after a complete one, or unparking and acquiring the target again after one that failed), and rp's guide_focus_degraded answered by focus_train on the event's guiding train, which walks that train's refocus plan, stopping guiding before a sweep through the guide camera and re-centring the target and starting guiding again after it (a failed call that leaves guiding stopped acquires the target again), put off when the flip is within focus_flip_clearance and run instead at the next start of guiding, the flip's or an acquisition's — every focus_train passing center, the target and the centering parameters, when centering is on — and rp's guide-run-watch events answered by a new selection of guide stars where the mount points (guide_star_lost, while get_guiding_stats still reports star_lost) or by acquiring the target again from the slew on (a guide_stopped of reason guider; the stop that follows three such re-acquisitions with no light frame recorded between them fails the session), ending at the frame budget or when the planner declares the session over (end_of_session), stopping guiding and optionally parking, and — in a finally, so it runs however the run ends — warming the camera back up (start_warmup). The single train_id parameter names the imaging train: rp resolves the camera, filter wheel, and focuser through it, and every focus of it is focus-model's focus_train (proxied by rp, so focus-model must be registered with rp), which sizes the sweep from the train's optics or its focus-model.json block. get_next_target supplies the recommended target's first incomplete goal as a nested exposure object (exposure.filter/exposure.duration_secs), with the exposure_duration/filter parameters as fallback for plan-less targets (exposure null), and — passed the train_id — the pass's effective position angle (position_angle_degrees: target value, else the train's configured default, else 0.0 north-up), which the rotate parameter turns into train-addressed move_rotator calls after centering and after a meridian flip — see docs/services/session-runner.md § deep_sky.json.",
   "parameters": {
     "train_id": { "type": "string", "required": true },
     "exposure_duration": { "type": "duration", "default": "300s" },
@@ -220,6 +220,12 @@
           "if": "result.acknowledged == true",
           "then": [
             {
+              "set": {
+                "session.flip_operation_id": "result.operation_id",
+                "session.flip_outcome": "null"
+              }
+            },
+            {
               "log": {
                 "level": "info",
                 "message": "meridian flip acknowledged — rp is flipping the mount",
@@ -238,29 +244,32 @@
               ]
             },
             {
-              "try": [
-                { "wait": { "until_event": "meridian_flip_complete", "timeout": "10m" } },
-                { "set": { "session.flip_complete": "true" } }
-              ],
-              "catch": [
+              "repeat": { "until": "session.flip_outcome != null", "max_iterations": 360 },
+              "body": [
+                { "wait": { "duration": "5s" } },
                 {
-                  "log": {
-                    "level": "info",
-                    "message": "the meridian flip did not complete — the target will be acquired again",
-                    "values": { "error": "error.message" }
-                  }
-                },
-                {
-                  "set": {
-                    "session.flip_complete": "false",
-                    "session.flip_restart_guiding": "false",
-                    "session.reacquire": "true"
-                  }
+                  "try": [
+                    { "tool": "get_meridian_status", "args": {} },
+                    {
+                      "set": {
+                        "session.flip_outcome": "result.last_flip.operation_id == session.flip_operation_id ? result.last_flip.outcome : null"
+                      }
+                    }
+                  ],
+                  "catch": [
+                    {
+                      "log": {
+                        "level": "debug",
+                        "message": "the meridian status could not be read while rp flips the mount",
+                        "values": { "error": "error.message" }
+                      }
+                    }
+                  ]
                 }
               ]
             },
             {
-              "if": "session.flip_complete == true",
+              "if": "session.flip_outcome == 'complete'",
               "then": [
                 {
                   "if": "params.centering == true",
@@ -403,6 +412,23 @@
                     }
                   ]
                 }
+              ],
+              "else": [
+                {
+                  "log": {
+                    "level": "info",
+                    "message": "the meridian flip did not complete — rp parks the mount for it; the target will be acquired again",
+                    "values": { "outcome": "session.flip_outcome" }
+                  }
+                },
+                {
+                  "set": {
+                    "session.flip_restart_guiding": "false",
+                    "session.reacquire": "true"
+                  }
+                },
+                { "tool": "unpark", "args": {} },
+                { "tool": "set_tracking", "args": { "enabled": true } }
               ]
             }
           ]

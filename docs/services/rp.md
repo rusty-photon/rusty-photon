@@ -1690,7 +1690,7 @@ hours, `dec` is degrees. See
 |--------|-----------|---------|-------------|
 | `get_next_target` | time (optional), train_id (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs}` object from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
-| `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise) |
+| `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row |
 
@@ -5997,7 +5997,9 @@ only how to make it.
    `CanSetPierSide` is `true`, `SideOfPier` set to the other side
    (`method: "set_side_of_pier"`); otherwise, when the driver cannot
    predict its slews, a slew. A driver that predicts the same side and
-   cannot set it fails the flip. Either way `rp` then polls `Slewing`
+   cannot set it fails the flip. A flip the unsafe transition has
+   cancelled by now — while it stopped guiding or read the mount —
+   issues no move. Otherwise `rp` then polls `Slewing`
    every 100 ms until it reads `false`, within the deadline, and waits
    out `settle_after_slew`. A move that runs out its deadline is
    aborted, best-effort, as a `slew`'s is.
@@ -6011,11 +6013,17 @@ only how to make it.
 that happened, and the watch is idle again. Every other ending —
 the driver keeps its side and cannot set it, the move failed or ran
 out its deadline, the side did not change, the prediction disagrees
-— is `meridian_flip_failed {error}`. The flip is registered in the
+— is `meridian_flip_failed {error}`. Either way `rp` records the
+outcome as `get_meridian_status`'s `last_flip`, under the flip's
+`operation_id`, before it emits the event, so an orchestrator can learn
+how its own flip ended from a read. The flip is registered in the
 [in-flight registry](#in-flight-tool-calls) as a gated call for as
 long as it runs, so the unsafe transition cancels it as it cancels a
 `slew`: an `AbortSlew`, and `meridian_flip_failed` with the error
-`cancelled: safety`.
+`cancelled: safety`. An acknowledgement that finds the safety gate
+already closed — the transition swept the registry between the
+dispatch's gate check and the flip's registration — starts the flip
+cancelled, and it moves nothing.
 
 **Overdue or failed is unsafe.** A flip still due at `ack_by` is
 overdue: `rp` emits `meridian_flip_overdue {side_of_pier, ack_by}`

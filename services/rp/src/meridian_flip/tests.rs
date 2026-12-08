@@ -335,8 +335,37 @@ fn a_flip_that_happened_returns_the_watch_to_idle() {
     let mut core = core();
     core.observe(&Pass::Due(Side::West), 0, at(0));
     core.acknowledge().unwrap();
-    core.finish(true);
+    core.finish("op-1", true);
     assert_eq!(*core.state(), FlipState::Idle);
+}
+
+#[test]
+fn the_outcome_of_the_last_flip_is_kept_under_its_operation_id() {
+    let mut core = core();
+    assert_eq!(core.last_flip(), None);
+    core.observe(&Pass::Due(Side::West), 0, at(0));
+    core.acknowledge().unwrap();
+    core.finish("op-9", false);
+    assert_eq!(
+        core.last_flip(),
+        Some(&LastFlip {
+            operation_id: "op-9".to_owned(),
+            outcome: Outcome::Failed
+        })
+    );
+    // Parked, the watch is idle again; the outcome stays.
+    core.observe(&Pass::NotDue, core.generation(), at(60));
+    assert_eq!(core.last_flip().unwrap().outcome, Outcome::Failed);
+}
+
+#[test]
+fn an_ack_timeout_past_the_calendar_never_falls_due() {
+    let mut core = Core::new(Duration::MAX);
+    core.observe(&Pass::Due(Side::West), 0, at(0));
+    assert!(core
+        .observe(&Pass::Due(Side::West), 0, at(3600))
+        .is_some_and(|notice| matches!(notice, Notice::Due { .. })));
+    assert!(!core.state().is_unsafe());
 }
 
 #[test]
@@ -344,7 +373,7 @@ fn a_failed_flip_is_unsafe() {
     let mut core = core();
     core.observe(&Pass::Due(Side::West), 0, at(0));
     core.acknowledge().unwrap();
-    core.finish(false);
+    core.finish("op-1", false);
     assert_eq!(*core.state(), FlipState::Failed);
     assert!(core.state().is_unsafe());
 }
@@ -355,7 +384,7 @@ fn a_pass_read_before_the_flip_ended_is_dropped() {
     core.observe(&Pass::Due(Side::West), 0, at(0));
     let before = core.generation();
     core.acknowledge().unwrap();
-    core.finish(true);
+    core.finish("op-1", true);
     // A pass that read the mount before the flip moved it reports after.
     assert!(core
         .observe(&Pass::Due(Side::West), before, at(60))
@@ -626,6 +655,15 @@ async fn a_parked_mount_is_not_due() {
 }
 
 #[tokio::test]
+async fn a_mount_that_slews_with_tracking_off_decides_nothing() {
+    // A park slew some drivers start by turning tracking off.
+    let mut mount = FlipMount::west_at(Driver::HourAngle, 0.2);
+    mount.stuck_slewing = true;
+    mount.tracking = false;
+    assert_eq!(read_pass(&mount).await, Pass::Slewing);
+}
+
+#[tokio::test]
 async fn a_mount_that_does_not_track_is_not_due() {
     let mut mount = FlipMount::west_at(Driver::HourAngle, 0.2);
     mount.tracking = false;
@@ -708,7 +746,16 @@ async fn an_hour_angle_driver_is_flipped_by_a_slew() {
     assert_eq!(rig.mount.current_side(), PierSide::East);
     assert_eq!(rig.mount.slews.load(Ordering::SeqCst), 1);
     assert_eq!(rig.mount.side_sets.load(Ordering::SeqCst), 0);
-    assert_eq!(rig.flip.state(), FlipState::Idle);
+    assert_eq!(
+        rig.flip.status(),
+        FlipStatus {
+            state: FlipState::Idle,
+            last_flip: Some(LastFlip {
+                operation_id: "op-1".to_owned(),
+                outcome: Outcome::Complete
+            })
+        }
+    );
     let events = drain(&mut rig.events);
     assert_eq!(
         names(&events),
@@ -835,6 +882,32 @@ async fn a_flip_cancelled_for_safety_aborts_the_move_and_fails() {
     run_flip(&rig.ctx, &rig.flip, Side::West, "op-6", Utc::now(), &cancel).await;
 
     assert_eq!(rig.mount.aborts.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.flip.state(), FlipState::Failed);
+    let events = drain(&mut rig.events);
+    let failed = events.last().unwrap();
+    assert_eq!(failed.event, "meridian_flip_failed");
+    assert_eq!(failed.payload["error"], "cancelled: safety");
+}
+
+#[tokio::test]
+async fn a_flip_cancelled_while_it_stops_guiding_never_moves_the_mount() {
+    let token = CancellationToken::new();
+    let cancel = Cancel::child_of(&token);
+    let canceller = cancel.clone();
+    let mut guider = rp_guider::MockGuiderClient::new();
+    // The unsafe transition lands while the guider answers the stop.
+    guider.expect_stop_guiding().times(1).returning(move || {
+        canceller.cancel(CancelReason::Safety);
+        Ok(rp_guider::GuiderState::Idle)
+    });
+    let mut rig = acknowledged(
+        FlipMount::west_at(Driver::HourAngle, 0.05),
+        Some(Arc::new(guider)),
+    );
+    run_flip(&rig.ctx, &rig.flip, Side::West, "op-8", Utc::now(), &cancel).await;
+
+    assert_eq!(rig.mount.slews.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.mount.side_sets.load(Ordering::SeqCst), 0);
     assert_eq!(rig.flip.state(), FlipState::Failed);
     let events = drain(&mut rig.events);
     let failed = events.last().unwrap();

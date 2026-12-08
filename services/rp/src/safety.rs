@@ -1212,7 +1212,7 @@ mod tests {
         let mut state = HashMap::new();
         assert!(enforcer.poll_once(&mut state, true).await);
 
-        flip.finish(false);
+        flip.finish("op-1", false);
         assert!(!enforcer.poll_once(&mut state, true).await);
         assert!(!enforcer.status.is_safe());
         assert_eq!(

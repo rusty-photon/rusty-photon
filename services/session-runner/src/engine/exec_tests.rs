@@ -3520,6 +3520,9 @@ struct GuideFocusScript {
     during_capture: Vec<(usize, &'static str, Value)>,
     /// What `acknowledge_meridian_flip` answers as `acknowledged`.
     acknowledged: bool,
+    /// The outcome `get_meridian_status` reports as the acknowledged
+    /// flip's `last_flip`, `None` for a flip that never ends.
+    flip_outcome: Option<&'static str>,
 }
 
 impl GuideFocusScript {
@@ -3531,6 +3534,7 @@ impl GuideFocusScript {
             stats: Ok(json!({ "state": "guiding" })),
             during_capture: vec![(1, "guide_focus_degraded", degraded("guide"))],
             acknowledged: true,
+            flip_outcome: Some("complete"),
         }
     }
 }
@@ -3538,11 +3542,6 @@ impl GuideFocusScript {
 /// rp's `meridian_flip_due` payload (rp.md § Meridian Flip Watch).
 fn flip_due() -> Value {
     json!({ "side_of_pier": "west", "flip_to": "east", "ack_by": "2026-07-01T22:15:00Z" })
-}
-
-/// rp's `meridian_flip_complete` payload.
-fn flip_complete() -> Value {
-    json!({ "side_of_pier": "east", "method": "slew", "ra": 0.7, "dec": 41.0 })
 }
 
 fn degraded(train_id: &str) -> Value {
@@ -3591,7 +3590,12 @@ fn guide_focus_tools(script: GuideFocusScript) -> (MockTools, EventIntake) {
         }
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "get_train_info" => Ok(main_train_info()),
-        "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": script.time_to_flip })),
+        "get_meridian_status" => Ok(json!({
+            "time_to_flip_seconds": script.time_to_flip,
+            "last_flip": script
+                .flip_outcome
+                .map(|outcome| json!({ "operation_id": "flip-1", "outcome": outcome })),
+        })),
         "acknowledge_meridian_flip" => Ok(if script.acknowledged {
             json!({ "acknowledged": true, "operation_id": "flip-1" })
         } else {
@@ -3898,15 +3902,14 @@ async fn test_golden_deep_sky_a_guide_refocus_near_the_flip_is_put_off_to_the_ac
 #[tokio::test]
 async fn test_golden_deep_sky_a_guide_refocus_put_off_for_the_flip_runs_after_its_restart() {
     // The flip is 200 s away: the rule puts the walk off during frame 1.
-    // rp reports the flip due during frame 2 and has flipped the mount by
-    // the time the rule waits, so the rule starts guiding again and runs
-    // the walk after it.
+    // rp reports the flip due during frame 2 and reports it complete at
+    // the rule's first read, so the rule starts guiding again and runs the
+    // walk after it.
     let script = GuideFocusScript {
         time_to_flip: json!(200),
         during_capture: vec![
             (1, "guide_focus_degraded", degraded("guide")),
             (2, "meridian_flip_due", flip_due()),
-            (2, "meridian_flip_complete", flip_complete()),
         ],
         ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
     };
@@ -3919,8 +3922,13 @@ async fn test_golden_deep_sky_a_guide_refocus_put_off_for_the_flip_runs_after_it
         .position(|name| name == "focus_train")
         .expect("the put-off walk runs");
     assert_eq!(
-        &names[focus - 2..=focus],
-        ["acknowledge_meridian_flip", "start_guiding", "focus_train"],
+        &names[focus - 3..=focus],
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "start_guiding",
+            "focus_train"
+        ],
         "the walk follows the flip's restart of guiding: {names:?}"
     );
     assert_eq!(count_calls(&tools, "focus_train"), 1);
@@ -3985,27 +3993,38 @@ async fn test_golden_deep_sky_a_guide_refocus_clear_of_the_flip_walks_at_once() 
 
 // --- deep_sky.json: the flip rule --------------------------------------------
 
-/// A guided run whose first frame sees rp report the flip due, and —
-/// when `completes` — rp's flip complete before the rule waits.
-fn flip_during_the_first_frame(completes: bool, acknowledged: bool) -> GuideFocusScript {
-    let mut during_capture = vec![(1, "meridian_flip_due", flip_due())];
-    if completes {
-        during_capture.push((1, "meridian_flip_complete", flip_complete()));
-    }
+/// A guided run whose first frame sees rp report the flip due; rp answers
+/// the acknowledgement as `acknowledged` and reports the flip's outcome
+/// as `flip_outcome`.
+fn flip_during_the_first_frame(
+    acknowledged: bool,
+    flip_outcome: Option<&'static str>,
+) -> GuideFocusScript {
     GuideFocusScript {
         time_to_flip: json!(0),
         guide_focus: Ok(walk_through_the_guide_camera()),
         stats: Ok(json!({ "state": "guiding" })),
-        during_capture,
+        during_capture: vec![(1, "meridian_flip_due", flip_due())],
         acknowledged,
+        flip_outcome,
     }
+}
+
+/// The calls from the rule's acknowledgement on, `n` of them.
+fn from_the_acknowledgement(tools: &MockTools, n: usize) -> Vec<String> {
+    let names = tools.call_names();
+    let ack = names
+        .iter()
+        .position(|name| name == "acknowledge_meridian_flip")
+        .expect("the rule acknowledges the flip");
+    names[ack..ack + n].to_vec()
 }
 
 #[tokio::test]
 async fn test_golden_deep_sky_a_due_flip_is_acknowledged_then_recentred_and_guided_after_rps_flip()
 {
     let (tools, outcome, session) = run_guide_focus(
-        flip_during_the_first_frame(true, true),
+        flip_during_the_first_frame(true, Some("complete")),
         2,
         json!({ "centering": true }),
     )
@@ -4013,18 +4032,16 @@ async fn test_golden_deep_sky_a_due_flip_is_acknowledged_then_recentred_and_guid
 
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
-    let ack = names
-        .iter()
-        .position(|name| name == "acknowledge_meridian_flip")
-        .expect("the rule acknowledges the flip");
     assert_eq!(
-        &names[ack..ack + 3],
+        from_the_acknowledgement(&tools, 4),
         [
             "acknowledge_meridian_flip",
+            "get_meridian_status",
             "center_on_target",
             "start_guiding"
         ],
-        "rp flips and stops guiding itself; the rule re-centres and guides again: {names:?}"
+        "rp flips and stops guiding itself; once rp reports the flip complete the rule \
+         re-centres and guides again: {names:?}"
     );
     assert_eq!(
         count_calls(&tools, "slew"),
@@ -4037,12 +4054,13 @@ async fn test_golden_deep_sky_a_due_flip_is_acknowledged_then_recentred_and_guid
         "the shutdown's stop is the only one the document makes: {names:?}"
     );
     assert_eq!(session["flip_restart_guiding"], json!(false));
+    assert_eq!(session["flip_outcome"], json!("complete"));
 }
 
 #[tokio::test]
 async fn test_golden_deep_sky_a_flip_rp_does_not_acknowledge_changes_nothing() {
     let (tools, outcome, session) = run_guide_focus(
-        flip_during_the_first_frame(false, false),
+        flip_during_the_first_frame(false, Some("complete")),
         2,
         json!({ "centering": true }),
     )
@@ -4050,6 +4068,11 @@ async fn test_golden_deep_sky_a_flip_rp_does_not_acknowledge_changes_nothing() {
 
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(count_calls(&tools, "acknowledge_meridian_flip"), 1);
+    assert_eq!(
+        count_calls(&tools, "get_meridian_status"),
+        0,
+        "nothing to wait for"
+    );
     assert_eq!(
         count_calls(&tools, "center_on_target"),
         1,
@@ -4060,12 +4083,26 @@ async fn test_golden_deep_sky_a_flip_rp_does_not_acknowledge_changes_nothing() {
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_flip_that_does_not_complete_acquires_the_target_again() {
-    let (tools, outcome, session) =
-        run_guide_focus(flip_during_the_first_frame(false, true), 2, json!({})).await;
+async fn test_golden_deep_sky_a_failed_flip_unparks_and_acquires_the_target_again() {
+    let (tools, outcome, session) = run_guide_focus(
+        flip_during_the_first_frame(true, Some("failed")),
+        2,
+        json!({}),
+    )
+    .await;
 
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
+    assert_eq!(
+        from_the_acknowledgement(&tools, 4),
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "unpark",
+            "set_tracking"
+        ],
+        "rp parks for a failed flip, so the rule unparks before the next pass: {names:?}"
+    );
     assert_eq!(
         count_calls(&tools, "slew"),
         2,
@@ -4074,6 +4111,21 @@ async fn test_golden_deep_sky_a_flip_that_does_not_complete_acquires_the_target_
     assert_eq!(count_calls(&tools, "start_guiding"), 2, "{names:?}");
     assert_eq!(session["flip_restart_guiding"], json!(false));
     assert_eq!(session["reacquire"], json!(false));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_flip_that_reports_no_outcome_gives_up_after_its_reads() {
+    let (tools, outcome, _) =
+        run_guide_focus(flip_during_the_first_frame(true, None), 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        count_calls(&tools, "get_meridian_status"),
+        360,
+        "the rule reads rp's status for at most 30 minutes"
+    );
+    assert_eq!(count_calls(&tools, "slew"), 2, "{names:?}");
 }
 
 // --- deep_sky.json: the guide-run rules -------------------------------------

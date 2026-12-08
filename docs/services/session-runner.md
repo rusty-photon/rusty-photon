@@ -2087,21 +2087,26 @@ catch-log:
   frame in flight has finished: the acknowledgement is the document's
   word that nothing of its own exposes or moves the mount. When `rp`
   answers `acknowledged: true` it stops guiding and flips the mount in
-  the background, and the rule records that guiding was on
-  (`session.flip_restart_guiding`, `session.guiding` false) and waits
-  for `meridian_flip_complete` (`timeout: "10m"`, a flip being a
-  half-turn slew behind the motion gate). Then, as an acquisition does
-  after its slew: re-center when `centering` is on, restore the
-  rotator's angle when `rotate` is on, and start guiding again when it
-  was on, the guider selecting stars on the new side; after that
-  restart, a guide refocus that `guide-af-on-degraded` put off for the
-  flip, when `session.guide_refocus_due` is still set. A wait that
-  runs out its timeout — `rp` reports the failed flip as
-  `meridian_flip_failed` and parks the mount for it — is logged, clears
-  the restart flag and sets `session.reacquire`, so the next pass
-  acquires the target again from the slew; when `rp` has parked, that
-  pass's first gated call meets the safety gate and the run pauses
-  until the spell ends (§ Safety Behavior). `rp` repeats
+  the background, and the rule records the flip's `operation_id` and
+  that guiding was on (`session.flip_restart_guiding`, `session.guiding`
+  false). It then reads `get_meridian_status` every 5 s until its
+  `last_flip` names that `operation_id` with an outcome, `complete` or
+  `failed` (at most 30 minutes). A read answers the outcome however the
+  flip ended, where an `until_event` wait could match one event name
+  and would have to sit out its timeout on the other. After a complete
+  flip, as an acquisition does after its slew: re-center when
+  `centering` is on, restore the rotator's angle when `rotate` is on,
+  and start guiding again when it was on, the guider selecting stars on
+  the new side; after that restart, a guide refocus that
+  `guide-af-on-degraded` put off for the flip, when
+  `session.guide_refocus_due` is still set. Otherwise — the flip failed
+  and `rp` parks the mount for it, or no outcome came — the rule logs
+  it, clears the restart flag, sets `session.reacquire` and calls
+  `unpark` and `set_tracking`: while `rp`'s unsafe spell lasts the gated
+  `unpark` meets the safety gate and the run pauses until it ends
+  (§ Safety Behavior), and once the mount is parked and the spell over
+  it unparks, so the next pass acquires the target again from the slew,
+  onto the side the target now calls for. `rp` repeats
   `meridian_flip_due` while the flip waits, so a firing the
   `while` gate drops during an acquisition is answered at the next
   one, and a repeat drained after the flip is answered

@@ -280,6 +280,33 @@ pub struct Core {
     state: FlipState,
     ack_timeout: chrono::Duration,
     generation: u64,
+    last_flip: Option<LastFlip>,
+}
+
+/// How the last acknowledged flip ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Complete,
+    Failed,
+}
+
+/// The last acknowledged flip since rp started.
+///
+/// Its `operation_id`, which the acknowledgement answered, and how it
+/// ended. `get_meridian_status` reports it, so an orchestrator learns the
+/// outcome of its own flip from a read, whatever events it missed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LastFlip {
+    pub operation_id: String,
+    pub outcome: Outcome,
+}
+
+/// What `get_meridian_status` reports of the watch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlipStatus {
+    pub state: FlipState,
+    pub last_flip: Option<LastFlip>,
 }
 
 impl Core {
@@ -289,6 +316,7 @@ impl Core {
             state: FlipState::Idle,
             ack_timeout: chrono::Duration::from_std(ack_timeout).unwrap_or(chrono::Duration::MAX),
             generation: 0,
+            last_flip: None,
         }
     }
 
@@ -314,7 +342,11 @@ impl Core {
             | (FlipState::Idle, Pass::NotDue)
             | (FlipState::Overdue | FlipState::Failed, Pass::Due(_)) => None,
             (FlipState::Idle, Pass::Due(side)) => {
-                let ack_by = now.checked_add_signed(self.ack_timeout).unwrap_or(now);
+                // A deadline past the calendar's end is a deadline never
+                // reached, not one already passed.
+                let ack_by = now
+                    .checked_add_signed(self.ack_timeout)
+                    .unwrap_or(DateTime::<Utc>::MAX_UTC);
                 self.state = FlipState::Due {
                     side: *side,
                     ack_by,
@@ -363,14 +395,26 @@ impl Core {
         }
     }
 
-    /// The flip's outcome.
-    pub const fn finish(&mut self, flipped: bool) {
-        self.state = if flipped {
-            FlipState::Idle
+    /// The outcome of the flip acknowledged under `operation_id`.
+    pub fn finish(&mut self, operation_id: &str, flipped: bool) {
+        let outcome = if flipped {
+            self.state = FlipState::Idle;
+            Outcome::Complete
         } else {
-            FlipState::Failed
+            self.state = FlipState::Failed;
+            Outcome::Failed
         };
+        self.last_flip = Some(LastFlip {
+            operation_id: operation_id.to_owned(),
+            outcome,
+        });
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The last acknowledged flip's outcome, `None` before the first.
+    #[must_use]
+    pub const fn last_flip(&self) -> Option<&LastFlip> {
+        self.last_flip.as_ref()
     }
 }
 
@@ -400,6 +444,16 @@ impl MeridianFlip {
         self.core().state().clone()
     }
 
+    /// The state and the last acknowledged flip's outcome, read together.
+    #[must_use]
+    pub fn status(&self) -> FlipStatus {
+        let core = self.core();
+        FlipStatus {
+            state: core.state().clone(),
+            last_flip: core.last_flip().cloned(),
+        }
+    }
+
     /// Overdue or failed.
     #[must_use]
     pub fn is_unsafe(&self) -> bool {
@@ -416,8 +470,8 @@ impl MeridianFlip {
     }
 
     /// See [`Core::finish`].
-    pub fn finish(&self, flipped: bool) {
-        self.core().finish(flipped);
+    pub fn finish(&self, operation_id: &str, flipped: bool) {
+        self.core().finish(operation_id, flipped);
     }
 
     /// Put the watch where a pass that found the flip due would leave it.
@@ -620,12 +674,19 @@ enum Reading {
 }
 
 /// The pointing of a mount that could need a flip.
+///
+/// `Slewing` is read before `Tracking`: a driver that turns tracking off
+/// as its park slew starts still reads as slewing, so an overdue flip
+/// stays unsafe until the mount is parked.
 async fn read_pointing(mount: &dyn Telescope) -> Result<Reading, String> {
-    if must("AtPark", mount.at_park()).await? || !must("Tracking", mount.tracking()).await? {
+    if must("AtPark", mount.at_park()).await? {
         return Ok(Reading::NoFlip);
     }
     if must("Slewing", mount.slewing()).await? {
         return Ok(Reading::Slewing);
+    }
+    if !must("Tracking", mount.tracking()).await? {
+        return Ok(Reading::NoFlip);
     }
     let Some(side) = reported_side(mount).await? else {
         return Ok(Reading::NoFlip);
@@ -693,6 +754,9 @@ pub async fn run_flip(
                 method = ?flipped.method,
                 "meridian flip complete"
             );
+            // The state first, so a client that reads it on the event
+            // sees the outcome the event reports.
+            flip.finish(operation_id, true);
             ctx.event_bus.emit_operation(EventEnvelope::complete(
                 "meridian_flip",
                 operation_id,
@@ -704,17 +768,16 @@ pub async fn run_flip(
                     "dec": flipped.dec,
                 }),
             ));
-            flip.finish(true);
         }
         Err(e) => {
             warn!(error = %e, "meridian flip failed; rp parks the mount");
+            flip.finish(operation_id, false);
             ctx.event_bus.emit_operation(EventEnvelope::failed(
                 "meridian_flip",
                 operation_id,
                 started_at,
                 &e,
             ));
-            flip.finish(false);
         }
     }
 }
@@ -766,6 +829,12 @@ async fn flip_mount(
         must("CanSetPierSide", mount.can_set_pier_side()).await?
     };
     let method = choose_method(from, prediction, can_set_pier_side)?;
+    // The unsafe transition may have cancelled the flip while it stopped
+    // guiding or read the mount; a move issued now would land on the park
+    // the transition commands.
+    if cancel.is_cancelled() {
+        return Err(cancel.error());
+    }
     debug!(
         ?method,
         from = from.name(),

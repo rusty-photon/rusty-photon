@@ -519,6 +519,13 @@ impl McpHandler {
             super::super::gate::ToolClass::Gated,
             &tokio_util::sync::CancellationToken::new(),
         );
+        // The dispatch checked the gate before this body ran. An unsafe
+        // transition that swept the registry since then missed the flip's
+        // entry, and it closes the gate before it sweeps: a closed gate
+        // now means the flip is cancelled before it starts.
+        if !self.safety.is_safe() {
+            cancel.cancel(super::super::inflight::CancelReason::Safety);
+        }
         let flip_ctx = self.flip_context();
         let acknowledged_at = chrono::Utc::now();
         let flip_operation_id = operation_id.clone();
