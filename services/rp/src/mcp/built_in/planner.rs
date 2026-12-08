@@ -605,7 +605,10 @@ impl McpHandler {
     #[tool(description = "Recommend the next target from the active rows of the \
                        target store (rp.md § Target Store), based on altitude / \
                        approaching transit / integration progress / \
-                       sun-elevation gating. A store-backed target's altitude \
+                       sun-elevation gating. No target is recommended while the \
+                       Sun is above planner.max_sun_altitude_degrees from config \
+                       (default -18, astronomical twilight), however high it \
+                       stands. A store-backed target's altitude \
                        floor is target.scheduling.min_altitude_degrees, \
                        falling back to target_store.default_scheduling.\
                        min_altitude_degrees from config. filter and \
@@ -617,9 +620,9 @@ impl McpHandler {
                        target=null and a structured reason \
                        (no_targets_configured / all_below_min_altitude / \
                        wait_for_twilight / end_of_session) when no candidate is \
-                       viable: wait_for_twilight = the Sun is brighter than \
-                       astronomical dusk and not rising (evening — wait and \
-                       re-ask); end_of_session = brighter and rising (dawn) or \
+                       viable: wait_for_twilight = the Sun is above that limit \
+                       and not rising (evening — wait and \
+                       re-ask); end_of_session = above it and rising (dawn) or \
                        every target's integration goal is met — the session is \
                        over. position_angle_degrees is the recommended \
                        target's effective framing angle (its own value, else \
@@ -683,6 +686,7 @@ impl McpHandler {
             time,
             &candidates,
             default_min_altitude_degrees,
+            self.max_sun_altitude_degrees,
             train_default_position_angle_deg,
             &progress,
             current_filter.as_deref(),

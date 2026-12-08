@@ -23,7 +23,7 @@ Feature: Effective position angle
     And rp is running with a camera on the simulator in an imaging train with default position angle 254.0
     And an MCP client connected to rp
     And the MCP client has added the always-visible target "Framed Field" with position angle 121.25
-    When the MCP client calls "get_next_target" with train "main"
+    When the MCP client calls "get_next_target" with train "main" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result reason should be "best_transiting_candidate"
     And the result position_angle_degrees should be 121.25
@@ -34,7 +34,7 @@ Feature: Effective position angle
     And rp is running with a camera on the simulator in an imaging train with default position angle 254.0
     And an MCP client connected to rp
     And the MCP client has added the always-visible target "Plain Field"
-    When the MCP client calls "get_next_target" with train "main"
+    When the MCP client calls "get_next_target" with train "main" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result position_angle_degrees should be 254.0
 
@@ -44,7 +44,7 @@ Feature: Effective position angle
     And rp is running with a camera on the simulator in an imaging train
     And an MCP client connected to rp
     And the MCP client has added the always-visible target "Plain Field"
-    When the MCP client calls "get_next_target" with train "main"
+    When the MCP client calls "get_next_target" with train "main" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result position_angle_degrees should be 0.0
 
@@ -54,7 +54,7 @@ Feature: Effective position angle
     And rp is running with a mount on the simulator
     And an MCP client connected to rp
     And the MCP client has added the always-visible target "Framed Field" with position angle 121.25
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result position_angle_degrees should be 121.25
 

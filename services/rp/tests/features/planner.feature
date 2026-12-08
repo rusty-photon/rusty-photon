@@ -6,10 +6,21 @@ Feature: Planner convenience tools
   `ephemeris_primitives.feature`, the embedded catalog, and the
   per-goal progress derived from the frames on disk
   (`target_store_progress.feature`). `get_next_target` implements
-  bullets 1 (altitude half), 2, 3, 4, and 6 of rp.md § Decision Logic
-  (eliminate below-floor and goal-met targets, prefer transiting,
-  break near-transit ties by least progress then filter batching,
-  twilight / end-of-session fallback).
+  bullets 1 (the Sun limit and the altitude half), 2, 3, 4, and 6 of
+  rp.md § Decision Logic (eliminate every target under a bright sky,
+  eliminate below-floor and goal-met targets, prefer transiting, break
+  near-transit ties by least progress then filter batching, twilight /
+  end-of-session fallback).
+
+  The sky is too bright while the Sun is above
+  `planner.max_sun_altitude_degrees`, -18 degrees (astronomical
+  twilight) unless configured, a number of degrees in [-90, 90]. Under
+  a bright sky no target is viable however high it stands: the answer
+  is `wait_for_twilight` while the Sun descends and `end_of_session`
+  once it climbs. A scenario about what the planner recommends
+  therefore asks at an explicit time, 2026-03-20T22:00:00Z,
+  astronomical night at the configured site (the Sun near -28
+  degrees), and never at the wall clock.
 
   Progress is never a counter the planner keeps: `capture` writes a
   frame, and every later read derives the counts from the files. These
@@ -84,7 +95,7 @@ Feature: Planner convenience tools
       | filter | binning | exposure_duration | desired_count |
       | Red    | 1x1     | 120s              | 2             |
       | Blue   | 1x1     | 60s               | 2             |
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result reason should be "best_transiting_candidate"
     And the result filter should be "Red"
@@ -96,39 +107,65 @@ Feature: Planner convenience tools
     And rp is running with a mount on the simulator
     And an MCP client connected to rp
     And the MCP client has added the always-visible target "Bare Field"
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result reason should be "best_transiting_candidate"
     And the result filter should be null
     And the result duration_secs should be null
 
-  # The dusk/dawn pair pins bullet 6's sky gating end-to-end against
-  # the real ephemeris: a never-visible target (floor 90 degrees, which
-  # no computed altitude reaches) forces the no-survivors branch, and
-  # the explicit evaluation time puts the Sun in evening vs morning
-  # twilight at the configured site. 2026-03-20 is the March equinox:
-  # at this longitude the Sun sits near -10 degrees and descending at
-  # 19:20 UTC, near -10 degrees and climbing at 05:00 UTC.
-  Scenario: get_next_target in evening twilight says wait_for_twilight
+  # The dusk/dawn scenarios pin bullets 1 and 6's sky gating end to end
+  # against the real ephemeris: an always-visible target (floor -90
+  # degrees, which every computed altitude clears) stands above its
+  # floor, and the explicit evaluation time puts the Sun in evening or
+  # morning twilight at the configured site. 2026-03-20 is the March
+  # equinox: at this longitude the Sun sits near -11 degrees and
+  # descending at 19:20 UTC, near -10 degrees and climbing at 05:00 UTC.
+  Scenario: A target above its floor in evening twilight waits for the dark
     Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Test Field"
+    When the MCP client calls "get_next_target" at time "2026-03-20T19:20:00Z"
+    Then the tool call should succeed
+    And the result reason should be "wait_for_twilight"
+    And the result target should be null
+
+  Scenario: A target above its floor in morning twilight ends the session
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Test Field"
+    When the MCP client calls "get_next_target" at time "2026-03-20T05:00:00Z"
+    Then the tool call should succeed
+    And the result reason should be "end_of_session"
+    And the result target should be null
+
+  Scenario: A brighter Sun limit recommends a target in twilight
+    Given rp is configured with a planner Sun limit of -6 degrees
+    And a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Test Field"
+    When the MCP client calls "get_next_target" at time "2026-03-20T19:20:00Z"
+    Then the tool call should succeed
+    And the result reason should be "best_transiting_candidate"
+    And the recommended target should be "test-field"
+
+  # Under a brighter limit, the same twilight sky is dark enough: a
+  # target set below its floor is all_below_min_altitude, not a wait.
+  Scenario: Under a brighter Sun limit a twilight sky with no target above its floor is all_below_min_altitude
+    Given rp is configured with a planner Sun limit of -6 degrees
+    And a running Alpaca simulator
     And rp is configured with site latitude 51.0786 longitude -0.2944
     And rp is running with a mount on the simulator
     And an MCP client connected to rp
     And the MCP client has added the never-visible target "Below Floor"
     When the MCP client calls "get_next_target" at time "2026-03-20T19:20:00Z"
     Then the tool call should succeed
-    And the result reason should be "wait_for_twilight"
-    And the result target should be null
-
-  Scenario: get_next_target in morning twilight says end_of_session
-    Given a running Alpaca simulator
-    And rp is configured with site latitude 51.0786 longitude -0.2944
-    And rp is running with a mount on the simulator
-    And an MCP client connected to rp
-    And the MCP client has added the never-visible target "Below Floor"
-    When the MCP client calls "get_next_target" at time "2026-03-20T05:00:00Z"
-    Then the tool call should succeed
-    And the result reason should be "end_of_session"
+    And the result reason should be "all_below_min_altitude"
     And the result target should be null
 
   # The progress scenarios place frames on disk and let the planner
@@ -171,7 +208,7 @@ Feature: Planner convenience tools
     And the data directory contains these frames:
       | path                                                                             | sidecar |
       | test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits | absent  |
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result reason should be "best_transiting_candidate"
     And the result filter should be "Blue"
@@ -189,7 +226,7 @@ Feature: Planner convenience tools
     And the data directory contains these frames:
       | path                                                                             | sidecar |
       | test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits | absent  |
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result reason should be "end_of_session"
     And the result target should be null
@@ -210,7 +247,7 @@ Feature: Planner convenience tools
     And the data directory contains these frames:
       | path                                                                             | sidecar      |
       | test-field/2026-07-30/Light/test-field_Red_1x1_0001_2m_fpos_1_-10C_aaaaaaa1.fits | {"hfr": 9.9} |
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the result reason should be "best_transiting_candidate"
     And the result filter should be "Red"
@@ -273,7 +310,7 @@ Feature: Planner convenience tools
     And the data directory contains these frames:
       | path                                                                                | sidecar |
       | first-field/2026-07-30/Light/first-field_NA_1x1_0001_2s_fpos_0_-10C_aaaaaaa1.fits   | absent  |
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "second-field"
 
@@ -291,11 +328,11 @@ Feature: Planner convenience tools
     # Identical coordinates and untouched goals: an exact tie all the way
     # down to bullet 4, where store order would pick "Blue First".
     When the MCP client calls "set_filter" with train "main" and filter "Red"
-    And the MCP client calls "get_next_target" with train "main"
+    And the MCP client calls "get_next_target" with train "main" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "red-first"
     When the MCP client calls "set_filter" with train "main" and filter "Blue"
-    And the MCP client calls "get_next_target" with train "main"
+    And the MCP client calls "get_next_target" with train "main" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "blue-first"
 
@@ -311,7 +348,7 @@ Feature: Planner convenience tools
       | filter | binning | exposure_duration | desired_count |
       | Red    | 1x1     | 2s                | 2             |
     When the MCP client calls "set_filter" with filter wheel "main-fw" and filter "Red"
-    And the MCP client calls "get_next_target"
+    And the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "red-first"
 
@@ -328,7 +365,7 @@ Feature: Planner convenience tools
     And the MCP client has added the always-visible target "Red First" with goals:
       | filter | binning | exposure_duration | desired_count |
       | Red    | 1x1     | 2s                | 2             |
-    When the MCP client calls "get_next_target"
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "blue-first"
 
@@ -358,3 +395,25 @@ Feature: Planner convenience tools
     When the MCP client calls "get_target_status" for target "M 999"
     Then the tool call should fail
     And the tool error payload should have field "error" equal to "target_not_found"
+
+  # rp reads the planner block field by field; each knob it reads is a
+  # number of degrees in [-90, 90], and anything else fails startup.
+  Scenario Outline: rp refuses a planner knob that is not a number of degrees in [-90, 90]
+    Given an rp config whose planner sets "<knob>" to the JSON <value>
+    When rp attempts to start
+    Then rp should fail to start
+
+    Examples:
+      | knob                     | value  |
+      | max_sun_altitude_degrees | 90.5   |
+      | max_sun_altitude_degrees | -91    |
+      | max_sun_altitude_degrees | "dark" |
+      | min_altitude_degrees     | 91     |
+      | min_altitude_degrees     | "low"  |
+
+  # A limit of 90 turns the Sun limit off; it is the range's edge, and
+  # rp starts with it.
+  Scenario: rp starts with a planner Sun limit of 90
+    Given an rp config whose planner sets "max_sun_altitude_degrees" to the JSON 90
+    When rp attempts to start
+    Then rp should start successfully

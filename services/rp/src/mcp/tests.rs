@@ -6783,6 +6783,12 @@ fn test_site() -> rp_ephemeris::Site {
     rp_ephemeris::Site::new(51.0786, -0.2944).unwrap()
 }
 
+/// An instant of astronomical night at [`test_site`] — the March
+/// equinox, the Sun near −28°. `get_next_target` recommends no target
+/// while the Sun is above `planner.max_sun_altitude_degrees`, so a test
+/// of what it recommends asks at this time, not at the wall clock.
+const NIGHT_AT_TEST_SITE: &str = "2026-03-20T22:00:00Z";
+
 #[tokio::test]
 async fn compute_alt_az_errors_when_site_absent() {
     let h = test_handler(empty_registry());
@@ -7299,7 +7305,7 @@ async fn get_next_target_rotates_the_plan_and_ends_when_goals_are_met() {
     let (h, store_dir) = handler_with_planned_target().await;
     let next = || {
         h.get_next_target(Parameters(GetNextTargetParams {
-            time: None,
+            time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: None,
         }))
     };
@@ -7358,7 +7364,7 @@ async fn a_rejected_frame_does_not_end_the_session() {
     );
     let v = ok_json(
         h.get_next_target(Parameters(GetNextTargetParams {
-            time: None,
+            time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: None,
         }))
         .await,
@@ -13900,7 +13906,7 @@ async fn handler_with_tied_targets_and_wheel(
 async fn recommended(h: &McpHandler, train_id: Option<&str>) -> String {
     let v = ok_json(
         h.get_next_target(Parameters(GetNextTargetParams {
-            time: None,
+            time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: train_id.map(String::from),
         }))
         .await,
