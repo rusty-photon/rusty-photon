@@ -2,13 +2,14 @@
 //! `get_target_status`).
 //!
 //! Pure function over (target list, current time, site, `Ephemeris`
-//! impl, default min-altitude, the progress derived from the frames on
-//! disk, the filter in the wheel); a hand-rolled mock `Ephemeris` can
-//! drive it deterministically in tests.
+//! impl, default min-altitude, the Sun limit, the progress derived from
+//! the frames on disk, the filter in the wheel); a hand-rolled mock
+//! `Ephemeris` can drive it deterministically in tests.
 //!
 //! It implements five of the six decision-logic bullets of rp.md
-//! § Decision Logic (inside `get_next_target`): altitude elimination
-//! (the first half of bullet 1), transit preference (bullet 2),
+//! § Decision Logic (inside `get_next_target`): the Sun limit and
+//! altitude elimination (bullet 1 but its set-time half), transit
+//! preference (bullet 2),
 //! progress + filter tie-breaking (bullets 3–4: survivors within
 //! [`TRANSIT_TIE_BAND_HOURS`] of the best |HA| count as equally
 //! transiting, and among them least completed-to-goal fraction wins,
@@ -16,10 +17,10 @@
 //! target-store list order), and bullet 6 in full — an exhausted target
 //! (every plan entry's `count` met by its derived good frames) is
 //! eliminated, all targets exhausted is `EndOfSession`, and otherwise
-//! when no target survives, the Sun-elevation cut-off plus the Sun's
-//! trend separates `WaitForTwilight` (dusk side), `EndOfSession`
-//! (dawn side: the night is over), and `AllBelowMinAltitude` (true
-//! astronomical night). Not implemented: the set-time half of
+//! when no target survives, the Sun limit plus the Sun's trend
+//! separates `WaitForTwilight` (dusk side), `EndOfSession` (dawn side:
+//! the night is over), and `AllBelowMinAltitude` (a dark sky). Not
+//! implemented: the set-time half of
 //! bullet 1 and explicit bullet 5 (meridian-flip-aware exposure-fit
 //! check; the choice of smallest-|HA| target satisfies it
 //! indirectly) — the section's "What `get_next_target` implements"
@@ -35,14 +36,16 @@ use serde::Serialize;
 
 use super::progress::PlanProgress;
 
-/// Sun altitude (degrees) at astronomical dusk — the boundary that
-/// rp.md's prose for `WaitForTwilight` references. Above this, the
-/// sky is still too bright for deep-sky imaging (daylight, civil, or
-/// nautical twilight); below it, true astronomical night.
-const ASTRONOMICAL_DUSK_DEG: f64 = -18.0;
+/// The default Sun limit: the Sun's altitude at astronomical twilight.
+///
+/// It is the default of `planner.max_sun_altitude_degrees` (rp.md
+/// § Decision Logic bullet 1). Above it the sky is too bright for
+/// deep-sky imaging (daylight, civil or nautical twilight), and no
+/// target is viable.
+pub const DEFAULT_MAX_SUN_ALTITUDE_DEG: f64 = -18.0;
 
 /// How far ahead the Sun is re-sampled to read its altitude trend
-/// when the sky is brighter than astronomical dusk. Over 60 s the Sun
+/// when the sky is brighter than the Sun limit. Over 60 s the Sun
 /// moves up to ≈ 0.25° in altitude — far above floating-point noise,
 /// yet short enough that the sample cannot jump across a culmination
 /// to the other side of the night.
@@ -145,8 +148,10 @@ pub struct NextTargetRecommendation {
 ///
 /// The decision is a pure function of its arguments, so tests can
 /// drive it with a hand-rolled `Ephemeris` mock, a frozen `now`, a
-/// hand-filled progress store and a stated wheel position:
-/// `current_filter` is the filter name in the imaging train's wheel
+/// hand-filled progress store and a stated wheel position.
+/// `max_sun_altitude_deg` is the Sun limit: while the Sun stands above
+/// it, every target is eliminated. `current_filter` is the filter name
+/// in the imaging train's wheel
 /// (read by the tool at its boundary — this function never touches a
 /// device), `None` when the rig has no wheel or the read failed, which
 /// leaves the bullet-4 tie-break neutral.
@@ -160,6 +165,7 @@ pub fn next_target(
     now: DateTime<Utc>,
     targets: &[PlannerTarget],
     default_min_altitude_deg: f64,
+    max_sun_altitude_deg: f64,
     train_default_position_angle_deg: Option<f64>,
     progress: &PlanProgress,
     current_filter: Option<&str>,
@@ -168,9 +174,21 @@ pub fn next_target(
         return none_with(NextTargetReason::NoTargetsConfigured);
     }
 
-    let survivors = eliminate(eph, site, now, targets, default_min_altitude_deg, progress);
+    let sun_alt = eph.sun_position(site, now).alt_az.altitude_degrees;
+    let sky_bright = sun_alt > max_sun_altitude_deg;
+    let survivors = eliminate(
+        eph,
+        site,
+        now,
+        targets,
+        default_min_altitude_deg,
+        sky_bright,
+        progress,
+    );
     if survivors.is_empty() {
-        return none_with(no_survivors_reason(eph, site, now, targets, progress));
+        return none_with(no_survivors_reason(
+            eph, site, now, sun_alt, sky_bright, targets, progress,
+        ));
     }
 
     // Step 2: prefer transiting — smallest |HA| from the current LST
@@ -258,22 +276,31 @@ const fn none_with(reason: NextTargetReason) -> NextTargetRecommendation {
     }
 }
 
-/// Step 1: eliminate. A target whose computed alt is below
-/// `min_altitude_degrees` (per-target if set, else default) is
-/// dropped, and so is an exhausted one — every `exposures[]`
-/// entry's `count` met by its derived good frames (rp.md § Decision
-/// Logic bullet 6's "met its integration goal"). Set-time elimination
-/// (the set-time half of bullet 1) is not implemented — the section's
-/// "What `get_next_target` implements" callout in
-/// `docs/services/rp.md` says so.
+/// Step 1: eliminate. Under a bright sky — the Sun above the Sun
+/// limit — every target is dropped, however high it stands. Otherwise
+/// a target whose computed alt is below `min_altitude_degrees`
+/// (per-target if set, else default) is dropped, and so is an
+/// exhausted one — every `exposures[]` entry's `count` met by its
+/// derived good frames (rp.md § Decision Logic bullet 6's "met its
+/// integration goal"). Set-time elimination (the set-time half of
+/// bullet 1) is not implemented — the section's "What
+/// `get_next_target` implements" callout in `docs/services/rp.md` says
+/// so.
 fn eliminate<'a>(
     eph: &impl Ephemeris,
     site: &Site,
     now: DateTime<Utc>,
     targets: &'a [PlannerTarget],
     default_min_altitude_deg: f64,
+    sky_bright: bool,
     progress: &PlanProgress,
 ) -> Vec<&'a PlannerTarget> {
+    if sky_bright {
+        tracing::debug!(
+            "the Sun is above the planner's Sun limit; every target eliminated from next_target evaluation"
+        );
+        return Vec::new();
+    }
     let mut survivors: Vec<&PlannerTarget> = Vec::new();
     for t in targets {
         if progress.is_exhausted(t) {
@@ -316,28 +343,29 @@ fn eliminate<'a>(
 /// what the sky is doing — the other `EndOfSession` trigger of rp.md
 /// §"Dynamic Planner" bullet 6. Otherwise, distinguish "the sky is too
 /// bright to image" from "all targets are genuinely below the altitude
-/// floor": below the Sun-altitude threshold for astronomical twilight
-/// (-18°, true astronomical night) every target under its floor is
-/// `AllBelowMinAltitude`. Brighter than that, the Sun's own trend
-/// tells the two bright ends of the night apart: a climbing Sun
-/// (re-sampled `SUN_TREND_SAMPLE_SECS` ahead) is the dawn side — the
-/// night is over, `EndOfSession` — while a descending Sun matches
-/// rp.md's "the night has not started", `WaitForTwilight`.
-/// A level Sun (only at the culminations) ties to waiting, because a
-/// wait loop re-asks and self-corrects while ending a session is
-/// final.
+/// floor": with the Sun at or below the Sun limit (`sky_bright`
+/// false) every target under its floor is `AllBelowMinAltitude`.
+/// Brighter than that, the Sun's own trend tells the two bright ends
+/// of the night apart: a climbing Sun (re-sampled
+/// `SUN_TREND_SAMPLE_SECS` ahead from `sun_alt`, its altitude at
+/// `now`) is the dawn side — the night is over, `EndOfSession` — while
+/// a descending Sun matches rp.md's "the night has not started",
+/// `WaitForTwilight`. A level Sun (only at the culminations) ties to
+/// waiting, because a wait loop re-asks and self-corrects while ending
+/// a session is final.
 fn no_survivors_reason(
     eph: &impl Ephemeris,
     site: &Site,
     now: DateTime<Utc>,
+    sun_alt: f64,
+    sky_bright: bool,
     targets: &[PlannerTarget],
     progress: &PlanProgress,
 ) -> NextTargetReason {
     if targets.iter().all(|t| progress.is_exhausted(t)) {
         return NextTargetReason::EndOfSession;
     }
-    let sun_alt = eph.sun_position(site, now).alt_az.altitude_degrees;
-    if sun_alt > ASTRONOMICAL_DUSK_DEG {
+    if sky_bright {
         // Unreachable overflow degrades to a flat trend, which falls
         // through to the recoverable wait branch below.
         let resample = now
@@ -578,6 +606,7 @@ mod tests {
             now(),
             &[],
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -607,6 +636,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -636,6 +666,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -668,6 +699,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -698,6 +730,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -728,6 +761,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -759,6 +793,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -791,11 +826,133 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
         );
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
+    }
+
+    // --- the Sun limit (rp.md bullet 1's bright-sky elimination) ---
+
+    /// One dec-0 target at RA 12 h — transiting at the mocks' LST and
+    /// standing at 50°, far above the 20° floor — under a Sun at
+    /// `sun_alt`, moving `rate` degrees a minute.
+    fn up_target_under_sun(sun_alt: f64, rate: f64) -> (MockEphemeris, Vec<PlannerTarget>) {
+        let eph = MockEphemeris {
+            alt_overrides: vec![((12.0, 0.0), 50.0)],
+            sun_alt,
+            sun_alt_rate_deg_per_min: rate,
+            lst_hours: 12.0,
+        };
+        (eph, vec![target_with_plan("M42", 12.0, Vec::new())])
+    }
+
+    fn decide_with_sun_limit(
+        eph: &MockEphemeris,
+        targets: &[PlannerTarget],
+        max_sun_altitude_deg: f64,
+        progress: &PlanProgress,
+    ) -> NextTargetRecommendation {
+        next_target(
+            eph,
+            &site(),
+            now(),
+            targets,
+            20.0,
+            max_sun_altitude_deg,
+            None,
+            progress,
+            None,
+        )
+    }
+
+    #[test]
+    fn an_up_target_under_an_evening_twilight_sun_is_wait_for_twilight() {
+        // The Sun at -8° and sinking: nautical twilight, the night not
+        // started. The target stands high above its floor and is still
+        // not recommended.
+        let (eph, targets) = up_target_under_sun(-8.0, -0.2);
+        let rec = decide_with_sun_limit(
+            &eph,
+            &targets,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            &PlanProgress::default(),
+        );
+        assert!(rec.target.is_none(), "recommended {:?}", rec.target);
+        assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
+    }
+
+    #[test]
+    fn an_up_target_under_a_morning_twilight_sun_is_end_of_session() {
+        // The Sun at -15° and climbing: dawn's astronomical twilight.
+        // The target is still up, and the night is over.
+        let (eph, targets) = up_target_under_sun(-15.0, 0.2);
+        let rec = decide_with_sun_limit(
+            &eph,
+            &targets,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            &PlanProgress::default(),
+        );
+        assert!(rec.target.is_none(), "recommended {:?}", rec.target);
+        assert_eq!(rec.reason, NextTargetReason::EndOfSession);
+    }
+
+    #[test]
+    fn a_sun_exactly_at_the_limit_counts_as_dark() {
+        let (eph, targets) = up_target_under_sun(DEFAULT_MAX_SUN_ALTITUDE_DEG, -0.2);
+        let rec = decide_with_sun_limit(
+            &eph,
+            &targets,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            &PlanProgress::default(),
+        );
+        assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+        assert_eq!(rec.target.expect("expected a target").name, "M42");
+    }
+
+    #[test]
+    fn a_brighter_sun_limit_recommends_an_up_target_in_twilight() {
+        let (eph, targets) = up_target_under_sun(-8.0, -0.2);
+        let rec = decide_with_sun_limit(&eph, &targets, -6.0, &PlanProgress::default());
+        assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+        assert_eq!(rec.target.expect("expected a target").name, "M42");
+    }
+
+    #[test]
+    fn a_sun_limit_of_90_eliminates_no_target_in_daylight() {
+        let (eph, targets) = up_target_under_sun(30.0, 0.2);
+        let rec = decide_with_sun_limit(&eph, &targets, 90.0, &PlanProgress::default());
+        assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+    }
+
+    #[test]
+    fn under_a_brighter_limit_a_below_floor_target_in_twilight_is_all_below_min_altitude() {
+        // The same sinking -8° Sun, but -6° is the limit: the sky counts
+        // as dark, so a target below its floor is reported as such, not
+        // as a wait for twilight.
+        let (eph, mut targets) = up_target_under_sun(-8.0, -0.2);
+        targets[0].min_altitude_degrees = Some(60.0);
+        let rec = decide_with_sun_limit(&eph, &targets, -6.0, &PlanProgress::default());
+        assert!(rec.target.is_none(), "recommended {:?}", rec.target);
+        assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
+    }
+
+    #[test]
+    fn every_target_exhausted_under_a_twilight_sun_is_end_of_session() {
+        // A met plan ends the session at dusk too: the sinking Sun that
+        // would otherwise be a wait does not outrank it.
+        let (eph, _) = up_target_under_sun(-8.0, -0.2);
+        let targets = vec![target_with_plan("M42", 12.0, vec![spec("L", 1)])];
+        let rec = decide_with_sun_limit(
+            &eph,
+            &targets,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            &met(&[("M42", &[1])]),
+        );
+        assert!(rec.target.is_none(), "recommended {:?}", rec.target);
+        assert_eq!(rec.reason, NextTargetReason::EndOfSession);
     }
 
     /// A target no computed altitude can reach — forces the
@@ -833,6 +990,7 @@ mod tests {
             t,
             &never_visible_target(),
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -856,6 +1014,7 @@ mod tests {
             t,
             &never_visible_target(),
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -886,6 +1045,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -926,6 +1086,7 @@ mod tests {
             now(),
             &targets,
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -979,6 +1140,7 @@ mod tests {
             now(),
             &[t],
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             Some(254.0),
             &PlanProgress::default(),
             None,
@@ -996,6 +1158,7 @@ mod tests {
             now(),
             &targets,
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             Some(254.0),
             &PlanProgress::default(),
             None,
@@ -1007,6 +1170,7 @@ mod tests {
             now(),
             &targets,
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,
@@ -1022,6 +1186,7 @@ mod tests {
             now(),
             &[],
             20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             Some(254.0),
             &PlanProgress::default(),
             None,
@@ -1039,7 +1204,17 @@ mod tests {
             target_with_plan("M42", 10.0, vec![spec("L", 1)]),
         ];
         let p = met(&[("M31", &[1])]);
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert_eq!(rec.target.expect("expected a target").name, "M42");
     }
 
@@ -1051,7 +1226,17 @@ mod tests {
         let eph = night_eph(&[12.0]);
         let targets = vec![target_with_plan("M31", 12.0, vec![spec("L", 1)])];
         let p = met(&[("M31", &[1])]);
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
     }
@@ -1073,7 +1258,17 @@ mod tests {
             target_with_plan("still rising", 10.0, vec![spec("L", 1)]),
         ];
         let p = met(&[("done", &[1])]);
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
     }
@@ -1087,13 +1282,33 @@ mod tests {
             vec![spec("L", 1), spec("R", 1)],
         )];
         let p = PlanProgress::default();
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert_eq!(
             rec.exposure.expect("plan entry").filter.as_deref(),
             Some("L")
         );
         let p = met(&[("M31", &[1, 0])]);
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert_eq!(
             rec.exposure.expect("plan entry").filter.as_deref(),
             Some("R"),
@@ -1112,7 +1327,17 @@ mod tests {
             target_with_plan("fresh", 11.7, vec![spec("L", 2)]),
         ];
         let p = met(&[("closer", &[1])]);
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert_eq!(rec.target.expect("expected a target").name, "fresh");
     }
 
@@ -1128,7 +1353,17 @@ mod tests {
             target_with_plan("red next", 11.7, vec![spec("Red", 5)]),
         ];
         let p = PlanProgress::default();
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, Some("Red"));
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            Some("Red"),
+        );
         assert_eq!(rec.target.expect("expected a target").name, "red next");
     }
 
@@ -1142,7 +1377,17 @@ mod tests {
             target_with_plan("red next", 11.7, vec![spec("Red", 5)]),
         ];
         let p = PlanProgress::default();
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert_eq!(rec.target.expect("expected a target").name, "blue next");
     }
 
@@ -1157,7 +1402,17 @@ mod tests {
             target_with_plan("unfiltered", 11.7, vec![spec("", 5)]),
         ];
         let p = PlanProgress::default();
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, Some("Red"));
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            Some("Red"),
+        );
         assert_eq!(rec.target.expect("expected a target").name, "closer");
     }
 
@@ -1172,7 +1427,17 @@ mod tests {
             target_with_plan("far and fresh", 10.9, vec![spec("L", 10)]),
         ];
         let p = met(&[("transiting", &[9])]);
-        let rec = next_target(&eph, &site(), now(), &targets, 20.0, None, &p, None);
+        let rec = next_target(
+            &eph,
+            &site(),
+            now(),
+            &targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            &p,
+            None,
+        );
         assert_eq!(rec.target.expect("expected a target").name, "transiting");
     }
 
@@ -1198,6 +1463,7 @@ mod tests {
             now(),
             &targets,
             30.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
             None,

@@ -45,6 +45,11 @@ pub struct McpHandler {
     /// `Config.planner.min_altitude_degrees`, falling back to 20°
     /// when omitted.
     pub default_min_altitude_degrees: f64,
+    /// The planner's Sun limit (degrees): `get_next_target` recommends
+    /// no target while the Sun stands above it. Read from
+    /// `Config.planner.max_sun_altitude_degrees`, falling back to
+    /// astronomical twilight's −18° when omitted.
+    pub max_sun_altitude_degrees: f64,
     /// Optional plate-solver HTTP client. `None` ⇒ `plate_solve`
     /// MCP tool returns "plate solver not configured". Wired by
     /// `with_plate_solver` from the `plate_solver` block in rp
@@ -160,6 +165,7 @@ impl McpHandler {
             image_cache,
             site,
             default_min_altitude_degrees: 20.0,
+            max_sun_altitude_degrees: crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
             plate_solver: None,
             plate_solver_default_search_radius_deg: None,
             guider: None,
@@ -259,6 +265,17 @@ impl McpHandler {
         default_min_altitude_degrees: f64,
     ) -> Self {
         self.default_min_altitude_degrees = default_min_altitude_degrees;
+        self
+    }
+
+    /// Wire the planner's Sun limit after construction. The lib.rs
+    /// build path calls this with `planner.max_sun_altitude_degrees`
+    /// (defaulting to −18°); while the Sun stands above it,
+    /// `get_next_target` eliminates every target. Tests can leave the
+    /// default as-is.
+    #[must_use]
+    pub const fn with_planner_max_sun_altitude(mut self, max_sun_altitude_degrees: f64) -> Self {
+        self.max_sun_altitude_degrees = max_sun_altitude_degrees;
         self
     }
 

@@ -271,6 +271,12 @@ pub struct RpWorld {
     /// the ordinary OmniSim/mount bootstrap (`tool_steps::start_rp`)
     /// instead of a bespoke launcher. `None` ⇒ no override.
     pub target_store_config: Option<Value>,
+    /// `planner.max_sun_altitude_degrees` override (the planner's Sun
+    /// limit, rp.md § Decision Logic), merged over
+    /// [`RpConfigBuilder::build`]'s `planner` block the same way
+    /// `target_store_config` is. `None` ⇒ field omitted (rp's -18°
+    /// default).
+    pub planner_max_sun_altitude_degrees: Option<f64>,
     /// `session.file_naming_pattern` override (capture target-linkage
     /// scenarios — `capture_target_linkage.feature`), merged over
     /// [`RpConfigBuilder::build`]'s output the same way
@@ -573,6 +579,9 @@ impl RpWorld {
         // the `add_target` MCP tool.
         if let Some(target_store) = &self.target_store_config {
             config["target_store"] = target_store.clone();
+        }
+        if let Some(degrees) = self.planner_max_sun_altitude_degrees {
+            config["planner"]["max_sun_altitude_degrees"] = Value::from(degrees);
         }
         if let Some(pattern) = &self.file_naming_pattern {
             config["session"]["file_naming_pattern"] = Value::String(pattern.clone());

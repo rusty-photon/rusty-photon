@@ -2177,14 +2177,20 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   integration goal. Derived progress survives a safety pause, an `rp`
   restart and a new session alike, so a resumed dispatch continues
   where the frames left off.
-- **Dawn belongs to the planner.** `get_next_target` distinguishes dusk
-  from dawn by the Sun's trend: `end_of_session`
-  when the sky is bright and the Sun is rising, `wait_for_twilight` when
-  it is not yet dark and the Sun is descending. The document trusts the
-  reason alone — `end_of_session` ends the session, any other
-  target-less reason waits 5 minutes and re-asks. It keeps no
-  frames-captured heuristic of its own: a document that read a twilight
-  wait after sunrise as dusk would wait forever.
+- **Dusk and dawn belong to the planner.** `get_next_target`
+  recommends no target while the Sun is above `rp`'s
+  `planner.max_sun_altitude_degrees` (−18° by default), however high a
+  target stands (rp.md § Decision Logic), and distinguishes dusk from
+  dawn by the Sun's trend: `end_of_session` when the sky is bright and
+  the Sun is rising, `wait_for_twilight` when it is not yet dark and
+  the Sun is descending. The document trusts the reason alone —
+  `end_of_session` ends the session, any other target-less reason
+  waits 5 minutes and re-asks. So a run the night starts at the end of
+  civil twilight waits for the dark rather than acquiring a target in
+  twilight, and a run still imaging at dawn ends when the sky
+  brightens past the limit. It keeps no frames-captured heuristic of
+  its own: a document that read a twilight wait after sunrise as dusk
+  would wait forever.
 
 **Triggers.** Eight reactive rules. The five imaging-loop rules are
 gated `while session.imaging == true` so they stay silent during

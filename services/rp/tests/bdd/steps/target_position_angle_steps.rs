@@ -76,6 +76,19 @@ async fn call_next_target_with_train(world: &mut RpWorld, train_id: String) {
     world.last_tool_result = Some(result);
 }
 
+#[when(expr = "the MCP client calls \"get_next_target\" with train {string} at time {string}")]
+async fn call_next_target_with_train_at(world: &mut RpWorld, train_id: String, time: String) {
+    ensure_mcp_client(world).await;
+    let result = world
+        .mcp()
+        .call_tool(
+            "get_next_target",
+            serde_json::json!({ "train_id": train_id, "time": time }),
+        )
+        .await;
+    world.last_tool_result = Some(result);
+}
+
 // ---------------------------------------------------------------------------
 // Then
 // ---------------------------------------------------------------------------

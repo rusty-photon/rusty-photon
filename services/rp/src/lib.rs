@@ -150,7 +150,12 @@ impl ServerBuilder {
         // Target store (rp.md § Target Store): the sole source of planner
         // targets — the config holds none, and a `targets` key fails at load.
         let (target_store, target_store_config) = open_target_store(&config).await?;
-        let default_min_alt = planner_default_min_altitude(&config)?;
+        let default_min_alt = planner_degrees(&config, "min_altitude_degrees", 20.0)?;
+        let max_sun_alt = planner_degrees(
+            &config,
+            "max_sun_altitude_degrees",
+            crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
+        )?;
         let (plate_solver_client, plate_solver_default_radius) = build_plate_solver(&config)?;
         let trains = validated_trains(&config)?;
         if let Some(warning) = crate::config::progress_derivation_warning(&config.session) {
@@ -198,6 +203,7 @@ impl ServerBuilder {
         .with_class_table(classes)
         .with_safety_status(safety_status.clone())
         .with_planner_default_min_altitude(default_min_alt)
+        .with_planner_max_sun_altitude(max_sun_alt)
         .with_plate_solver(plate_solver_client, plate_solver_default_radius)
         .with_guider(guider_client.clone(), guider_defaults)
         .with_trains(trains)
@@ -562,21 +568,21 @@ async fn open_target_store(
     Ok((target_store, target_store_config))
 }
 
-/// `planner.min_altitude_degrees` — the planner-wide default floor for
-/// `get_next_target` (per-target overrides apply). Range-validated at
-/// startup so a config typo (e.g. `200`) fails loud rather than
-/// silently changing planner behaviour.
-fn planner_default_min_altitude(config: &Config) -> Result<f64> {
-    match config
-        .planner
-        .get("min_altitude_degrees")
-        .and_then(serde_json::Value::as_f64)
-    {
-        Some(v) if (-90.0..=90.0).contains(&v) => Ok(v),
-        Some(v) => Err(crate::error::RpError::Config(format!(
-            "planner.min_altitude_degrees must be in [-90, 90]; got {v}"
-        ))),
-        None => Ok(20.0),
+/// A `planner` knob in degrees, `default` when absent or null: the
+/// planner-wide floor `min_altitude_degrees` (per-target overrides
+/// apply) and the Sun limit `max_sun_altitude_degrees` (rp.md
+/// § Decision Logic). Checked at startup so a config typo (`200`, or
+/// a quoted `"-12"`) fails loud rather than silently changing planner
+/// behaviour.
+fn planner_degrees(config: &Config, knob: &str, default: f64) -> Result<f64> {
+    match config.planner.get(knob) {
+        None | Some(serde_json::Value::Null) => Ok(default),
+        Some(value) => match value.as_f64() {
+            Some(v) if (-90.0..=90.0).contains(&v) => Ok(v),
+            _ => Err(crate::error::RpError::Config(format!(
+                "planner.{knob} must be a number of degrees in [-90, 90]; got {value}"
+            ))),
+        },
     }
 }
 
@@ -1131,6 +1137,65 @@ mod tests {
             err.to_string()
                 .contains("guider: failed to build HTTP client"),
             "{err}"
+        );
+    }
+
+    fn config_with_planner(planner: serde_json::Value) -> Config {
+        serde_json::from_value(serde_json::json!({
+            "session": {"data_directory": "/nonexistent/data"},
+            "equipment": {},
+            "planner": planner,
+            "server": {"port": 0}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_planner_knob_absent_or_null_reads_its_default() {
+        let config = config_with_planner(serde_json::json!({ "max_sun_altitude_degrees": null }));
+        assert_eq!(
+            planner_degrees(&config, "max_sun_altitude_degrees", -18.0).unwrap(),
+            -18.0
+        );
+        assert_eq!(
+            planner_degrees(&config, "min_altitude_degrees", 20.0).unwrap(),
+            20.0
+        );
+    }
+
+    #[test]
+    fn a_planner_knob_reads_its_value_up_to_the_range_edges() {
+        let config = config_with_planner(serde_json::json!({
+            "max_sun_altitude_degrees": 90,
+            "min_altitude_degrees": -90.0
+        }));
+        assert_eq!(
+            planner_degrees(&config, "max_sun_altitude_degrees", -18.0).unwrap(),
+            90.0
+        );
+        assert_eq!(
+            planner_degrees(&config, "min_altitude_degrees", 20.0).unwrap(),
+            -90.0
+        );
+    }
+
+    #[test]
+    fn a_planner_knob_out_of_range_fails_naming_the_knob() {
+        let config = config_with_planner(serde_json::json!({ "max_sun_altitude_degrees": 90.5 }));
+        let err = planner_degrees(&config, "max_sun_altitude_degrees", -18.0).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "config error: planner.max_sun_altitude_degrees must be a number of degrees in [-90, 90]; got 90.5"
+        );
+    }
+
+    #[test]
+    fn a_planner_knob_that_is_not_a_number_fails_naming_the_knob() {
+        let config = config_with_planner(serde_json::json!({ "min_altitude_degrees": "-12" }));
+        let err = planner_degrees(&config, "min_altitude_degrees", 20.0).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "config error: planner.min_altitude_degrees must be a number of degrees in [-90, 90]; got \"-12\""
         );
     }
 }

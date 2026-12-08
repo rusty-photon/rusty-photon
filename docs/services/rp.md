@@ -7819,7 +7819,12 @@ snapshot, so the decision logic itself stays a pure function of its
 inputs — the filesystem is read at the tool boundary, not inside the
 ranking.
 
-1. Eliminate targets whose `compute_alt_az` altitude is below
+1. Eliminate every target while the sky is too bright: the Sun's
+   altitude is above `planner.max_sun_altitude_degrees` (default −18°,
+   astronomical twilight). A target that is up in twilight is still
+   not viable, because a guide camera finds too few stars in that sky
+   and a light frame's background swamps the target. Then eliminate
+   targets whose `compute_alt_az` altitude is below
    `min_altitude_degrees` (per-target value, falling back to
    `target_store.default_scheduling` and then to the planner-wide
    `planner.min_altitude_degrees` — § [Target Store](#target-store)),
@@ -7837,27 +7842,50 @@ ranking.
    exposure if `compute_meridian_flip` returns a `time_to_flip`
    shorter than the target's next exposure (its first incomplete
    goal's `exposure_duration`) plus a safety margin.
-6. If no targets are viable, return a `WaitForTwilight`
-   recommendation when the night has not started (the Sun is above
-   astronomical dusk, −18°, and not rising — wait and re-ask), or
-   `EndOfSession` when the night is over (the Sun is back above
-   −18° and rising) or every target has met its integration goal.
+6. If no targets are viable, return `EndOfSession` when every target
+   has met its integration goal. Otherwise, while the sky is too
+   bright (bullet 1's Sun limit), return `WaitForTwilight` when the
+   night has not started (the Sun not rising — wait and re-ask) or
+   `EndOfSession` when the night is over (the Sun rising). Under a
+   dark sky, no target above its floor is `AllBelowMinAltitude`.
 
 The orchestrator decides when to call `get_next_target` — typically
 after each exposure, after each target switch, or when conditions change.
 
+Because the Sun limit is part of the decision, it holds for every
+session, whenever it starts: a run started in twilight is told to wait
+until the sky is dark, without imaging a target that happens to be up,
+and a run still imaging at dawn is told the session is over once the
+Sun climbs past the limit, before any target sets.
+
+The planner's two knobs live in the `planner` block of rp's config:
+
+```jsonc
+"planner": {
+  "min_altitude_degrees": 20,       // planner-wide altitude floor (bullet 1); default 20
+  "max_sun_altitude_degrees": -18   // the Sun limit (bullet 1); default -18, astronomical twilight
+}
+```
+
+Each is a number of degrees in [−90, 90]; anything else, a number out
+of range or a value that is not a number, fails startup naming the key.
+A brighter limit suits a rig that can image in twilight: −12 starts a
+narrowband rig at the end of nautical twilight. A limit of 90 turns the
+Sun limit off, since no Sun altitude exceeds it; a target-less answer is
+then `AllBelowMinAltitude` at any time of day, unless every goal is met.
+
 > **What `get_next_target` implements.** Five of the six bullets, some
-> in part: the altitude half of bullet 1 (the per-target floor and its
-> fallbacks), bullet 2 (smallest-|HA| transit preference), bullets 3–4
-> (progress + filter tie-breaking, below),
-> and bullet 6 in full — when no target survives, either **every**
-> target has met its integration goal (all plans complete per the
-> derived progress) and the answer is `EndOfSession`, or
-> the Sun-elevation cut-off (astronomical dusk, -18°) separates a
-> bright sky from `AllBelowMinAltitude` and the Sun's trend
-> (sampled 60 s ahead) separates dusk from dawn: `WaitForTwilight`
-> while the Sun is descending toward tonight's dark window (or
-> holding level), `EndOfSession` once it is climbing out of it.
+> in part: the Sun limit and the altitude half of bullet 1 (the
+> per-target floor and its fallbacks), bullet 2 (smallest-|HA|
+> transit preference), bullets 3–4 (progress + filter tie-breaking,
+> below), and bullet 6 in full — when no target survives, either
+> **every** target has met its integration goal (all plans complete
+> per the derived progress) and the answer is `EndOfSession`, or the
+> Sun limit (`planner.max_sun_altitude_degrees`) separates a bright
+> sky from `AllBelowMinAltitude` and the Sun's trend (sampled 60 s
+> ahead) separates dusk from dawn: `WaitForTwilight` while the Sun is
+> descending toward tonight's dark window (or holding level),
+> `EndOfSession` once it is climbing out of it.
 > A target whose plan is complete (every goal's `good` count has
 > reached its `desired_count`) is **exhausted** and eliminated like a
 > below-floor target; a target with no goals has no finite integration
@@ -8664,7 +8692,8 @@ key removed by a schema change fails loudly at load instead of being
 silently ignored. Two places are read field by field instead, and ignore a
 key `rp` does not read: a `plugins[]` registration, whose other keys are the
 plugin's business (§ [Delivery: Webhooks](#delivery-webhooks)), and the
-`planner` block, of which `rp` reads only `min_altitude_degrees`.
+`planner` block, of which `rp` reads only `min_altitude_degrees` and
+`max_sun_altitude_degrees` (§ [Decision Logic](#decision-logic-inside-get_next_target)).
 
 `rp doctor [--config <file>] [--json]` diagnoses this service's own config
 read-only without starting it — see
@@ -9047,7 +9076,8 @@ return a structured "site not configured" error.
     }
   },
   "planner": {
-    "min_altitude_degrees": 20
+    "min_altitude_degrees": 20,
+    "max_sun_altitude_degrees": -18
   },
   "safety": {
     "poll_interval": "10s",
