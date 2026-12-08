@@ -148,6 +148,13 @@ pub struct RpWorld {
     /// scenarios pin these short so a cooldown pass completes in
     /// test time (`camera_cooling.feature`).
     pub cooling_overrides: Option<bdd_infra::rp_harness::CoolingOverrides>,
+    /// `cooler_max_delta_c` by camera id: the cameras with an ambient
+    /// preflight (`camera_cooling_ambient.feature`).
+    pub cooler_max_delta_c: Vec<(String, f64)>,
+    /// The ambient-preflight scenarios' weather station and focuser
+    /// probe, held for the scenario's life; their config entries are in
+    /// `observing_conditions` and `focusers`.
+    pub ambient_stubs: Vec<AlpacaDeviceStub>,
     /// Plugin configs accumulated via Given steps
     pub plugin_configs: Vec<Value>,
     /// Restartable in-process tool provider (`tool_providers.feature`):
@@ -553,6 +560,9 @@ impl RpWorld {
         }
         if let Some(cooling) = &self.cooling_overrides {
             builder.with_cooling(cooling.clone());
+        }
+        for (camera_id, delta_c) in &self.cooler_max_delta_c {
+            builder.with_cooler_max_delta(camera_id, *delta_c);
         }
         for plugin in &self.plugin_configs {
             builder.add_plugin(plugin.clone());

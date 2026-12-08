@@ -136,7 +136,8 @@ impl ServerBuilder {
 
         let equipment = connect_equipment(&config).await?;
 
-        let (event_bus, cooling) = build_event_spine(&config, &equipment)?;
+        let trains = validated_trains(&config)?;
+        let (event_bus, cooling) = build_event_spine(&config, &equipment, &trains)?;
 
         let session_config = SessionConfig {
             data_directory: config.session.data_directory.clone(),
@@ -152,7 +153,6 @@ impl ServerBuilder {
         let (target_store, target_store_config) = open_target_store(&config).await?;
         let default_min_alt = planner_default_min_altitude(&config)?;
         let (plate_solver_client, plate_solver_default_radius) = build_plate_solver(&config)?;
-        let trains = validated_trains(&config)?;
         if let Some(warning) = crate::config::progress_derivation_warning(&config.session) {
             tracing::warn!("{}", warning);
         }
@@ -453,10 +453,12 @@ async fn connect_equipment(config: &Config) -> Result<Arc<EquipmentRegistry>> {
 /// Build the event bus and the camera-cooling controller (rp.md § Camera
 /// Cooling): the `start_cooldown` / `start_warmup` tools are the
 /// controller's only entry points — no rp code path calls them — while
-/// `do_capture` reads the held rung per frame.
+/// `do_capture` reads the held rung per frame. The trains name the
+/// focuser probes its ambient preflight reads.
 fn build_event_spine(
     config: &Config,
     equipment: &Arc<EquipmentRegistry>,
+    trains: &crate::equipment::trains::TrainModel,
 ) -> Result<(Arc<EventBus>, Arc<crate::cooling::CoolingController>)> {
     debug!("initializing event bus");
     let event_bus = Arc::new(
@@ -465,11 +467,14 @@ fn build_event_spine(
     );
 
     debug!("initializing cooling controller");
-    let cooling = Arc::new(crate::cooling::CoolingController::new(
-        equipment.clone(),
-        event_bus.clone(),
-        config.cooling.clone(),
-    ));
+    let cooling = Arc::new(
+        crate::cooling::CoolingController::new(
+            equipment.clone(),
+            event_bus.clone(),
+            config.cooling.clone(),
+        )
+        .with_train_probes(trains),
+    );
     Ok((event_bus, cooling))
 }
 

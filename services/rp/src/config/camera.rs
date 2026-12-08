@@ -40,6 +40,52 @@ fn cooler_targets_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Sche
     })
 }
 
+/// The largest `cooler_max_delta_c` a camera may claim: no thermoelectric
+/// cooler pulls a sensor 100 °C below ambient.
+pub const COOLER_MAX_DELTA_LIMIT_C: f64 = 100.0;
+
+/// The most a camera's cooler pulls its sensor below ambient on its best
+/// night, °C (rp.md § Ambient preflight).
+///
+/// A finite number above 0 and at most [`COOLER_MAX_DELTA_LIMIT_C`],
+/// rejected during deserialization otherwise. Serializes as the bare
+/// number.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "f64")]
+pub struct CoolerMaxDelta(f64);
+
+impl CoolerMaxDelta {
+    /// The single validating constructor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the field if `value` is non-finite, not
+    /// above 0, or above [`COOLER_MAX_DELTA_LIMIT_C`].
+    pub fn try_new(value: f64) -> Result<Self, String> {
+        if !value.is_finite() || value <= 0.0 || value > COOLER_MAX_DELTA_LIMIT_C {
+            return Err(format!(
+                "cooler_max_delta_c must be a finite number above 0 and at most \
+                 {COOLER_MAX_DELTA_LIMIT_C}, got {value}"
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The delta in °C.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for CoolerMaxDelta {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CameraConfig {
@@ -67,6 +113,13 @@ pub struct CameraConfig {
     #[serde(default)]
     #[schemars(schema_with = "cooler_targets_schema")]
     pub cooler_targets_c: Vec<i32>,
+    /// The most this camera's cooler pulls its sensor below ambient on
+    /// its best night, °C (rp.md § Ambient preflight). Set, a cooldown
+    /// pass starts at the coldest rung the ambient leaves plausibly
+    /// reachable instead of at the lowest; omitted, it starts at the
+    /// lowest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooler_max_delta_c: Option<CoolerMaxDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +200,7 @@ impl CameraConfig {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use super::{CoolerMaxDelta, COOLER_MAX_DELTA_LIMIT_C};
     use crate::config::load_config;
 
     /// Focal length is a train's (`equipment.optical_trains[].focal_length_mm`),
@@ -315,6 +369,78 @@ mod tests {
             config.equipment.cameras[0].cooler_targets_c.is_empty(),
             "an omitted ladder must deserialize to empty (rp never touches the cooler)"
         );
+        assert_eq!(
+            config.equipment.cameras[0].cooler_max_delta_c, None,
+            "an omitted cooler_max_delta_c leaves the camera without an ambient preflight"
+        );
+    }
+
+    /// Writes a one-camera config whose camera carries `cooler_max_delta_c`
+    /// as the given JSON literal, and loads it.
+    fn load_with_cooler_max_delta(literal: &str) -> Result<crate::config::Config, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "session": {{"data_directory": "/tmp/rp-test"}},
+                    "equipment": {{
+                        "cameras": [
+                            {{
+                                "id": "main-cam",
+                                "alpaca_url": "http://localhost:11120",
+                                "cooler_targets_c": [-10, 5],
+                                "cooler_max_delta_c": {literal}
+                            }}
+                        ]
+                    }},
+                    "server": {{ "port": 0 }}
+                }}"#
+            ),
+        )
+        .unwrap();
+        load_config(&path).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn cooler_max_delta_loads_as_its_value() {
+        let config = load_with_cooler_max_delta("35").unwrap();
+        assert_eq!(
+            config.equipment.cameras[0]
+                .cooler_max_delta_c
+                .map(CoolerMaxDelta::value),
+            Some(35.0)
+        );
+    }
+
+    #[test]
+    fn cooler_max_delta_at_its_limit_loads() {
+        assert_eq!(
+            CoolerMaxDelta::try_new(COOLER_MAX_DELTA_LIMIT_C)
+                .unwrap()
+                .value(),
+            COOLER_MAX_DELTA_LIMIT_C
+        );
+    }
+
+    #[test]
+    fn cooler_max_delta_out_of_range_is_rejected_at_load() {
+        for literal in ["0", "-5", "100.5"] {
+            let msg = load_with_cooler_max_delta(literal).unwrap_err();
+            assert!(
+                msg.contains("cooler_max_delta_c"),
+                "{literal}: expected a diagnostic naming the field, got: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn cooler_max_delta_not_finite_is_rejected() {
+        for value in [f64::NAN, f64::INFINITY] {
+            let msg = CoolerMaxDelta::try_new(value).unwrap_err();
+            assert!(msg.contains("cooler_max_delta_c"), "{value}: {msg}");
+        }
     }
 
     #[test]
