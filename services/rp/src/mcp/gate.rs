@@ -61,7 +61,9 @@ pub enum ToolClass {
 /// `unpark` and `set_tracking` move nothing by themselves but are the
 /// door to motion; the guiding trio are guide pulses (mount motion)
 /// through optics that should be covered; `open_cover` exposes the
-/// optics.
+/// optics; `acknowledge_meridian_flip` starts the meridian flip, a
+/// half-turn of the mount, whose own entry in the registry the unsafe
+/// transition cancels.
 pub const GATED: &[&str] = &[
     "slew",
     "center_on_target",
@@ -71,6 +73,7 @@ pub const GATED: &[&str] = &[
     "start_guiding",
     "resume_guiding",
     "open_cover",
+    "acknowledge_meridian_flip",
 ];
 
 /// Every other tool in the catalog. Listed explicitly rather than
@@ -512,6 +515,7 @@ mod tests {
             "start_guiding",
             "resume_guiding",
             "open_cover",
+            "acknowledge_meridian_flip",
         ]
         .into_iter()
         .collect();

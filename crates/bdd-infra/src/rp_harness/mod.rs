@@ -52,9 +52,10 @@ pub use alpaca_stub::{
 pub use computed_sky::ComputedSky;
 pub use config::{
     build_calibrator_flats_config, BacklashConfig, CameraConfig, CoolingOverrides,
-    CoverCalibratorConfig, DomeConfig, FilterWheelConfig, FocuserConfig, GuiderConfig, MountConfig,
-    ObservingConditionsConfig, OpticalTrainConfig, PlateSolverConfig, RotatorConfig,
-    RpConfigBuilder, SafetyMonitorConfig, SwitchConfig, STARLESS_THRESHOLD_SIGMA,
+    CoverCalibratorConfig, DomeConfig, FilterWheelConfig, FocuserConfig, GuiderConfig,
+    MeridianFlipConfig, MountConfig, ObservingConditionsConfig, OpticalTrainConfig,
+    PlateSolverConfig, RotatorConfig, RpConfigBuilder, SafetyMonitorConfig, SwitchConfig,
+    STARLESS_THRESHOLD_SIGMA,
 };
 pub use focus_model_provider::{
     starless_focus_train, FocusModelProvider, FOCUS_MODEL_GATED_TOOLS, FOCUS_MODEL_PROVIDER_NAME,

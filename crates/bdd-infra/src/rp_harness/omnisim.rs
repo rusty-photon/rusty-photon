@@ -599,6 +599,30 @@ impl OmniSimHandle {
         Ok((lat, lon))
     }
 
+    /// Read the telescope simulator's local apparent sidereal time
+    /// (`SiderealTime`, hours) — the clock its hour angles, and so its
+    /// `DestinationSideOfPier`, are reckoned against. A scenario places
+    /// the mount at an hour angle by syncing it to `lst − ha`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_telescope_site`].
+    pub async fn get_telescope_sidereal_time() -> Result<f64, String> {
+        let base_url = Self::singleton_base_url().await;
+        Self::get_device_number_at(&base_url, "telescope", 0, "siderealtime").await
+    }
+
+    /// Read the telescope simulator's pointing state (`SideOfPier`,
+    /// standard Alpaca): `0` pier East, `1` pier West, `-1` unknown.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_telescope_site`].
+    pub async fn get_telescope_side_of_pier() -> Result<f64, String> {
+        let base_url = Self::singleton_base_url().await;
+        Self::get_device_number_at(&base_url, "telescope", 0, "sideofpier").await
+    }
+
     /// One GET against the standard Alpaca device API, returning the
     /// numeric `Value` and checking both the HTTP status and the Alpaca
     /// `ErrorNumber`.
@@ -608,6 +632,23 @@ impl OmniSimHandle {
         n: u32,
         property: &str,
     ) -> Result<f64, String> {
+        Self::get_device_value_at(base_url, device, n, property)
+            .await?
+            .as_f64()
+            .ok_or_else(|| {
+                format!("GET {base_url}/api/v1/{device}/{n}/{property} returned no numeric Value")
+            })
+    }
+
+    /// One GET against the standard Alpaca device API, returning the
+    /// `Value` as it came and checking both the HTTP status and the
+    /// Alpaca `ErrorNumber`.
+    async fn get_device_value_at(
+        base_url: &str,
+        device: &str,
+        n: u32,
+        property: &str,
+    ) -> Result<serde_json::Value, String> {
         let url = format!("{base_url}/api/v1/{device}/{n}/{property}");
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -644,8 +685,8 @@ impl OmniSimHandle {
             ));
         }
         body.get("Value")
-            .and_then(serde_json::Value::as_f64)
-            .ok_or_else(|| format!("GET {url} returned no numeric Value: {body}"))
+            .cloned()
+            .ok_or_else(|| format!("GET {url} returned no Value: {body}"))
     }
 
     /// Enable or disable the telescope simulator's sidereal tracking
@@ -701,6 +742,50 @@ impl OmniSimHandle {
             ],
         )
         .await
+    }
+
+    /// Start a slew of the telescope simulator to equatorial coordinates
+    /// (`SlewToCoordinatesAsync`, standard Alpaca) and wait, polling
+    /// `Slewing`, until it ends. Unlike a sync, a slew picks the pier side
+    /// by the target's hour angle: a target east of the meridian lands on
+    /// pier West. Requires tracking on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the PUT or a `Slewing` read fails as
+    /// [`Self::sync_telescope_to`]'s does, or the slew has not ended
+    /// within `timeout`.
+    pub async fn slew_telescope_to(
+        ra_hours: f64,
+        dec_degrees: f64,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let base_url = Self::singleton_base_url().await;
+        Self::put_device_form_at(
+            &base_url,
+            "telescope",
+            0,
+            "slewtocoordinatesasync",
+            &[
+                ("RightAscension", format!("{ra_hours}")),
+                ("Declination", format!("{dec_degrees}")),
+            ],
+        )
+        .await?;
+        let started = tokio::time::Instant::now();
+        loop {
+            let slewing = Self::get_device_value_at(&base_url, "telescope", 0, "slewing")
+                .await?
+                .as_bool()
+                .ok_or_else(|| "GET telescope/0/slewing returned no boolean Value".to_string())?;
+            if !slewing {
+                return Ok(());
+            }
+            if started.elapsed() >= timeout {
+                return Err(format!("the simulated mount still slews after {timeout:?}"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// Start the filter-wheel simulator moving to `slot` the way another

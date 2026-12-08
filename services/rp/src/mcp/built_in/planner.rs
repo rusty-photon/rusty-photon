@@ -41,9 +41,11 @@ pub struct MeridianFlipParams {
     pub dec: f64,
     #[serde(default)]
     pub time: Option<String>,
-    /// One of `"east"`, `"west"`, `"unknown"` (the default when omitted).
-    /// The meridian-flip primitive is symmetric in side-of-pier, so the
-    /// value does not change the result.
+    /// One of `"east"`, `"west"`, `"unknown"` (the default when omitted):
+    /// the side the mount is on. On `"west"` the answer is the time to the
+    /// meridian, `0` once the target has crossed it; on `"east"` the time
+    /// to the target's lower culmination; on `"unknown"` the time to the
+    /// next meridian crossing.
     #[serde(default = "default_side_of_pier")]
     pub side_of_pier: String,
 }
@@ -319,9 +321,11 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Time-to-flip (seconds) until the target next reaches the meridian \
-                       (HA = 0). side_of_pier is accepted and does not change the \
-                       result. Requires `site`."
+        description = "Time (seconds) until a mount on side_of_pier must change sides \
+                       for the target: on west, the time to the meridian, 0 once the \
+                       target has crossed it; on east, the time to the target's lower \
+                       culmination (hour angle 12 h); on unknown (the default), the \
+                       time to the next meridian crossing. Requires `site`."
     )]
     pub(crate) async fn compute_meridian_flip(
         &self,
@@ -754,9 +758,13 @@ impl McpHandler {
 
     #[tool(
         description = "Time-to-flip plus side-of-pier for the mount's current \
-                       pointing. Reads RA/Dec/SideOfPier from the configured \
-                       mount, then runs the meridian-flip primitive. Requires \
-                       `site` and a connected mount."
+                       pointing, and the meridian flip watch's state \
+                       (flip_state: idle, due, flipping, overdue or failed; \
+                       ack_by while due; last_flip: the operation_id and \
+                       outcome, complete or failed, of the last acknowledged \
+                       flip). Reads RA/Dec/SideOfPier from the \
+                       configured mount, then runs the meridian-flip primitive \
+                       for that side. Requires `site` and a connected mount."
     )]
     pub(crate) async fn get_meridian_status(
         &self,
@@ -799,7 +807,15 @@ impl McpHandler {
             }
             Err(e) => return Ok(tool_error!("failed to read mount side_of_pier: {}", e)),
         };
-        let v = crate::planner::convenience::meridian_status_view(site, ra, dec, time, side);
+        let flip = self.meridian_flip.as_ref().map(|flip| flip.status());
+        let v = crate::planner::convenience::meridian_status_view(
+            site,
+            ra,
+            dec,
+            time,
+            side,
+            flip.as_ref(),
+        );
         Ok(CallToolResult::success(vec![ContentBlock::text(
             v.to_string(),
         )]))

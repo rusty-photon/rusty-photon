@@ -5,7 +5,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 
 use crate::erfars_impl::{alt_az_at, lst_hours, time_jds};
 use crate::site::Site;
-use crate::types::{IcrsCoord, RiseSet, SolarHours, TwilightKind, TwilightWindow};
+use crate::types::{IcrsCoord, RiseSet, SideOfPier, SolarHours, TwilightKind, TwilightWindow};
 
 /// 1 sidereal hour in solar hours.
 const SIDEREAL_TO_SOLAR: f64 = 0.997_269_566_3;
@@ -136,22 +136,52 @@ pub fn rise_set(
     }
 }
 
-/// Time until the target next reaches the meridian (HA = 0). Side of
-/// pier plays no part — the convenience tool's caller treats the
-/// returned duration as "time until a flip might be required".
-pub fn meridian_flip(site: &Site, target: IcrsCoord, time: DateTime<Utc>) -> Option<Duration> {
+/// Time until a mount on `side` must change pier sides for `target`.
+///
+/// Pier West, the through-the-pole pointing state looking East, holds a
+/// target from its rise to the meridian; pier East, the normal state
+/// looking West, from the meridian to its lower culmination. So on pier
+/// West the answer is the time to the meridian, and zero once the target
+/// has crossed it — the flip is due, not a sidereal day away. On pier
+/// East it is the time to the lower culmination. With no side it is the
+/// time to the next meridian crossing, zero on it.
+pub fn meridian_flip(
+    site: &Site,
+    target: IcrsCoord,
+    time: DateTime<Utc>,
+    pier_side: SideOfPier,
+) -> Option<Duration> {
     let lst = lst_hours(site, &time_jds(time));
     if !lst.is_finite() {
         return None;
     }
     let ha = (lst - target.ra_hours).rem_euclid(24.0);
-    // ha ∈ [0, 24). HA = 0 means the target is on the meridian *right
-    // now* — the flip is due now, not in another full sidereal day.
-    // For 0 < ha < 24, transit is `24 - ha` sidereal hours in the
-    // future.
-    let hours_sidereal = if ha == 0.0 { 0.0 } else { 24.0 - ha };
-    let hours_solar = hours_sidereal * SIDEREAL_TO_SOLAR;
+    let hours_solar = sidereal_hours_to_flip(ha, pier_side) * SIDEREAL_TO_SOLAR;
     Some(SolarHours(hours_solar).into())
+}
+
+/// [`meridian_flip`]'s answer in sidereal hours, for a target at hour
+/// angle `ha` folded into `[0, 24)`.
+fn sidereal_hours_to_flip(ha: f64, side: SideOfPier) -> f64 {
+    match side {
+        SideOfPier::West => {
+            if ha < 12.0 {
+                0.0
+            } else {
+                24.0 - ha
+            }
+        }
+        SideOfPier::East => (12.0 - ha).rem_euclid(24.0),
+        // HA = 0 means the target is on the meridian *right now*: the
+        // crossing is now, not in another full sidereal day.
+        SideOfPier::Unknown => {
+            if ha == 0.0 {
+                0.0
+            } else {
+                24.0 - ha
+            }
+        }
+    }
 }
 
 /// Civil/nautical/astronomical twilight bracket centred on the local
@@ -302,7 +332,7 @@ mod tests {
             ra_hours: lst,
             dec_degrees: 30.0,
         };
-        let d = meridian_flip(&site, target, t).unwrap();
+        let d = meridian_flip(&site, target, t, SideOfPier::Unknown).unwrap();
         // Allow ~1 minute slack for the f64 roundtrip through
         // chrono::Duration::milliseconds; should be far below a full
         // sidereal day.
@@ -315,22 +345,69 @@ mod tests {
 
     #[test]
     fn meridian_flip_returns_positive_duration() {
-        use crate::types::SideOfPier;
-
         let eph = ErfarsEphemeris::new();
         let m31 = IcrsCoord {
             ra_hours: 0.7122,
             dec_degrees: 41.2689,
         };
         let t = Utc.with_ymd_and_hms(2026, 5, 3, 12, 0, 0).unwrap();
-        let d = meridian_flip(&site_seattle(), m31, t).unwrap();
+        let d = meridian_flip(&site_seattle(), m31, t, SideOfPier::Unknown).unwrap();
         assert!(d > Duration::zero());
         assert!(d <= Duration::hours(24));
-        // sanity: trait dispatch matches direct call
-        let via_trait = eph
-            .meridian_flip(&site_seattle(), m31, t, SideOfPier::Unknown)
-            .unwrap();
-        assert_eq!(via_trait, d);
+        // sanity: trait dispatch matches direct call, side included
+        for side in [SideOfPier::Unknown, SideOfPier::East, SideOfPier::West] {
+            let via_trait = eph.meridian_flip(&site_seattle(), m31, t, side).unwrap();
+            assert_eq!(
+                via_trait,
+                meridian_flip(&site_seattle(), m31, t, side).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn pier_west_past_the_meridian_is_due_now() {
+        assert!(sidereal_hours_to_flip(0.0, SideOfPier::West).abs() < 1e-12);
+        assert!(sidereal_hours_to_flip(0.01, SideOfPier::West).abs() < 1e-12);
+        assert!(sidereal_hours_to_flip(11.99, SideOfPier::West).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pier_west_east_of_the_meridian_counts_down_to_it() {
+        assert!((sidereal_hours_to_flip(23.0, SideOfPier::West) - 1.0).abs() < 1e-12);
+        assert!((sidereal_hours_to_flip(12.0, SideOfPier::West) - 12.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pier_east_counts_down_to_the_lower_culmination() {
+        assert!((sidereal_hours_to_flip(1.0, SideOfPier::East) - 11.0).abs() < 1e-12);
+        assert!(sidereal_hours_to_flip(12.0, SideOfPier::East).abs() < 1e-12);
+        // Flipped early, still east of the meridian: tracking carries the
+        // target through the meridian and on to its lower culmination.
+        assert!((sidereal_hours_to_flip(23.9, SideOfPier::East) - 12.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn no_side_counts_down_to_the_next_meridian_crossing() {
+        assert!(sidereal_hours_to_flip(0.0, SideOfPier::Unknown).abs() < 1e-12);
+        assert!((sidereal_hours_to_flip(0.5, SideOfPier::Unknown) - 23.5).abs() < 1e-12);
+        assert!((sidereal_hours_to_flip(23.0, SideOfPier::Unknown) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn meridian_flip_on_pier_west_past_the_meridian_is_zero() {
+        let eph = ErfarsEphemeris::new();
+        let site = site_seattle();
+        let t = Utc.with_ymd_and_hms(2026, 5, 3, 12, 0, 0).unwrap();
+        let lst = eph.sidereal_time(&site, t).lst_hours;
+        // Ten minutes past the meridian.
+        let target = IcrsCoord {
+            ra_hours: (lst - 10.0 / 60.0).rem_euclid(24.0),
+            dec_degrees: 30.0,
+        };
+        let d = meridian_flip(&site, target, t, SideOfPier::West).unwrap();
+        assert_eq!(d, Duration::zero());
+        let unknown = meridian_flip(&site, target, t, SideOfPier::Unknown).unwrap();
+        assert!(unknown > Duration::hours(23));
     }
 
     #[test]

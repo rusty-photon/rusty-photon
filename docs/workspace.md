@@ -31,7 +31,13 @@ these away, the decision is wrong.
    whatever is running, at its own startup included. An unparked scope
    or uncovered optics under a closing roof is the dangerous outcome,
    not the park or the close
-   ([rp.md § Safety](services/rp.md#safety)). **So is
+   ([rp.md § Safety](services/rp.md#safety)). A meridian flip that
+   no orchestrator acknowledged in time, or that failed, is such an
+   unsafe reading: the mount would track on past its flip point
+   towards the pier
+   ([rp.md § Meridian Flip Watch](services/rp.md#meridian-flip-watch)).
+   The flip itself is the orchestrator's decision, made when it
+   acknowledges the flip `rp` reported due. **So is
    `session-runner`'s night schedule.** Configuring it is the operator's
    standing decision to run every night: power the rig up at dusk once
    the roof reads open, open its covers, cool it and start the configured

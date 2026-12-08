@@ -102,6 +102,18 @@ pub struct MountConfig {
     pub settle_after_slew: Option<std::time::Duration>,
 }
 
+/// `equipment.mount.meridian_flip` (rp.md § Meridian Flip Watch). A
+/// scenario pins the poll short so a flip falling due is noticed in test
+/// time, and the acknowledgement deadline to what it means to test.
+#[derive(Debug, Clone, Copy)]
+pub struct MeridianFlipConfig {
+    /// `false` turns the watch, its safety source and
+    /// `acknowledge_meridian_flip` off.
+    pub enabled: bool,
+    pub poll_interval: std::time::Duration,
+    pub ack_timeout: std::time::Duration,
+}
+
 /// Safety-monitor equipment entry.
 #[derive(Debug, Clone)]
 pub struct SafetyMonitorConfig {
@@ -336,6 +348,9 @@ pub struct RpConfigBuilder {
     /// power cut keeps a mount without the pose Action where it parks.
     /// `None` ⇒ omit the key. Setting it requires a mount.
     pub mount_power_cut_keeps_pose: Option<bool>,
+    /// `equipment.mount.meridian_flip`. `None` ⇒ omit the block, so rp
+    /// runs the watch on its defaults. Setting it requires a mount.
+    pub mount_meridian_flip: Option<MeridianFlipConfig>,
     /// Optional plate-solver service config. `None` ⇒ omit the
     /// top-level `plate_solver` block from the emitted config so
     /// rp's `plate_solve` MCP tool reports "not configured".
@@ -516,6 +531,13 @@ impl RpConfigBuilder {
     /// [`Self::with_mount`] too.
     pub const fn with_mount_power_cut_keeps_pose(&mut self, keeps_pose: bool) -> &mut Self {
         self.mount_power_cut_keeps_pose = Some(keeps_pose);
+        self
+    }
+
+    /// Set `equipment.mount.meridian_flip` — call [`Self::with_mount`]
+    /// too.
+    pub const fn with_mount_meridian_flip(&mut self, flip: MeridianFlipConfig) -> &mut Self {
+        self.mount_meridian_flip = Some(flip);
         self
     }
 
@@ -822,6 +844,17 @@ impl RpConfigBuilder {
                     &mut obj,
                     "power_cut_keeps_pose",
                     serde_json::json!(keeps_pose),
+                );
+            }
+            if let Some(flip) = self.mount_meridian_flip {
+                set_key(
+                    &mut obj,
+                    "meridian_flip",
+                    serde_json::json!({
+                        "enabled": flip.enabled,
+                        "poll_interval": duration_ms(flip.poll_interval),
+                        "ack_timeout": duration_ms(flip.ack_timeout),
+                    }),
                 );
             }
             if let Some(g) = &self.guider {

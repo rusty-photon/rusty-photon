@@ -46,7 +46,7 @@ pub use filter_wheel::FilterWheelConfig;
 pub use focuser::FocuserConfig;
 pub use guiding::{FocusWatchConfig, GuiderDefaults, GuidingConfig};
 pub use imaging::ImagingConfig;
-pub use mount::MountConfig;
+pub use mount::{MeridianFlipConfig, MountConfig, MERIDIAN_FLIP_SAFETY_ID};
 pub use observing_conditions::ObservingConditionsConfig;
 pub use optical_train::{FocalLengthMm, OpticalTrainConfig, PositionAngleDegrees, TrainPurpose};
 pub use plate_solver::PlateSolverConfig;

@@ -1642,6 +1642,7 @@ fn mount_registry(
                 guiding: None,
                 auth: None,
                 power_cut_keeps_pose: None,
+                meridian_flip: None,
             },
             session: crate::equipment::DeviceSession::connected(mount),
         }),
@@ -1690,6 +1691,7 @@ fn disconnected_mount_registry() -> crate::equipment::EquipmentRegistry {
                 guiding: None,
                 auth: None,
                 power_cut_keeps_pose: None,
+                meridian_flip: None,
             },
             session: crate::equipment::DeviceSession::disconnected(),
         }),
@@ -7454,6 +7456,7 @@ fn handler_with_site_and_mount() -> McpHandler {
         guiding: None,
         auth: None,
         power_cut_keeps_pose: None,
+        meridian_flip: None,
     };
     // Skip the connect-time HTTP fetch by hand-building a registry
     // with the mock device wired in directly.
@@ -9861,6 +9864,7 @@ async fn slew_deadline_overflow_falls_back_without_panic() {
                 guiding: None,
                 auth: None,
                 power_cut_keeps_pose: None,
+                meridian_flip: None,
             },
             session: crate::equipment::DeviceSession::connected(Arc::new(MockTelescope::default())),
         }),
@@ -15323,4 +15327,206 @@ async fn a_write_whose_read_back_fails_still_counts_as_switched_and_settles() {
         elapsed >= std::time::Duration::from_secs(20),
         "power_up returned after {elapsed:?}, before its 20 s settle"
     );
+}
+
+// -----------------------------------------------------------------------
+// acknowledge_meridian_flip (rp.md § Meridian Flip Watch)
+// -----------------------------------------------------------------------
+
+/// A mount on pier West ten minutes past the meridian whose driver
+/// cannot predict its slews: the watch finds the flip due.
+fn mount_past_the_meridian_on_pier_west() -> MockTelescope {
+    MockTelescope {
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::West),
+        ra_value: 24.0 - 10.0 / 60.0,
+        ..MockTelescope::default()
+    }
+}
+
+fn meridian_flip_state() -> Arc<crate::meridian_flip::MeridianFlip> {
+    Arc::new(crate::meridian_flip::MeridianFlip::new(
+        &crate::config::MeridianFlipConfig::default(),
+    ))
+}
+
+#[tokio::test]
+async fn acknowledge_meridian_flip_errors_without_a_mount() {
+    let h = test_handler(empty_registry()).with_meridian_flip(Some(meridian_flip_state()));
+    assert_tool_error(
+        Ok(h.acknowledge_meridian_flip_inner(
+            &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+            &rmcp::model::RequestId::Number(1),
+        )),
+        "no mount configured",
+    );
+}
+
+#[tokio::test]
+async fn acknowledge_meridian_flip_errors_with_the_watch_off() {
+    let h = test_handler(mount_registry(
+        Arc::new(mount_past_the_meridian_on_pier_west()),
+        None,
+    ));
+    assert_tool_error(
+        Ok(h.acknowledge_meridian_flip_inner(
+            &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+            &rmcp::model::RequestId::Number(1),
+        )),
+        "equipment.mount.meridian_flip.enabled",
+    );
+}
+
+#[tokio::test]
+async fn acknowledge_meridian_flip_with_none_due_changes_nothing() {
+    let flip = meridian_flip_state();
+    let h = test_handler(mount_registry(
+        Arc::new(mount_past_the_meridian_on_pier_west()),
+        None,
+    ))
+    .with_meridian_flip(Some(flip.clone()));
+    let v = success_json(h.acknowledge_meridian_flip_inner(
+        &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+        &rmcp::model::RequestId::Number(1),
+    ));
+    assert_eq!(v["acknowledged"], false);
+    assert_eq!(v["state"], "idle");
+    assert_eq!(flip.state(), crate::meridian_flip::FlipState::Idle);
+    assert!(h.in_flight.is_empty());
+}
+
+#[tokio::test]
+async fn acknowledge_meridian_flip_while_due_answers_at_once_and_flips_in_the_background() {
+    let flip = meridian_flip_state();
+    let h = test_handler(mount_registry(
+        Arc::new(mount_past_the_meridian_on_pier_west()),
+        None,
+    ))
+    .with_meridian_flip(Some(flip.clone()));
+    crate::meridian_flip::MeridianFlipWatch::new(
+        flip.clone(),
+        h.equipment.clone(),
+        h.event_bus.clone(),
+    )
+    .pass_once()
+    .await;
+    assert_eq!(flip.state().name(), "due");
+    let mut events = h.event_bus.subscribe();
+
+    let v = success_json(h.acknowledge_meridian_flip_inner(
+        &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+        &rmcp::model::RequestId::Number(7),
+    ));
+    assert_eq!(v["acknowledged"], true);
+    let operation_id = v["operation_id"].as_str().unwrap().to_owned();
+
+    // The mock driver moves nothing, so the flip ends failed — under the
+    // operation id the acknowledgement answered, unregistered once done.
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let envelope = events.recv().await.unwrap();
+            if envelope.event == "meridian_flip_complete"
+                || envelope.event == "meridian_flip_failed"
+            {
+                return envelope;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.event, "meridian_flip_failed");
+    assert_eq!(ended.operation_id.as_deref(), Some(operation_id.as_str()));
+    assert_eq!(flip.state(), crate::meridian_flip::FlipState::Failed);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !h.in_flight.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// While the flip runs it is a gated entry of the registry, which the
+/// unsafe transition cancels.
+#[tokio::test]
+async fn an_acknowledged_flip_is_a_gated_entry_the_unsafe_transition_cancels() {
+    let flip = meridian_flip_state();
+    let mount = MockTelescope {
+        stuck_slewing: true,
+        ..mount_past_the_meridian_on_pier_west()
+    };
+    let h =
+        test_handler(mount_registry(Arc::new(mount), None)).with_meridian_flip(Some(flip.clone()));
+    // A slewing mount reads not due, so the state is put where a pass
+    // that found the flip due would leave it.
+    flip.mark_due(crate::meridian_flip::Side::West);
+    let mut events = h.event_bus.subscribe();
+    success_json(h.acknowledge_meridian_flip_inner(
+        &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+        &rmcp::model::RequestId::Number(9),
+    ));
+    assert_eq!(h.in_flight.len(), 1);
+
+    // Let the flip reach its slew poll, then sweep.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if events.recv().await.unwrap().event == "meridian_flip_started" {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.in_flight.cancel_for_safety().await, 1);
+    assert!(h.in_flight.is_empty());
+    let failed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let envelope = events.recv().await.unwrap();
+            if envelope.event == "meridian_flip_failed" {
+                return envelope;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed.payload["error"], "cancelled: safety");
+}
+
+/// An acknowledgement that lands after the unsafe transition swept the
+/// registry starts a flip that is already cancelled: it moves nothing.
+#[tokio::test]
+async fn an_acknowledgement_after_the_gate_closed_starts_a_cancelled_flip() {
+    let flip = meridian_flip_state();
+    let safety = Arc::new(crate::safety::SafetyStatus::default());
+    safety.set_overall(false);
+    let h = test_handler(mount_registry(
+        Arc::new(mount_past_the_meridian_on_pier_west()),
+        None,
+    ))
+    .with_safety_status(safety)
+    .with_meridian_flip(Some(flip.clone()));
+    flip.mark_due(crate::meridian_flip::Side::West);
+    let mut events = h.event_bus.subscribe();
+
+    let v = success_json(h.acknowledge_meridian_flip_inner(
+        &super::built_in::mount::AcknowledgeMeridianFlipParams::default(),
+        &rmcp::model::RequestId::Number(11),
+    ));
+    assert_eq!(v["acknowledged"], true);
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let envelope = events.recv().await.unwrap();
+            assert_ne!(
+                envelope.event, "meridian_flip_started",
+                "a cancelled flip must not start moving the mount"
+            );
+            if envelope.event == "meridian_flip_failed" {
+                return envelope;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended.payload["error"], "cancelled: safety");
+    assert_eq!(flip.state(), crate::meridian_flip::FlipState::Failed);
 }

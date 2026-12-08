@@ -61,6 +61,84 @@ impl TryFrom<f64> for SlewRateArcsecPerSec {
     }
 }
 
+/// The id of the Meridian Flip Watch's safety source (rp.md § Meridian
+/// Flip Watch): what `safety_changed`, a refusal's `data.monitor` and
+/// `get_safety_status` call it. No safety monitor may take it.
+pub const MERIDIAN_FLIP_SAFETY_ID: &str = "meridian-flip";
+
+/// `equipment.mount.meridian_flip` (rp.md § Meridian Flip Watch). Every
+/// field is optional, and an absent block runs the watch on the
+/// defaults; any other key is refused by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeridianFlipConfig {
+    /// `false` turns the watch, its `meridian-flip` safety source and
+    /// `acknowledge_meridian_flip` off. Default `true`.
+    #[serde(default = "default_flip_enabled")]
+    pub enabled: bool,
+    /// How often the watch reads the mount. Default `"30s"`; must be
+    /// greater than zero.
+    #[serde(
+        default = "default_flip_poll_interval",
+        deserialize_with = "deserialize_flip_poll_interval",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
+    pub poll_interval: Duration,
+    /// How long after the flip falls due an orchestrator has to
+    /// acknowledge it before rp treats the flip as overdue and parks the
+    /// mount. Default `"15m"`; must be greater than zero.
+    #[serde(
+        default = "default_flip_ack_timeout",
+        deserialize_with = "deserialize_flip_ack_timeout",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
+    pub ack_timeout: Duration,
+}
+
+impl Default for MeridianFlipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_flip_enabled(),
+            poll_interval: default_flip_poll_interval(),
+            ack_timeout: default_flip_ack_timeout(),
+        }
+    }
+}
+
+const fn default_flip_enabled() -> bool {
+    true
+}
+
+const fn default_flip_poll_interval() -> Duration {
+    Duration::from_secs(30)
+}
+
+const fn default_flip_ack_timeout() -> Duration {
+    Duration::from_mins(15)
+}
+
+fn deserialize_flip_poll_interval<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    super::equipment::deserialize_positive_interval(
+        deserializer,
+        "equipment.mount.meridian_flip.poll_interval",
+    )
+}
+
+fn deserialize_flip_ack_timeout<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    super::equipment::deserialize_positive_interval(
+        deserializer,
+        "equipment.mount.meridian_flip.ack_timeout",
+    )
+}
+
 /// The single mount an `rp` deployment may have.
 ///
 /// Piggyback rigs share one mount across multiple optical trains
@@ -116,6 +194,19 @@ pub struct MountConfig {
     /// the day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_cut_keeps_pose: Option<bool>,
+    /// The Meridian Flip Watch (rp.md § Meridian Flip Watch). Absent, it
+    /// runs on [`MeridianFlipConfig::default`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meridian_flip: Option<MeridianFlipConfig>,
+}
+
+impl MountConfig {
+    /// The watch's effective settings: the block, or the defaults when
+    /// it is absent.
+    #[must_use]
+    pub fn meridian_flip(&self) -> MeridianFlipConfig {
+        self.meridian_flip.unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -141,6 +232,71 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(vouched.power_cut_keeps_pose, Some(true));
+    }
+
+    fn mount_with(meridian_flip: serde_json::Value) -> Result<super::MountConfig, String> {
+        serde_json::from_value(serde_json::json!({
+            "alpaca_url": "http://localhost:11122",
+            "meridian_flip": meridian_flip
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn an_absent_meridian_flip_block_runs_the_watch_on_its_defaults() {
+        let bare: super::MountConfig =
+            serde_json::from_value(serde_json::json!({"alpaca_url": "http://localhost:11122"}))
+                .unwrap();
+        assert_eq!(bare.meridian_flip, None);
+        let flip = bare.meridian_flip();
+        assert!(flip.enabled);
+        assert_eq!(flip.poll_interval, Duration::from_secs(30));
+        assert_eq!(flip.ack_timeout, Duration::from_mins(15));
+        assert!(serde_json::to_value(&bare)
+            .unwrap()
+            .get("meridian_flip")
+            .is_none());
+    }
+
+    #[test]
+    fn a_meridian_flip_block_sets_each_field_and_defaults_the_rest() {
+        let m = mount_with(serde_json::json!({"ack_timeout": "20m"})).unwrap();
+        let flip = m.meridian_flip();
+        assert!(flip.enabled);
+        assert_eq!(flip.poll_interval, Duration::from_secs(30));
+        assert_eq!(flip.ack_timeout, Duration::from_mins(20));
+        let off = mount_with(serde_json::json!({"enabled": false, "poll_interval": "5s"})).unwrap();
+        assert!(!off.meridian_flip().enabled);
+        assert_eq!(off.meridian_flip().poll_interval, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_meridian_flip_block_round_trips() {
+        let m =
+            mount_with(serde_json::json!({"poll_interval": "10s", "ack_timeout": "5m"})).unwrap();
+        let back: super::MountConfig =
+            serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+        assert_eq!(back.meridian_flip, m.meridian_flip);
+    }
+
+    #[test]
+    fn a_zero_meridian_flip_interval_is_rejected_by_name() {
+        let error = mount_with(serde_json::json!({"poll_interval": "0s"})).unwrap_err();
+        assert!(
+            error.contains("equipment.mount.meridian_flip.poll_interval"),
+            "{error}"
+        );
+        let error = mount_with(serde_json::json!({"ack_timeout": "0s"})).unwrap_err();
+        assert!(
+            error.contains("equipment.mount.meridian_flip.ack_timeout"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_meridian_flip_key_is_refused() {
+        let error = mount_with(serde_json::json!({"margin": "5m"})).unwrap_err();
+        assert!(error.contains("margin"), "{error}");
     }
 
     #[test]

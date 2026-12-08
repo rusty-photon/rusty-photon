@@ -95,9 +95,10 @@ pub trait Ephemeris {
         min_alt_deg: f64,
     ) -> Option<RiseSet>;
 
-    /// Time until the target next crosses the meridian (HA = 0). `side`
-    /// is not consulted: the method returns the next meridian crossing
-    /// in the future whatever the mount's current pier side.
+    /// Time until a mount on `side` must change pier sides for `target`:
+    /// on pier West the time to the meridian, zero once the target has
+    /// crossed it; on pier East the time to the lower culmination; with
+    /// no side the time to the next meridian crossing.
     fn meridian_flip(
         &self,
         site: &Site,

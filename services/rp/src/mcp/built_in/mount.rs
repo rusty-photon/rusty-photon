@@ -101,6 +101,16 @@ pub struct AbortSlewParams {
     pub lease_id: Option<String>,
 }
 
+/// Parameters of `acknowledge_meridian_flip`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AcknowledgeMeridianFlipParams {
+    /// The train lease the call runs under (docs/services/rp.md § Train
+    /// Lease). Without it, while a lease claims the mount, the call is
+    /// refused at once, naming the lease.
+    #[serde(default)]
+    pub lease_id: Option<String>,
+}
+
 #[tool_router(router = tool_router_mount, vis = "pub")]
 impl McpHandler {
     #[tool(
@@ -456,5 +466,83 @@ impl McpHandler {
             Ok(()) => Ok(tool_success!({})),
             Err(e) => Ok(tool_error!("failed to abort slew: {}", e)),
         }
+    }
+
+    #[tool(
+        description = "Acknowledge the meridian flip rp reported due (meridian_flip_due): the caller is ready — no frame of its own exposing, nothing of its own moving the mount. Answers at once with acknowledged true and the flip's operation_id while the flip is due, and rp stops guiding and flips the mount in the background (meridian_flip_started / meridian_flip_complete / meridian_flip_failed); answers acknowledged false with the watch's state otherwise, changing nothing."
+    )]
+    pub(crate) fn acknowledge_meridian_flip(
+        &self,
+        Parameters(params): Parameters<AcknowledgeMeridianFlipParams>,
+        RequestContext { id, .. }: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.acknowledge_meridian_flip_inner(&params, &id)
+    }
+
+    /// Body of `acknowledge_meridian_flip` (rp.md § Meridian Flip Watch,
+    /// "Acknowledged"). The flip runs after the call has answered, so it
+    /// registers in the in-flight registry under the call's request id as
+    /// a gated entry of its own, which the unsafe transition cancels, and
+    /// it runs under the lease the call carried.
+    pub(crate) fn acknowledge_meridian_flip_inner(
+        &self,
+        params: &AcknowledgeMeridianFlipParams,
+        request_id: &rmcp::model::RequestId,
+    ) -> CallToolResult {
+        if self.equipment.find_mount().is_none() {
+            return tool_error!("no mount configured");
+        }
+        let Some(flip) = self.meridian_flip.clone() else {
+            return tool_error!(
+                "the meridian flip watch is off (equipment.mount.meridian_flip.enabled is false)"
+            );
+        };
+        let call = match self.lease_call(
+            "acknowledge_meridian_flip",
+            params.lease_id.as_deref(),
+            Reach::Mount,
+        ) {
+            Ok(call) => call,
+            Err(e) => return tool_error!("{}", e),
+        };
+        let from = match flip.acknowledge() {
+            Ok(side) => side,
+            Err(state) => {
+                debug!(state, "meridian flip acknowledged with none due");
+                return tool_success!({ "acknowledged": false, "state": state });
+            }
+        };
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let (registration, cancel) = self.in_flight.register(
+            request_id,
+            "acknowledge_meridian_flip",
+            super::super::gate::ToolClass::Gated,
+            &tokio_util::sync::CancellationToken::new(),
+        );
+        // The dispatch checked the gate before this body ran. An unsafe
+        // transition that swept the registry since then missed the flip's
+        // entry, and it closes the gate before it sweeps: a closed gate
+        // now means the flip is cancelled before it starts.
+        if !self.safety.is_safe() {
+            cancel.cancel(super::super::inflight::CancelReason::Safety);
+        }
+        let flip_ctx = self.flip_context();
+        let acknowledged_at = chrono::Utc::now();
+        let flip_operation_id = operation_id.clone();
+        debug!(%operation_id, "meridian flip acknowledged; flipping the mount");
+        tokio::spawn(async move {
+            let _registration = registration;
+            let _call = call;
+            crate::meridian_flip::run_flip(
+                &flip_ctx,
+                &flip,
+                from,
+                &flip_operation_id,
+                acknowledged_at,
+                &cancel,
+            )
+            .await;
+        });
+        tool_success!({ "acknowledged": true, "operation_id": operation_id })
     }
 }

@@ -136,6 +136,12 @@ pub struct McpHandler {
     /// reports it. The default is safe with no monitors — what a
     /// deployment without safety monitors, or a unit test, sees.
     pub safety: Arc<SafetyStatus>,
+    /// The Meridian Flip Watch's state (rp.md § Meridian Flip Watch),
+    /// shared with its polling task and the `meridian-flip` safety
+    /// source: what `acknowledge_meridian_flip` acts on and
+    /// `get_meridian_status` reports. `None` when no mount is configured
+    /// or the watch is off — and in tests that do not wire it.
+    pub meridian_flip: Option<Arc<crate::meridian_flip::MeridianFlip>>,
 }
 
 impl McpHandler {
@@ -177,6 +183,7 @@ impl McpHandler {
             in_flight: Arc::new(InFlight::default()),
             classes: Arc::new(ClassTable::default()),
             safety: Arc::new(SafetyStatus::default()),
+            meridian_flip: None,
         }
     }
 
@@ -341,5 +348,28 @@ impl McpHandler {
     ) -> Self {
         self.naming_templates = naming_templates;
         self
+    }
+
+    /// Wire the Meridian Flip Watch's state (rp.md § Meridian Flip Watch).
+    /// `None` when no mount is configured or the watch is off.
+    #[must_use]
+    pub fn with_meridian_flip(
+        mut self,
+        meridian_flip: Option<Arc<crate::meridian_flip::MeridianFlip>>,
+    ) -> Self {
+        self.meridian_flip = meridian_flip;
+        self
+    }
+
+    /// What an acknowledged meridian flip needs of rp: the mount, the
+    /// event bus, the motion gate and the guider.
+    #[must_use]
+    pub fn flip_context(&self) -> crate::meridian_flip::FlipContext {
+        crate::meridian_flip::FlipContext {
+            equipment: self.equipment.clone(),
+            event_bus: self.event_bus.clone(),
+            motion_gate: self.motion_gate.clone(),
+            guider: self.guider.clone(),
+        }
     }
 }

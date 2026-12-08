@@ -9,7 +9,7 @@ use super::cover_calibrator::CoverCalibratorConfig;
 use super::dome::DomeConfig;
 use super::filter_wheel::FilterWheelConfig;
 use super::focuser::FocuserConfig;
-use super::mount::MountConfig;
+use super::mount::{MountConfig, MERIDIAN_FLIP_SAFETY_ID};
 use super::observing_conditions::ObservingConditionsConfig;
 use super::optical_train::OpticalTrainConfig;
 use super::rotator::RotatorConfig;
@@ -358,6 +358,14 @@ impl EquipmentConfig {
                         "'{MOUNT_ID}' is the id that names the mount; give this entry another id"
                     ),
                 });
+            } else if key == "safety_monitors" && id == MERIDIAN_FLIP_SAFETY_ID {
+                errors.push(FieldError {
+                    path,
+                    msg: format!(
+                        "'{MERIDIAN_FLIP_SAFETY_ID}' is the id of the meridian flip watch's \
+                         safety source; give this safety monitor another id"
+                    ),
+                });
             } else if let Some((other_key, other_index)) = first.get(id) {
                 errors.push(FieldError {
                     path,
@@ -469,7 +477,7 @@ where
 
 /// A humantime interval that must be greater than zero — both cadences
 /// here are loops, and a zero interval would make either a busy loop.
-fn deserialize_positive_interval<'de, D>(
+pub(super) fn deserialize_positive_interval<'de, D>(
     deserializer: D,
     field: &'static str,
 ) -> Result<Duration, D::Error>
@@ -533,6 +541,33 @@ mod tests {
             "{}",
             errors[0].msg
         );
+    }
+
+    #[test]
+    fn a_safety_monitor_called_meridian_flip_is_rejected() {
+        let config = equipment(serde_json::json!({
+            "safety_monitors": [{"id": "meridian-flip", "alpaca_url": "http://127.0.0.1:11114"}]
+        }));
+
+        let errors = config.roster_id_errors();
+
+        assert_eq!(paths(&errors), vec!["equipment.safety_monitors.0.id"]);
+        assert!(
+            errors[0]
+                .msg
+                .contains("meridian flip watch's safety source"),
+            "{}",
+            errors[0].msg
+        );
+    }
+
+    #[test]
+    fn a_device_of_another_kind_may_be_called_meridian_flip() {
+        let config = equipment(serde_json::json!({
+            "focusers": [{"id": "meridian-flip", "alpaca_url": "http://127.0.0.1:11113"}]
+        }));
+
+        assert_eq!(paths(&config.roster_id_errors()), Vec::<&str>::new());
     }
 
     #[test]

@@ -543,10 +543,10 @@ impl Ephemeris for ErfarsEphemeris {
         site: &Site,
         target: IcrsCoord,
         time: DateTime<Utc>,
-        _side: SideOfPier,
+        pier_side: SideOfPier,
     ) -> Option<Duration> {
         run_with_guard("meridian_flip", None, || {
-            derived::meridian_flip(site, target, time)
+            derived::meridian_flip(site, target, time, pier_side)
         })
     }
 
