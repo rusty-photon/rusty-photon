@@ -490,8 +490,9 @@ dispatch-driven documents continue where the night left off
 
 On an unsafe transition `rp` — never the document — cancels the
 in-flight call (it fails with `cancelled: safety`), aborts exposures,
-stops guiding, parks the mount, and refuses every further gated call
-with the safety error until conditions are safe again. Your document
+stops guiding, parks the mount, closes every cover, and refuses every
+further gated call with the safety error until conditions are safe
+again. Your document
 experiences this as a **pause**: trigger evaluation stops, the tree
 unwinds *without* running `finally` blocks (the run is not over — a
 `finally` that warmed the camera on every passing cloud would
@@ -502,6 +503,14 @@ re-executes the document from the root with
 contract takes over. An `rp` outage pauses the same way
 (`"rp_outage"`, bounded by `session-runner`'s `rp_outage_grace`), and a
 `session-runner` restart resumes the run by itself (`"engine_restart"`).
+`rp` opens no cover again on the safe transition, so a document whose
+frames need the sky opens its train's cover at every start, an
+idempotent step that every resume re-runs, as both shipped documents do
+([session-runner.md § `deep_sky.json`](../services/session-runner.md#deep_skyjson-the-night-cycle-document)).
+A run of a night resumes once the night has come back from the spell:
+past `night.secure_after` the night warms, parks and powers the rig
+down, and powers it up and cools it again before your run goes on
+([session-runner.md § An unsafe spell](../services/session-runner.md#an-unsafe-spell)).
 A document may subscribe to `safety_changed` to `log`, but by the time
 such a trigger would run, `rp` is refusing the run's calls —
 safety-reaction logic in documents is a smell.

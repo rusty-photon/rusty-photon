@@ -395,7 +395,7 @@ while every call to it fails
 A safety monitor costs more, because `rp` reads a monitor it cannot read
 as unsafe, and its unsafe transition closes the safety gate, cancels
 in-flight sky work, aborts the exposures that need the sky, stops
-guiding and parks the mount
+guiding, parks the mount and closes the covers
 ([rp.md § SafetyMonitor Polling](../services/rp.md#safetymonitor-polling)).
 The park is meant for a monitor that is gone, not for one that is
 reloading, so a safety monitor's reload keeps its clients
