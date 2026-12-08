@@ -42,6 +42,7 @@ pub mod guide_run_watch;
 pub mod guiding_watch;
 pub mod imaging;
 pub mod mcp;
+pub mod meridian_flip;
 pub mod motion_gate;
 pub mod persistence;
 pub mod planner;
@@ -72,7 +73,7 @@ use crate::mcp::handler::SessionConfig;
 use crate::mcp::McpHandler;
 use crate::persistence::ImageCache;
 use crate::routes::{build_router, AppState};
-use crate::safety::{AlpacaSafetyProbe, SafetyEnforcer, SafetyStatus};
+use crate::safety::{RigProbe, SafetyEnforcer, SafetySources, SafetyStatus};
 
 /// Builder for the rp server.
 ///
@@ -184,6 +185,8 @@ impl ServerBuilder {
         let safety_status = Arc::new(SafetyStatus::default());
         let classes = build_class_table(&config, &providers)?;
 
+        let meridian_flip = build_meridian_flip(&config);
+
         let mcp = McpHandler::new(
             equipment.clone(),
             event_bus.clone(),
@@ -201,7 +204,8 @@ impl ServerBuilder {
         .with_centering_config(config.centering.clone())
         .with_cooling(cooling)
         .with_target_store(Some(target_store), target_store_config)
-        .with_naming_templates(naming_templates);
+        .with_naming_templates(naming_templates)
+        .with_meridian_flip(meridian_flip.clone());
 
         // Cancellation token for in-flight SSE streams
         // (`/api/events/subscribe`). Cloned into AppState so the handler can
@@ -216,6 +220,9 @@ impl ServerBuilder {
             build_reconnect(&config, &equipment, &event_bus).with_providers(Arc::new(providers));
 
         let temperature_watch = build_temperature_watch(&config, &equipment, &event_bus);
+        let meridian_flip_watch = meridian_flip.map(|flip| {
+            crate::meridian_flip::MeridianFlipWatch::new(flip, equipment.clone(), event_bus.clone())
+        });
 
         let leases = mcp.leases.clone();
 
@@ -245,6 +252,7 @@ impl ServerBuilder {
             safety,
             reconnect,
             temperature_watch,
+            meridian_flip_watch,
             leases,
         })
     }
@@ -342,8 +350,9 @@ const LEASE_SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs
 /// Safety enforcement (rp.md § Safety): the enforcer writes the safety
 /// status the MCP dispatch gates on, and the handler's in-flight
 /// tool-call registry is shared with it so an unsafe transition can
-/// cancel every gated call in flight. The enforcer is `None` when no
-/// safety monitors are configured — every tool then runs ungated and no
+/// cancel every gated call in flight. Its sources are the safety
+/// monitors and, while it runs, the Meridian Flip Watch's. The enforcer
+/// is `None` when there is neither — every tool then runs ungated and no
 /// polling task is spawned.
 ///
 /// The enforcer never touches the MCP transport: an unsafe transition
@@ -355,9 +364,12 @@ fn build_safety(
     mcp: &McpHandler,
     guider_client: Option<Arc<dyn rp_guider::GuiderClient>>,
     safety_status: &Arc<SafetyStatus>,
-) -> Option<SafetyEnforcer<AlpacaSafetyProbe>> {
+) -> Option<SafetyEnforcer<RigProbe>> {
     SafetyEnforcer::from_registry(
-        mcp.equipment.clone(),
+        SafetySources {
+            equipment: mcp.equipment.clone(),
+            meridian_flip: mcp.meridian_flip.clone(),
+        },
         mcp.event_bus.clone(),
         mcp.in_flight.clone(),
         mcp.leases.clone(),
@@ -403,6 +415,20 @@ fn build_temperature_watch(
         config.equipment.temperature_poll_interval,
         config.equipment.temperature_event_delta_c,
     ))
+}
+
+/// Meridian Flip Watch (rp.md § Meridian Flip Watch): the state its
+/// polling task, the acknowledgement, `get_meridian_status` and the
+/// `meridian-flip` safety source share. `None` when no mount is
+/// configured or `equipment.mount.meridian_flip.enabled` is `false`.
+fn build_meridian_flip(config: &Config) -> Option<Arc<crate::meridian_flip::MeridianFlip>> {
+    let mount = config.equipment.mount.as_ref()?;
+    let flip = mount.meridian_flip();
+    if !flip.enabled {
+        debug!("meridian flip watch off (equipment.mount.meridian_flip.enabled is false)");
+        return None;
+    }
+    Some(Arc::new(crate::meridian_flip::MeridianFlip::new(&flip)))
 }
 
 /// The builder-contract error for a missing required builder field.
@@ -796,7 +822,7 @@ pub struct BoundServer {
     sse_shutdown: CancellationToken,
     /// Safety polling loop, spawned by `start()` and cancelled on shutdown.
     /// `None` when no safety monitors are configured.
-    safety: Option<SafetyEnforcer<AlpacaSafetyProbe>>,
+    safety: Option<SafetyEnforcer<RigProbe>>,
     /// Reconnect supervisor (rp.md § Device Session Recovery), spawned
     /// by `start()` and cancelled on shutdown.
     reconnect: crate::equipment::ReconnectSupervisor,
@@ -804,6 +830,10 @@ pub struct BoundServer {
     /// spawned by `start()` and cancelled on shutdown. `None` when no
     /// focuser is configured.
     temperature_watch: Option<crate::temperature_watch::TemperatureWatch>,
+    /// Meridian Flip Watch (rp.md § Meridian Flip Watch), spawned by
+    /// `start()` and cancelled on shutdown. `None` when no mount is
+    /// configured or the watch is off.
+    meridian_flip_watch: Option<crate::meridian_flip::MeridianFlipWatch>,
     /// The train leases (rp.md § Train Lease), shared with the MCP
     /// handler: shutdown ends every one and waits, bounded, for each to
     /// give everything back.
@@ -857,6 +887,12 @@ impl BoundServer {
             .temperature_watch
             .map(|watch| tokio::spawn(watch.run(safety_cancel.clone())));
 
+        // The meridian flip watch rides the same cancellation; its first
+        // pass is one full interval out too.
+        let meridian_flip_task = self
+            .meridian_flip_watch
+            .map(|watch| tokio::spawn(watch.run(safety_cancel.clone())));
+
         // Chain the lifecycle shutdown to the SSE cancellation token: when the
         // signal fires, cancel in-flight `/api/events/subscribe` streams first
         // so their long-lived response bodies end, then let axum's graceful
@@ -885,7 +921,7 @@ impl BoundServer {
                 .await?;
         }
 
-        // The safety loop, reconnect supervisor and temperature watch
+        // The safety loop, reconnect supervisor and the two watches
         // were cancelled by `graceful`; join them so the process doesn't
         // exit mid-transition.
         if let Some(task) = safety_task {
@@ -893,6 +929,9 @@ impl BoundServer {
         }
         let _ = reconnect_task.await;
         if let Some(task) = temperature_task {
+            let _ = task.await;
+        }
+        if let Some(task) = meridian_flip_task {
             let _ = task.await;
         }
         // Each ended lease gives everything back once nothing runs under

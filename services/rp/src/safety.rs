@@ -204,6 +204,46 @@ impl SafetyProbe for AlpacaSafetyProbe {
     }
 }
 
+/// The `meridian-flip` safety source (rp.md § Meridian Flip Watch):
+/// unsafe while a meridian flip is overdue or has failed. A reading of
+/// the watch's state, not a device read, so it never fails.
+pub struct MeridianFlipProbe {
+    flip: Arc<crate::meridian_flip::MeridianFlip>,
+}
+
+impl SafetyProbe for MeridianFlipProbe {
+    fn id(&self) -> &str {
+        crate::config::MERIDIAN_FLIP_SAFETY_ID
+    }
+
+    fn is_safe(&self) -> impl Future<Output = Result<bool, String>> + Send {
+        std::future::ready(Ok(!self.flip.is_unsafe()))
+    }
+}
+
+/// Every safety source rp polls: a configured monitor, or the Meridian
+/// Flip Watch's.
+pub enum RigProbe {
+    Monitor(AlpacaSafetyProbe),
+    MeridianFlip(MeridianFlipProbe),
+}
+
+impl SafetyProbe for RigProbe {
+    fn id(&self) -> &str {
+        match self {
+            Self::Monitor(probe) => probe.id(),
+            Self::MeridianFlip(probe) => probe.id(),
+        }
+    }
+
+    async fn is_safe(&self) -> Result<bool, String> {
+        match self {
+            Self::Monitor(probe) => probe.is_safe().await,
+            Self::MeridianFlip(probe) => probe.is_safe().await,
+        }
+    }
+}
+
 /// The polling loop plus everything it drives on a transition.
 pub struct SafetyEnforcer<P: SafetyProbe> {
     probes: Vec<P>,
@@ -227,12 +267,20 @@ pub struct SafetyEnforcer<P: SafetyProbe> {
     status: Arc<SafetyStatus>,
 }
 
-impl SafetyEnforcer<AlpacaSafetyProbe> {
-    /// Build the enforcer over the registry's connected safety monitors.
-    /// Returns `None` when none are configured — the loop never starts
-    /// and every tool runs ungated.
+/// Where the enforcer's safety sources come from: the registry's safety
+/// monitors, and the Meridian Flip Watch's state while the watch runs.
+pub struct SafetySources {
+    pub equipment: Arc<EquipmentRegistry>,
+    pub meridian_flip: Option<Arc<crate::meridian_flip::MeridianFlip>>,
+}
+
+impl SafetyEnforcer<RigProbe> {
+    /// Build the enforcer over the registry's safety monitors and, when
+    /// it runs, the Meridian Flip Watch's safety source. Returns `None`
+    /// when there is neither — the loop never starts and every tool runs
+    /// ungated.
     pub fn from_registry(
-        equipment: Arc<EquipmentRegistry>,
+        sources: SafetySources,
         event_bus: Arc<EventBus>,
         in_flight: Arc<InFlight>,
         leases: Arc<TrainLeases>,
@@ -240,17 +288,26 @@ impl SafetyEnforcer<AlpacaSafetyProbe> {
         guider: Option<Arc<dyn rp_guider::GuiderClient>>,
         poll_interval: Duration,
     ) -> Option<Self> {
-        if equipment.safety_monitors.is_empty() {
-            debug!("no safety monitors configured; safety polling disabled");
+        let SafetySources {
+            equipment,
+            meridian_flip,
+        } = sources;
+        if equipment.safety_monitors.is_empty() && meridian_flip.is_none() {
+            debug!(
+                "no safety monitors configured and no meridian flip watch; safety polling disabled"
+            );
             return None;
         }
         let probes = equipment
             .safety_monitors
             .iter()
-            .map(|entry| AlpacaSafetyProbe {
-                id: entry.id.clone(),
-                equipment: equipment.clone(),
+            .map(|entry| {
+                RigProbe::Monitor(AlpacaSafetyProbe {
+                    id: entry.id.clone(),
+                    equipment: equipment.clone(),
+                })
             })
+            .chain(meridian_flip.map(|flip| RigProbe::MeridianFlip(MeridianFlipProbe { flip })))
             .collect();
         Some(Self {
             probes,
@@ -1085,7 +1142,10 @@ mod tests {
     async fn from_registry_is_none_without_monitors() {
         let event_bus = Arc::new(EventBus::from_config(&[], None).unwrap());
         let enforcer = SafetyEnforcer::from_registry(
-            empty_registry(),
+            SafetySources {
+                equipment: empty_registry(),
+                meridian_flip: None,
+            },
             event_bus,
             Arc::new(InFlight::default()),
             Arc::new(TrainLeases::default()),
@@ -1094,6 +1154,75 @@ mod tests {
             Duration::from_secs(10),
         );
         assert!(enforcer.is_none());
+    }
+
+    fn meridian_flip_with_ack_timeout(
+        ack_timeout: Duration,
+    ) -> Arc<crate::meridian_flip::MeridianFlip> {
+        Arc::new(crate::meridian_flip::MeridianFlip::new(
+            &crate::config::MeridianFlipConfig {
+                enabled: true,
+                poll_interval: Duration::from_secs(1),
+                ack_timeout,
+            },
+        ))
+    }
+
+    /// The Meridian Flip Watch alone runs the loop: a rig with a mount and
+    /// no safety monitor still has a source that can park it.
+    #[tokio::test]
+    async fn from_registry_runs_the_meridian_flip_source_without_monitors() {
+        let enforcer = SafetyEnforcer::from_registry(
+            SafetySources {
+                equipment: empty_registry(),
+                meridian_flip: Some(meridian_flip_with_ack_timeout(Duration::from_secs(600))),
+            },
+            Arc::new(EventBus::from_config(&[], None).unwrap()),
+            Arc::new(InFlight::default()),
+            Arc::new(TrainLeases::default()),
+            Arc::new(SafetyStatus::default()),
+            None,
+            Duration::from_secs(10),
+        )
+        .expect("the meridian flip source runs the loop");
+        let ids: Vec<&str> = enforcer.probes.iter().map(SafetyProbe::id).collect();
+        assert_eq!(ids, ["meridian-flip"]);
+    }
+
+    /// A failed flip reads unsafe under `meridian-flip`, and the unsafe
+    /// transition names it.
+    #[tokio::test]
+    async fn a_failed_meridian_flip_reads_unsafe_and_closes_the_gate() {
+        let flip = meridian_flip_with_ack_timeout(Duration::from_secs(600));
+        let event_bus = Arc::new(EventBus::from_config(&[], None).unwrap());
+        let enforcer = SafetyEnforcer::from_registry(
+            SafetySources {
+                equipment: empty_registry(),
+                meridian_flip: Some(flip.clone()),
+            },
+            event_bus.clone(),
+            Arc::new(InFlight::default()),
+            Arc::new(TrainLeases::default()),
+            Arc::new(SafetyStatus::default()),
+            None,
+            Duration::from_secs(10),
+        )
+        .expect("the meridian flip source runs the loop");
+        let mut events = event_bus.subscribe();
+        let mut state = HashMap::new();
+        assert!(enforcer.poll_once(&mut state, true).await);
+
+        flip.finish(false);
+        assert!(!enforcer.poll_once(&mut state, true).await);
+        assert!(!enforcer.status.is_safe());
+        assert_eq!(
+            enforcer.status.unsafe_monitor().as_deref(),
+            Some("meridian-flip")
+        );
+        let changed = events.recv().await.unwrap();
+        assert_eq!(changed.event, "safety_changed");
+        assert_eq!(changed.payload["monitor"], "meridian-flip");
+        assert_eq!(changed.payload["new_state"], "unsafe");
     }
 
     /// A registry whose mount is a stubbed Alpaca telescope that connects,
@@ -1152,6 +1281,7 @@ mod tests {
                 guiding: None,
                 auth: None,
                 power_cut_keeps_pose: None,
+                meridian_flip: None,
             }),
             ..Default::default()
         };
@@ -1226,6 +1356,7 @@ mod tests {
                 guiding: None,
                 auth: None,
                 power_cut_keeps_pose: None,
+                meridian_flip: None,
             }),
             ..Default::default()
         };
@@ -1365,7 +1496,10 @@ mod tests {
         let equipment = Arc::new(EquipmentRegistry::new(&equipment_cfg, None).await);
         let event_bus = Arc::new(EventBus::from_config(&[], None).unwrap());
         let enforcer = SafetyEnforcer::from_registry(
-            equipment,
+            SafetySources {
+                equipment,
+                meridian_flip: None,
+            },
             event_bus.clone(),
             Arc::new(InFlight::default()),
             Arc::new(TrainLeases::default()),

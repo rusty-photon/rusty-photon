@@ -41,8 +41,23 @@ moon_separation(target_icrs, time)                     -> f64 (degrees)
 Methods borrow the `Site`, take the target and the time by value
 (`IcrsCoord` and `DateTime<Utc>` are `Copy`), and return owned values.
 Implementations may not retain mutable state across calls — `&self` is
-reserved for caching only. `meridian_flip` takes the side of pier but
-does not consult it: it returns the time to the next meridian crossing.
+reserved for caching only.
+
+`meridian_flip` returns the time until a mount on the given side of
+pier has to change sides, from the target's hour angle folded into
+`[0 h, 24 h)`. Pier West, the through-the-pole state looking East,
+holds a target from its rise to the meridian; pier East, the normal
+state looking West, from the meridian to its lower culmination:
+
+| `side_of_pier` | Hour angle `[0 h, 12 h)` (past the meridian) | Hour angle `[12 h, 24 h)` (east of it) |
+|---|---|---|
+| `West` | zero: the flip is due | the time until the target reaches the meridian |
+| `East` | the time until the target reaches its lower culmination (12 h) | the time until the target reaches its lower culmination (12 h), passing the meridian on the way |
+| `Unknown` | the time until the target next reaches the meridian, zero on it | the same |
+
+A mount past the meridian on pier West reads zero rather than the
+next crossing a sidereal day away, so a caller cannot mistake a flip
+that is due for one that is far off.
 
 `Site` is constructed via `Site::new(latitude_degrees,
 longitude_degrees)`, which validates range and resolves the IANA
@@ -111,7 +126,7 @@ threshold" for rise/set, "sun altitude minus threshold" for twilight):
 about 18 alt/az or Sun evaluations per bound. Transit is closed-form
 from local sidereal time, refined by one Newton step against the LST
 at the candidate time; the meridian-flip ETA is closed-form from the
-hour angle.
+hour angle and the side of pier.
 
 The bisection helper short-circuits to `None` if either endpoint is
 NaN, so NaN inputs propagate to `Option::None` rather than spinning

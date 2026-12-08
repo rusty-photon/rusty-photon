@@ -128,8 +128,10 @@ record), most productive first:
   13): no path from startup, connect/reconnect, config apply or a
   supervisory transition may move, home, park, toggle power or change a
   setpoint. Stop-class commands are exempt, and so is `rp`'s safety
-  response to an unsafe or unreadable monitor, park included, at any
-  time, and so is `session-runner`'s configured night schedule —
+  response to an unsafe or unreadable monitor or to a meridian flip
+  nobody acknowledged in time or that failed, park included, at any
+  time, and so is the flip `rp` makes once a workflow acknowledges it,
+  and so is `session-runner`'s configured night schedule —
   everything a night does, from dusk's power-up, wedge-retry power
   cycle, covers and cooldown through its runs to dawn's warm-up, park,
   covers, power-down and later re-parks — after a start of the service
@@ -248,7 +250,9 @@ apply or a supervisory transition that physically actuates hardware —
 project tenet 3, no actuation on connect (AGENTS.md rule 13) — rates
 **fix** whatever its realism, a repeat included: that tenet holds on
 every path, not only the likely ones. Stop-class commands, `rp`'s
-safety response to an unsafe or unreadable monitor, park included, and
+safety response to an unsafe or unreadable monitor or to a meridian
+flip nobody acknowledged in time or that failed, park included, the
+flip `rp` makes once a workflow acknowledges it, and
 `session-runner`'s configured night schedule, after a start of the
 service too, are no such path: the tenet permits them at any time.
 

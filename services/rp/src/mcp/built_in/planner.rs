@@ -754,9 +754,11 @@ impl McpHandler {
 
     #[tool(
         description = "Time-to-flip plus side-of-pier for the mount's current \
-                       pointing. Reads RA/Dec/SideOfPier from the configured \
-                       mount, then runs the meridian-flip primitive. Requires \
-                       `site` and a connected mount."
+                       pointing, and the meridian flip watch's state \
+                       (flip_state: idle, due, flipping, overdue or failed; \
+                       ack_by while due). Reads RA/Dec/SideOfPier from the \
+                       configured mount, then runs the meridian-flip primitive \
+                       for that side. Requires `site` and a connected mount."
     )]
     pub(crate) async fn get_meridian_status(
         &self,
@@ -799,7 +801,15 @@ impl McpHandler {
             }
             Err(e) => return Ok(tool_error!("failed to read mount side_of_pier: {}", e)),
         };
-        let v = crate::planner::convenience::meridian_status_view(site, ra, dec, time, side);
+        let flip = self.meridian_flip.as_ref().map(|flip| flip.state());
+        let v = crate::planner::convenience::meridian_status_view(
+            site,
+            ra,
+            dec,
+            time,
+            side,
+            flip.as_ref(),
+        );
         Ok(CallToolResult::success(vec![ContentBlock::text(
             v.to_string(),
         )]))

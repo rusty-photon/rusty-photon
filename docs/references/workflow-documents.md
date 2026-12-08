@@ -573,7 +573,10 @@ change: slew, center, focus → one capture per pass → `record_exposure`)
 - phase-scoping triggers with a `while session.imaging == true` gate;
 - the trigger shapes that ship: event-sourced refocus rules (by frame
   count, by HFR with a `cooldown`, by focuser temperature), event-sourced
-  guiding rules, and a `poll` meridian-flip rule;
+  guiding rules, and an event-sourced meridian-flip rule that
+  acknowledges the flip `rp` reports due and waits, inside its `do`
+  block, for `rp`'s `meridian_flip_complete` (`wait` with
+  `until_event`);
 - resilient triggers (`try` + logging `catch` around `focus_train`);
 - recovery branching (`params._recovery.reason` → re-acquire);
 - zero `once` markers — dispatch state is the frames on disk, from

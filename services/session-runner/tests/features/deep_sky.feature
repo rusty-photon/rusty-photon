@@ -181,26 +181,28 @@ Feature: Deep-sky workflow document
     And the SSE stream should show exactly 2 "focus_started" events
     And at least 1 "focus_started" event should follow the second "filter_switch" on the stream
 
-  Scenario: A due meridian flip re-slews to the target between exposures, never during one
+  Scenario: A meridian flip rp reports due is acknowledged between exposures, and rp flips the mount
     Given a running Alpaca simulator
-    And an observing site where it is astronomical night with one planner target
+    And an observing site where it is astronomical night with one planner target 45 seconds east of the meridian
     And the simulated mount matches the site and points at the first target
-    # meridian_margin is far above any real time_to_flip, so the 30s
-    # meridian poll's first cycle fires the trigger deterministically
-    # mid-loop.
+    And rp's meridian flip watch reads every 1000 ms
+    # The acquisition lands on pier West, the target crosses the
+    # meridian a little later, and the frame budget outlasts the
+    # crossing and the flip.
     And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
-      | exposure_duration       | 2s     |
-      | max_frames      | 20     |
-      | focus           | false  |
-      | centering       | false  |
-      | park_on_finish  | false  |
-      | meridian_margin | 100000 |
+      | exposure_duration | 2s    |
+      | max_frames        | 50    |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | false |
     And an SSE client is watching rp's event stream
     When a run is started
     Then the run ends within 240 seconds
-    # The acquisition slew plus at least one flip re-slew.
-    And the SSE stream should show at least 2 "slew_complete" events
-    And no "slew_complete" event should fall between an "exposure_started" and its "exposure_complete"
+    And the run should report "complete"
+    And the SSE stream should show exactly 1 "meridian_flip_complete" event
+    And no "meridian_flip_started" event should fall between an "exposure_started" and its "exposure_complete"
+    And at least 1 "exposure_complete" event should follow the first "meridian_flip_complete" on the stream
+    And the simulated mount should report pier East
 
   Scenario: A safety interruption pauses the session and the resumed run re-acquires the target
     Given a running Alpaca simulator

@@ -1649,6 +1649,7 @@ mod tests {
                     guiding: None,
                     auth: None,
                     power_cut_keeps_pose: None,
+                    meridian_flip: None,
                 },
                 session: DeviceSession::disconnected(),
             }),

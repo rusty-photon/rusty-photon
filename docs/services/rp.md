@@ -1219,14 +1219,19 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `guide_started` | recalibrate, settle_pixels, settle_time, settle_timeout | Guiding starting; carries the start's deadline (`max_duration_ms` = `calibration_timeout` + settle_timeout + 15 s, since a start calibrates when the guider holds no calibration it can use) when a settle timeout is resolved |
 | `guide_settled` | rms_ra_px, rms_dec_px, total_rms_px, sample_count | Post-start settle complete |
 | `guide_failed` | error | Guiding start or settle failed |
-| `guide_stopped` | reason (`requested` \| `safety` \| `guider`), stop_reason | Guiding stopped (point event). `guider` is a run that ended without `rp` asking, which the [Guide Run Watch](#guide-run-watch) reports with `stop_reason`: the guider's own reason, `restarted` or `unreachable` (`null` for the other two reasons). A stop of `rp`'s that the guider answers `stop_timeout` has no `guide_stopped`: the caller reports the error |
+| `guide_stopped` | reason (`requested` \| `safety` \| `meridian_flip` \| `guider`), stop_reason | Guiding stopped (point event). `meridian_flip` is the stop an acknowledged flip makes before it moves the mount (§ [Meridian Flip Watch](#meridian-flip-watch)). `guider` is a run that ended without `rp` asking, which the [Guide Run Watch](#guide-run-watch) reports with `stop_reason`: the guider's own reason, `restarted` or `unreachable` (`null` for the other three reasons). A stop of `rp`'s that the guider answers `stop_timeout` has no `guide_stopped`: the caller reports the error |
 | `guide_star_lost` | lost_for_ms | The guider has been in `star_lost` for `star_lost_after` (point event from the [Guide Run Watch](#guide-run-watch); repeats every `star_lost_after` while the loss lasts) |
 | `guide_focus_degraded` | train_id, baseline_hfd, current_hfd, window | The [Guide Focus Watch](#guide-focus-watch)'s trailing HFD median exceeded `baseline × degrade_ratio` (point event; held by `cooldown`). `train_id` names the guiding train (null when the watch runs without one), so a workflow trigger can address the guiding train's refocus without knowing the rig |
 | `dither_started` | amount_px, amount_arcsec, ra_only, settle_pixels, settle_time, settle_timeout | Dither request sent. The amount is the one sent to the guider: one of `amount_px` and `amount_arcsec`, the other `null`. Carries `max_duration_ms` = settle_timeout + 15 s when a settle timeout is resolved |
 | `dither_settled` | rms_ra_px, rms_dec_px, total_rms_px, sample_count | Post-dither settle complete |
 | `dither_failed` | error | Dither or its settle failed |
-| `mount_motion_pending` | operation (`slew` \| `dither`) | A mount motion is queued behind the [mount motion gate](#mount-motion-gate) — in-flight imaging-train exposures (or an earlier queued motion) must finish first. Point event; the motion's own `*_started` triple follows once the gate is acquired |
-| `safety_changed` | monitor, new_state | SafetyMonitor transition |
+| `mount_motion_pending` | operation (`slew` \| `dither` \| `meridian_flip`) | A mount motion is queued behind the [mount motion gate](#mount-motion-gate) — in-flight imaging-train exposures (or an earlier queued motion) must finish first. Point event; the motion's own `*_started` triple follows once the gate is acquired |
+| `meridian_flip_due` | side_of_pier, flip_to, ack_by | The [Meridian Flip Watch](#meridian-flip-watch) found the flip due and is waiting for `acknowledge_meridian_flip` until `ack_by` (RFC 3339). Point event, repeated every pass of the watch while the flip stays due and unacknowledged |
+| `meridian_flip_started` | side_of_pier, flip_to | An acknowledged flip begins moving the mount, once it holds the motion gate and has stopped guiding; carries the flip's deadline (§ [Meridian Flip Watch](#meridian-flip-watch)) |
+| `meridian_flip_complete` | side_of_pier, method (`slew` \| `set_side_of_pier`), ra, dec | The mount reports the other pier side, and where it points |
+| `meridian_flip_failed` | error | The flip did not happen. The watch's safety source reads unsafe, and `rp` parks the mount |
+| `meridian_flip_overdue` | side_of_pier, ack_by | No `acknowledge_meridian_flip` by `ack_by`. Point event; the watch's safety source reads unsafe, and `rp` parks the mount |
+| `safety_changed` | monitor, new_state | Safety source transition: a SafetyMonitor, or the [Meridian Flip Watch](#meridian-flip-watch) under the id `meridian-flip` |
 | `equipment_changed` | kind, device, connected | A device session was re-established (`connected: true`, emitted on every successful re-establishment) or lost (`connected: false`, once per transition) by the reconnect supervisor (§ [Device Session Recovery](#device-session-recovery)), connected by `connect_device`, or ended by `disconnect_device` (`connected: false` when its session was live; § [Power Switching](#power-switching)). `kind` is the device type (`camera`, `mount`, …); `device` is the config id, `null` for the singular mount |
 | `provider_changed` | provider, connected | A tool provider's MCP session was re-established (`connected: true`) by the reconnect supervisor's provider lane, or lost (`connected: false`, once per transition — on the first failed proxied call or a failed health check). `provider` is the registration's `name` (§ [Plugin-Provided Tools](#plugin-provided-tools)) |
 | `temperature_changed` | sensor, value | A focuser's temperature probe moved by at least `equipment.temperature_event_delta_c` (default 0.5 °C) since the last emission for that focuser, or since the baseline its first reading after a (re)connect set silently (point event; see [Focuser Temperature Watch](#focuser-temperature-watch)). `sensor` is the focuser's config id, `value` the reading in °C |
@@ -1539,6 +1544,7 @@ Operators can move any tool across the line with `safety.gate`
 | `unpark` | Gated | lease_id (optional, a held [train lease](#train-lease)) | — | Clear the mount's `AtPark` flag. Returns immediately. Does NOT auto-enable `Tracking`; call `set_tracking` before slewing |
 | `get_park_state` | Ungated | — | at_park, can_park, can_unpark, park_matches_power_up_pose | Read park state and capabilities; fails loud on `AtPark` read error. `park_matches_power_up_pose` is the mount driver's answer to the read-only `ParkMatchesPowerUpPose` Action when its `SupportedActions` lists it (`star-adventurer-gti`: whether a power cut and power-up seed the mount where it parks); for a mount whose driver does not, it is the mount entry's `power_cut_keeps_pose` when the config sets it, and `null` when it does not. A failed Action read is a tool error ([Power Switching](#power-switching)) |
 | `abort_slew` | Ungated | lease_id (optional; a securing call passes every [train lease](#train-lease)) | — | Abort an in-progress mount slew or park. Per ASCOM, only valid while `Slewing == true`; the natural Alpaca error propagates otherwise |
+| `acknowledge_meridian_flip` | Gated | lease_id (optional, a held [train lease](#train-lease)) | acknowledged, and operation_id (acknowledged) or state (not) | The orchestrator's word that it is ready for the meridian flip the [Meridian Flip Watch](#meridian-flip-watch) reported due. Answers at once: `{acknowledged: true, operation_id}` while the flip is due, and `rp` flips the mount in the background under that `operation_id` (`meridian_flip_started` / `_complete` / `_failed`); `{acknowledged: false, state}` otherwise, changing nothing. A tool error with no mount configured, or with the watch off (`equipment.mount.meridian_flip.enabled: false`) |
 | `set_filter` | Ungated | filter_wheel_id *or* train_id (exactly one), filter_name, lease_id (optional, a held [train lease](#train-lease)) | filter_wheel_id, filter_name, position | Change filter wheel position: waits out a move already under way, writes the slot, and blocks until the wheel names it, each wait bounded at 60 s (see [Filter Wheel Tool Details](#filter-wheel-tool-details)). `train_id` requires the train to contain exactly one filter wheel — none is an error naming the train, several is ambiguous and also an error (the sole-rotator rule of `move_rotator`, applied to wheels); the result and `filter_switch` event carry the resolved `filter_wheel_id`. Filter changes through one wheel run one at a time; one that names no lease, of a wheel a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_filter` | Ungated | filter_wheel_id | filter_name, position | Read current filter |
 | `get_cover_state` | Ungated | calibrator_id *or* train_id (exactly one) | calibrator_id, trains, cover_state | Read the cover state (`NotPresent` \| `Closed` \| `Moving` \| `Open` \| `Unknown` \| `Error`) without actuating anything — e.g. so an orchestrator can restore the state it found. `train_id` resolves the train's cover calibrator; `trains` lists every train containing it. See [CoverCalibrator Tool Details](#covercalibrator-tool-details) |
@@ -1670,7 +1676,7 @@ hours, `dec` is degrees. See
 | `compute_alt_az` | ra, dec, time (optional) | altitude_degrees, azimuth_degrees | Topocentric alt/az for an ICRS target |
 | `compute_transit` | ra, dec, date (UTC `YYYY-MM-DD`) | transit_utc | UT of upper transit on a given UTC date |
 | `compute_rise_set` | ra, dec, date (UTC), min_alt_degrees | rise_utc, set_utc | Rise/set times above a given altitude (null for circumpolar / never-up) |
-| `compute_meridian_flip` | ra, dec, time, side_of_pier | time_to_flip_seconds | Time-to-flip from current side of pier (seconds) |
+| `compute_meridian_flip` | ra, dec, time, side_of_pier | time_to_flip_seconds | Time until a mount on `side_of_pier` must change sides, in seconds: on `west`, `0` once the target has crossed the meridian, else the time until it does; on `east`, the time until the target reaches its lower culmination (hour angle 12 h); on `unknown`, the time until the target next reaches the meridian — see [`rp-ephemeris`](../crates/rp-ephemeris.md) |
 | `get_sun_position` | time (optional) | ra_hours, dec_degrees, altitude_degrees, azimuth_degrees | Sun position |
 | `get_twilight` | date (UTC), kind | kind, begin_utc, end_utc | Civil / nautical / astronomical twilight window |
 | `get_moon_position` | time (optional) | ra_hours, dec_degrees, altitude_degrees, azimuth_degrees, phase_degrees, illumination_fraction | Geocentric Moon position + topocentric alt/az + Sun-Moon elongation (phase) |
@@ -1684,7 +1690,7 @@ hours, `dec` is degrees. See
 |--------|-----------|---------|-------------|
 | `get_next_target` | time (optional), train_id (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs}` object from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
-| `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees | Time-to-flip + side-of-pier from the mount's current pointing |
+| `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row |
 
@@ -5179,7 +5185,8 @@ Acquisition rules:
 
 | Operation | Gate mode | Notes |
 |---|---|---|
-| `slew` — including `center_on_target`'s inner slews and orchestrator-driven meridian flips, which reach the mount as slews | Exclusive | Acquired before the pre-slew pointing read, so the predictive deadline never includes gate wait |
+| `slew` — including `center_on_target`'s inner slews | Exclusive | Acquired before the pre-slew pointing read, so the predictive deadline never includes gate wait |
+| The meridian flip `acknowledge_meridian_flip` starts | Exclusive | Acquired before it stops guiding and emits `meridian_flip_started`, so the flip's deadline never includes gate wait, and an exposure through another train finishes first ([Meridian Flip Watch](#meridian-flip-watch)) |
 | `dither` | Exclusive | Acquired after parameter and unit resolution (invalid calls fail fast without waiting), before the request to the guider; held through settle. A dither cancelled mid-settle sends the guider `dither/abort`, which puts the lock where the stars are and ends the move, and answers its caller at once. The permit goes to a detached holder that keeps the gate exclusive until the guider has answered the dither request — bounded by the dither's own deadline (§ [Guider Service](#guider-service)) — so no capture starts into the tail of guide pulses |
 | `capture` through a camera terminating **any** train, imaging or guiding — including the internal captures of `center_on_target` | Shared | Held for the full exposure-to-persistence pipeline; concurrent captures share freely. A capture takes its camera's slot first and the gate second, so one queued behind another capture through the same camera holds no permit while it waits ([Capture Tool Details](#capture-tool-details), Concurrency). A capture cancelled mid-exposure gives its permit back as soon as its abort is sent. A capture under a [train lease](#train-lease) takes its permit as any capture does |
 
@@ -5261,10 +5268,11 @@ the gate and would trail any in-flight sub. The posture is prevention,
 not detection: driver-planned auto-flip **must stay disabled on
 rp-orchestrated rigs**, which is both its shipped default and the
 GTi design doc's stated posture (hosts like rp own flip timing
-themselves via `SetSideOfPier`); rp does not subscribe to
-`SideOfPier` changes or invalidate in-flight subs, and doctor does
-not warn when rp orchestrates a GTi mount whose config enables
-auto-flip.
+themselves via `SetSideOfPier`, which the [Meridian Flip
+Watch](#meridian-flip-watch)'s flip uses on such a mount); rp does not
+subscribe to `SideOfPier` changes or invalidate in-flight subs, and
+doctor does not warn when rp orchestrates a GTi mount whose config
+enables auto-flip.
 
 ### Train Lease
 
@@ -5877,6 +5885,176 @@ compares `value` against the temperature its last focus recorded, so
 the two deltas are independent — rp's bounds how often the event
 fires, the document's how far the rig may drift before a sweep.
 
+### Meridian Flip Watch
+
+A German equatorial mount that tracks a target past the meridian on
+the pier side it started on carries its counterweight up and its
+optics towards the pier. When a slew puts the mount on the other side
+is its driver's own decision, its **flip point**:
+
+- A driver that splits by hour angle — the Astro-Physics V2 ASCOM
+  driver, as its `DestinationSideOfPier` answers, `ap-mount` and
+  OmniSim — puts a slew on the other side only once the target has
+  crossed the meridian.
+- `star-adventurer-gti` keeps a slew on the side it is on until its
+  counterweight exclusion zone rules that side out, and flips when it
+  is told to through `SideOfPier`
+  ([star-adventurer-gti.md § Flip policy](star-adventurer-gti.md#flip-policy)).
+
+A slew made before the flip point lands on the side the mount is on
+and flips nothing. `rp` talks to the driver, so `rp` owns the flip: it
+watches for the flip coming due, tells the orchestrator, and flips the
+mount the way its driver can once the orchestrator says it is ready.
+What the orchestrator owns is its own work around the flip — no frame
+in flight, and centring and guiding again on the new side.
+
+ASCOM names the two pointing states by the side of the pier the mount
+is on (`ascom-alpaca`'s `PierSide`, quoting the standard): `East` is
+"Normal pointing state - Mount on the East side of pier (looking
+West)", `West` is "Through the pole pointing state - Mount on the
+West side of pier (looking East)". A target east of the meridian is
+imaged from pier West, and the flip takes the mount to pier East.
+
+**What the watch reads.** Every
+`equipment.mount.meridian_flip.poll_interval` (humantime, default
+`"30s"`) the watch reads, through the mount's live session, `AtPark`,
+`Slewing`, `Tracking`, `SideOfPier`, `RightAscension`, `Declination`,
+`SiderealTime` and `DestinationSideOfPier` at that right ascension and
+declination, and `CanSetPierSide` when the rule below needs it. Each
+read is bounded to 5 s. The first pass is one full interval after
+startup, so nothing the watch does runs on the connect path, and
+reading is not actuation. A mount that is parked or not tracking is
+not due, and neither is one whose `SideOfPier` reads `Unknown` or
+answers `NOT_IMPLEMENTED`: a mount that reports no pier side has no
+flip `rp` can see. While the mount slews, where it points is moving,
+so the pass decides nothing; nor does a failed read, or a mount with
+no device session. Each leaves the state as it was — a flip that is
+overdue stays unsafe through the park's own slew.
+
+**When the flip is due.** The flip is due when the mount is on pier
+East or West and either:
+
+1. its driver predicts the other side for a slew to where it points:
+   `DestinationSideOfPier(RightAscension, Declination)` names the other
+   side. This is the driver's own flip point, before the meridian or
+   after it; or
+2. it is on pier West, past the meridian — its hour angle
+   `SiderealTime − RightAscension`, folded into `[0 h, 24 h)`, lies in
+   `[0 h, 12 h)` — and the driver either cannot predict its slews
+   (`DestinationSideOfPier` answers `NOT_IMPLEMENTED` or `Unknown`) or
+   can set its pier side (`CanSetPierSide` is `true`). The second is
+   the mount that keeps its side on a slew and flips when told, as
+   `star-adventurer-gti` does.
+
+A driver that predicts its own slews and cannot set its pier side is
+due at its own flip point (rule 1) and no sooner, so `rp` never
+declares a flip it has no way to make.
+
+**Due.** On the pass that finds the flip due, `rp` sets the
+acknowledgement deadline `ack_by` to now plus
+`equipment.mount.meridian_flip.ack_timeout` (humantime, default
+`"15m"`) and emits `meridian_flip_due {side_of_pier, flip_to,
+ack_by}`. It emits it again on every pass while the flip stays due and
+unacknowledged, so an orchestrator that was between phases when the
+first one came, or that started its run since, hears of it. `ack_by`
+stays the first pass's. A pass that finds the flip no longer due —
+another client's slew changed sides, tracking stopped, the mount
+parked — returns the watch to idle and drops the deadline. The
+deadline is the operator's measure of the rig: the longest exposure an
+orchestrator may finish before it answers, within the time the mount
+can track past its flip point clear of the pier.
+
+**Acknowledged.** `acknowledge_meridian_flip` is the orchestrator's
+word that it is ready: no frame of its own is exposing and nothing of
+its own will move the mount. Called while the flip is due, it answers
+at once with `{acknowledged: true, operation_id}`, and `rp` flips the
+mount in the background under that `operation_id`. Called at any
+other time it changes nothing and answers `{acknowledged: false,
+state}`, naming the watch's state, so a repeat of `meridian_flip_due`
+that an orchestrator answers after the flip is a no-op rather than an
+error. The tool is gated (§ [Safety](#safety)) and admitted under a
+[train lease](#train-lease) as a `slew` is. The flip is the
+orchestrator's decision, made by the acknowledgement; `rp` decides
+only how to make it.
+
+**The flip.** In this order:
+
+1. Take the [mount motion gate](#mount-motion-gate) exclusively, so an
+   exposure in flight through another train finishes first.
+2. Stop guiding through the guider service when one is configured,
+   bounded like the safety stop (15 s). A confirmed stop emits
+   `guide_stopped` with `reason: "meridian_flip"`; a failed one is
+   logged at `debug!` and the flip goes on, since a guider that loses
+   its star stops by itself. The orchestrator starts guiding again
+   after the flip: the guider selects stars on the new side.
+3. Emit `meridian_flip_started {side_of_pier, flip_to}`, carrying a
+   deadline sized as a park's is — `predicted = 180° /
+   mount.slew_rate_arcsec_per_sec + settle`, `max = max(predicted × 2,
+   60 s)` — for Sentinel's watchdog.
+4. Read where the mount points and move it to the other side: a slew
+   to that right ascension and declination when `DestinationSideOfPier`
+   names the other side (`method: "slew"`); otherwise, when
+   `CanSetPierSide` is `true`, `SideOfPier` set to the other side
+   (`method: "set_side_of_pier"`); otherwise, when the driver cannot
+   predict its slews, a slew. A driver that predicts the same side and
+   cannot set it fails the flip. Either way `rp` then polls `Slewing`
+   every 100 ms until it reads `false`, within the deadline, and waits
+   out `settle_after_slew`. A move that runs out its deadline is
+   aborted, best-effort, as a `slew`'s is.
+5. Read `SideOfPier` again, and `DestinationSideOfPier` where the mount
+   now points. The flip has happened when `SideOfPier` names the other
+   side and the driver, if it predicts, predicts that side too. A
+   driver whose prediction disagrees with the side it reports would
+   otherwise read due again at once and flip back, all night.
+
+`meridian_flip_complete {side_of_pier, method, ra, dec}` ends a flip
+that happened, and the watch is idle again. Every other ending —
+the driver keeps its side and cannot set it, the move failed or ran
+out its deadline, the side did not change, the prediction disagrees
+— is `meridian_flip_failed {error}`. The flip is registered in the
+[in-flight registry](#in-flight-tool-calls) as a gated call for as
+long as it runs, so the unsafe transition cancels it as it cancels a
+`slew`: an `AbortSlew`, and `meridian_flip_failed` with the error
+`cancelled: safety`.
+
+**Overdue or failed is unsafe.** A flip still due at `ack_by` is
+overdue: `rp` emits `meridian_flip_overdue {side_of_pier, ack_by}`
+and logs it at `warn!`. A failed flip and an overdue one leave the
+mount tracking past its flip point on the side it was on, and no one
+is going to move it, so `rp` treats both as an unsafe condition. The
+watch is a safety source beside the safety monitors, under the id
+`meridian-flip`, and reads unsafe while the flip is overdue or failed.
+The safety poll that reads it runs the unsafe transition — the gate
+closes, gated calls are cancelled, exposures abort, guiding stops, the
+mount parks (§ [Safety](#safety)) — and `get_safety_status` names it.
+The condition ends when the mount no longer needs the flip: it is
+parked, it is not tracking, or the flip is no longer due. The source
+then reads safe, the safe transition opens the gate, and an
+orchestrator that paused resumes as from any unsafe spell; its
+acquisition after the resume slews onto the side the target now calls
+for.
+
+The watch's states, as `get_meridian_status` reports them in
+`flip_state`:
+
+| State | Meaning | Ends |
+|---|---|---|
+| `idle` | Not due | The pass that finds it due |
+| `due` | Due, `meridian_flip_due` emitted every pass, waiting for `acknowledge_meridian_flip` until `ack_by` | Acknowledged (`flipping`); `ack_by` passed (`overdue`); no longer due (`idle`) |
+| `flipping` | Acknowledged; the flip is running. The watch reads nothing meanwhile | `meridian_flip_complete` (`idle`); `meridian_flip_failed` (`failed`) |
+| `overdue` | Not acknowledged by `ack_by`; unsafe | The mount parked, not tracking, or no longer due (`idle`) |
+| `failed` | The flip failed; unsafe | As `overdue` |
+
+The watch runs whenever a mount is configured and
+`equipment.mount.meridian_flip.enabled` is not `false`; with it off
+there is no watch, no `meridian-flip` safety source, and
+`acknowledge_meridian_flip` answers a tool error naming the setting.
+An `rp` restart forgets the state (§ [What Survives an rp
+Restart](#what-survives-an-rp-restart)): the first pass after it finds
+a flip still due and starts a new `ack_timeout`. `deep_sky.json`'s
+`flip-when-due` rule is the first-party consumer
+(session-runner.md § `deep_sky.json`).
+
 ### Plate Solver
 
 The plate solver is an **rp-managed service** — a separate process that
@@ -6215,6 +6393,11 @@ the format and engine are specified in
   again. The orchestrator cannot prevent or delay this; it learns of
   it from the `cancelled: safety` tool error, the `SafetyUnsafe`
   refusal and the `safety_changed` event (see [Safety](#safety)).
+- **The meridian flip** — when it is due, as the mount's driver
+  decides it, and how the mount changes sides. `rp` reports the flip
+  due, flips the mount once the orchestrator acknowledges it, and
+  treats a flip nobody acknowledges in time, or one that fails, as an
+  unsafe condition (see [Meridian Flip Watch](#meridian-flip-watch)).
 - **Progress** — derived from the frames on disk, so no client has to
   persist a count and a restart resumes at the true count rather than
   at zero.
@@ -6222,11 +6405,14 @@ the format and engine are specified in
 **The orchestrator owns** (implemented as client logic):
 
 - **Workflow state machine** — the sequence of operations (slew, center,
-  focus, guide, capture, dither, meridian flip, etc.).
+  focus, guide, capture, dither, etc.), including when to acknowledge
+  a meridian flip `rp` reports due and what to do after it (re-center,
+  start guiding again).
 - **Capture loop** — deciding when to start/stop exposures, managing
   multi-camera coordination, barrier synchronization.
 - **Conditional logic** — when to refocus (temperature drift, HFR
-  degradation), when to take flats, how to handle meridian flips.
+  degradation), when to take flats, when it is ready for a meridian
+  flip.
 - **Sub-workflow delegation** — the orchestrator can call compound tools
   provided by plugins (e.g., `focus-model`'s `focus_train`) or built
   into `rp` (`center_on_target`), or implement sub-workflows directly
@@ -6313,7 +6499,8 @@ Loop:
                    desired_count: 40, good: 13, total: 13}, ...]}
     → check if dither needed → tools/call dither {pixels: 5}
     → check if temperature drifted → tools/call focus_train {...}
-    → check if meridian flip needed → stop guide, flip, re-center, re-focus, start guide
+    → on meridian_flip_due → tools/call acknowledge_meridian_flip {} (rp stops guiding
+      and flips the mount) → wait for meridian_flip_complete → re-center, start guide
     → tools/call get_next_target → if target changed, break capture loop;
       if only the plan's filter changed, set_filter, then focus_train
       (set_filter moves no focuser, so the new filter's offset needs a focus run)
@@ -7730,6 +7917,11 @@ nothing else — because nothing else was `rp`'s to keep.
   secures the equipment (§ Safety) before the listener serves, so an
   orchestrator that resumes against a fresh `rp` meets a gate that
   already reflects the sky.
+- **A meridian flip** is found again: the [Meridian Flip
+  Watch](#meridian-flip-watch) starts idle, its first pass finds a
+  flip still due and starts a new `ack_timeout`, and a flip that was
+  overdue or had failed before the restart is due again rather than
+  unsafe until that deadline passes.
 - **A hold-out** (`disconnect_device`, § [Power
   Switching](#power-switching)) does not survive. The startup connect
   reaches every device that answers, a held-out one that stayed on the
@@ -7752,9 +7944,16 @@ gated call.
 
 `rp` polls every configured ASCOM Alpaca SafetyMonitor device
 (`equipment.safety_monitors`, connected at startup like any other
-device) at `safety.poll_interval` (humantime string, default `"10s"`).
-When no monitors are configured the loop never starts and every tool
-runs ungated. A monitor read is **fail-unsafe**: a device that is
+device) at `safety.poll_interval` (humantime string, default `"10s"`),
+and with them the [Meridian Flip Watch](#meridian-flip-watch)'s safety
+source, `meridian-flip`, which reads unsafe while a meridian flip is
+overdue or has failed. The source is a reading of the watch's own
+state, not a device read, and it is counted, named and reported as a
+monitor is: in `safety_changed`, in a refusal's `data.monitor` and in
+`get_safety_status`. No safety monitor may take its id (rejected at
+load, naming the entry). When no monitors are configured and the watch
+does not run, the loop never starts and every tool runs ungated. A
+monitor read is **fail-unsafe**: a device that is
 disconnected or errors on `IsSafe` counts as unsafe, and the overall
 state is safe only when *all* monitors report safe. Each per-monitor
 transition emits a `safety_changed` event (`monitor`, `new_state`).
@@ -7890,8 +8089,14 @@ so the sequence fails at its first step.
 
 | Class | Tools |
 |---|---|
-| Gated | `slew`, `center_on_target`, `unpark`, `set_tracking`, `dither`, `start_guiding`, `resume_guiding`, `open_cover` |
+| Gated | `slew`, `center_on_target`, `unpark`, `set_tracking`, `dither`, `start_guiding`, `resume_guiding`, `open_cover`, `acknowledge_meridian_flip` |
 | Ungated | every other tool in the catalog |
+
+`acknowledge_meridian_flip` answers at once, and the flip it starts
+runs after the call has ended; the flip registers itself in the
+registry as a gated entry for as long as it runs, so the unsafe
+transition cancels it as it cancels a `slew` (§ [Meridian Flip
+Watch](#meridian-flip-watch)).
 
 The class drives exactly two behaviours: which calls the safety gate
 refuses while conditions are unsafe (§ SafetyMonitor Polling, step 1),
@@ -7974,17 +8179,20 @@ tool reports the state the gate is acting on:
   "overall": "unsafe",
   "since": "2026-09-03T02:41:07Z",
   "monitors": [
+    { "id": "meridian-flip", "state": "safe", "since": "2026-09-03T01:12:40Z" },
     { "id": "weather-watcher", "state": "unsafe", "since": "2026-09-03T02:41:07Z" }
   ],
-  "gated": ["center_on_target", "dither", "open_cover", "resume_guiding",
-            "set_tracking", "slew", "start_guiding", "unpark"]
+  "gated": ["acknowledge_meridian_flip", "center_on_target", "dither",
+            "open_cover", "resume_guiding", "set_tracking", "slew",
+            "start_guiding", "unpark"]
 }
 ```
 
 `since` is when that reading last changed (process start until it
 does); a monitor whose read failed reports `unsafe` like any other
-unsafe reading. With no monitors configured `overall` is `safe` and
-`monitors` is empty. `gated` lists tools by their class in the table,
+unsafe reading. `meridian-flip` is listed while the [Meridian Flip
+Watch](#meridian-flip-watch) runs. With no monitors configured and no
+watch, `overall` is `safe` and `monitors` is empty. `gated` lists tools by their class in the table,
 so `capture` is not on it unless an override gates it; its calls are
 classed one by one ([Capture Tool Details](#capture-tool-details),
 *Light source*). The `safety_changed` event stays the push signal.
@@ -8444,6 +8652,18 @@ night schedule cuts the mount's output at dawn only when that reads
 `true`. A driver that lists the Action answers for itself, and the key is
 then not read. Absent, a mount without the Action keeps its power
 through the day.
+`mount.meridian_flip` (optional object) configures the [Meridian Flip
+Watch](#meridian-flip-watch): `enabled` (default `true`; `false` turns
+the watch, its `meridian-flip` safety source and
+`acknowledge_meridian_flip` off), `poll_interval` (humantime, default
+`"30s"`, how often the watch reads the mount) and `ack_timeout`
+(humantime, default `"15m"`, how long after the flip falls due an
+orchestrator has to acknowledge it before `rp` treats the flip as
+overdue and parks the mount). Absent, the watch runs on the defaults.
+Both durations must be greater than zero, and any other key is
+refused by name, at load. An `equipment.safety_monitors[].id` of
+`meridian-flip` is rejected at load, since the watch's safety source
+has that id.
 `focuser.steps_per_sec` (default `500`, a conservative slow rate) feeds the
 predictive `move_focuser` deadline the same way — likewise a finite
 positive number rejected at load otherwise. The optional
@@ -8589,6 +8809,7 @@ return a structured "site not configured" error.
       "device_number": 0,
       "settle_after_slew": "3s",
       "slew_rate_arcsec_per_sec": 7200,
+      "meridian_flip": { "poll_interval": "30s", "ack_timeout": "15m" },
       "guiding": {
         "url": "http://localhost:11129",
         "timeout": "90s",
@@ -8854,6 +9075,13 @@ services/rp/src/
                         by the next one's first reading),
                         temperature_changed emission on a delta —
                         events only, never actions
+  meridian_flip.rs      Meridian Flip Watch (§ Meridian Flip Watch):
+                        the due rule over one pass's mount reads, the
+                        idle/due/flipping/overdue/failed state the
+                        acknowledgement, get_meridian_status and the
+                        meridian-flip safety source share, the
+                        polling task, and the background flip an
+                        acknowledgement starts
   temperature_delta.rs  TemperatureDelta: a difference between two
                         temperatures rounded to 0.001 °C, the one
                         comparison the cooling controller and the
@@ -8906,7 +9134,8 @@ services/rp/src/
                         watch tests run against (§ I/O Abstractions)
 
   # Safety enforcement
-  safety.rs             SafetyMonitor polling loop (fail-unsafe), the
+  safety.rs             SafetyMonitor polling loop (fail-unsafe) over
+                        the monitors and the meridian-flip source, the
                         safety status the gate reads, and the unsafe
                         transition: in-flight cancellation, exposure
                         abort, guiding stop, mount park; the safe
@@ -9211,6 +9440,18 @@ Behavioral specifications for `rp`'s responsibilities:
   anything is paused, while another lease claims the mount. The power
   tools' refusals of a device a lease holds, and their runs under it,
   are in `power_switching.feature`
+- The meridian flip (`meridian_flip.feature`, § Meridian Flip Watch),
+  against OmniSim, whose `DestinationSideOfPier` splits by hour angle
+  and which sets its pier side: a mount on pier West past the meridian
+  is reported due, with `get_meridian_status` and the repeated
+  `meridian_flip_due` agreeing; an acknowledgement moves the mount to
+  pier East and ends in `meridian_flip_complete`; one with nothing due
+  is answered `acknowledged: false`; a mount on pier East is not due;
+  and a flip nobody acknowledges by `ack_timeout` is overdue, reads
+  unsafe under `meridian-flip` and parks the mount, which ends the
+  unsafe spell. The choice between a slew and `SideOfPier`, the due
+  rule over drivers that keep their side or cannot predict, and the
+  failed and cancelled flips are unit tests of `meridian_flip.rs`
 - Device identity pins (`device_identity.feature`): every device kind
   binds only the device that reports its pinned `UniqueID`, the
   equipment status names the bound device, a pinned camera whose
@@ -9265,7 +9506,8 @@ Behavioral specifications for `rp`'s responsibilities:
   in `services/session-runner/tests/features/recovery.feature`)
 
 Note: orchestration workflow tests (capture loops, target switching,
-meridian flips) belong to the orchestrator plugin, not to `rp`. For
+a workflow's answer to a meridian flip) belong to the orchestrator
+plugin, not to `rp`. For
 example, end-to-end flat calibration scenarios live in
 `services/calibrator-flats/tests/` and spawn `rp` via the `rp-harness`
 feature of `bdd-infra`. Each new orchestrator or tool provider owns its own BDD

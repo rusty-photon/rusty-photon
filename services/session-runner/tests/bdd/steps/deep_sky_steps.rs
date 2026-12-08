@@ -142,6 +142,48 @@ fn push_one_night_target(world: &mut SessionRunnerWorld, goals: Vec<serde_json::
 }
 
 #[given(
+    expr = "an observing site where it is astronomical night with one planner target {int} \
+            seconds east of the meridian"
+)]
+async fn night_sky_with_target_before_meridian(world: &mut SessionRunnerWorld, seconds: u32) {
+    let sky = ComputedSky::night_at(chrono::Utc::now());
+    // Just east of the meridian, near the zenith of the equatorial
+    // site: the acquisition lands on pier West, and the target crosses
+    // the meridian `seconds` from now, while the run images it.
+    let target = sky.target_at_hour_angle(-f64::from(seconds) / 3600.0);
+    world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
+    world
+        .pending_store_targets
+        .push(night_target_args("primary", &target, None, Vec::new()));
+    world.night_targets.push(target);
+}
+
+/// rp's Meridian Flip Watch reading every `poll_ms`, so a flip falling
+/// due is noticed in test time; the acknowledgement deadline stays
+/// rp's default, far longer than any scenario.
+#[given(expr = "rp's meridian flip watch reads every {int} ms")]
+const fn meridian_flip_watch_reads_every(world: &mut SessionRunnerWorld, poll_ms: u64) {
+    world.mount_meridian_flip = Some(bdd_infra::rp_harness::MeridianFlipConfig {
+        enabled: true,
+        poll_interval: Duration::from_millis(poll_ms),
+        ack_timeout: Duration::from_mins(15),
+    });
+}
+
+#[then("the simulated mount should report pier East")]
+async fn simulated_mount_reports_pier_east(_world: &mut SessionRunnerWorld) {
+    let side = OmniSimHandle::get_telescope_side_of_pier()
+        .await
+        .expect("failed to read the simulated mount's side of pier");
+    // Alpaca's SideOfPier is an integer the JSON carries exactly:
+    // 0 pier East, 1 pier West.
+    assert!(
+        side.abs() < 0.5,
+        "expected the simulated mount on pier East (SideOfPier 0), it reports {side}"
+    );
+}
+
+#[given(
     expr = "an observing site where it is astronomical night and the first of two planner \
             targets sinks below its floor after {int} seconds"
 )]

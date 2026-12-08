@@ -37,6 +37,7 @@ pub mod mcp_host_allowlist_steps;
 pub mod mcp_transport_steps;
 pub mod measure_basic_steps;
 pub mod measure_stars_steps;
+pub mod meridian_flip_steps;
 pub mod motion_gate_steps;
 pub mod mount_steps;
 pub mod observing_conditions_steps;

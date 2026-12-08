@@ -79,6 +79,8 @@ pub struct RpWorld {
     pub mount: Option<MountConfig>,
     /// `equipment.mount.power_cut_keeps_pose`, when a scenario sets it.
     pub mount_power_cut_keeps_pose: Option<bool>,
+    /// `equipment.mount.meridian_flip`, when a scenario sets it.
+    pub mount_meridian_flip: Option<bdd_infra::rp_harness::MeridianFlipConfig>,
     /// Optional plate-solver service config emitted into rp's
     /// `plate_solver` block. Set by the BDD `Given a stub plate
     /// solver returning ...` steps after spawning the stub.
@@ -509,6 +511,9 @@ impl RpWorld {
         }
         if let Some(keeps_pose) = self.mount_power_cut_keeps_pose {
             builder.with_mount_power_cut_keeps_pose(keeps_pose);
+        }
+        if let Some(flip) = self.mount_meridian_flip {
+            builder.with_mount_meridian_flip(flip);
         }
         if let Some(ps) = &self.plate_solver {
             builder.with_plate_solver(ps.clone());

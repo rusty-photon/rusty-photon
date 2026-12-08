@@ -53,6 +53,7 @@ Feature: Mount tools
     And the tool list should include "unpark"
     And the tool list should include "get_park_state"
     And the tool list should include "abort_slew"
+    And the tool list should include "acknowledge_meridian_flip"
 
   Scenario: slew drives the mount to absolute equatorial coordinates
     Given a running Alpaca simulator

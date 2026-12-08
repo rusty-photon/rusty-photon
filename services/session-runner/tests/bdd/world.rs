@@ -49,6 +49,8 @@ pub struct SessionRunnerWorld {
     pub cover_calibrators: Vec<CoverCalibratorConfig>,
     /// Singular mount (`deep_sky.feature`'s scenarios).
     pub mount: Option<MountConfig>,
+    /// `equipment.mount.meridian_flip`, when a scenario sets it.
+    pub mount_meridian_flip: Option<bdd_infra::rp_harness::MeridianFlipConfig>,
     pub focusers: Vec<FocuserConfig>,
     /// Optical trains — the deep-sky document is train-addressed, so
     /// its scenarios always carry at least the imaging train.
@@ -224,6 +226,9 @@ impl SessionRunnerWorld {
         }
         if let Some(mount) = &self.mount {
             builder.with_mount(mount.clone());
+        }
+        if let Some(flip) = self.mount_meridian_flip {
+            builder.with_mount_meridian_flip(flip);
         }
         for focuser in &self.focusers {
             builder.add_focuser(focuser.clone());
