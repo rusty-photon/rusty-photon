@@ -49,6 +49,23 @@ pub const RIG2_STILL_HTTP: Fixture = Fixture {
     text: include_str!("../tests/fixtures/captured/vcp4-p02-22/2026-11-29-rig2-still-http.replies"),
 };
 
+/// The AP1100's VCP4-P02-08, powered up and not initialized, over its top
+/// RS-232 port: the pier3 record's reads, 2026-12-08.
+pub const AP1100_UNINITIALIZED_SERIAL: Fixture = Fixture {
+    name: "captured/vcp4-p02-08/2026-12-08-ap1100-uninitialized-serial.replies",
+    text: include_str!(
+        "../tests/fixtures/captured/vcp4-p02-08/2026-12-08-ap1100-uninitialized-serial.replies"
+    ),
+};
+
+/// The same controller in the same state over TCP, 2026-12-08.
+pub const AP1100_UNINITIALIZED_TCP: Fixture = Fixture {
+    name: "captured/vcp4-p02-08/2026-12-08-ap1100-uninitialized-tcp.replies",
+    text: include_str!(
+        "../tests/fixtures/captured/vcp4-p02-08/2026-12-08-ap1100-uninitialized-tcp.replies"
+    ),
+};
+
 /// [CMD]'s replies: `:CM#`, `:CMR#`, `:MS#`, `:SC` and the one-character
 /// setters.
 pub const CMD: Fixture = Fixture {
@@ -69,10 +86,12 @@ pub const POWER_UP: Fixture = Fixture {
 };
 
 /// Every embedded fixture.
-pub const ALL: [Fixture; 6] = [
+pub const ALL: [Fixture; 8] = [
     RIG2_PARKED_HTTP,
     RIG2_POWER_UP_HTTP,
     RIG2_STILL_HTTP,
+    AP1100_UNINITIALIZED_SERIAL,
+    AP1100_UNINITIALIZED_TCP,
     CMD,
     INDI,
     POWER_UP,

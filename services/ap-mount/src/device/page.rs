@@ -591,7 +591,7 @@ impl MountDevice {
                 "Date read",
                 stamped(c.readings.date.get(), c.readings.date.read_at(), now, |d| {
                     d.date().map_or_else(
-                        || "0/0/0, not set".to_owned(),
+                        || "not set".to_owned(),
                         ap_gto_protocol::CalendarDate::format,
                     )
                 }),
@@ -638,8 +638,10 @@ impl MountDevice {
                 });
                 format!(
                     "{} {} at UTC{}, giving {}",
-                    date.date()
-                        .map_or_else(|| "0/0/0".to_owned(), ap_gto_protocol::CalendarDate::format),
+                    date.date().map_or_else(
+                        || "no date".to_owned(),
+                        ap_gto_protocol::CalendarDate::format
+                    ),
                     time.format(Precision::Long),
                     offset.format(),
                     utc.map_or_else(|| "no UTC".to_owned(), |u| format!("{u} UTC"))

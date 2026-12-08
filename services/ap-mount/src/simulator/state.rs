@@ -162,6 +162,10 @@ pub struct StatePatch {
     /// angle: tracking stops inside (limit, 12 − limit).
     pub fixed_limit_hours: Option<f64>,
     pub connections_answer: Option<Format>,
+    /// `true` has the controller ignore `:U#`, so a connection that answers
+    /// short stays short: no controller on record does, and it is the port
+    /// the driver's open refuses.
+    pub long_format_ignored: Option<bool>,
     /// The line feed the controller adds after each reply over TCP.
     pub line_feed_after_reply: Option<bool>,
     pub goto_answer: Option<GotoAnswer>,

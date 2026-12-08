@@ -340,7 +340,12 @@ releases a session on it.
      `:GR#` again; a second short reply fails the open. [CMD]: "Only the
      first occurrence of :U# acts upon the port in question", so the
      driver sends it only when a reply shows the port short, and never
-     twice on one connection;
+     twice on one connection. The one second short reply that does not
+     fail the open is `00:00.0`, an uninitialized controller's right
+     ascension, which VCP4-P02-08 answers short whatever its port's
+     format ([the command set § GTOCP4, VCP4-P02-08](../references/astro-physics-gto-command-set.md#gtocp4-vcp4-p02-08-the-ap1100-uninitialized));
+     the `:GD#` read next tells it from a short port, which answers that
+     short too and then fails the open;
    - `:GD#`, `:GOS#`, `:G_E#`, `:GS#`, `:pS#`, `:GA#`, `:GZ#`, `:Gt#`,
      `:Gg#`, `:GC#`, `:GL#`, `:GG#`, and the custom rates and the
      meridian delay as the poll reads them, which fill the state;
@@ -563,8 +568,9 @@ and stops its blind tracking.
 ### The signature
 
 A controller is judged **uninitialized** when a long-format `:GD#`
-reply reads exactly +90°00′00″ or −90°00′00″, **or** `:GC#` reads
-`0/0/0`, its date not written since a power-up; either half alone
+reply reads exactly +90°00′00″ or −90°00′00″, **or** `:GC#` reads its
+date not written since a power-up, `0/0/0` or, on VCP4-P02-08, `1/1/0`;
+either half alone
 decides, whatever `:GR#` reads and whether or not it tracks. The
 protocol crate states the rule as one predicate,
 `is_power_up_signature(dec, date)`
@@ -580,7 +586,11 @@ date half at every handshake and at each slow read, which reads `:GC#`.
   the fixture `captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies`
   of `ap-gto-protocol`). After APCC's `:PO#` it read
   `199000271P000039` and `+89*59:59.0`
-  (`captured/vcp4-p02-22/2026-11-29-rig2-still-http.replies`).
+  (`captured/vcp4-p02-22/2026-11-29-rig2-still-http.replies`). The
+  AP1100's VCP4-P02-08 in the same state answered `:GR#` with `00:00.0`
+  in short format, `:GD#` with `+90*00:00` and `:GC#` with `1/1/0`
+  ([the pier3 record](../validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/README.md);
+  `captured/vcp4-p02-08/`).
 - **The sources agree.** Astro-Physics' V2 driver "recognizes the mount
   has been power cycled by unique RA/Dec values (RA=0, Dec=90)" ([V2M]
   p. 64). Astro-Physics' FindMounts requires both, `:GR#` exactly
@@ -752,10 +762,10 @@ preconditions:
    arcsecond ([§ Site and clock](#site-and-clock)), and a read of
    `:Gt#`, `:Gg#`, `:GC#` and `:GS#` that confirms the site within 1″,
    confirms the date reads set, and takes the controller's sidereal
-   time. A date that reads back `0/0/0` fails the step. The read-back
+   time. A date that reads back not set fails the step. The read-back
    also stores the date the poll judges: its ticks read `:GC#` only at a
    slow read, and a verdict cleared while the stored date is still the
-   power-up's `0/0/0` would latch again at the next tick. The controller keeps its site through
+   power-up's unset one would latch again at the next tick. The controller keeps its site through
    a power cycle ([CMD]), and Astro-Physics' own GTO Utilities
    initializes with the date, the time and `:PO#` alone ([GTOU]); the
    driver writes the site all the same, so that an initialized
@@ -2577,7 +2587,7 @@ of imaging logs its slews and parks at `debug!`.
 |---|---|
 | The controller unreachable at start (a refused connection, a timeout, no serial port) | The start fails and the service manager restarts it, every 5 s on systemd; the operator starts the services with every device powered ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions), decision 2) |
 | `:V#` not a GTOCP4, GTOCP5 or GTOCP6 on P02 | The start fails, naming the reply |
-| `:GR#` still short after `:U#` | The start fails |
+| `:GR#` still short after `:U#`, unless it reads `00:00.0` and the `:GD#` after it answers long | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
@@ -2655,9 +2665,12 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   kept; Auto-Park's park, or blind tracking without it; and both answers
   to what is not on record, the right ascension holding 0 once tracking
   stops and advancing with its clock, which the scenarios run both ways;
-  each half of the signature can be seeded alone;
+  each half of the signature can be seeded alone. With `VCP4-P02-08`
+  seeded, the AP1100's capture instead: the right ascension `00:00.0`,
+  short on either format, and the date `1/1/0`;
 - the one-way long format per connection, short until `:U#`; a second
-  `:U#` changes nothing;
+  `:U#` changes nothing; and a controller that ignores `:U#`, so a
+  connection that answers short stays short, the port the open refuses;
 - gotos that take time and end at their target, on the side the target's
   hour angle selects against the meridian a meridian delay moves; a goto
   refused in silence, a goto refused below the horizon with the horizon
@@ -2675,7 +2688,7 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
 - a controller that answers `1` to the site's writes and keeps its own
   site, so an initialization's read-back finds the site unwritten, and
   one that answers `:SC` and keeps its date unwritten, so the read-back
-  finds `0/0/0`;
+  finds it not set;
 - tracking at each rate, a custom rate left set, the side `:pS#` reports
   by hour angle, the fixed counterweight-up limit, at which tracking
   stops and the status reports the limit; an uninitialized controller's
@@ -2715,7 +2728,7 @@ while slewing answers are the model's, and say so.
 
 | Design section | Feature file | Covers |
 |---|---|---|
-| Firmware gate, handshake, start, shutdown | `connection_lifecycle.feature` | The gate's acceptances and refusals by name; `:U#` once, only on a short reply; a second short reply fails the start; connect and disconnect send nothing; the reconnect's reads |
+| Firmware gate, handshake, start, shutdown | `connection_lifecycle.feature` | The gate's acceptances and refusals by name; `:U#` once, only on a short reply; a second short reply fails the start, a second `00:00.0` with a long `:GD#` after it is served as uninitialized and with a short one fails it; connect and disconnect send nothing; the reconnect's reads |
 | The tenet-3 contract | `no_actuation.feature` | The matrix below |
 | Initialized and uninitialized | `uninitialized.feature` | The signature in long format, either pole, never short; the latch; the verdict through a reload and a restart; the blind tracking stopped at a start, after a reconnect (by the poll) and mid-night; every refusal of the table; the way out and its refusal on a live signature |
 | Initialization | `initialization.feature` | From the stored park and from each named pose; each refusal; the writes and their order; PEM on and off by configuration, sent while unparked; the mount left parked; a sequence failed at each step |
@@ -2762,7 +2775,9 @@ by its class.
 ### Unit tests
 
 - the signature: exactly ±90° in long format, never a short reply, or
-  the date `0/0/0`, each half alone;
+  the date not set, `0/0/0` or `1/1/0`, each half alone;
+- the open: a second short `:GR#` after `:U#` fails it, unless it reads
+  `00:00.0` and the `:GD#` after it answers long;
 - the poses in both hemispheres, the pole margin, the tolerance, Park 1
   told from Park 5 by side;
 - the mechanical hour angle's fold, the guard's zone (W, 12 − W) h, and a

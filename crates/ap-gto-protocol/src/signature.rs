@@ -6,14 +6,16 @@ const POLE: i32 = 3_240_000;
 
 /// True when the controller reads as uninitialized: its declination is
 /// exactly +90° or −90°, in whatever precision it was read, **or** its date
-/// reads not set (`0/0/0`).
+/// reads not set (`0/0/0`, or `1/1/0`).
 ///
 /// rig2's VCP4-P02-22, powered up and not yet initialized (APCC's log,
 /// 2026-11-29), answers `:GD#` with `+90*00:00#` and, until a date is
-/// written, `:GC#` with `0/0/0#`; [V2M] names right ascension 0 and
-/// declination 90. Either half alone decides, since the date stays unset
-/// only until the first `:SC` and the declination stays at the pole only
-/// until the first sync or slew. The right ascension is not consulted,
+/// written, `:GC#` with `0/0/0#`; the AP1100's VCP4-P02-08 in the same
+/// state (read over serial and TCP, 2026-12-08) answers `+90*00:00#` and
+/// `1/1/0#`; [V2M] names right ascension 0 and declination 90. Either half
+/// alone decides, since the date stays unset only until the first `:SC` and
+/// the declination stays at the pole only until the first sync or slew. The
+/// right ascension is not consulted,
 /// since whether it stays 0 once such a controller's tracking stops is not
 /// recorded, and either pole counts, since no southern controller's reading
 /// is. It states the fact; how much a match weighs, and the margin near the

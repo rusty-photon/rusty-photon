@@ -603,7 +603,8 @@ fn parse_clock_time(text: &[u8]) -> Result<ClockTime, FromWireError> {
 }
 
 /// `MM/DD/YY`, `/` or `:` as the separators and one or two digits for the
-/// month and the day; or every field zero (`0/0/0`), a date not set.
+/// month and the day; or a date not set: every field zero (`0/0/0`), or the
+/// month and the day 1 with a one-digit year of 0 (`1/1/0`).
 pub(crate) fn parse_date_reading(text: &[u8]) -> Result<DateReading, FieldError> {
     const FIELD: &str = "date";
     let mut c = Cursor::new(text, FIELD);
@@ -622,9 +623,14 @@ pub(crate) fn parse_date_reading(text: &[u8]) -> Result<DateReading, FieldError>
         return Ok(DateReading::NotSet);
     }
     // Only the year has a leading zero ([CMD]), so a set date's year has two
-    // digits.
+    // digits, and `1/1/0` is no date: it is what VCP4-P02-08 reads until a
+    // date is written, as VCP4-P02-22 reads `0/0/0`.
     if year_digits != 2 {
-        return Err(c.malformed());
+        return if month == 1 && day == 1 && year == 0 {
+            Ok(DateReading::NotSet)
+        } else {
+            Err(c.malformed())
+        };
     }
     let byte = |v: u32| u8::try_from(v).map_err(|_| FieldError::Malformed(FIELD));
     Ok(DateReading::Set(CalendarDate::from_ymd(
@@ -634,7 +640,8 @@ pub(crate) fn parse_date_reading(text: &[u8]) -> Result<DateReading, FieldError>
     )?))
 }
 
-/// `:SC`'s date: a [`DateReading::Set`] date; a date of zeros is out of range.
+/// `:SC`'s date: a [`DateReading::Set`] date; a date not set (`0/0/0`,
+/// `1/1/0`) is out of range.
 fn parse_date(text: &[u8]) -> Result<CalendarDate, FieldError> {
     match parse_date_reading(text)? {
         DateReading::Set(date) => Ok(date),
@@ -921,6 +928,14 @@ mod tests {
     fn test_from_wire_date_of_zeros_is_out_of_range() {
         assert!(matches!(
             Command::from_wire(b":SC0/0/0#").unwrap_err(),
+            FromWireError::OutOfRange(_)
+        ));
+    }
+
+    #[test]
+    fn test_from_wire_p02_08_date_not_set_is_out_of_range() {
+        assert!(matches!(
+            Command::from_wire(b":SC1/1/0#").unwrap_err(),
             FromWireError::OutOfRange(_)
         ));
     }

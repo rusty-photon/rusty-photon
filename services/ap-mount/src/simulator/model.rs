@@ -135,6 +135,7 @@ struct Servo {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Wire {
     connections_answer: Format,
+    long_format: LongFormat,
     line_feed: bool,
     goto_answer: GotoAnswer,
     goto_reply_delay: Duration,
@@ -144,6 +145,15 @@ struct Wire {
     garbling: bool,
     garble_after_goto: u32,
     garbled_statuses_left: u32,
+}
+
+/// What the controller does with `:U#`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LongFormat {
+    /// Has the port answer in long format from then on.
+    Honoured,
+    /// Changes nothing, so a port that answers short stays short.
+    Ignored,
 }
 
 /// What the controller does with `:St` and `:Sg`, and with `:SC`.
@@ -244,6 +254,7 @@ impl Default for Model {
             slew_char: b'1',
             wire: Wire {
                 connections_answer: Format::Short,
+                long_format: LongFormat::Honoured,
                 line_feed: false,
                 goto_answer: GotoAnswer::Accept,
                 goto_reply_delay: Duration::ZERO,
@@ -712,6 +723,13 @@ impl Model {
         if let Some(v) = patch.connections_answer {
             self.wire.connections_answer = v;
         }
+        if let Some(v) = patch.long_format_ignored {
+            self.wire.long_format = if v {
+                LongFormat::Ignored
+            } else {
+                LongFormat::Honoured
+            };
+        }
         if let Some(v) = patch.line_feed_after_reply {
             self.wire.line_feed = v;
         }
@@ -876,6 +894,12 @@ impl Model {
                 self.open_move = Some(Direction::East);
             }
         }
+    }
+
+    /// True when the seeded firmware is the AP1100's VCP4-P02-08, whose
+    /// uninitialized right ascension and unset date the simulator answers.
+    fn is_ap1100(&self) -> bool {
+        self.firmware == replies::AP1100_FIRMWARE
     }
 
     const fn reading_precision(long: bool) -> Precision {
@@ -1085,7 +1109,9 @@ impl Model {
             Command::Link(LinkCommand::LongFormat) => {
                 // [CMD]: "Only the first occurrence of :U# acts upon the
                 // port in question".
-                *long = true;
+                if self.wire.long_format == LongFormat::Honoured {
+                    *long = true;
+                }
                 Answer::silence(nothing)
             }
             Command::Read(read) => self.read(now, *read, *long),
@@ -1157,6 +1183,8 @@ impl Model {
                 Self::with_hash(self.firmware.clone()),
                 if self.firmware == replies::DEFAULT_FIRMWARE {
                     Source::Captured(replies::POWER_UP)
+                } else if self.is_ap1100() {
+                    Source::Captured(replies::AP1100)
                 } else {
                     Source::Modelled("a seeded firmware, in the captured form")
                 },
@@ -1180,7 +1208,12 @@ impl Model {
                     || self.parked
                     || self.ra_when_lost_and_still == RaWhenStill::HoldsZero;
                 if self.lost && holds_zero {
-                    if long {
+                    if self.is_ap1100() {
+                        Answer::new(
+                            replies::ap1100_right_ascension(),
+                            Source::Captured(replies::AP1100),
+                        )
+                    } else if long {
                         Answer::new(
                             replies::power_up_right_ascension(),
                             Source::Captured(replies::POWER_UP),
@@ -1257,10 +1290,14 @@ impl Model {
             }
             Read::Date => self.date.map_or_else(
                 || {
-                    Answer::new(
-                        replies::power_up_date(),
-                        Source::Captured(replies::POWER_UP),
-                    )
+                    if self.is_ap1100() {
+                        Answer::new(replies::ap1100_date(), Source::Captured(replies::AP1100))
+                    } else {
+                        Answer::new(
+                            replies::power_up_date(),
+                            Source::Captured(replies::POWER_UP),
+                        )
+                    }
                 },
                 |date| Answer::new(Self::with_hash(date.format()), model),
             ),
@@ -2204,6 +2241,58 @@ mod tests {
             .unwrap()
             .decode_reply(ap_gto_protocol::Received::Bytes(&ra))
             .unwrap();
+    }
+
+    #[test]
+    fn test_ap1100_uninitialized_reads_its_capture() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                firmware: Some(replies::AP1100_FIRMWARE.to_owned()),
+                initialized: Some(false),
+                mount: Some(MountSeed::Parked),
+                ..StatePatch::default()
+            },
+        );
+        let mut long = true;
+        assert_eq!(reply(&mut m, T0, b":V#", &mut long), "VCP4-P02-08#");
+        assert_eq!(reply(&mut m, T0, b":GR#", &mut long), "00:00.0#");
+        assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+90*00:00#");
+        assert_eq!(reply(&mut m, T0, b":GC#", &mut long), "1/1/0#");
+        assert!(signature_reads(&mut m));
+    }
+
+    #[test]
+    fn test_ap1100_date_alone_reads_as_the_signature() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                firmware: Some(replies::AP1100_FIRMWARE.to_owned()),
+                date_set: Some(false),
+                ..StatePatch::default()
+            },
+        );
+        let mut long = true;
+        assert_eq!(reply(&mut m, T0, b":GC#", &mut long), "1/1/0#");
+        assert_ne!(reply(&mut m, T0, b":GR#", &mut long), "00:00.0#");
+        assert!(signature_reads(&mut m));
+    }
+
+    #[test]
+    fn test_long_format_ignored_keeps_the_port_short() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                long_format_ignored: Some(true),
+                ..StatePatch::default()
+            },
+        );
+        let mut long = false;
+        send(&mut m, T0, b":U#", &mut long);
+        assert!(!long);
     }
 
     #[test]

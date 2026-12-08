@@ -1,0 +1,22 @@
+# controller: VCP4-P02-08 (GTOCP4, the AP1100's)
+# path: tcp
+# state: uninitialized
+# source: docs/validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/tcp.txt
+# note: the probe's reads over TCP port 23 on one connection, powered up and not initialized, parked by Auto-Park, after a #; only the commands of the crate's set are kept: the record has the rest, the same as over serial but for the clocks
+@ 2026-12-08T04:09:05-08:00 the probe's reads
+:V#	VCP4-P02-08#\x0a
+:GOS#	P00000000O0000#\x0a
+:GR#	00:00.0#\x0a
+:GD#	+90*00:00#\x0a
+:GA#	+03*50:45.4#\x0a
+:GZ#	+266*27:06.2#\x0a
+:pS#	West#\x0a
+:GC#	1/1/0#\x0a
+:GL#	17:21:58.55#\x0a
+:GS#	23:07:51.43#\x0a
+:GG#	05:00:00.00#\x0a
+:Gt#	+42*38:00.0#\x0a
+:Gg#	+89*25:00.0#\x0a
+:ITP#	23#\x0a
+:IUP#	23#\x0a
+:G_E#	0#\x0a
