@@ -2107,6 +2107,7 @@ async fn test_golden_sky_flat_points_at_the_zenith_and_rescales_every_frame() {
         vec![
             "get_train_info",
             "get_camera_info",
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking", // on — slew requires it
             "start_cooldown",
@@ -2127,7 +2128,7 @@ async fn test_golden_sky_flat_points_at_the_zenith_and_rescales_every_frame() {
     );
 
     // Zenith pointing: RA = (23.75 + 0.5) mod 24, dec = the latitude.
-    let slew_args = &tools.calls()[6].1;
+    let slew_args = &tools.calls()[7].1;
     assert_eq!(
         tools.calls()[1].1,
         json!({ "camera_id": "cam" }),
@@ -2400,6 +2401,7 @@ async fn test_golden_sky_flat_resumes_the_current_filter_without_recapturing() {
     let first = MockTools::scripted(vec![
         Ok(json!({ "train_id": "main", "camera_id": "cam" })), // get_train_info
         Ok(json!({ "max_adu": 65535, "exposure_min": "1ms", "exposure_max": "60s" })),
+        Ok(json!({ "train_id": "main", "camera_id": "cam" })), // get_train_info (the cover)
         Ok(json!({ "status": "ok" })),                         // unpark
         Ok(json!({ "status": "ok" })),                         // set_tracking on
         Ok(json!({ "cameras": ["cam"] })),                     // start_cooldown
@@ -2487,6 +2489,7 @@ async fn test_golden_deep_sky_captures_at_the_planner_duration_and_filter() {
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(json!("Red"), json!(120))),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2536,6 +2539,7 @@ async fn test_golden_deep_sky_rotates_to_the_planner_angle_when_enabled() {
         | "move_rotator" | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(json!("Red"), json!(120))),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2593,6 +2597,7 @@ async fn test_golden_deep_sky_does_not_rotate_by_default() {
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(json!("Red"), json!(120))),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2626,6 +2631,7 @@ async fn test_golden_deep_sky_continues_when_the_rotator_move_fails() {
         "move_rotator" => Err(ToolCallError::Failed("rotator jammed".to_owned())),
         "get_next_target" => Ok(planned_recommendation(json!("Red"), json!(120))),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2660,6 +2666,7 @@ async fn test_golden_deep_sky_falls_back_to_the_exposure_duration_parameter_with
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2701,6 +2708,7 @@ async fn test_golden_deep_sky_respects_an_unfiltered_plan_over_the_filter_parame
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, json!(60))),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2741,6 +2749,7 @@ async fn test_golden_deep_sky_fails_before_the_slew_when_the_train_has_no_filter
         "set_filter" => Err(ToolCallError::Failed(
             "train 'main' has no filter wheel".to_owned(),
         )),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}` after the failed filter change"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2755,6 +2764,7 @@ async fn test_golden_deep_sky_fails_before_the_slew_when_the_train_has_no_filter
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -2790,6 +2800,7 @@ async fn test_golden_deep_sky_ends_the_session_when_the_planner_says_end_of_sess
             "reason": "end_of_session",
             "exposure": null
         })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}` after end_of_session"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2799,6 +2810,7 @@ async fn test_golden_deep_sky_ends_the_session_when_the_planner_says_end_of_sess
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -2806,6 +2818,210 @@ async fn test_golden_deep_sky_ends_the_session_when_the_planner_says_end_of_sess
             "start_warmup"
         ],
         "end_of_session must terminate the dispatch loop immediately"
+    );
+}
+
+/// The imaging train's cover as `rp` reports it: `get_train_info` names
+/// the train's cover calibrator, `get_cover_state` answers `cover_state`,
+/// and each `open_cover` takes the next of `opens`. The planner ends the
+/// session at once, so only the start's steps run.
+fn cover_tools(
+    cover_state: Result<Value, ToolCallError>,
+    opens: Vec<Result<Value, ToolCallError>>,
+) -> MockTools {
+    let opens = Mutex::new(VecDeque::from(opens));
+    MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" => Ok(json!({})),
+        "get_next_target" => Ok(json!({
+            "target": null,
+            "reason": "end_of_session",
+            "exposure": null
+        })),
+        "get_train_info" => Ok(json!({
+            "train_id": "main",
+            "camera_id": "main-cam",
+            "calibrator_id": "flat-panel"
+        })),
+        "get_cover_state" => cover_state.clone(),
+        "open_cover" => opens
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected open_cover call"),
+        other => panic!("unexpected tool call `{other}`"),
+    })
+}
+
+fn cover_state(state: &str) -> Value {
+    json!({ "calibrator_id": "flat-panel", "trains": ["main"], "cover_state": state })
+}
+
+fn cover_opened() -> Value {
+    json!({ "calibrator_id": "flat-panel", "trains": ["main"], "status": "open" })
+}
+
+fn cover_params(doc: &Document) -> Value {
+    deep_sky_params(
+        doc,
+        json!({
+            "focus": false,
+            "centering": false,
+            "max_frames": 1,
+            "park_on_finish": false
+        }),
+    )
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_opens_a_closed_cover_before_it_unparks() {
+    // rp's unsafe transition closes every cover and opens none again,
+    // so the start, a resume's included, opens the imaging train's.
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let tools = cover_tools(Ok(cover_state("Closed")), vec![Ok(cover_opened())]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        tools.call_names(),
+        vec![
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "unpark",
+            "set_tracking",
+            "start_cooldown",
+            "get_next_target",
+            "start_warmup"
+        ]
+    );
+    let train = json!({ "train_id": "main" });
+    assert_eq!(calls_to(&tools, "get_cover_state"), vec![train.clone()]);
+    assert_eq!(
+        calls_to(&tools, "open_cover"),
+        vec![train],
+        "the cover is opened by its train"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_leaves_an_open_or_absent_cover_alone() {
+    // An open cover needs nothing, and a panel with no cover cannot be
+    // opened: rp's open_cover sends OpenCover whatever the state.
+    for state in ["Open", "NotPresent"] {
+        let doc = make_doc(crate::document::corpus::golden_deep_sky());
+        let tools = cover_tools(Ok(cover_state(state)), vec![]);
+        let dir = tempfile::tempdir().unwrap();
+        let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &MockClock::new()).await;
+
+        assert_eq!(outcome, RunOutcome::Completed, "cover {state}");
+        assert_eq!(
+            &tools.call_names()[..3],
+            ["get_train_info", "get_cover_state", "unpark"],
+            "a cover reading {state} is not opened"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_opens_a_cover_it_cannot_read_once_and_goes_on() {
+    // A calibrator rp holds no session with was skipped by the unsafe
+    // transition too, so its open is tried once and its failure ends
+    // nothing; a cover whose read alone fails is reopened by it.
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let not_connected = || {
+        Err(ToolCallError::Failed(
+            "calibrator 'flat-panel' is not connected".to_owned(),
+        ))
+    };
+    let tools = cover_tools(not_connected(), vec![not_connected()]);
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &clock).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        &tools.call_names()[..4],
+        ["get_train_info", "get_cover_state", "open_cover", "unpark"],
+        "one open, no retry, and the run goes on"
+    );
+    assert_eq!(clock.sleeps(), Vec::<Duration>::new(), "no retry backoff");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_fails_before_the_unpark_when_a_closed_cover_will_not_open() {
+    // Every frame through a closed cover would be dark: three attempts
+    // 30 s apart, then the run fails with the mount still parked.
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let stuck = || Err(ToolCallError::Failed("cover did not open".to_owned()));
+    let tools = cover_tools(Ok(cover_state("Closed")), vec![stuck(), stuck(), stuck()]);
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &clock).await;
+
+    let error = failure(outcome);
+    assert_eq!(error.instruction_id.as_deref(), Some("open-cover-call"));
+    assert_eq!(error.tool.as_deref(), Some("open_cover"));
+    assert!(error.message.contains("cover did not open"), "{error:?}");
+    assert_eq!(
+        tools.call_names(),
+        vec![
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "open_cover",
+            "open_cover"
+        ],
+        "nothing moves after a cover that will not open"
+    );
+    assert_eq!(
+        clock.sleeps(),
+        vec![Duration::from_secs(30), Duration::from_secs(30)]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_opens_a_closed_cover_before_it_unparks() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({ "filters": [{ "name": "L", "count": 1 }] }));
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "get_train_info" => Ok(json!({
+            "train_id": "main",
+            "camera_id": "cam",
+            "calibrator_id": "flat-panel"
+        })),
+        "get_camera_info" => Ok(json!({
+            "camera_id": "cam",
+            "max_adu": 65535,
+            "exposure_min": "1ms",
+            "exposure_max": "60s"
+        })),
+        "get_cover_state" => Ok(cover_state("Closed")),
+        "open_cover" => Ok(cover_opened()),
+        "get_local_sidereal_time" => Ok(json!({ "lst_hours": 23.75 })),
+        "capture" => Ok(json!({ "image_path": "/tmp/flat.fits", "document_id": "doc-1" })),
+        "compute_image_stats" => Ok(json!({ "median_adu": 32767 })),
+        _ => Ok(json!({ "status": "ok" })),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        &tools.call_names()[..6],
+        [
+            "get_train_info",
+            "get_camera_info",
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "unpark"
+        ],
+        "the cover opens before the pointing steps"
+    );
+    assert_eq!(
+        calls_to(&tools, "open_cover"),
+        vec![json!({ "train_id": "main" })]
     );
 }
 
@@ -2846,6 +3062,7 @@ async fn test_golden_deep_sky_follows_plan_rotation_and_records_each_frame() {
                 })),
             }
         }
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -2855,6 +3072,7 @@ async fn test_golden_deep_sky_follows_plan_rotation_and_records_each_frame() {
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -3004,7 +3222,8 @@ async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_tar
     assert_eq!(
         tools.call_names(),
         vec![
-            "get_train_info",
+            "get_train_info", // the focuser's
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -3251,6 +3470,7 @@ async fn test_golden_deep_sky_guided_session_runs_the_guide_lifecycle() {
         | "record_exposure" | "start_guiding" | "stop_guiding" | "dither" | "park" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -3260,6 +3480,7 @@ async fn test_golden_deep_sky_guided_session_runs_the_guide_lifecycle() {
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -3315,6 +3536,7 @@ async fn test_golden_deep_sky_start_guiding_failure_retries_then_fails_the_sessi
         // meridian poll's interval; the poll lands at the finally's
         // safe point (the warm-up) and must be answered.
         "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}` after guiding failed to start"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -3361,6 +3583,7 @@ async fn test_golden_deep_sky_shutdown_stop_failure_keeps_the_flag_and_still_par
         "stop_guiding" => Err(ToolCallError::Failed(
             "the guider did not answer".to_owned(),
         )),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -3404,6 +3627,7 @@ async fn test_golden_deep_sky_recovery_clears_the_flip_restart_flag() {
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -3447,6 +3671,7 @@ async fn test_golden_deep_sky_watch_triggers_stay_silent_for_a_null_train_id() {
         | "record_exposure" | "start_guiding" | "stop_guiding" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}` — a null train_id must not fire a sweep"),
     });
     let events = buffered_events(&[(
@@ -3477,6 +3702,7 @@ async fn test_golden_deep_sky_watch_triggers_stay_silent_without_guide() {
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}` — the watch triggers must stay silent"),
     });
     let events = buffered_events(&[(
@@ -3864,6 +4090,7 @@ async fn test_golden_deep_sky_a_meridian_read_that_fails_skips_the_guide_refocus
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
         "get_meridian_status" => Err(ToolCallError::Failed("the mount did not answer".to_owned())),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let events = buffered_events(&[("guide_focus_degraded", degraded("guide"))]);
@@ -3969,6 +4196,7 @@ async fn test_golden_deep_sky_a_resume_runs_a_guide_refocus_put_off_before_the_i
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
         "focus_train" => Ok(walk_through_the_guide_camera()),
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     let dir = tempfile::tempdir().unwrap();
@@ -3986,7 +4214,7 @@ async fn test_golden_deep_sky_a_resume_runs_a_guide_refocus_put_off_before_the_i
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
     assert_eq!(
-        &names[3..7],
+        &names[4..8],
         ["get_next_target", "slew", "start_guiding", "focus_train"],
         "the resumed acquisition's start of guiding runs the put-off walk: {names:?}"
     );
@@ -4338,6 +4566,7 @@ fn guide_run_tools(script: GuideRunScript) -> (MockTools, EventIntake) {
                 Ok(json!({ "state": "guiding" }))
             }
         }
+        "get_train_info" => Ok(main_train_info()),
         other => panic!("unexpected tool call `{other}`"),
     });
     (tools, EventIntake::new(rx))
@@ -4384,6 +4613,7 @@ async fn test_golden_deep_sky_a_lost_star_starts_guiding_again_where_the_mount_p
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -4466,6 +4696,7 @@ async fn test_golden_deep_sky_a_run_the_guider_stopped_is_acquired_again_from_th
     assert_eq!(
         tools.call_names(),
         vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
             "unpark",
             "set_tracking",
             "start_cooldown",
@@ -4631,6 +4862,11 @@ fn temperature_tools(script: TemperatureScript) -> (MockTools, EventIntake) {
         | "record_exposure" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "get_train_info" => script.train_info.clone(),
+        // Reached only when the cover's read failed: rp's answer for a
+        // train with no cover calibrator.
+        "open_cover" => Err(ToolCallError::Failed(
+            "train 'main' has no cover calibrator".to_owned(),
+        )),
         "focus_train" => {
             let mut queue = focus_results.lock().unwrap();
             let result = queue
@@ -4723,8 +4959,8 @@ async fn test_golden_deep_sky_refocuses_when_the_imaging_focuser_drifts_past_the
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(
         calls_to(&tools, "get_train_info"),
-        vec![json!({ "train_id": "main" })],
-        "the session learns its focuser from get_train_info exactly once"
+        vec![json!({ "train_id": "main" }), json!({ "train_id": "main" })],
+        "the session learns its focuser from get_train_info once; the other read is the cover's"
     );
     assert_eq!(
         calls_to(&tools, "focus_train"),
@@ -4938,5 +5174,10 @@ async fn test_golden_deep_sky_temperature_rule_is_off_when_the_train_cannot_be_d
     assert!(
         session.get("focuser_id").is_none_or(Value::is_null),
         "no focuser id may be recorded from a failed get_train_info: {session}"
+    );
+    assert_eq!(
+        calls_to(&tools, "open_cover").len(),
+        1,
+        "a cover that could not be read is opened once, and its failure ends nothing"
     );
 }

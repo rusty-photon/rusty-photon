@@ -221,20 +221,23 @@ fn test_golden_document_builds_the_expected_tree() {
     let InstructionKind::Sequence(steps) = &doc.root.kind else {
         panic!("root is {:?}", doc.root.kind);
     };
-    assert_eq!(steps.len(), 10);
+    assert_eq!(steps.len(), 12);
 
     // train-info and camera-info tools, two sets, the two fail-fast
-    // guards, unpark, tracking on, start_cooldown, then the try.
+    // guards, the cover's read and its open, unpark, tracking on,
+    // start_cooldown, then the try.
     assert_eq!(steps[4].id.as_deref(), Some("target-adu-guard"));
     assert_eq!(steps[5].id.as_deref(), Some("exposure-window-guard"));
-    assert_eq!(steps[9].id.as_deref(), Some("flats"));
+    assert_eq!(steps[6].id.as_deref(), Some("read-cover"));
+    assert_eq!(steps[7].id.as_deref(), Some("open-cover"));
+    assert_eq!(steps[11].id.as_deref(), Some("flats"));
     let InstructionKind::Try {
         body,
         catch,
         finally,
-    } = &steps[9].kind
+    } = &steps[11].kind
     else {
-        panic!("tenth step is {:?}", steps[9].kind);
+        panic!("twelfth step is {:?}", steps[11].kind);
     };
     assert!(catch.is_none());
     // start_warmup, however the run ended.
@@ -295,8 +298,8 @@ fn test_golden_document_builds_the_expected_tree() {
     assert_eq!(get_info.tool, "get_camera_info");
     assert!(matches!(get_info.args["camera_id"], ArgValue::Expr(_)));
     assert!(get_info.retry.is_none());
-    let InstructionKind::Tool(tracking) = &steps[7].kind else {
-        panic!("eighth step is {:?}", steps[7].kind);
+    let InstructionKind::Tool(tracking) = &steps[9].kind else {
+        panic!("tenth step is {:?}", steps[9].kind);
     };
     assert_eq!(tracking.tool, "set_tracking");
     assert!(matches!(tracking.args["enabled"], ArgValue::Literal(_)));

@@ -425,6 +425,38 @@ async fn rp_with_camera_mount_focuser_filter_wheel_and_workflow(
     start_session_runner_service(world).await;
 }
 
+#[given(
+    expr = "rp is running with a camera, a mount, the simulator's cover in the imaging train, and \
+            session-runner running the {string} workflow with parameters:"
+)]
+async fn rp_with_camera_mount_cover_and_workflow(
+    world: &mut SessionRunnerWorld,
+    workflow: String,
+    step: &Step,
+) {
+    configure_deep_sky_equipment(world, false, false).await;
+    crate::steps::infrastructure::ensure_cover_calibrator(world);
+    let train = world
+        .optical_trains
+        .iter_mut()
+        .find(|train| train.id == "main")
+        .expect("the imaging train is configured");
+    // Sky side first: the cover is the train's first device.
+    train.devices.insert(0, "flat-panel".to_string());
+    stage_deep_sky(world, &workflow, step);
+    crate::steps::infrastructure::ensure_focus_model(world).await;
+    start_rp_service(world).await;
+    start_session_runner_service(world).await;
+}
+
+#[given(expr = "the simulator's cover starts {word}")]
+async fn simulator_cover_starts(world: &mut SessionRunnerWorld, state: String) {
+    ensure_omnisim(world).await;
+    OmniSimHandle::set_cover_closed(state == "closed")
+        .await
+        .unwrap_or_else(|e| panic!("failed to preset the cover {state}: {e}"));
+}
+
 // ---------------------------------------------------------------------------
 // When steps
 // ---------------------------------------------------------------------------
@@ -437,6 +469,18 @@ async fn deep_sky_captured_frames(world: &mut SessionRunnerWorld, frames: u64) {
 // ---------------------------------------------------------------------------
 // Then steps
 // ---------------------------------------------------------------------------
+
+#[then("the simulator's cover should be open")]
+async fn simulator_cover_open(_world: &mut SessionRunnerWorld) {
+    // CoverState 3 is Open (ASCOM ICoverCalibratorV2).
+    let state = OmniSimHandle::cover_state()
+        .await
+        .expect("failed to read the simulator's cover state");
+    assert_eq!(
+        state, 3,
+        "expected the cover open (CoverState 3), got {state}"
+    );
+}
 
 #[then(expr = "a second {string} event should be observed within {int} seconds")]
 async fn second_event_observed_within(
