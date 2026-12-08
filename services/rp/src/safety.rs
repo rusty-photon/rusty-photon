@@ -1649,6 +1649,23 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec!["close 1"]);
     }
 
+    /// A cover that reads anything but `NotPresent` or `Closed` is closed:
+    /// one still moving (an open the transition's sweep cancelled), and
+    /// one whose driver reads `Unknown` or `Error`.
+    #[tokio::test]
+    async fn the_cover_close_closes_a_moving_unknown_or_errored_cover() {
+        let reading = |state| StubCover {
+            cover_state: Some(state),
+            closes: true,
+        };
+        let (equipment, log, _stub) =
+            registry_with_covers(&[reading(2), reading(4), reading(5)]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 0", "close 1", "close 2"]);
+    }
+
     /// A cover whose state cannot be read is closed anyway: only a read
     /// of `NotPresent` or `Closed` spares a calibrator.
     #[tokio::test]
