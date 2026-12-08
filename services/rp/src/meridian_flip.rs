@@ -337,6 +337,16 @@ impl Core {
             return None;
         }
         match (&self.state, pass) {
+            // A flip still due at its deadline is overdue whatever the
+            // pass read: a mount that cannot be read, or that another
+            // client slews, is no reason to hold off the park.
+            (FlipState::Due { side, ack_by }, Pass::ReadFailed(_) | Pass::Slewing)
+                if now >= *ack_by =>
+            {
+                let (side, ack_by) = (*side, *ack_by);
+                self.state = FlipState::Overdue;
+                Some(Notice::Overdue { side, ack_by })
+            }
             (_, Pass::ReadFailed(_) | Pass::Slewing)
             | (FlipState::Flipping, _)
             | (FlipState::Idle, Pass::NotDue)
@@ -856,10 +866,19 @@ async fn flip_mount(
             return Err(cancel.error());
         }
         Err(PollIdleError::Timeout) => {
-            let _ = mount.abort_slew().await;
+            if let Err(e) = mount.abort_slew().await {
+                debug!(error = %e, "abort_slew after a flip past its deadline failed");
+            }
             return Err(format!("the flip did not end within {deadline:?}"));
         }
-        Err(PollIdleError::Read(e)) => return Err(format!("error polling mount slewing: {e}")),
+        Err(PollIdleError::Read(e)) => {
+            // The mount may still be moving; stop it rather than leave a
+            // half-turn running that nothing watches.
+            if let Err(abort) = mount.abort_slew().await {
+                debug!(error = %abort, "abort_slew after a failed Slewing read failed");
+            }
+            return Err(format!("error polling mount slewing: {e}"));
+        }
     }
     if !settle.is_zero() {
         tokio::select! {

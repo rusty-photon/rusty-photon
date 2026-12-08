@@ -249,6 +249,33 @@ fn a_flip_still_due_at_the_deadline_is_overdue_and_unsafe() {
 }
 
 #[test]
+fn a_flip_past_its_deadline_is_overdue_even_when_the_pass_cannot_read_the_mount() {
+    let mut core = core();
+    core.observe(&Pass::Due(Side::West), 0, at(0));
+    assert!(core
+        .observe(&Pass::ReadFailed("timed out".to_string()), 0, at(300))
+        .is_none());
+    assert_eq!(
+        core.observe(&Pass::ReadFailed("timed out".to_string()), 0, at(600)),
+        Some(Notice::Overdue {
+            side: Side::West,
+            ack_by: at(600)
+        })
+    );
+    assert!(core.state().is_unsafe());
+}
+
+#[test]
+fn a_flip_past_its_deadline_is_overdue_while_another_client_slews() {
+    let mut core = core();
+    core.observe(&Pass::Due(Side::West), 0, at(0));
+    assert!(matches!(
+        core.observe(&Pass::Slewing, 0, at(700)),
+        Some(Notice::Overdue { .. })
+    ));
+}
+
+#[test]
 fn a_flip_no_longer_due_returns_the_watch_to_idle() {
     let mut core = core();
     core.observe(&Pass::Due(Side::West), 0, at(0));

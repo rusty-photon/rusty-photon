@@ -5929,7 +5929,9 @@ answers `NOT_IMPLEMENTED`: a mount that reports no pier side has no
 flip `rp` can see. While the mount slews, where it points is moving,
 so the pass decides nothing; nor does a failed read, or a mount with
 no device session. Each leaves the state as it was — a flip that is
-overdue stays unsafe through the park's own slew.
+overdue stays unsafe through the park's own slew — except that a flip
+still due at its deadline (below) turns overdue on such a pass too: a
+mount that cannot be read is no reason to hold off the park.
 
 **When the flip is due.** The flip is due when the mount is on pier
 East or West and either:
@@ -6001,8 +6003,8 @@ only how to make it.
    cancelled by now — while it stopped guiding or read the mount —
    issues no move. Otherwise `rp` then polls `Slewing`
    every 100 ms until it reads `false`, within the deadline, and waits
-   out `settle_after_slew`. A move that runs out its deadline is
-   aborted, best-effort, as a `slew`'s is.
+   out `settle_after_slew`. A move that runs out its deadline, or whose
+   `Slewing` reads keep failing, is aborted, best-effort.
 5. Read `SideOfPier` again, and `DestinationSideOfPier` where the mount
    now points. The flip has happened when `SideOfPier` names the other
    side and the driver, if it predicts, predicts that side too. A
@@ -6057,6 +6059,10 @@ The watch runs whenever a mount is configured and
 `equipment.mount.meridian_flip.enabled` is not `false`; with it off
 there is no watch, no `meridian-flip` safety source, and
 `acknowledge_meridian_flip` answers a tool error naming the setting.
+`deep_sky.json` then falls back on acquiring the target again once the
+mount is past the meridian on pier West, which flips a mount whose
+driver splits by hour angle (session-runner.md § `deep_sky.json`,
+`reacquire-past-the-meridian`).
 An `rp` restart forgets the state (§ [What Survives an rp
 Restart](#what-survives-an-rp-restart)): the first pass after it finds
 a flip still due and starts a new `ack_timeout`. `deep_sky.json`'s

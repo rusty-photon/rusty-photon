@@ -3523,6 +3523,14 @@ struct GuideFocusScript {
     /// The outcome `get_meridian_status` reports as the acknowledged
     /// flip's `last_flip`, `None` for a flip that never ends.
     flip_outcome: Option<&'static str>,
+    /// What `get_meridian_status` reports as `flip_state`, `None` with
+    /// rp's meridian flip watch off.
+    flip_state: Option<&'static str>,
+    /// What `get_meridian_status` reports as `side_of_pier`.
+    side_of_pier: &'static str,
+    /// The `capture` (from 1) during which the clock moves a minute, so
+    /// a poll comes due at the safe point after it.
+    poll_due_after_capture: Option<usize>,
 }
 
 impl GuideFocusScript {
@@ -3535,6 +3543,9 @@ impl GuideFocusScript {
             during_capture: vec![(1, "guide_focus_degraded", degraded("guide"))],
             acknowledged: true,
             flip_outcome: Some("complete"),
+            flip_state: Some("idle"),
+            side_of_pier: "west",
+            poll_due_after_capture: None,
         }
     }
 }
@@ -3580,7 +3591,10 @@ fn walk_through_the_guide_camera() -> Value {
     })
 }
 
-fn guide_focus_tools(script: GuideFocusScript) -> (MockTools, EventIntake) {
+fn guide_focus_tools(
+    script: GuideFocusScript,
+    clock: std::sync::Arc<MockClock>,
+) -> (MockTools, EventIntake) {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let captures = std::sync::atomic::AtomicUsize::new(0);
     let tools = MockTools::new(move |_, tool, args| match tool {
@@ -3592,6 +3606,8 @@ fn guide_focus_tools(script: GuideFocusScript) -> (MockTools, EventIntake) {
         "get_train_info" => Ok(main_train_info()),
         "get_meridian_status" => Ok(json!({
             "time_to_flip_seconds": script.time_to_flip,
+            "side_of_pier": script.side_of_pier,
+            "flip_state": script.flip_state,
             "last_flip": script
                 .flip_outcome
                 .map(|outcome| json!({ "operation_id": "flip-1", "outcome": outcome })),
@@ -3615,6 +3631,9 @@ fn guide_focus_tools(script: GuideFocusScript) -> (MockTools, EventIntake) {
                     })
                     .expect("the intake must accept the event");
                 }
+            }
+            if script.poll_due_after_capture == Some(n) {
+                clock.advance(Duration::from_secs(60));
             }
             Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" }))
         }
@@ -3645,7 +3664,7 @@ async fn run_guide_focus(
     }
     let params = deep_sky_params(&doc, supplied);
     let clock = std::sync::Arc::new(MockClock::new());
-    let (tools, events) = guide_focus_tools(script);
+    let (tools, events) = guide_focus_tools(script, clock.clone());
     let dir = tempfile::tempdir().unwrap();
     let mut blackboard = Blackboard::load(dir.path().join("session.json"))
         .await
@@ -4007,6 +4026,9 @@ fn flip_during_the_first_frame(
         during_capture: vec![(1, "meridian_flip_due", flip_due())],
         acknowledged,
         flip_outcome,
+        flip_state: Some("due"),
+        side_of_pier: "west",
+        poll_due_after_capture: None,
     }
 }
 
@@ -4120,12 +4142,82 @@ async fn test_golden_deep_sky_a_flip_that_reports_no_outcome_gives_up_after_its_
 
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
+    let ack = names
+        .iter()
+        .position(|name| name == "acknowledge_meridian_flip")
+        .expect("the rule acknowledges the flip");
+    let unpark = ack
+        + names[ack..]
+            .iter()
+            .position(|name| name == "unpark")
+            .expect("the rule unparks after giving up");
+    assert!(
+        names[ack + 1..unpark]
+            .iter()
+            .all(|name| name == "get_meridian_status"),
+        "{names:?}"
+    );
     assert_eq!(
-        count_calls(&tools, "get_meridian_status"),
+        unpark - ack - 1,
         360,
         "the rule reads rp's status for at most 30 minutes"
     );
     assert_eq!(count_calls(&tools, "slew"), 2, "{names:?}");
+}
+
+/// A guided run whose meridian poll comes due after its first frame, rp
+/// reporting the mount on `side_of_pier` past the meridian with
+/// `flip_state` as given.
+fn past_the_meridian_with(
+    flip_state: Option<&'static str>,
+    side_of_pier: &'static str,
+) -> GuideFocusScript {
+    GuideFocusScript {
+        time_to_flip: json!(0),
+        guide_focus: Ok(walk_through_the_guide_camera()),
+        stats: Ok(json!({ "state": "guiding" })),
+        during_capture: Vec::new(),
+        acknowledged: true,
+        flip_outcome: None,
+        flip_state,
+        side_of_pier,
+        poll_due_after_capture: Some(1),
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_with_rps_watch_off_a_mount_past_the_meridian_on_pier_west_is_acquired_again(
+) {
+    let (tools, outcome, _) =
+        run_guide_focus(past_the_meridian_with(None, "west"), 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        count_calls(&tools, "slew"),
+        2,
+        "the next pass acquires the target again, and its slew flips a mount that splits by \
+         hour angle: {names:?}"
+    );
+    assert_eq!(count_calls(&tools, "acknowledge_meridian_flip"), 0);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_with_rps_watch_on_the_poll_leaves_the_flip_to_rp() {
+    let (tools, outcome, _) =
+        run_guide_focus(past_the_meridian_with(Some("due"), "west"), 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 1, "{:?}", tools.call_names());
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_with_rps_watch_off_a_mount_on_pier_east_is_left_alone() {
+    let (tools, outcome, _) =
+        run_guide_focus(past_the_meridian_with(None, "east"), 2, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 1, "{:?}", tools.call_names());
 }
 
 // --- deep_sky.json: the guide-run rules -------------------------------------
