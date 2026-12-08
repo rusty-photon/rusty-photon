@@ -29,7 +29,8 @@ Feature: Safety enforcement
   hardware, best-effort: in-progress exposures are aborted except a
   dark, a bias or a panel flat that rp is taking, guiding is
   stopped through the configured guider service (emitting
-  "guide_stopped" with reason "safety"), and the mount is parked. The
+  "guide_stopped" with reason "safety"), the mount is parked, and then
+  every cover is closed. The
   safe transition opens the gate and does nothing else: rp keeps no
   session and re-invokes nobody — the "safety_changed" event each
   monitor transition emits is the signal an orchestrator resumes on
@@ -80,6 +81,18 @@ Feature: Safety enforcement
     And the mount should report parked on the simulator within 10 seconds
     And the test webhook receiver should receive a "guide_stopped" event
     And the "guide_stopped" event payload field "reason" should be "safety"
+
+  # rp.md § SafetyMonitor Polling, step 6. Both are read straight from
+  # the simulator: the transition's park and close emit no events.
+  Scenario: An unsafe transition parks the mount and closes the cover
+    Given a running Alpaca simulator
+    And a safety monitor on the simulator
+    And rp is running with a mount and a cover calibrator on the simulator
+    And the simulator's cover is open
+    And the mount is unparked
+    When the safety monitor reports unsafe
+    Then the mount should report parked on the simulator within 10 seconds
+    And the simulator's cover should report closed within 30 seconds
 
   # The refusal is a JSON-RPC error, not a tool error: the standard
   # client surfaces it as McpCallError::SafetyStopped, which the harness
@@ -160,15 +173,20 @@ Feature: Safety enforcement
       | {"camera_id": "main-cam", "duration": "100ms"}                                               |
       | {"camera_id": "main-cam", "duration": "100ms", "frame_type": "Flat", "light_source": "sky"}  |
 
+  # The transition's own cover close is the barrier before open_cover:
+  # the cover starts open, so once it reads Closed the close has landed
+  # and cannot land on the open that follows.
   Scenario: A config override moves a tool across the gate
     Given a running Alpaca simulator
     And a safety monitor on the simulator
     And a safety gate override gating "move_focuser" and ungating "open_cover"
     And rp is running with a full indoor rig on the simulator
+    And the simulator's cover is open
     And an MCP client connected to rp
     When the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds
-    Then the safety status should list "move_focuser" as gated
+    Then the simulator's cover should report closed within 30 seconds
+    And the safety status should list "move_focuser" as gated
     And the safety status should not list "open_cover" as gated
     And each of these ungated tools should answer:
       | tool       | arguments                       |

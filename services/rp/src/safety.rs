@@ -10,8 +10,9 @@
 //! `cancelled: safety`; an in-flight park, dark or panel flat
 //! completes), aborts any exposure left without a body but a frame that
 //! needs no sky, stops guiding (emitting `guide_stopped` with
-//! `reason: "safety"`), and parks the mount. On unsafe → safe, opens
-//! the gate and nothing else: an orchestrator resumes its own run.
+//! `reason: "safety"`), parks the mount and closes every cover. On
+//! unsafe → safe, opens the gate and nothing else: an orchestrator
+//! resumes its own run.
 //!
 //! Readings are **fail-unsafe**: a monitor that is disconnected or
 //! errors counts as unsafe, and conditions are safe only while *all*
@@ -26,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ascom_alpaca::api::cover_calibrator::CoverStatus;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -430,9 +432,11 @@ impl<P: SafetyProbe> SafetyEnforcer<P> {
     /// them, and wait for them to acknowledge (a cancelled slew's abort
     /// must not land on the park below), then stop the hardware — abort
     /// any exposure left without a body, stop guiding, park the mount,
-    /// in that order (the mount must not move under a sky frame or an
-    /// active guide loop). A dark, a bias or a panel flat in flight is
-    /// neither cancelled nor aborted: the park cannot spoil it.
+    /// close every cover, in that order (the mount must not move under a
+    /// sky frame or an active guide loop, and the park is what a closing
+    /// roof needs first). A dark, a bias or a panel flat in flight is
+    /// neither cancelled nor aborted: the park cannot spoil it, and the
+    /// cover close leaves the panel's light alone.
     async fn on_unsafe(&self) {
         warn!("conditions unsafe; cancelling in-flight work that needs the sky");
         self.status.set_overall(false);
@@ -450,6 +454,7 @@ impl<P: SafetyProbe> SafetyEnforcer<P> {
         abort_exposures(&self.equipment).await;
         stop_guiding(self.guider.as_ref(), &self.event_bus).await;
         park_mount(&self.equipment).await;
+        close_covers(&self.equipment).await;
     }
 
     /// Overall unsafe → safe: open the gate. Nothing else — rp keeps no
@@ -568,6 +573,67 @@ async fn park_mount(equipment: &EquipmentRegistry) {
     }
 }
 
+/// Best-effort close of every cover — fire-and-forget like
+/// [`park_mount`]: the Alpaca `CloseCover` is issued and logged, but the
+/// enforcer does not block on `CoverState` reading `Closed`. A closed
+/// cover protects the optics whatever the roof does.
+///
+/// Every outcome reaches the log at the service's default level, since
+/// this log is where an operator checks whether the optics were covered
+/// when the roof closed: a commanded close, or a cover that already
+/// reads `Closed`, at `info!`, and each way the close does not reach a
+/// cover at `warn!`. A cover that already reads `Closed` gets no
+/// `CloseCover`, so a flip-flat lit for a panel flat behind it is not
+/// sent a move. A calibrator with no cover (`CoverState` `NotPresent`)
+/// has nothing to close, and logs at `debug!`; one whose state cannot be
+/// read gets the close anyway.
+///
+/// A calibrator held out through `disconnect_device` hands out no
+/// handle, so it is skipped (rp.md § Power Switching), and so is one
+/// with no device session. The calibrator's light is left alone, so a
+/// panel flat in flight runs to its end.
+async fn close_covers(equipment: &EquipmentRegistry) {
+    for calibrator in &equipment.cover_calibrators {
+        let id = &calibrator.id;
+        let Some(device) = calibrator.device() else {
+            if calibrator.session.is_held_out() {
+                warn!(
+                    calibrator = %id,
+                    "the cover calibrator is held out of rp (disconnect_device), so the unsafe \
+                     transition does not close its cover"
+                );
+            } else {
+                warn!(
+                    calibrator = %id,
+                    "the cover calibrator is not connected, so the unsafe transition does not \
+                     close its cover"
+                );
+            }
+            continue;
+        };
+        match device.cover_state().await {
+            Ok(CoverStatus::NotPresent) => {
+                debug!(calibrator = %id, "the calibrator has no cover to close");
+                continue;
+            }
+            Ok(CoverStatus::Closed) => {
+                info!(calibrator = %id, "cover already closed on unsafe transition");
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                debug!(calibrator = %id, error = %e, "cover state unreadable; closing the cover anyway");
+            }
+        }
+        match device.close_cover().await {
+            Ok(()) => info!(calibrator = %id, "cover close commanded on unsafe transition"),
+            Err(e) => {
+                warn!(calibrator = %id, error = %e, "cover close failed during unsafe transition");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[allow(clippy::unreachable)]
@@ -577,6 +643,7 @@ mod tests {
     use rmcp::model::RequestId;
 
     use super::*;
+    use crate::equipment::CoverCalibratorEntry;
     use crate::mcp::gate::ToolClass;
 
     /// Probe whose readings are scripted: pops the front of the queue,
@@ -1369,6 +1436,298 @@ mod tests {
         enforcer.poll_once(&mut state, true).await;
 
         assert!(!enforcer.status.is_safe());
+    }
+
+    /// How a stubbed cover calibrator answers the unsafe transition.
+    #[derive(Clone, Copy)]
+    struct StubCover {
+        /// The `CoverState` it reads (0 `NotPresent` … 5 `Error`), or
+        /// `None` for a read the device refuses.
+        cover_state: Option<i32>,
+        /// Whether it accepts `CloseCover`.
+        closes: bool,
+    }
+
+    const OPEN_COVER: StubCover = StubCover {
+        cover_state: Some(3),
+        closes: true,
+    };
+
+    /// A stubbed Alpaca server with a telescope at device 0 and one cover
+    /// calibrator per `covers` entry at device numbers 0, 1, …, and the
+    /// log every accepted `PUT park` and `PUT closecover` appends to, in
+    /// arrival order (`park`, `close 0`, …).
+    async fn stub_with_covers(
+        covers: &[StubCover],
+    ) -> (
+        crate::equipment::test_support::AlpacaStub,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        use axum::routing::{get, put};
+        use axum::{Json, Router};
+
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ok = || async { Json(serde_json::json!({"ErrorNumber": 0, "ErrorMessage": ""})) };
+        let mut listed = vec![serde_json::json!({
+            "DeviceName": "Telescope 0",
+            "DeviceType": "Telescope",
+            "DeviceNumber": 0,
+            "UniqueID": "test-scope-uid"
+        })];
+        let park_log = log.clone();
+        let mut app = Router::new()
+            .route("/api/v1/telescope/0/connected", put(ok))
+            .route(
+                "/api/v1/telescope/0/park",
+                put(move || {
+                    let log = park_log.clone();
+                    async move {
+                        log.lock().unwrap().push("park".to_string());
+                        Json(serde_json::json!({"ErrorNumber": 0, "ErrorMessage": ""}))
+                    }
+                }),
+            );
+        for (n, cover) in covers.iter().copied().enumerate() {
+            listed.push(serde_json::json!({
+                "DeviceName": format!("Cover {n}"),
+                "DeviceType": "CoverCalibrator",
+                "DeviceNumber": n,
+                "UniqueID": format!("test-cover-{n}")
+            }));
+            let close_log = log.clone();
+            app = app
+                .route(&format!("/api/v1/covercalibrator/{n}/connected"), put(ok))
+                .route(
+                    &format!("/api/v1/covercalibrator/{n}/coverstate"),
+                    get(move || async move {
+                        Json(match cover.cover_state {
+                            Some(state) => serde_json::json!({
+                                "Value": state, "ErrorNumber": 0, "ErrorMessage": ""
+                            }),
+                            None => serde_json::json!({
+                                "ErrorNumber": 1280, "ErrorMessage": "the cover state is unreadable"
+                            }),
+                        })
+                    }),
+                )
+                .route(
+                    &format!("/api/v1/covercalibrator/{n}/closecover"),
+                    put(move || {
+                        let log = close_log.clone();
+                        async move {
+                            if !cover.closes {
+                                return Json(serde_json::json!({
+                                    "ErrorNumber": 1035, "ErrorMessage": "the cover motor is jammed"
+                                }));
+                            }
+                            log.lock().unwrap().push(format!("close {n}"));
+                            Json(serde_json::json!({"ErrorNumber": 0, "ErrorMessage": ""}))
+                        }
+                    }),
+                );
+        }
+        let app = app.route(
+            "/management/v1/configureddevices",
+            get(move || {
+                let listed = listed.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "Value": listed, "ErrorNumber": 0, "ErrorMessage": ""
+                    }))
+                }
+            }),
+        );
+        (crate::equipment::test_support::spawn_stub(app).await, log)
+    }
+
+    /// A cover calibrator entry `id` at `url`, every optional field unset.
+    fn cover_cfg(id: &str, url: &str, device_number: u32) -> crate::config::CoverCalibratorConfig {
+        crate::config::CoverCalibratorConfig {
+            id: id.to_string(),
+            alpaca_url: url.to_string(),
+            device_number,
+            unique_id: None,
+            poll_interval: Duration::from_secs(3),
+            auth: None,
+        }
+    }
+
+    /// A registry over [`stub_with_covers`]: one calibrator entry per
+    /// stubbed cover, named `cover-0`, `cover-1`, …, and no mount.
+    async fn registry_with_covers(
+        covers: &[StubCover],
+    ) -> (
+        Arc<EquipmentRegistry>,
+        Arc<Mutex<Vec<String>>>,
+        crate::equipment::test_support::AlpacaStub,
+    ) {
+        let (stub, log) = stub_with_covers(covers).await;
+        let equipment_cfg = crate::config::EquipmentConfig {
+            cover_calibrators: (0..covers.len())
+                .map(|n| {
+                    cover_cfg(
+                        &format!("cover-{n}"),
+                        &stub.url(),
+                        u32::try_from(n).unwrap(),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let equipment = Arc::new(EquipmentRegistry::new(&equipment_cfg, None).await);
+        assert!(
+            equipment
+                .cover_calibrators
+                .iter()
+                .all(CoverCalibratorEntry::is_connected),
+            "test setup: every stubbed cover calibrator must connect"
+        );
+        (equipment, log, stub)
+    }
+
+    /// rp.md § `SafetyMonitor` Polling, step 6: the unsafe transition
+    /// closes every cover, and closes them after it has parked the mount.
+    #[tokio::test]
+    async fn unsafe_transition_closes_every_cover_after_the_park() {
+        let (stub, log) = stub_with_covers(&[OPEN_COVER, OPEN_COVER]).await;
+        let equipment_cfg = crate::config::EquipmentConfig {
+            mount: Some(crate::config::MountConfig {
+                alpaca_url: stub.url(),
+                device_number: 0,
+                unique_id: None,
+                settle_after_slew: None,
+                slew_rate_arcsec_per_sec: crate::config::mount::SlewRateArcsecPerSec::default(),
+                guiding: None,
+                auth: None,
+                power_cut_keeps_pose: None,
+                meridian_flip: None,
+            }),
+            cover_calibrators: vec![
+                cover_cfg("cover-0", &stub.url(), 0),
+                cover_cfg("cover-1", &stub.url(), 1),
+            ],
+            ..Default::default()
+        };
+        let mut enforcer = enforcer_with(vec![ScriptedProbe::new("sm", vec![Ok(false)])]);
+        enforcer.equipment = Arc::new(EquipmentRegistry::new(&equipment_cfg, None).await);
+
+        let mut state = HashMap::new();
+        enforcer.poll_once(&mut state, true).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["park", "close 0", "close 1"]);
+    }
+
+    /// A calibrator with no cover (`CoverState` `NotPresent`) gets no
+    /// `CloseCover`; the covers either side of it still close.
+    #[tokio::test]
+    async fn the_cover_close_skips_a_calibrator_with_no_cover() {
+        let no_cover = StubCover {
+            cover_state: Some(0),
+            closes: true,
+        };
+        let (equipment, log, _stub) =
+            registry_with_covers(&[OPEN_COVER, no_cover, OPEN_COVER]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 0", "close 2"]);
+    }
+
+    /// A cover that already reads `Closed` is sent no `CloseCover`, so a
+    /// flip-flat lit for a panel flat is not sent a move; the open cover
+    /// after it still closes.
+    #[tokio::test]
+    async fn the_cover_close_sends_nothing_to_a_cover_already_closed() {
+        let closed = StubCover {
+            cover_state: Some(1),
+            closes: true,
+        };
+        let (equipment, log, _stub) = registry_with_covers(&[closed, OPEN_COVER]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 1"]);
+    }
+
+    /// A cover that reads anything but `NotPresent` or `Closed` is closed:
+    /// one still moving (an open the transition's sweep cancelled), and
+    /// one whose driver reads `Unknown` or `Error`.
+    #[tokio::test]
+    async fn the_cover_close_closes_a_moving_unknown_or_errored_cover() {
+        let reading = |state| StubCover {
+            cover_state: Some(state),
+            closes: true,
+        };
+        let (equipment, log, _stub) =
+            registry_with_covers(&[reading(2), reading(4), reading(5)]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 0", "close 1", "close 2"]);
+    }
+
+    /// A cover whose state cannot be read is closed anyway: only a read
+    /// of `NotPresent` or `Closed` spares a calibrator.
+    #[tokio::test]
+    async fn the_cover_close_closes_a_cover_whose_state_cannot_be_read() {
+        let unreadable = StubCover {
+            cover_state: None,
+            closes: true,
+        };
+        let (equipment, log, _stub) = registry_with_covers(&[unreadable]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 0"]);
+    }
+
+    /// A cover that refuses `CloseCover` does not keep the next one open.
+    #[tokio::test]
+    async fn a_cover_that_will_not_close_does_not_stop_the_next() {
+        let jammed = StubCover {
+            cover_state: Some(3),
+            closes: false,
+        };
+        let (equipment, log, _stub) = registry_with_covers(&[jammed, OPEN_COVER]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 1"]);
+    }
+
+    /// A calibrator held out through `disconnect_device` hands out no
+    /// handle, so its cover is not closed (rp.md § Power Switching); the
+    /// next one's still is.
+    #[tokio::test]
+    async fn the_cover_close_skips_a_held_out_calibrator() {
+        let (equipment, log, _stub) = registry_with_covers(&[OPEN_COVER, OPEN_COVER]).await;
+        equipment.cover_calibrators[0].session.hold_out();
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 1"]);
+    }
+
+    /// A configured-but-unreachable calibrator is skipped, and the
+    /// reachable one after it is closed.
+    #[tokio::test]
+    async fn the_cover_close_skips_a_disconnected_calibrator() {
+        let (stub, log) = stub_with_covers(&[OPEN_COVER]).await;
+        let equipment_cfg = crate::config::EquipmentConfig {
+            cover_calibrators: vec![
+                // Client construction fails instantly on a bad URL, so
+                // the entry is disconnected without any retry delay.
+                cover_cfg("never-connected", "not-a-url", 0),
+                cover_cfg("cover-0", &stub.url(), 0),
+            ],
+            ..Default::default()
+        };
+        let equipment = EquipmentRegistry::new(&equipment_cfg, None).await;
+        assert!(!equipment.cover_calibrators[0].is_connected());
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 0"]);
     }
 
     /// A camera entry `id` at `url`, every optional field unset.

@@ -262,10 +262,12 @@ Feature: Flat-field tools served through rp
     Then the calibrator panel should be off within 20 seconds
     And the cover should be open within 30 seconds
 
-  # Conditions turn unsafe before the call: the ungated flats tools
-  # still run behind a closed cover, and only the reopen — open_cover,
-  # which rp gates — is refused. The flats succeed, the refusal is a
-  # warning, and the cover correctly stays closed.
+  # Conditions turn unsafe before the call. rp's unsafe transition closes
+  # the cover, which is then opened on the simulator, as a close that
+  # failed leaves it, so the run starts with a cover to restore. The
+  # ungated flats tools still run behind a closed cover, and only the
+  # reopen — open_cover, which rp gates — is refused. The flats succeed,
+  # the refusal is a warning, and the cover correctly stays closed.
   Scenario: A refused open_cover after an unsafe transition is a warning, not a failure
     Given a running Alpaca simulator
     And a safety monitor on the simulator
@@ -275,6 +277,8 @@ Feature: Flat-field tools served through rp
     And an MCP client connected to rp
     When the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds
+    Then the cover should be closed within 30 seconds
+    When the cover is opened on the simulator
     And the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
     Then the tool call should succeed
     And the tool result "/trained" should have 1 entries

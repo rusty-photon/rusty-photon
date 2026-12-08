@@ -649,8 +649,10 @@ than the one it names; a binning the camera cannot do fails
 `train_flats` with `rp`'s refusal, its panel off; a
 cancelled `take_flats` turns the panel off and restores an open cover; a
 refused `open_cover` after an unsafe transition is a warning, not a
-failure — the flats themselves are trained while unsafe, which pins
-that every capture names the panel as its light source. `train_lease.feature` pins [the train lease](#the-train-lease) in the
+failure — the cover `rp`'s transition closed is opened on the
+simulator, as a close that failed leaves it, and the flats themselves
+are trained while unsafe, which pins that every capture names the
+panel as its light source. `train_lease.feature` pins [the train lease](#the-train-lease) in the
 same topology: a run of its own holds its train under a lease of
 `calibrator-flats`, claiming no mount, and gives it back; a run whose
 train another workflow's lease holds is refused naming that lease, and
