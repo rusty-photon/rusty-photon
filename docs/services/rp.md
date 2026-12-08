@@ -8066,15 +8066,17 @@ On the overall safe → unsafe transition:
    Alpaca `CloseCover` is issued and logged, but `rp` does not block
    on `CoverState` reading `Closed`). A cover calibrator held out
    through `disconnect_device` is skipped, and so is one with no
-   device session, and one with no cover (`CoverState` `NotPresent`,
-   a panel with nothing to close). The calibrator's light is left
-   alone, so a panel flat in flight runs to its end: a flip-flat's
-   panel lights the inside of its closed cover.
+   device session, one with no cover (`CoverState` `NotPresent`,
+   a panel with nothing to close), and one whose cover already reads
+   `Closed`. The calibrator's light is left alone, and a closed cover
+   is sent no move, so a panel flat in flight runs to its end: a
+   flip-flat's panel lights the inside of its closed cover.
    The step's outcome is in the log at the default level, as the
    park's is, because that log is where an operator checks whether
-   the optics were covered when the roof closed: a commanded close
-   logs at `info!`, and a close that failed or was skipped logs at
-   `warn!`; a calibrator with no cover logs at `debug!`. Like the
+   the optics were covered when the roof closed: a commanded close,
+   or a cover already closed, logs at `info!`, and a close that failed
+   or was skipped logs at `warn!`; a calibrator with no cover logs at
+   `debug!`. Like the
    park, the step emits no events: the `close_cover` triple
    ([CoverCalibrator Tool Details](#covercalibrator-tool-details)) is
    the tool's, and a client reads where a cover went with

@@ -173,15 +173,20 @@ Feature: Safety enforcement
       | {"camera_id": "main-cam", "duration": "100ms"}                                               |
       | {"camera_id": "main-cam", "duration": "100ms", "frame_type": "Flat", "light_source": "sky"}  |
 
+  # The transition's own cover close is the barrier before open_cover:
+  # the cover starts open, so once it reads Closed the close has landed
+  # and cannot land on the open that follows.
   Scenario: A config override moves a tool across the gate
     Given a running Alpaca simulator
     And a safety monitor on the simulator
     And a safety gate override gating "move_focuser" and ungating "open_cover"
     And rp is running with a full indoor rig on the simulator
+    And the simulator's cover is open
     And an MCP client connected to rp
     When the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds
-    Then the safety status should list "move_focuser" as gated
+    Then the simulator's cover should report closed within 30 seconds
+    And the safety status should list "move_focuser" as gated
     And the safety status should not list "open_cover" as gated
     And each of these ungated tools should answer:
       | tool       | arguments                       |

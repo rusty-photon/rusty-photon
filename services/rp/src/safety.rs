@@ -580,10 +580,13 @@ async fn park_mount(equipment: &EquipmentRegistry) {
 ///
 /// Every outcome reaches the log at the service's default level, since
 /// this log is where an operator checks whether the optics were covered
-/// when the roof closed: a commanded close at `info!`, and each way the
-/// close does not reach a cover at `warn!`. A calibrator with no cover
-/// (`CoverState` `NotPresent`) has nothing to close, and logs at
-/// `debug!`; one whose state cannot be read gets the close anyway.
+/// when the roof closed: a commanded close, or a cover that already
+/// reads `Closed`, at `info!`, and each way the close does not reach a
+/// cover at `warn!`. A cover that already reads `Closed` gets no
+/// `CloseCover`, so a flip-flat lit for a panel flat behind it is not
+/// sent a move. A calibrator with no cover (`CoverState` `NotPresent`)
+/// has nothing to close, and logs at `debug!`; one whose state cannot be
+/// read gets the close anyway.
 ///
 /// A calibrator held out through `disconnect_device` hands out no
 /// handle, so it is skipped (rp.md § Power Switching), and so is one
@@ -611,6 +614,10 @@ async fn close_covers(equipment: &EquipmentRegistry) {
         match device.cover_state().await {
             Ok(CoverStatus::NotPresent) => {
                 debug!(calibrator = %id, "the calibrator has no cover to close");
+                continue;
+            }
+            Ok(CoverStatus::Closed) => {
+                info!(calibrator = %id, "cover already closed on unsafe transition");
                 continue;
             }
             Ok(_) => {}
@@ -1626,8 +1633,24 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec!["close 0", "close 2"]);
     }
 
+    /// A cover that already reads `Closed` is sent no `CloseCover`, so a
+    /// flip-flat lit for a panel flat is not sent a move; the open cover
+    /// after it still closes.
+    #[tokio::test]
+    async fn the_cover_close_sends_nothing_to_a_cover_already_closed() {
+        let closed = StubCover {
+            cover_state: Some(1),
+            closes: true,
+        };
+        let (equipment, log, _stub) = registry_with_covers(&[closed, OPEN_COVER]).await;
+
+        close_covers(&equipment).await;
+
+        assert_eq!(*log.lock().unwrap(), vec!["close 1"]);
+    }
+
     /// A cover whose state cannot be read is closed anyway: only a read
-    /// of `NotPresent` spares a calibrator.
+    /// of `NotPresent` or `Closed` spares a calibrator.
     #[tokio::test]
     async fn the_cover_close_closes_a_cover_whose_state_cannot_be_read() {
         let unreadable = StubCover {

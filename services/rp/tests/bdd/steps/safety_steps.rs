@@ -200,18 +200,6 @@ async fn simulator_cover_is_open(_world: &mut RpWorld) {
         .expect("failed to open OmniSim's cover");
 }
 
-#[when("the safety monitor reports safe again")]
-async fn safety_monitor_reports_safe(_world: &mut RpWorld) {
-    OmniSimHandle::set_safety_monitor_is_safe(true)
-        .await
-        .expect("failed to flip OmniSim's safety monitor to safe");
-}
-
-// --- The safety gate (rp.md § Safety → In-Flight Tool Calls) --------
-
-/// The safe transition's whole effect: a gated tool dispatches again.
-/// Called with no arguments, so the tool must be one that takes none
-/// (`unpark` on the parked-by-the-transition mount).
 /// Read `CoverState` straight from `OmniSim` rather than through rp: the
 /// unsafe transition's close is what is under test, and it emits no
 /// event to wait on.
@@ -231,6 +219,18 @@ async fn simulator_cover_closed_within(_world: &mut RpWorld, seconds: u64) {
     }
 }
 
+#[when("the safety monitor reports safe again")]
+async fn safety_monitor_reports_safe(_world: &mut RpWorld) {
+    OmniSimHandle::set_safety_monitor_is_safe(true)
+        .await
+        .expect("failed to flip OmniSim's safety monitor to safe");
+}
+
+// --- The safety gate (rp.md § Safety → In-Flight Tool Calls) --------
+
+/// The safe transition's whole effect: a gated tool dispatches again.
+/// Called with no arguments, so the tool must be one that takes none
+/// (`unpark` on the parked-by-the-transition mount).
 #[then(expr = "the gated tool {string} should answer again")]
 async fn gated_tool_answers_again(world: &mut RpWorld, tool: String) {
     ensure_mcp_client(world).await;
