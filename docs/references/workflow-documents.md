@@ -507,10 +507,13 @@ contract takes over. An `rp` outage pauses the same way
 frames need the sky opens its train's cover at every start, an
 idempotent step that every resume re-runs, as both shipped documents do
 ([session-runner.md § `deep_sky.json`](../services/session-runner.md#deep_skyjson-the-night-cycle-document)).
-A run of a night resumes once the night has come back from the spell:
-past `night.secure_after` the night warms, parks and powers the rig
-down, and powers it up and cools it again before your run goes on
-([session-runner.md § An unsafe spell](../services/session-runner.md#an-unsafe-spell)).
+A run of a night resumes the same way after a short spell. A spell
+that lasts `night.secure_after` ends the night's session instead: the
+night stops your run, its `finally` blocks running, warms, parks and
+powers the rig down, and once the roof reads open starts a new session,
+which powers the rig up, cools it and starts your run again from its
+beginning, with an empty blackboard
+([session-runner.md § Sessions](../services/session-runner.md#sessions)).
 A document may subscribe to `safety_changed` to `log`, but by the time
 such a trigger would run, `rp` is refusing the run's calls —
 safety-reaction logic in documents is a smell.

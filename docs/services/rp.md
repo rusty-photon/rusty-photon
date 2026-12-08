@@ -8222,10 +8222,10 @@ On the overall unsafe → safe transition:
    polls `get_safety_status`), confirms an overall safe reading, and
    decides how to resume — open the covers its frames need, verify
    pointing, re-acquire guiding, continue from its own persisted
-   progress. `session-runner`'s night opens the covers its power map
-   lists before its run resumes, and its shipped documents open their
-   train's cover at every start ([session-runner.md § An unsafe
-   spell](session-runner.md#an-unsafe-spell)).
+   progress. `session-runner`'s shipped documents open their train's
+   cover at every start, a resume's included, and its night opens every
+   cover its power map lists at each session's start
+   ([session-runner.md § Sessions](session-runner.md#sessions)).
 
 There is no debounce knob: the gate follows each poll. Flapping
 conditions produce repeated close/open cycles, each of which is safe by
@@ -8233,7 +8233,8 @@ construction; whether to wait out a flap before resuming is the
 orchestrator's call (`session-runner` confirms a safe reading before
 every resume, and its re-entrancy contract makes resume idempotent),
 and so is how long a spell lasts before the rig is warmed and powered
-down (`session-runner`'s `night.secure_after`).
+down (`session-runner`'s `night.secure_after`, which ends the night's
+session).
 
 ### In-Flight Tool Calls
 
