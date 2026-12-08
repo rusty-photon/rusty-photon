@@ -132,10 +132,11 @@ record), most productive first:
   nobody acknowledged in time or that failed, park included, at any
   time, and so is the flip `rp` makes once a workflow acknowledges it,
   and so is `session-runner`'s configured night schedule —
-  everything a night does, from dusk's power-up, wedge-retry power
-  cycle, covers and cooldown through its runs to dawn's warm-up, park,
-  covers, power-down and later re-parks — after a start of the service
-  too.
+  everything a night does, from a session's power-up, wedge-retry power
+  cycle, covers and cooldown through its runs to its end's warm-up,
+  park, covers, power-down and later re-parks, whether dawn, its runs
+  being done or an unsafe spell past its grace ends it — after a start
+  of the service too.
 - **Races and lifetimes** — guards held across `.await`, detached tasks,
   error paths that skip rollback, missing timeouts; in shell and infra
   state machines too (crash and restart windows).

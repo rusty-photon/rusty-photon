@@ -1195,7 +1195,7 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
 1. **Dusk.** A night with no configured run (an empty `runs`) does
    nothing, at dusk or at dawn: it takes no lease, powers nothing, cools
    nothing, opens no cover and runs no dawn. A night the last process
-   left past its dusk, its `night.json` in a phase after `dusk`, still
+   left past its dusk, its `night.json` in a phase after `waiting`, still
    runs its dawn and the checks after it once its runs are removed,
    since its dusk may have powered the rig. An operator who runs a night by hand
    powers up, cools and secures the rig with direct `rp` calls, which
@@ -1251,7 +1251,7 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
    a restart of `session-runner` included.
 4. **Covers.** `open_cover` for each calibrator the power map lists:
    the covers the end closes. One on an output that reads off has no power
-   to open with, and is left alone. `open_cover` is gated, and dusk has already
+   to open with, and is left alone. `open_cover` is gated, and the start has already
    waited for the roof to read safe. A cover that fails to open (refused
    while the roof reads unsafe again, or a cover that does not answer)
    is logged at `warn!` once and tried again every 5 minutes while
@@ -1330,9 +1330,9 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
    the mount holds calls `park` again first while the mount does not read
    parked, three times in all at most, since a park that failed at the end
    (the mount briefly unreachable, a park that timed out) otherwise holds
-   the mount's output, and every device on it, until dusk. After the
+   the mount's output, and every device on it, until the next start. After the
    third failed park the schedule logs at `warn!` that the mount stays
-   unparked, and leaves its output on until dusk. When the schedule sees
+   unparked, and leaves its output on until the next start. When the schedule sees
    `rp` come back from a restart while an output is held for a running
    cooler (its event stream drops and reconnects, or a call fails at the
    request level and then answers), it calls `start_warmup` once: the
@@ -1346,7 +1346,7 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
    every pose read. A check of an output held for a cover calls
    `close_cover` again first, three times in all at most, as for the
    park: after the third failed close the schedule logs at `warn!` that
-   the cover stays open, and leaves its output on until dusk. Once the
+   the cover stays open, and leaves its output on until the next start. Once the
    checks after dawn's end have cut every output it left on, or at the
    next dusk, `night.json` moves to the next night, in phase `day` or
    `waiting`.
@@ -1457,7 +1457,7 @@ once, naming the night ([docs/plans/train-leases.md](../plans/train-leases.md)).
   refusal as its error, starts no other, stops its covers' retries, and
   logs the refusal at `warn!`; a refused re-acquire's names the lease
   that holds the train. `night.json` records no lease and no run left to
-  start. Its session runs no end then, since another workflow, or an
+  start, in phase `after_end`. Its session runs no end then, since another workflow, or an
   operator working by hand, now has the rig: the end runs at dawn, under
   a lease it takes then ([A night](#a-night), step 7).
 - **The release.** After an end's last step; the checks after an end
@@ -1502,7 +1502,7 @@ for a wedge retry, the schedule takes off its list:
 - every output that feeds a calibrator the power map lists whose
   `get_cover_state` reads neither `Closed` nor `NotPresent`, or fails:
   a cover whose power goes while it is open stays open until the next
-  dusk powers it.
+  start powers it.
 
 The mount's output is cut only when `park_matches_power_up_pose` reads
 `true`: `null`, a mount whose driver offers no such check and whose `rp`
@@ -1661,8 +1661,8 @@ twilight. `spell_since` is `null` with no unsafe spell in progress
   on. A `power_up` refused as a whole leaves the session without its
   runs, and it ends. A power map `rp` cannot read leaves every output as
   it is, and is logged at `warn!`.
-- **The lease.** An acquire at dusk that `rp` refuses is tried again
-  every minute until dawn. A call refused because the lease is not held
+- **The lease.** An acquire at a session's start that `rp` refuses is
+  tried again every minute until dawn. A call refused because the lease is not held
   sends the night to take it again; a re-acquire `rp` refuses, or a
   lease an operator released, ends the night
   ([The night's lease](#the-nights-lease)).

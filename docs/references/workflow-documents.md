@@ -509,9 +509,10 @@ idempotent step that every resume re-runs, as both shipped documents do
 ([session-runner.md § `deep_sky.json`](../services/session-runner.md#deep_skyjson-the-night-cycle-document)).
 A run of a night resumes the same way after a short spell. A spell
 that lasts `night.secure_after` ends the night's session instead: the
-night stops your run, its `finally` blocks running, warms, parks and
-powers the rig down, and once the roof reads open starts a new session,
-which powers the rig up, cools it and starts your run again from its
+night stops your run, at once and without its `finally` blocks when
+the spell has paused it, as it usually has, then warms, parks and powers
+the rig down, and once the roof reads open starts a new session, which
+powers the rig up, cools it and starts your run again from its
 beginning, with an empty blackboard
 ([session-runner.md § Sessions](../services/session-runner.md#sessions)).
 A document may subscribe to `safety_changed` to `log`, but by the time
