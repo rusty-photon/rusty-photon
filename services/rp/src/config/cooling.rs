@@ -47,6 +47,20 @@ pub struct CoolingConfig {
     #[serde(default = "default_max_cooldown", with = "humantime_serde")]
     #[schemars(with = "String")]
     pub max_cooldown: Duration,
+    /// How much colder than the ambient reading the ambient preflight
+    /// allows the camera's air to be (°C, rp.md § Ambient preflight).
+    #[serde(default)]
+    pub ambient_margin_c: AmbientMarginC,
+    /// A weather reading whose `TimeSinceLastUpdate` answers more than
+    /// this is stale, and the ambient preflight does not use it. Accepts
+    /// a humantime string; must be greater than zero.
+    #[serde(
+        default = "default_ambient_max_age",
+        deserialize_with = "deserialize_ambient_max_age",
+        serialize_with = "humantime_serde::serialize"
+    )]
+    #[schemars(with = "String")]
+    pub ambient_max_age: Duration,
     /// Time between +5 °C warm-up steps at session end. Accepts a
     /// humantime string.
     #[serde(default = "default_warmup_step_interval", with = "humantime_serde")]
@@ -68,6 +82,8 @@ impl Default for CoolingConfig {
             max_cooler_power_pct: default_max_cooler_power_pct(),
             regulation_margin_c: default_regulation_margin_c(),
             max_cooldown: default_max_cooldown(),
+            ambient_margin_c: AmbientMarginC::default(),
+            ambient_max_age: default_ambient_max_age(),
             warmup_step_interval: default_warmup_step_interval(),
             warm_target_c: default_warm_target_c(),
         }
@@ -102,6 +118,69 @@ const fn default_max_cooldown() -> Duration {
     Duration::from_mins(20)
 }
 
+/// Default `ambient_margin_c`: a station's air and the camera's differ
+/// by a degree or two, and a probe's reading by its tolerance.
+const DEFAULT_AMBIENT_MARGIN_C: f64 = 2.0;
+
+/// How much colder than the ambient reading the camera's air may be
+/// (`cooling.ambient_margin_c`, rp.md § Ambient preflight).
+///
+/// A finite number at or above zero, rejected during deserialization
+/// otherwise: a negative margin would let the preflight pass over rungs
+/// even an exact reading leaves reachable. Serializes as the bare
+/// number.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "f64")]
+pub struct AmbientMarginC(f64);
+
+impl AmbientMarginC {
+    /// The single validating constructor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the field if `value` is non-finite or
+    /// negative.
+    pub fn try_new(value: f64) -> Result<Self, String> {
+        if !value.is_finite() || value < 0.0 {
+            return Err(format!(
+                "cooling.ambient_margin_c must be a finite number at or above zero, got {value}"
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The margin in °C.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for AmbientMarginC {
+    fn default() -> Self {
+        Self(DEFAULT_AMBIENT_MARGIN_C)
+    }
+}
+
+impl TryFrom<f64> for AmbientMarginC {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+const fn default_ambient_max_age() -> Duration {
+    Duration::from_mins(10)
+}
+
+fn deserialize_ambient_max_age<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    super::equipment::deserialize_positive_interval(deserializer, "cooling.ambient_max_age")
+}
+
 const fn default_warmup_step_interval() -> Duration {
     Duration::from_mins(2)
 }
@@ -132,6 +211,8 @@ mod tests {
         assert_eq!(config.cooling.max_cooler_power_pct, 90.0);
         assert_eq!(config.cooling.regulation_margin_c, 3.0);
         assert_eq!(config.cooling.max_cooldown, Duration::from_mins(20));
+        assert_eq!(config.cooling.ambient_margin_c.value(), 2.0);
+        assert_eq!(config.cooling.ambient_max_age, Duration::from_mins(10));
         assert_eq!(config.cooling.warmup_step_interval, Duration::from_mins(2));
         assert_eq!(config.cooling.warm_target_c, 10.0);
     }
@@ -158,6 +239,45 @@ mod tests {
             config.cooling.tolerance_c, 1.0,
             "omitted tolerance_c keeps its default"
         );
+    }
+
+    /// Loads a config whose `cooling` block is the given JSON object.
+    fn load_with_cooling(block: &str) -> Result<crate::config::Config, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "session": {{"data_directory": "/tmp/rp-test"}},
+                    "equipment": {{}},
+                    "cooling": {block},
+                    "server": {{ "port": 0 }}
+                }}"#
+            ),
+        )
+        .unwrap();
+        load_config(&path).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn ambient_knobs_load_as_their_values() {
+        let config =
+            load_with_cooling(r#"{"ambient_margin_c": 0, "ambient_max_age": "90s"}"#).unwrap();
+        assert_eq!(config.cooling.ambient_margin_c.value(), 0.0);
+        assert_eq!(config.cooling.ambient_max_age, Duration::from_secs(90));
+    }
+
+    #[test]
+    fn a_negative_ambient_margin_is_rejected_at_load() {
+        let msg = load_with_cooling(r#"{"ambient_margin_c": -1}"#).unwrap_err();
+        assert!(msg.contains("cooling.ambient_margin_c"), "{msg}");
+    }
+
+    #[test]
+    fn a_zero_ambient_max_age_is_rejected_at_load() {
+        let msg = load_with_cooling(r#"{"ambient_max_age": "0s"}"#).unwrap_err();
+        assert!(msg.contains("cooling.ambient_max_age"), "{msg}");
     }
 
     #[test]

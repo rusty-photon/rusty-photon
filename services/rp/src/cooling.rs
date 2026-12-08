@@ -5,7 +5,9 @@
 //! ladder — the only temperatures rp ever regulates at.
 //! [`CoolingController::start_cooldown`] runs one background **cooldown
 //! pass** per ladder camera: adopt a cooler already regulating at a
-//! ladder rung, else command the lowest rung, poll
+//! ladder rung, else command the start rung — the lowest, or for a
+//! camera with a `cooler_max_delta_c` the coldest rung the ambient
+//! leaves plausibly reachable (the ambient preflight) — poll
 //! `CCDTemperature`/`CoolerPower`, and either stabilize there (within
 //! tolerance for a full plateau window, with power headroom) or detect
 //! tonight's floor (a plateau above the rung, or the rung held only at
@@ -20,18 +22,101 @@
 //! [`CoolingController::rung_for`] to stamp each exposure document.
 
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::iter::successors;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ascom_alpaca::api::Camera;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::task::JoinSet;
+use tokio::time::error::Elapsed;
+use tokio::time::{timeout_at, Instant, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
 use crate::config::CoolingConfig;
-use crate::equipment::EquipmentRegistry;
+use crate::equipment::trains::{TrainDeviceKind, TrainModel};
+use crate::equipment::{EquipmentRegistry, FocuserEntry};
 use crate::events::EventBus;
 use crate::temperature_delta::TemperatureDelta;
+
+/// How long the ambient preflight waits on its reads (rp.md § Ambient
+/// preflight), the bound a frame's auxiliary reads share. The reads run
+/// at once, so the preflight is over within it whatever the devices do.
+const AMBIENT_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The ambient the preflight works from: the mean of the train probe's
+/// and the weather's readings when both answered, the one that answered
+/// otherwise, `None` when neither did.
+const fn ambient_from(probe_c: Option<f64>, weather_c: Option<f64>) -> Option<f64> {
+    match (probe_c, weather_c) {
+        (Some(probe), Some(weather)) => Some(f64::midpoint(probe, weather)),
+        (one, None) | (None, one) => one,
+    }
+}
+
+/// The rung a pass starts at for `ambient_c` (rp.md § Ambient
+/// preflight): the lowest rung of the ascending `ladder` at or above
+/// ambient − `ambient_margin_c` − `max_delta_c` + `regulation_margin_c`,
+/// held as a difference between the rung and the ambient at 0.001 °C.
+/// `None` when no rung reaches that bound.
+fn preflight_start(
+    ladder: &[i32],
+    ambient_c: f64,
+    max_delta_c: f64,
+    config: &CoolingConfig,
+) -> Option<i32> {
+    let bound = TemperatureDelta::of(
+        config.regulation_margin_c - config.ambient_margin_c.value() - max_delta_c,
+    );
+    ladder
+        .iter()
+        .copied()
+        .find(|rung| TemperatureDelta::between(f64::from(*rung), ambient_c) >= bound)
+}
+
+/// One bounded ambient read: the finite value it answered, or `None`
+/// for a failed, unanswered or non-finite read.
+fn ambient_reading<E: Display>(
+    device_id: &str,
+    what: &str,
+    read: Result<Result<f64, E>, Elapsed>,
+) -> Option<f64> {
+    match read {
+        Ok(Ok(value)) if value.is_finite() => Some(value),
+        Ok(Ok(value)) => {
+            debug!(
+                device_id,
+                what, value, "ambient read is not finite; left out"
+            );
+            None
+        }
+        Ok(Err(error)) => {
+            debug!(device_id, what, %error, "ambient read failed; left out");
+            None
+        }
+        Err(_elapsed) => {
+            debug!(device_id, what, timeout = ?AMBIENT_READ_TIMEOUT, "ambient read did not answer; left out");
+            None
+        }
+    }
+}
+
+/// The reading of the lowest-indexed read that answered one. The reads
+/// run at once; the order is the one the preflight ranks them in
+/// (optical order for probes, config order for weather devices).
+async fn first_in_order(mut reads: JoinSet<(usize, Option<f64>)>) -> Option<f64> {
+    let mut first: Option<(usize, f64)> = None;
+    while let Some(joined) = reads.join_next().await {
+        match joined {
+            Ok((index, Some(value))) if first.is_none_or(|(at, _)| index < at) => {
+                first = Some((index, value));
+            }
+            Ok(_) => {}
+            Err(error) => debug!(%error, "ambient read task failed; left out"),
+        }
+    }
+    first.map(|(_, value)| value)
+}
 
 /// Warm-up ramp step (rp.md § Camera Cooling): +5 °C per
 /// `cooling.warmup_step_interval`, matching the ladder grid.
@@ -73,6 +158,19 @@ fn rung_position(temp: f64, rung: f64, tolerance_c: f64) -> RungPosition {
         RungPosition::At
     } else {
         RungPosition::Below
+    }
+}
+
+/// Add `ambient_c` to a cooling event payload when the preflight read
+/// one. `payload` is always a `json!({...})` object literal.
+fn insert_ambient(payload: &mut serde_json::Value, ambient_c: Option<f64>) {
+    let Some(ambient_c) = ambient_c else {
+        return;
+    };
+    let map = payload.as_object_mut();
+    debug_assert!(map.is_some(), "cooler payload must be a JSON object");
+    if let Some(map) = map {
+        map.insert("ambient_c".to_owned(), serde_json::json!(ambient_c));
     }
 }
 
@@ -131,6 +229,9 @@ pub struct CoolingController {
     equipment: Arc<EquipmentRegistry>,
     event_bus: Arc<EventBus>,
     config: CoolingConfig,
+    /// The focusers of each camera's optical train, in optical order:
+    /// the probes the ambient preflight reads.
+    train_focusers: HashMap<String, Vec<String>>,
     states: Mutex<HashMap<String, CameraCooling>>,
 }
 
@@ -144,8 +245,12 @@ struct CooldownPhase<'a> {
     target: i32,
     /// The floor measured by a plateau, carried into the
     /// `cooler_stabilized` payload after a snap-up. `None` when the
-    /// lowest rung stabilized directly (no floor was measured).
+    /// start rung stabilized directly (no floor was measured).
     floor_c: Option<f64>,
+    /// The ambient the pass started from, carried into the
+    /// `cooler_stabilized` and `cooler_unreachable` payloads. `None`
+    /// when the preflight read none.
+    ambient_c: Option<f64>,
     /// When the current rung was commanded — samples must span the
     /// plateau window within one rung before any verdict, and the
     /// `max_cooldown` backstop runs from it, so a rung snapped up to
@@ -157,11 +262,17 @@ struct CooldownPhase<'a> {
 }
 
 impl<'a> CooldownPhase<'a> {
-    const fn new(config: &'a CoolingConfig, target: i32, now: Instant) -> Self {
+    const fn new(
+        config: &'a CoolingConfig,
+        target: i32,
+        ambient_c: Option<f64>,
+        now: Instant,
+    ) -> Self {
         Self {
             config,
             target,
             floor_c: None,
+            ambient_c,
             phase_start: now,
             samples: Vec::new(),
         }
@@ -281,8 +392,29 @@ impl CoolingController {
             equipment,
             event_bus,
             config,
+            train_focusers: HashMap::new(),
             states: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Record the focusers of each camera's optical train, whose probes
+    /// the ambient preflight reads (rp.md § Ambient preflight).
+    #[must_use]
+    pub fn with_train_probes(mut self, trains: &TrainModel) -> Self {
+        self.train_focusers = trains
+            .trains()
+            .iter()
+            .filter_map(|train| {
+                let camera_id = train.camera_id()?;
+                let focusers = train
+                    .ids_of_kind(TrainDeviceKind::Focuser)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                Some((camera_id.to_owned(), focusers))
+            })
+            .collect();
+        self
     }
 
     /// The dark-library rung currently commanded for a camera — `None`
@@ -428,10 +560,11 @@ impl CoolingController {
     /// or below `max_cooler_power_pct` — or `None` when it is off,
     /// off-grid, unreadable, or **commanded but not there yet**, in
     /// which case a fresh pass decides. The last case is an rp restart
-    /// mid-pass: the driver already shows the lowest rung, but adopting
-    /// it would skip floor detection and could leave the camera pegged
-    /// at an unreachable rung all night; the pass re-commands the same
-    /// rung and selects properly. The camera driver, not rp, is the
+    /// mid-pass: the driver already shows the rung the pass started at,
+    /// but adopting it would skip floor detection and could leave the
+    /// camera pegged at an unreachable rung all night; the pass runs
+    /// again, its preflight included, and selects properly. The camera
+    /// driver, not rp, is the
     /// source of truth for cooler state: this is how a re-issued
     /// `start_cooldown` (after an rp restart, or on a workflow's
     /// resume) gets a settled rung back without re-selecting —
@@ -560,21 +693,22 @@ impl CoolingController {
         ladder: &[i32],
         power_readable: bool,
     ) {
-        let Some(&lowest) = ladder.first() else {
+        let Some((start, ambient_c)) = self.start_rung(camera_id, ladder).await else {
             return;
         };
         debug!(
             camera_id,
-            target_c = lowest,
-            "cooldown pass: commanding the lowest rung"
+            target_c = start,
+            ambient_c,
+            "cooldown pass: commanding the start rung"
         );
         // Record the commanded intent BEFORE the first mutating call: a
         // `start_warmup` racing this task (it aborts it at any await
         // point) must find `commanded_c` set once the device may have
         // been touched, so the warm-up path always takes over an
         // in-flight cooldown instead of leaving the cooler commanded.
-        self.set_commanded(camera_id, f64::from(lowest));
-        if let Err(e) = cam.set_set_ccd_temperature(f64::from(lowest)).await {
+        self.set_commanded(camera_id, f64::from(start));
+        if let Err(e) = cam.set_set_ccd_temperature(f64::from(start)).await {
             warn!(camera_id, error = %e, "SetCCDTemperature failed; skipping cooling");
             self.clear_state(camera_id);
             return;
@@ -584,9 +718,9 @@ impl CoolingController {
             self.clear_state(camera_id);
             return;
         }
-        self.set_rung(camera_id, lowest);
+        self.set_rung(camera_id, start);
 
-        let mut phase = CooldownPhase::new(&self.config, lowest, Instant::now());
+        let mut phase = CooldownPhase::new(&self.config, start, ambient_c, Instant::now());
         loop {
             tokio::time::sleep(self.config.poll_interval).await;
             let now = Instant::now();
@@ -653,17 +787,125 @@ impl CoolingController {
                 warn!(camera_id, floor_c = floor, warmest_target_c = ?ladder.last(),
                       "no dark-library rung reachable tonight; switching the cooler off — the night proceeds uncooled");
                 self.cooler_off_and_clear(camera_id, cam).await;
-                self.event_bus.emit(
-                    "cooler_unreachable",
-                    serde_json::json!({
-                        "camera_id": camera_id,
-                        "floor_c": floor,
-                        "warmest_target_c": ladder.last(),
-                    }),
-                );
+                let mut payload = serde_json::json!({
+                    "camera_id": camera_id,
+                    "floor_c": floor,
+                    "warmest_target_c": ladder.last(),
+                });
+                insert_ambient(&mut payload, phase.ambient_c);
+                self.event_bus.emit("cooler_unreachable", payload);
                 return;
             }
         }
+    }
+
+    /// The rung the pass starts at and the ambient it starts from (rp.md
+    /// § Ambient preflight): the lowest rung and no ambient for a camera
+    /// without a `cooler_max_delta_c` or without an ambient reading,
+    /// else the lowest rung the reading leaves plausibly reachable — or
+    /// the warmest, with a warning, when it leaves none. `None` for an
+    /// empty ladder.
+    async fn start_rung(&self, camera_id: &str, ladder: &[i32]) -> Option<(i32, Option<f64>)> {
+        let (&lowest, &warmest) = (ladder.first()?, ladder.last()?);
+        let Some(max_delta_c) = self
+            .equipment
+            .find_camera(camera_id)
+            .and_then(|camera| camera.config.cooler_max_delta_c)
+        else {
+            return Some((lowest, None));
+        };
+        let now = Instant::now();
+        let deadline = now.checked_add(AMBIENT_READ_TIMEOUT).unwrap_or(now);
+        let (probe_c, weather_c) = tokio::join!(
+            self.train_probe_c(camera_id, deadline),
+            self.weather_c(deadline),
+        );
+        let Some(ambient_c) = ambient_from(probe_c, weather_c) else {
+            warn!(
+                camera_id,
+                "cooler_max_delta_c is set but there is no ambient reading for the preflight; starting the pass at the lowest rung"
+            );
+            return Some((lowest, None));
+        };
+        if let Some(rung) = preflight_start(ladder, ambient_c, max_delta_c.value(), &self.config) {
+            debug!(
+                camera_id,
+                ambient_c,
+                probe_c,
+                weather_c,
+                start_c = rung,
+                "ambient preflight picked the start rung"
+            );
+            return Some((rung, Some(ambient_c)));
+        }
+        warn!(
+            camera_id,
+            ambient_c,
+            warmest_target_c = warmest,
+            "no dark-library rung plausibly reachable at this ambient; starting the pass at the warmest rung"
+        );
+        Some((warmest, Some(ambient_c)))
+    }
+
+    /// The train probe's reading: `Temperature` of the focusers in the
+    /// camera's optical train, read at once, the first finite reading in
+    /// optical order. A focuser that is not connected is not read.
+    async fn train_probe_c(&self, camera_id: &str, deadline: Instant) -> Option<f64> {
+        let mut reads = JoinSet::new();
+        let focuser_ids = self.train_focusers.get(camera_id).into_iter().flatten();
+        for (index, focuser_id) in focuser_ids.enumerate() {
+            let Some(device) = self
+                .equipment
+                .find_focuser(focuser_id)
+                .filter(|entry| entry.is_connected())
+                .and_then(FocuserEntry::device)
+            else {
+                debug!(
+                    camera_id,
+                    focuser_id = %focuser_id,
+                    "train focuser not connected; its probe is not read"
+                );
+                continue;
+            };
+            let focuser_id = focuser_id.clone();
+            reads.spawn(async move {
+                let read = timeout_at(deadline, device.temperature()).await;
+                (index, ambient_reading(&focuser_id, "temperature", read))
+            });
+        }
+        first_in_order(reads).await
+    }
+
+    /// The weather's reading: `Temperature` of the observing-conditions
+    /// devices, read at once, the first finite reading in config order
+    /// that is not known to be stale — one whose device's
+    /// `TimeSinceLastUpdate` answers more than `ambient_max_age`. An age
+    /// that does not answer leaves the reading in use.
+    async fn weather_c(&self, deadline: Instant) -> Option<f64> {
+        let max_age_s = self.config.ambient_max_age.as_secs_f64();
+        let mut reads = JoinSet::new();
+        for (index, entry) in self.equipment.observing_conditions.iter().enumerate() {
+            let Some(device) = entry.is_connected().then(|| entry.device()).flatten() else {
+                debug!(observing_conditions_id = %entry.id, "observing conditions device not connected; not read");
+                continue;
+            };
+            let id = entry.id.clone();
+            reads.spawn(async move {
+                let (temperature, age) = tokio::join!(
+                    timeout_at(deadline, device.temperature()),
+                    timeout_at(deadline, device.time_since_last_update(String::new())),
+                );
+                let reading = ambient_reading(&id, "temperature", temperature);
+                let age_s = ambient_reading(&id, "time since last update", age);
+                let stale = age_s.is_some_and(|age_s| age_s > max_age_s);
+                if stale && reading.is_some() {
+                    debug!(observing_conditions_id = %id, age_s, max_age_s,
+                           "weather reading is stale; the preflight does not use it");
+                }
+                (index, reading.filter(|_| !stale))
+            });
+        }
+        first_in_order(reads).await
     }
 
     /// Shared failure exit for the cooldown pass: best-effort
@@ -680,6 +922,7 @@ impl CoolingController {
     fn emit_stabilized(&self, camera_id: &str, phase: &CooldownPhase<'_>) {
         let power_pct = phase.last_power();
         info!(camera_id, target_c = phase.target, floor_c = ?phase.floor_c, power_pct = ?power_pct,
+              ambient_c = ?phase.ambient_c,
               "cooler stabilized at a dark-library rung; holding it until start_warmup");
         let mut payload = serde_json::json!({
             "camera_id": camera_id,
@@ -697,6 +940,7 @@ impl CoolingController {
                 map.insert("power_pct".to_owned(), serde_json::json!(p));
             }
         }
+        insert_ambient(&mut payload, phase.ambient_c);
         self.event_bus.emit("cooler_stabilized", payload);
     }
 
@@ -1063,6 +1307,8 @@ pub(crate) mod test_support {
             max_cooler_power_pct: 90.0,
             regulation_margin_c: 3.0,
             max_cooldown: Duration::from_secs(10),
+            ambient_margin_c: crate::config::cooling::AmbientMarginC::default(),
+            ambient_max_age: Duration::from_mins(10),
             warmup_step_interval: Duration::from_millis(50),
             warm_target_c: 10.0,
         }
@@ -1134,6 +1380,76 @@ mod tests {
             .get_mut(camera_id)
             .and_then(|entry| entry.task.take())
             .map(|(_, task)| task)
+    }
+
+    #[test]
+    fn the_ambient_is_the_mean_of_both_readings_or_the_one_that_answered() {
+        assert_eq!(ambient_from(Some(6.0), Some(14.0)), Some(10.0));
+        assert_eq!(ambient_from(Some(6.0), None), Some(6.0));
+        assert_eq!(ambient_from(None, Some(14.0)), Some(14.0));
+        assert_eq!(ambient_from(None, None), None);
+    }
+
+    /// 10 − 2 − 30 + 3 = −19: the lowest rung at or above it.
+    #[test]
+    fn the_preflight_starts_at_the_lowest_rung_reaching_its_bound() {
+        let config = fast_config();
+        assert_eq!(
+            preflight_start(&[-30, -20, -15, -10], 10.0, 30.0, &config),
+            Some(-15)
+        );
+    }
+
+    /// 18.7 − 2 − 34.7 + 3 computes as −15.000000000000004 in bare
+    /// `f64`; held at 0.001 °C the bound is exactly −15 and the rung
+    /// qualifies (rp.md § Temperature comparisons).
+    #[test]
+    fn a_rung_exactly_at_the_preflight_bound_qualifies() {
+        let config = fast_config();
+        assert_eq!(
+            preflight_start(&[-20, -15, -10], 18.7, 34.7, &config),
+            Some(-15)
+        );
+    }
+
+    /// 40 − 2 − 30 + 3 = 11: above every rung.
+    #[test]
+    fn no_rung_reaching_the_bound_is_none() {
+        let config = fast_config();
+        assert_eq!(preflight_start(&[-30, -10, 5], 40.0, 30.0, &config), None);
+    }
+
+    /// A zero `ambient_margin_c` bounds at exactly ambient − ΔT +
+    /// regulation margin: 10 − 0 − 30 + 3 = −17 leaves −20 out.
+    #[test]
+    fn the_ambient_margin_lowers_the_bound() {
+        let mut config = fast_config();
+        config.ambient_margin_c = crate::config::cooling::AmbientMarginC::try_new(0.0).unwrap();
+        assert_eq!(preflight_start(&[-20, -15], 10.0, 30.0, &config), Some(-15));
+        config.ambient_margin_c = crate::config::cooling::AmbientMarginC::try_new(3.0).unwrap();
+        assert_eq!(preflight_start(&[-20, -15], 10.0, 30.0, &config), Some(-20));
+    }
+
+    /// The first reading in rank order wins, whichever answered first.
+    #[tokio::test]
+    async fn the_first_reading_in_order_wins_over_an_earlier_answer() {
+        let mut reads = JoinSet::new();
+        reads.spawn(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            (0, Some(6.0))
+        });
+        reads.spawn(async { (1, Some(14.0)) });
+        reads.spawn(async { (2, None) });
+        assert_eq!(first_in_order(reads).await, Some(6.0));
+    }
+
+    #[tokio::test]
+    async fn a_missing_reading_falls_to_the_next_in_order() {
+        let mut reads = JoinSet::new();
+        reads.spawn(async { (0, None) });
+        reads.spawn(async { (1, Some(14.0)) });
+        assert_eq!(first_in_order(reads).await, Some(14.0));
+        assert_eq!(first_in_order(JoinSet::new()).await, None);
     }
 
     #[tokio::test]
@@ -1877,7 +2193,7 @@ mod tests {
         let ladder = [-20, -15, -10, -5];
         let start = Instant::now();
         let expiry = start + config.max_cooldown;
-        let mut phase = CooldownPhase::new(&config, -20, start);
+        let mut phase = CooldownPhase::new(&config, -20, None, start);
         phase.record_sample(expiry, -16.0, None);
         assert!(phase.timed_out(expiry));
         let floor = phase.detect_floor(expiry, -16.0, true).unwrap();
@@ -1906,7 +2222,7 @@ mod tests {
         let config = fast_config();
         let start = Instant::now();
         let end = start + config.plateau_window;
-        let mut phase = CooldownPhase::new(&config, -10, start);
+        let mut phase = CooldownPhase::new(&config, -10, None, start);
         phase.record_sample(start, -7.7, None);
         phase.record_sample(end, -8.2, None);
 

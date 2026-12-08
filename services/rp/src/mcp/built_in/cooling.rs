@@ -42,8 +42,11 @@ impl McpHandler {
         description = "Cool every camera with a cooler_targets_c ladder to a dark-library \
                        setpoint, in the background: the lowest rung that stabilizes with \
                        power headroom (snapping up past tonight's floor), or cooler off \
-                       when none is reachable (cooler_unreachable). Returns at once with \
-                       the camera ids being driven; cooler_stabilized announces the rung. \
+                       when none is reachable (cooler_unreachable). A camera with \
+                       cooler_max_delta_c starts at the coldest rung the ambient (its train's \
+                       focuser probe, the weather station) leaves plausibly reachable. Returns \
+                       at once with the camera ids being driven; cooler_stabilized announces \
+                       the rung. \
                        Idempotent: a running pass is left alone, a cooler already \
                        regulating at a ladder rung is adopted without re-selection, a \
                        running warm-up is cancelled and superseded. Refused at once while a \

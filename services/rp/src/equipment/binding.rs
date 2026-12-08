@@ -877,6 +877,7 @@ mod tests {
             device_number,
             unique_id: pin.map(|p| UniqueIdPin::try_new(p.to_string()).unwrap()),
             cooler_targets_c: Vec::new(),
+            cooler_max_delta_c: None,
             gain: None,
             offset: None,
             readout_time_estimate: None,

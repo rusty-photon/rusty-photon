@@ -4,6 +4,7 @@
 //! Everything here is pure Rust — no I/O, no process spawning — so it's
 //! trivial to unit-test and cheap to call from `Given` steps.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
@@ -306,6 +307,10 @@ impl CoolingOverrides {
 #[derive(Debug, Default, Clone)]
 pub struct RpConfigBuilder {
     pub cameras: Vec<CameraConfig>,
+    /// `equipment.cameras[].cooler_max_delta_c` (rp.md § Ambient
+    /// preflight) by camera id. A camera not in the map omits the key,
+    /// so it has no ambient preflight.
+    pub cooler_max_delta_c: BTreeMap<String, f64>,
     pub filter_wheels: Vec<FilterWheelConfig>,
     pub cover_calibrators: Vec<CoverCalibratorConfig>,
     pub focusers: Vec<FocuserConfig>,
@@ -527,6 +532,14 @@ impl RpConfigBuilder {
         self
     }
 
+    /// Set the `cooler_max_delta_c` of the camera `camera_id` — add the
+    /// camera with [`Self::add_camera`] too.
+    pub fn with_cooler_max_delta(&mut self, camera_id: &str, delta_c: f64) -> &mut Self {
+        self.cooler_max_delta_c
+            .insert(camera_id.to_string(), delta_c);
+        self
+    }
+
     /// Set `equipment.mount.power_cut_keeps_pose` — call
     /// [`Self::with_mount`] too.
     pub const fn with_mount_power_cut_keeps_pose(&mut self, keeps_pose: bool) -> &mut Self {
@@ -733,7 +746,7 @@ impl RpConfigBuilder {
         self.cameras
             .iter()
             .map(|c| {
-                serde_json::json!({
+                let mut camera = serde_json::json!({
                     "id": c.id,
                     "name": c.id,
                     "alpaca_url": c.alpaca_url,
@@ -742,7 +755,15 @@ impl RpConfigBuilder {
                     "cooler_targets_c": c.cooler_targets_c,
                     "gain": 100,
                     "offset": 50
-                })
+                });
+                if let Some(delta_c) = self.cooler_max_delta_c.get(&c.id) {
+                    set_key(
+                        &mut camera,
+                        "cooler_max_delta_c",
+                        serde_json::json!(delta_c),
+                    );
+                }
+                camera
             })
             .collect()
     }
@@ -1054,6 +1075,30 @@ pub fn build_calibrator_flats_config(mcp_server_url: &str, store_path: &str) -> 
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cooler_max_delta_is_emitted_on_its_camera_only() {
+        let camera = |id: &str| CameraConfig {
+            id: id.to_string(),
+            alpaca_url: "http://localhost:1".to_string(),
+            device_number: 0,
+            cooler_targets_c: vec![-10],
+        };
+        let mut builder = RpConfigBuilder::new();
+        builder
+            .add_camera(camera("main-cam"))
+            .add_camera(camera("guide-cam"))
+            .with_cooler_max_delta("main-cam", 30.0);
+        let cfg = builder.build();
+        assert_eq!(cfg["equipment"]["cameras"][0]["cooler_max_delta_c"], 30.0);
+        assert!(
+            cfg["equipment"]["cameras"][1]
+                .get("cooler_max_delta_c")
+                .is_none(),
+            "{}",
+            cfg["equipment"]["cameras"][1]
+        );
+    }
 
     #[test]
     fn empty_builder_produces_minimal_config() {

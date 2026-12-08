@@ -4,13 +4,27 @@
 //! step (`tool_steps.rs`) and the webhook steps are shared with
 //! `event_steps.rs`; this file adds the ladder-configured camera
 //! Givens, the `cameras` result assertions, the numeric event/document
-//! assertions, and the direct simulator cooler-state checks.
+//! assertions, and the direct simulator cooler-state checks. The ambient
+//! preflight's Givens (`camera_cooling_ambient.feature`) script a weather
+//! station and a train focuser probe on the harness's Alpaca stubs.
+
+use std::time::Duration;
 
 use cucumber::{given, then, when};
 
-use bdd_infra::rp_harness::{CameraConfig, CoolingOverrides};
+use bdd_infra::rp_harness::{
+    AlpacaDeviceStub, CameraConfig, CoolingOverrides, FocuserConfig, FocuserProbe,
+    ObservingConditionsConfig, SensorAnswer, StubDevice,
+};
 
 use crate::world::RpWorld;
+
+/// Config id of the camera every cooling scenario cools.
+const CAMERA_ID: &str = "main-cam";
+
+/// How long a step waiting on rp's log gives the line to arrive — a
+/// floor, not an estimate: the wait ends as soon as the line is there.
+const LOG_BUDGET: Duration = Duration::from_secs(15);
 
 // --- Given steps ---
 
@@ -52,6 +66,68 @@ async fn rp_running_with_cooled_camera_in_train(
     crate::steps::tool_steps::start_rp(world).await;
 }
 
+/// The camera with the ladder and a `cooler_max_delta_c`, in an imaging
+/// train behind every focuser the scenario configured, so a focuser
+/// probe given earlier is in the camera's train.
+#[given(
+    expr = "rp is running with a camera with cooler targets {string} and a cooler max delta of {float} °C on the simulator"
+)]
+async fn rp_running_with_preflight_camera(world: &mut RpWorld, targets: String, delta_c: f64) {
+    crate::steps::tool_steps::ensure_omnisim(world).await;
+    add_camera_with_targets(world, parse_ladder(&targets));
+    world
+        .cooler_max_delta_c
+        .push((CAMERA_ID.to_string(), delta_c));
+    if !world.focusers.is_empty() {
+        let mut devices: Vec<String> = world.focusers.iter().map(|f| f.id.clone()).collect();
+        devices.push(CAMERA_ID.to_string());
+        crate::steps::rotator_steps::push_train(world, "main", devices);
+    }
+    crate::steps::tool_steps::start_rp(world).await;
+}
+
+#[given(expr = "a weather station reporting {float} °C, updated {float} seconds ago")]
+fn weather_station_updated(world: &mut RpWorld, temperature_c: f64, age_s: f64) {
+    add_weather_station(world, temperature_c, SensorAnswer::Value(age_s));
+}
+
+#[given(expr = "a weather station reporting {float} °C, whose update age answers HTTP 500")]
+fn weather_station_without_age(world: &mut RpWorld, temperature_c: f64) {
+    add_weather_station(world, temperature_c, SensorAnswer::HttpError);
+}
+
+/// An observing-conditions stub answering `Temperature` and
+/// `TimeSinceLastUpdate`, configured as rp's weather device.
+fn add_weather_station(world: &mut RpWorld, temperature_c: f64, age: SensorAnswer) {
+    let stub = AlpacaDeviceStub::start(StubDevice::ObservingConditions);
+    stub.set_sensor("Temperature", SensorAnswer::Value(temperature_c));
+    stub.set_sensor("TimeSinceLastUpdate", age);
+    world.observing_conditions.push(ObservingConditionsConfig {
+        id: "stub-weather".to_string(),
+        alpaca_url: stub.url(),
+        device_number: 0,
+    });
+    world.ambient_stubs.push(stub);
+}
+
+/// A focuser stub whose probe reads `temperature_c`; the camera step
+/// puts it in the camera's train.
+#[given(expr = "a focuser probe in the camera's train reporting {float} °C")]
+fn focuser_probe_in_train(world: &mut RpWorld, temperature_c: f64) {
+    let stub = AlpacaDeviceStub::start(StubDevice::Focuser);
+    stub.set_focuser_probe(FocuserProbe::Reading(temperature_c));
+    world.focusers.push(FocuserConfig {
+        microns_per_step: None,
+        id: "stub-focuser".to_string(),
+        alpaca_url: stub.url(),
+        device_number: 0,
+        min_position: None,
+        max_position: None,
+        backlash: None,
+    });
+    world.ambient_stubs.push(stub);
+}
+
 #[given("rp is running with a camera with no cooler targets on the simulator")]
 async fn rp_running_with_uncooled_camera(world: &mut RpWorld) {
     crate::steps::tool_steps::ensure_omnisim(world).await;
@@ -62,7 +138,7 @@ async fn rp_running_with_uncooled_camera(world: &mut RpWorld) {
 fn add_camera_with_targets(world: &mut RpWorld, ladder: Vec<i32>) {
     let url = world.omnisim_url();
     world.cameras.push(CameraConfig {
-        id: "main-cam".to_string(),
+        id: CAMERA_ID.to_string(),
         alpaca_url: url,
         device_number: 0,
         cooler_targets_c: ladder,
@@ -207,6 +283,28 @@ async fn camera_cooler_should_be_off(world: &mut RpWorld) {
         !omnisim_cooler_on(world).await,
         "expected the simulator camera cooler to be off"
     );
+}
+
+/// A line rp logged at `level` naming `text`, from the stderr its
+/// service handle collects; waits for the line to arrive.
+#[then(expr = "rp's log holds a {word} line naming {string}")]
+async fn rp_log_holds(world: &mut RpWorld, level: String, text: String) {
+    let rp = world.rp.as_ref().expect("rp was not started");
+    let started = tokio::time::Instant::now();
+    loop {
+        if rp
+            .stderr_lines()
+            .iter()
+            .any(|line| line.contains(&level) && line.contains(&text))
+        {
+            return;
+        }
+        assert!(
+            started.elapsed() < LOG_BUDGET,
+            "rp logged no {level} line naming {text:?} within {LOG_BUDGET:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 #[then(expr = "the document field {string} should be the number {float}")]

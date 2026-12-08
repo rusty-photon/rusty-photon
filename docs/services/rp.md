@@ -1235,8 +1235,8 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `equipment_changed` | kind, device, connected | A device session was re-established (`connected: true`, emitted on every successful re-establishment) or lost (`connected: false`, once per transition) by the reconnect supervisor (§ [Device Session Recovery](#device-session-recovery)), connected by `connect_device`, or ended by `disconnect_device` (`connected: false` when its session was live; § [Power Switching](#power-switching)). `kind` is the device type (`camera`, `mount`, …); `device` is the config id, `null` for the singular mount |
 | `provider_changed` | provider, connected | A tool provider's MCP session was re-established (`connected: true`) by the reconnect supervisor's provider lane, or lost (`connected: false`, once per transition — on the first failed proxied call or a failed health check). `provider` is the registration's `name` (§ [Plugin-Provided Tools](#plugin-provided-tools)) |
 | `temperature_changed` | sensor, value | A focuser's temperature probe moved by at least `equipment.temperature_event_delta_c` (default 0.5 °C) since the last emission for that focuser, or since the baseline its first reading after a (re)connect set silently (point event; see [Focuser Temperature Watch](#focuser-temperature-watch)). `sensor` is the focuser's config id, `value` the reading in °C |
-| `cooler_stabilized` | camera_id, target_c, floor_c (only when a floor was measured), power_pct (only when readable) | Cooldown selected and stabilized at a dark-library rung (§ Camera Cooling) |
-| `cooler_unreachable` | camera_id, floor_c, warmest_target_c | No configured rung reachable tonight; cooler switched off, session proceeds uncooled |
+| `cooler_stabilized` | camera_id, target_c, floor_c (only when a floor was measured), power_pct (only when readable), ambient_c (only when the [ambient preflight](#ambient-preflight) read one) | Cooldown selected and stabilized at a dark-library rung (§ Camera Cooling) |
+| `cooler_unreachable` | camera_id, floor_c, warmest_target_c, ambient_c (only when the [ambient preflight](#ambient-preflight) read one) | No configured rung reachable tonight; cooler switched off, session proceeds uncooled |
 | `cooler_warmup_started` | camera_id, from_c, target_c | Warm-up ramp begins at session end |
 | `cooler_warmup_complete` | camera_id | Warm-up ramp finished, cooler off |
 | `filter_switch` | camera_id, old_filter, new_filter | Filter change on a camera |
@@ -6179,8 +6179,9 @@ start, on every resume after a crash or an `rp` restart:
   camera driver, not `rp`, is the source of truth for cooler state, and
   re-selecting mid-night would split the night across dark libraries. A
   rung merely *commanded* but not yet reached — an `rp` restart
-  mid-pass — is not adopted: the pass below runs (re-commanding the
-  same rung), so floor detection is never skipped;
+  mid-pass — is not adopted: the pass below runs, its
+  [ambient preflight](#ambient-preflight) included, so floor detection
+  is never skipped;
 - a warm-up ramp still running is cancelled and superseded by a fresh
   pass;
 - anything else (cooler off, an off-grid setpoint, a failed read) runs
@@ -6193,9 +6194,12 @@ error.
 
 The task runs a **single cooldown pass**:
 
-1. Command the **lowest** rung (`SetCCDTemperature`, then
+1. Command the **start rung** (`SetCCDTemperature`, then
    `CoolerOn = true`) and poll `CCDTemperature` — plus `CoolerPower`
-   when `CanGetCoolerPower` — every `cooling.poll_interval`.
+   when `CanGetCoolerPower` — every `cooling.poll_interval`. The start
+   rung is the lowest rung, or the rung the
+   [ambient preflight](#ambient-preflight) picks for a camera with a
+   `cooler_max_delta_c`.
 2. **Stabilized** — the temperature has stayed within
    `cooling.tolerance_c` of the commanded rung for a full
    `cooling.plateau_window` and cooler power is at or below
@@ -6233,10 +6237,81 @@ dawn. Transient `CCDTemperature`/`CoolerPower` read failures during the
 pass are retried like any idempotent Alpaca read and otherwise skip a
 sample; they never abort the pass.
 
+### Ambient preflight
+
+A pass that commands a rung the camera cannot hold tonight runs the
+cooler at full power down to its floor, waits a `plateau_window` to call
+the floor, warms back up to the rung it snaps to, and waits another
+window there. That costs the same whichever unreachable rung was
+commanded. A camera configured with `equipment.cameras[].cooler_max_delta_c`
+— the most its cooler pulls the sensor below ambient on its best night,
+in °C (a manufacturer's "ΔT below ambient" figure is one) — therefore
+starts its pass at the coldest rung tonight's ambient leaves plausibly
+reachable, not at the lowest. Ambient only picks where the pass starts:
+the pass still decides.
+
+Before it commands anything, the pass reads the ambient. The reads run
+all at once, each bounded at 3 s:
+
+- **Train probe** — `Temperature` of the focusers in the camera's
+  [optical train](#optical-trains), in optical order: the first finite
+  reading. A probe measures the air at the scope, and a live read has no
+  age to go stale.
+- **Weather** — `Temperature` of the `equipment.observing_conditions`
+  devices, in config order: the first finite reading not known to be
+  stale. A reading is known stale when its device's
+  `TimeSinceLastUpdate` (for the empty sensor name) answers more than
+  `cooling.ambient_max_age`. An age that does not answer leaves the
+  reading in use: Starfront's station answers it with HTTP 500, so its
+  stuck feed reads like a steady one, and `cooling.ambient_margin_c` is
+  what covers that.
+
+The ambient is the mean of the two when both answer, and the one that
+answers otherwise. A device that is not connected, or that
+`disconnect_device` holds out, is not read.
+
+The pass starts at the lowest rung at or above
+
+    ambient − cooling.ambient_margin_c − cooler_max_delta_c + cooling.regulation_margin_c
+
+That is the lowest rung the cooler's best night could hold with the
+margin step 3 asks for, against an ambient up to `ambient_margin_c`
+colder than the reading. With accurate inputs it passes over only rungs
+the pass would reject. A reading that is too warm, or a ΔT that is too
+small, passes over a rung the camera could hold, and since selection
+only moves up, the night's lights land in a warmer dark library;
+`ambient_margin_c` bounds that risk for the reading, and a ΔT taken from
+the cooler's best night bounds it for the ΔT. A reading that is too
+cold, or a ΔT that is too large, starts the pass at a colder rung. If
+that rung is out of reach, it costs what a pass from the lowest rung
+costs. If the cooler holds it, the pass adopts it on the same test that
+adopts the lowest rung (step 2): within `tolerance_c` at or below
+`max_cooler_power_pct`, with no floor measured. That can be a colder
+rung than a pass from the lowest rung would snap to, since a snap also
+asks for `regulation_margin_c` above a measured floor. A start rung held
+only above `max_cooler_power_pct` counts as a floor (step 3), and the
+pass snaps up by that margin. At 18.7 °C ambient, with a 35 °C ΔT and the default margins
+on a −20 … 0 °C ladder, the pass starts at −15 °C.
+
+- **No rung plausibly reachable** — even the warmest rung is below that
+  bound: a `warn!` is logged at once and the pass starts at the warmest
+  rung. The pass still decides: it stabilizes there, or ends in
+  `cooler_unreachable` (step 4).
+- **No preflight** — a camera without `cooler_max_delta_c`, or one with
+  no ambient reading, starts at the lowest rung. A camera that has
+  `cooler_max_delta_c` but no reading also logs a `warn!`: the
+  preflight it is configured for did not run.
+
+The ambient a pass started from rides `cooler_stabilized` and
+`cooler_unreachable` as `ambient_c`, beside `floor_c` when a floor was
+measured, so a rig's ΔT can be read off real nights. Learning the ΔT
+from them is a [future consideration](#future-considerations).
+
 ### Temperature comparisons
 
 Each threshold a temperature is held against — the cooling tolerance,
-plateau threshold and regulation margin, and the
+plateau threshold and regulation margin, the ambient preflight's bound,
+and the
 [Focuser Temperature Watch](#focuser-temperature-watch)'s event delta —
 is compared with a difference between two temperatures, both rounded
 to 0.001 °C. The readings and the thresholds are decimals, but their
@@ -6253,6 +6328,7 @@ threshold's wording puts it:
 | Floor: warmer than rung + `tolerance_c` | Not warmer. Every sample is exactly one of at the rung, warmer than rung + tolerance, or colder than rung − tolerance |
 | Plateau: movement below `plateau_threshold_c` | No plateau: a window from −7.7 to −8.2 °C has moved 0.5 °C |
 | Snap: the lowest rung at or above floor + `regulation_margin_c` | The rung qualifies: −30 °C clears a −32.3 °C floor by a 2.3 °C margin |
+| Start: the lowest rung at or above ambient − `ambient_margin_c` − `cooler_max_delta_c` + `regulation_margin_c` | The rung qualifies: −15 °C starts the pass at 18.7 °C ambient with a 34.7 °C ΔT and the default margins |
 | `temperature_changed`: moved by at least `temperature_event_delta_c` | Emits |
 
 ### Across an rp restart
@@ -6358,13 +6434,20 @@ field has a default and the block is normally omitted:
 | `max_cooler_power_pct` | `90` | Stabilization requires power at or below this (regulation headroom) |
 | `regulation_margin_c` | `3.0` | Chosen rung must sit at least this far above the measured floor |
 | `max_cooldown` | `"20m"` | Bound on each rung of the selection pass, from when the rung is commanded |
+| `ambient_margin_c` | `2.0` | How much colder than the ambient reading the [ambient preflight](#ambient-preflight) allows the camera's air to be |
+| `ambient_max_age` | `"10m"` | A weather reading whose `TimeSinceLastUpdate` answers more than this is stale, and the ambient preflight does not use it |
 | `warmup_step_interval` | `"2m"` | Time between +5 °C warm-up steps |
 | `warm_target_c` | `10.0` | Warm-up endpoint when `HeatSinkTemperature` is unavailable |
 
-Ambient-aware preflight (skipping obviously unreachable rungs using an
-ObservingConditions device) and automated dark-library capture per rung
-are future considerations — see
-[Future Considerations](#future-considerations).
+`ambient_margin_c` must be a finite number at or above zero, and
+`ambient_max_age` greater than zero; either is rejected at load
+otherwise. The ΔT the preflight works from is the camera's own,
+`equipment.cameras[].cooler_max_delta_c`: a finite number above 0 and
+at most 100 °C, rejected at load otherwise. Absent, the camera has no
+preflight.
+
+Automated dark-library capture per rung is a future consideration —
+see [Future Considerations](#future-considerations).
 
 ## Orchestration
 
@@ -8782,6 +8865,10 @@ otherwise.
 `cameras[].cooler_targets_c` must hold unique integers on the 5 °C grid
 (−40 … +15); off-grid values are rejected at load with the offending
 field named (see [Camera Cooling](#camera-cooling)).
+`cameras[].cooler_max_delta_c` (optional) is the most the camera's
+cooler pulls its sensor below ambient, in °C: a finite number above 0
+and at most 100, rejected at load otherwise. It turns on the
+camera's [ambient preflight](#ambient-preflight).
 Every equipment entry, each kind's array entries and the singular
 `mount` alike, takes an optional `unique_id`: the Alpaca `UniqueID` the
 device at `device_number` must report, or the connect is refused (see
@@ -8862,6 +8949,7 @@ return a structured "site not configured" error.
         "device_number": 0,
         "unique_id": "QHY600M-a1b2c3d4e5f60718",
         "cooler_targets_c": [-10, 5],
+        "cooler_max_delta_c": 35.0,
         "gain": 100,
         "offset": 50,
         "readout_time_estimate": "8s",
@@ -9020,6 +9108,8 @@ return a structured "site not configured" error.
     "max_cooler_power_pct": 90,
     "regulation_margin_c": 3.0,
     "max_cooldown": "20m",
+    "ambient_margin_c": 2.0,
+    "ambient_max_age": "10m",
     "warmup_step_interval": "2m",
     "warm_target_c": 10.0
   },
@@ -9716,12 +9806,13 @@ Out of scope, and not built:
   connectivity status only (§ Equipment Integration); dome behavior
   (open/close, sync-to-scope) is not built
 - **Mosaic planning** — multi-panel target definitions
-- **Ambient-aware cooldown preflight** — skipping obviously unreachable
-  cooler rungs (and warning early) from an ObservingConditions ambient
-  reading. The `observing_conditions` equipment kind (§ Equipment
-  Integration) supplies the reading; the preflight is not built. Ambient
-  stays a preflight optimization, never the rung decider (§ Camera
-  Cooling).
+- **A learned cooler ΔT** — the [ambient preflight](#ambient-preflight)
+  works from a configured `cooler_max_delta_c`. Learning it from the
+  floors past passes found would need a durable record of them, which
+  `rp` does not keep; a pass whose lowest rung stabilizes only bounds
+  its floor. The `ambient_c` and `floor_c` that `cooler_stabilized` and
+  `cooler_unreachable` carry are the data such a model would start
+  from.
 - **Abort-on-unreachable cooling** — an opt-in knob to end the session
   when no dark-library rung is reachable, instead of the default
   proceed-uncooled-with-warning (§ Camera Cooling).
