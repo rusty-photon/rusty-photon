@@ -340,12 +340,14 @@ releases a session on it.
      `:GR#` again; a second short reply fails the open. [CMD]: "Only the
      first occurrence of :U# acts upon the port in question", so the
      driver sends it only when a reply shows the port short, and never
-     twice on one connection. The one second short reply that does not
-     fail the open is `00:00.0`, an uninitialized controller's right
-     ascension, which VCP4-P02-08 answers short whatever its port's
-     format ([the command set § GTOCP4, VCP4-P02-08](../references/astro-physics-gto-command-set.md#gtocp4-vcp4-p02-08-the-ap1100-uninitialized));
-     the `:GD#` read next tells it from a short port, which answers that
-     short too and then fails the open;
+     twice on one connection. A second short reply fails the open only
+     when the `:GD#` read next is short too: VCP4-P02-08 answers its
+     uninitialized right ascension short whatever its port's format
+     ([the command set § GTOCP4, VCP4-P02-08](../references/astro-physics-gto-command-set.md#gtocp4-vcp4-p02-08-the-ap1100-uninitialized)),
+     so a long `:GD#` shows the short reply to be the controller's, not
+     the port's, and the open goes on. On that firmware the first short
+     `:GR#` draws its `:U#` on a port that already answers long, which
+     changes nothing;
    - `:GD#`, `:GOS#`, `:G_E#`, `:GS#`, `:pS#`, `:GA#`, `:GZ#`, `:Gt#`,
      `:Gg#`, `:GC#`, `:GL#`, `:GG#`, and the custom rates and the
      meridian delay as the poll reads them, which fill the state;
@@ -2587,7 +2589,7 @@ of imaging logs its slews and parks at `debug!`.
 |---|---|
 | The controller unreachable at start (a refused connection, a timeout, no serial port) | The start fails and the service manager restarts it, every 5 s on systemd; the operator starts the services with every device powered ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions), decision 2) |
 | `:V#` not a GTOCP4, GTOCP5 or GTOCP6 on P02 | The start fails, naming the reply |
-| `:GR#` still short after `:U#`, unless it reads `00:00.0` and the `:GD#` after it answers long | The start fails |
+| `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
@@ -2667,7 +2669,8 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
   stops and advancing with its clock, which the scenarios run both ways;
   each half of the signature can be seeded alone. With `VCP4-P02-08`
   seeded, the AP1100's capture instead: the right ascension `00:00.0`,
-  short on either format, and the date `1/1/0`;
+  short on either format (and short too where it advances), and the
+  date `1/1/0`;
 - the one-way long format per connection, short until `:U#`; a second
   `:U#` changes nothing; and a controller that ignores `:U#`, so a
   connection that answers short stays short, the port the open refuses;
@@ -2728,7 +2731,7 @@ while slewing answers are the model's, and say so.
 
 | Design section | Feature file | Covers |
 |---|---|---|
-| Firmware gate, handshake, start, shutdown | `connection_lifecycle.feature` | The gate's acceptances and refusals by name; `:U#` once, only on a short reply; a second short reply fails the start, a second `00:00.0` with a long `:GD#` after it is served as uninitialized and with a short one fails it; connect and disconnect send nothing; the reconnect's reads |
+| Firmware gate, handshake, start, shutdown | `connection_lifecycle.feature` | The gate's acceptances and refusals by name; `:U#` once, only on a short reply; a second short reply with a short `:GD#` after it fails the start, and with a long one is served, a VCP4-P02-08 judged uninitialized, its right ascension `00:00.0` or advancing; connect and disconnect send nothing; the reconnect's reads |
 | The tenet-3 contract | `no_actuation.feature` | The matrix below |
 | Initialized and uninitialized | `uninitialized.feature` | The signature in long format, either pole, never short; the latch; the verdict through a reload and a restart; the blind tracking stopped at a start, after a reconnect (by the poll) and mid-night; every refusal of the table; the way out and its refusal on a live signature |
 | Initialization | `initialization.feature` | From the stored park and from each named pose; each refusal; the writes and their order; PEM on and off by configuration, sent while unparked; the mount left parked; a sequence failed at each step |
@@ -2776,8 +2779,9 @@ by its class.
 
 - the signature: exactly ±90° in long format, never a short reply, or
   the date not set, `0/0/0` or `1/1/0`, each half alone;
-- the open: a second short `:GR#` after `:U#` fails it, unless it reads
-  `00:00.0` and the `:GD#` after it answers long;
+- the open: a second short `:GR#` after `:U#` fails it when the `:GD#`
+  after it is short too, and not when that answers long, whatever the
+  right ascension reads;
 - the poses in both hemispheres, the pole margin, the tolerance, Park 1
   told from Park 5 by side;
 - the mechanical hour angle's fold, the guard's zone (W, 12 − W) h, and a

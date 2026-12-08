@@ -501,20 +501,17 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
         reply: version.to_string(),
         reason: why.to_string(),
     })?;
-    // A second short right ascension of exactly 00:00.0 is an uninitialized
-    // controller's, not a short port's: VCP4-P02-08 answers it so whatever
-    // its port's format until it is initialized. The declination, read next,
-    // tells the two apart: on a short port it is short too.
-    let mut short_zero_right_ascension = false;
+    // A right ascension still short after :U# can be the controller's
+    // rather than the port's: VCP4-P02-08 answers it short whatever its
+    // port's format until it is initialized. The declination, read next,
+    // tells the two apart: on a port still short it is short too.
+    let mut right_ascension_short = false;
     if right_ascension_precision(context, wire).await? == Precision::Short {
         debug!("the connection answers in short format; sending :U#");
         wire.ask(Command::Link(LinkCommand::LongFormat)).await?;
         if right_ascension_precision(context, wire).await? == Precision::Short {
-            if !last_right_ascension_is_zero(context) {
-                return Err(short_after_long_format(context));
-            }
-            debug!("the right ascension reads 00:00.0 in short format after :U#");
-            short_zero_right_ascension = true;
+            debug!("the right ascension still reads short after :U#; the declination decides");
+            right_ascension_short = true;
         }
     }
     let mut features = None;
@@ -522,7 +519,7 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
         match context.read(wire, read).await? {
             Reply::Features(mask) => features = Some(mask),
             Reply::Declination(dec)
-                if short_zero_right_ascension && dec.precision == Precision::Short =>
+                if right_ascension_short && dec.precision == Precision::Short =>
             {
                 return Err(short_after_long_format(context));
             }
@@ -543,17 +540,6 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
     context.beat();
     debug!(%version, ?verdict, "handshake read the controller");
     Ok(())
-}
-
-/// True when the right ascension last read is exactly 0.
-fn last_right_ascension_is_zero(context: &Context) -> bool {
-    context
-        .controller
-        .lock()
-        .readings
-        .right_ascension
-        .value()
-        .is_some_and(|ra| ra.centiseconds() == 0)
 }
 
 /// The open's refusal of a port still short after its `:U#`, naming the
@@ -978,6 +964,24 @@ mod tests {
             connections_answer: Some(crate::simulator::state::Format::Short),
             ..StatePatch::default()
         }
+    }
+
+    #[tokio::test]
+    async fn test_start_short_advancing_right_ascension_after_long_format_is_served_uninitialized()
+    {
+        let sim = Simulator::with_state(&StatePatch {
+            mount: Some(MountSeed::Still),
+            ra_when_uninitialized_and_still: Some(crate::simulator::state::RaWhenStill::Advances),
+            // Two hours from the sidereal time, so the advancing right
+            // ascension reads well away from 00:00.0.
+            hour_angle_hours: Some(2.0),
+            ..ap1100_power_up()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.transport().start().await.unwrap();
+        assert_eq!(m.controller().verdict(), Verdict::Uninitialized);
+        m.transport().shutdown().await.unwrap();
     }
 
     #[tokio::test]

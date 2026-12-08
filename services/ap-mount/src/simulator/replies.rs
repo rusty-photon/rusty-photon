@@ -9,7 +9,7 @@
 //! | `:GOS#`, initialized | Captured layout: rig2's `P99000261P000039` (parked) and `199000271P000039` (after `:PO#`), each field set by the model |
 //! | `:GOS#`, uninitialized | Captured: rig2's `P29000272O000039` at its power-up, Auto-Park having parked it; the park character set by the model |
 //! | `:GR#`, `:GD#`, uninitialized, long | Captured: `00:00:00` and `+90*00:00` at rig2's power-up |
-//! | `:GR#`, uninitialized, seeded `VCP4-P02-08` | Captured: `00:00.0`, short on either format, from the AP1100's VCP4-P02-08 |
+//! | `:GR#`, uninitialized, seeded `VCP4-P02-08` | Captured: `00:00.0`, short on either format, from the AP1100's VCP4-P02-08; modelled short where it advances |
 //! | `:GR#`, `:GD#`, `:GS#`, `:GA#`, `:GZ#`, long | Captured form (rig2 answers high precision on a long port), values the model's |
 //! | The same, short | Documented form ([CMD]), values the model's |
 //! | `:GC#` with no date written | Captured: `0/0/0` at rig2's power-up; `1/1/0` from the AP1100's VCP4-P02-08, when the firmware seeded is that |

@@ -4,9 +4,10 @@ Feature: Firmware gate, handshake, start and shutdown
   until shutdown. The handshake reads and nothing else: the buffer clear,
   :V# and the firmware gate, :GR# (and on a short reply :U#, once, then
   :GR# again), and the reads that fill the state. A second short :GR#
-  fails the start, unless it reads 00:00.0 and the :GD# after it answers
-  long: that is the right ascension of an uninitialized controller, which
-  VCP4-P02-08 answers short whatever the port's format. The gate serves a
+  fails the start when the :GD# after it answers short too; when the :GD#
+  answers long, the short reply is the controller's, not the port's:
+  VCP4-P02-08 answers its uninitialized right ascension short whatever
+  the port's format. The gate serves a
   GTOCP4, GTOCP5 or GTOCP6 on the P02 firmware line and fails the start
   naming any other reply. Connected acquires and releases a session and
   sends nothing. A dropped link is retried every 5 s, and each reconnect
@@ -73,6 +74,19 @@ Feature: Firmware gate, handshake, start and shutdown
       | :GR#  |
       | :GD#  |
     And the controller received ":U#" once since the note
+    And the state record holds "verdict" as "uninitialized"
+
+  Scenario: A VCP4-P02-08 uninitialized and still, its short right ascension advancing, is served as uninitialized
+    Given the controller is seeded with:
+      | field                           | value       |
+      | firmware                        | VCP4-P02-08 |
+      | connections_answer              | short       |
+      | initialized                     | false       |
+      | mount                           | still       |
+      | ra_when_uninitialized_and_still | advances    |
+      | hour_angle_hours                | 2.0         |
+    When the service starts
+    Then the controller received ":U#" once since the note
     And the state record holds "verdict" as "uninitialized"
 
   Scenario: A connection still short after :U# fails the start

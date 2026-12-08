@@ -1224,6 +1224,13 @@ impl Model {
                             Source::Documented("FindMounts and INDI's short form"),
                         )
                     }
+                } else if self.lost && self.is_ap1100() {
+                    Answer::new(
+                        Self::hours_reply(self.right_ascension(now), false),
+                        Source::Modelled(
+                            "the AP1100's short form, its value advancing, which is not on record",
+                        ),
+                    )
                 } else {
                     Answer::new(Self::hours_reply(self.right_ascension(now), long), model)
                 }
@@ -2261,6 +2268,32 @@ mod tests {
         assert_eq!(reply(&mut m, T0, b":GD#", &mut long), "+90*00:00#");
         assert_eq!(reply(&mut m, T0, b":GC#", &mut long), "1/1/0#");
         assert!(signature_reads(&mut m));
+    }
+
+    #[test]
+    fn test_ap1100_uninitialized_advancing_right_ascension_reads_short() {
+        let mut m = Model::default();
+        m.apply(
+            T0,
+            &StatePatch {
+                firmware: Some(replies::AP1100_FIRMWARE.to_owned()),
+                initialized: Some(false),
+                mount: Some(MountSeed::Still),
+                ra_when_uninitialized_and_still: Some(RaWhenStill::Advances),
+                ..StatePatch::default()
+            },
+        );
+        let mut long = true;
+        let ra = reply(&mut m, secs(600), b":GR#", &mut long);
+        assert_ne!(ra, "00:00.0#");
+        let ap_gto_protocol::Reply::RightAscension(r) = Command::from_wire(b":GR#")
+            .unwrap()
+            .decode_reply(ap_gto_protocol::Received::Bytes(ra.as_bytes()))
+            .unwrap()
+        else {
+            panic!("not a right ascension: {ra}");
+        };
+        assert_eq!(r.precision, Precision::Short, "{ra}");
     }
 
     #[test]
