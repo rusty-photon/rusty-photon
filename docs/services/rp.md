@@ -6281,8 +6281,15 @@ small, passes over a rung the camera could hold, and since selection
 only moves up, the night's lights land in a warmer dark library;
 `ambient_margin_c` bounds that risk for the reading, and a ΔT taken from
 the cooler's best night bounds it for the ΔT. A reading that is too
-cold, or a ΔT that is too large, costs only what a pass from the lowest
-rung costs. At 18.7 °C ambient, with a 35 °C ΔT and the default margins
+cold, or a ΔT that is too large, starts the pass at a colder rung. If
+that rung is out of reach, it costs what a pass from the lowest rung
+costs. If the cooler holds it, the pass adopts it on the same test that
+adopts the lowest rung (step 2): within `tolerance_c` at or below
+`max_cooler_power_pct`, with no floor measured. That can be a colder
+rung than a pass from the lowest rung would snap to, since a snap also
+asks for `regulation_margin_c` above a measured floor. A start rung held
+only above `max_cooler_power_pct` counts as a floor (step 3), and the
+pass snaps up by that margin. At 18.7 °C ambient, with a 35 °C ΔT and the default margins
 on a −20 … 0 °C ladder, the pass starts at −15 °C.
 
 - **No rung plausibly reachable** — even the warmest rung is below that
