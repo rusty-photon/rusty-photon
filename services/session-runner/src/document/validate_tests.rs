@@ -221,35 +221,36 @@ fn test_golden_document_builds_the_expected_tree() {
     let InstructionKind::Sequence(steps) = &doc.root.kind else {
         panic!("root is {:?}", doc.root.kind);
     };
-    assert_eq!(steps.len(), 12);
+    assert_eq!(steps.len(), 7);
 
     // train-info and camera-info tools, two sets, the two fail-fast
-    // guards, the cover's read and its open, unpark, tracking on,
-    // start_cooldown, then the try.
+    // guards, then the try.
     assert_eq!(steps[4].id.as_deref(), Some("target-adu-guard"));
     assert_eq!(steps[5].id.as_deref(), Some("exposure-window-guard"));
-    assert_eq!(steps[6].id.as_deref(), Some("read-cover"));
-    assert_eq!(steps[7].id.as_deref(), Some("open-cover"));
-    assert_eq!(steps[11].id.as_deref(), Some("flats"));
+    assert_eq!(steps[6].id.as_deref(), Some("flats"));
     let InstructionKind::Try {
         body,
         catch,
         finally,
-    } = &steps[11].kind
+    } = &steps[6].kind
     else {
-        panic!("twelfth step is {:?}", steps[11].kind);
+        panic!("seventh step is {:?}", steps[6].kind);
     };
     assert!(catch.is_none());
-    // start_warmup, however the run ended.
+    // start_warmup, however the run ended, a failed start included.
     assert_eq!(finally.as_ref().unwrap().len(), 1);
-    // LST read, set, the zenith slew, tracking off, the filter plan, the
-    // filter budget, the report set, the outcome log, the optional park.
-    assert_eq!(body.len(), 9);
-    assert_eq!(body[2].id.as_deref(), Some("point-at-zenith"));
+    // The start (the cover's read and its open, unpark, tracking on,
+    // start_cooldown), then the LST read, set, the zenith slew, tracking
+    // off, the filter plan, the filter budget, the report set, the
+    // outcome log, the optional park.
+    assert_eq!(body.len(), 14);
+    assert_eq!(body[0].id.as_deref(), Some("read-cover"));
+    assert_eq!(body[1].id.as_deref(), Some("open-cover"));
+    assert_eq!(body[7].id.as_deref(), Some("point-at-zenith"));
 
     // The filter-plan loop: a `while` mode over the array parameter with
     // a literal budget.
-    let filter_plan = &body[4];
+    let filter_plan = &body[9];
     assert_eq!(filter_plan.id.as_deref(), Some("filter-plan"));
     let InstructionKind::Repeat(outer) = &filter_plan.kind else {
         panic!("filter-plan is {:?}", filter_plan.kind);
@@ -298,8 +299,8 @@ fn test_golden_document_builds_the_expected_tree() {
     assert_eq!(get_info.tool, "get_camera_info");
     assert!(matches!(get_info.args["camera_id"], ArgValue::Expr(_)));
     assert!(get_info.retry.is_none());
-    let InstructionKind::Tool(tracking) = &steps[9].kind else {
-        panic!("tenth step is {:?}", steps[9].kind);
+    let InstructionKind::Tool(tracking) = &body[3].kind else {
+        panic!("the try's fourth step is {:?}", body[3].kind);
     };
     assert_eq!(tracking.tool, "set_tracking");
     assert!(matches!(tracking.args["enabled"], ArgValue::Literal(_)));

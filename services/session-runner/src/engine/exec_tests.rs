@@ -2954,9 +2954,9 @@ async fn test_golden_deep_sky_opens_a_cover_it_cannot_read_once_and_goes_on() {
 #[tokio::test]
 async fn test_golden_deep_sky_fails_before_the_unpark_when_a_closed_cover_will_not_open() {
     // Every frame through a closed cover would be dark: three attempts
-    // 30 s apart, then the run warms the camera and fails with the mount
-    // still parked. A resume's earlier start began the cooldown, and a
-    // safety pause runs no finally, so this warm-up is the only one.
+    // 30 s apart, then the run fails with the mount still parked, and the
+    // try's finally warms the camera, which a resume's earlier start may
+    // have cooled.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let stuck = || Err(ToolCallError::Failed("cover did not open".to_owned()));
     let tools = cover_tools(Ok(cover_state("Closed")), vec![stuck(), stuck(), stuck()]);
@@ -2965,7 +2965,8 @@ async fn test_golden_deep_sky_fails_before_the_unpark_when_a_closed_cover_will_n
     let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &clock).await;
 
     let error = failure(outcome);
-    assert_eq!(error.instruction_id.as_deref(), Some("cover-will-not-open"));
+    assert_eq!(error.instruction_id.as_deref(), Some("open-cover-call"));
+    assert_eq!(error.tool.as_deref(), Some("open_cover"));
     assert!(error.message.contains("cover did not open"), "{error:?}");
     // The meridian poll trigger reads on its interval, which the
     // backoffs pass; a read moves nothing.
@@ -3034,6 +3035,57 @@ async fn test_golden_sky_flat_opens_a_closed_cover_before_it_unparks() {
     assert_eq!(
         calls_to(&tools, "open_cover"),
         vec![json!({ "train_id": "main" })]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_start_whose_unpark_fails_warms_the_camera() {
+    // A resume's earlier start may have begun the cooldown, and a safety
+    // pause runs no finally: the start's own steps sit in the try whose
+    // finally warms the camera, so a start that fails warms it too.
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "get_train_info" => Ok(main_train_info()),
+        "unpark" => Err(ToolCallError::Failed("the mount refused".to_owned())),
+        "start_warmup" => Ok(json!({})),
+        "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &MockClock::new()).await;
+
+    assert_eq!(failure(outcome).tool.as_deref(), Some("unpark"));
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_train_info", "unpark", "start_warmup"],
+        "the failed start warms the camera"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_a_start_whose_cooldown_fails_warms_the_camera() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({}));
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "get_train_info" => Ok(json!({ "train_id": "main", "camera_id": "cam" })),
+        "get_camera_info" => Ok(json!({
+            "camera_id": "cam",
+            "max_adu": 65535,
+            "exposure_min": "1ms",
+            "exposure_max": "60s"
+        })),
+        "start_cooldown" => Err(ToolCallError::Failed("the cooler refused".to_owned())),
+        "unpark" | "set_tracking" | "start_warmup" => Ok(json!({ "status": "ok" })),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(failure(outcome).tool.as_deref(), Some("start_cooldown"));
+    assert_eq!(
+        tools.call_names().last().map(String::as_str),
+        Some("start_warmup"),
+        "the failed start warms the camera"
     );
 }
 

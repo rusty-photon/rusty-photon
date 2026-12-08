@@ -685,96 +685,77 @@
         ]
       },
       {
-        "id": "read-cover",
+        "id": "imaging",
         "try": [
           {
-            "tool": "get_train_info",
-            "args": { "train_id": { "$expr": "params.train_id" } }
-          },
-          {
-            "if": "has(result.calibrator_id)",
-            "then": [
-              {
-                "tool": "get_cover_state",
-                "args": { "train_id": { "$expr": "params.train_id" } }
-              },
-              { "set": { "session.cover_state": "result.cover_state" } }
-            ],
-            "else": [{ "set": { "session.cover_state": "'none'" } }]
-          }
-        ],
-        "catch": [
-          { "set": { "session.cover_state": "'unreadable'" } },
-          {
-            "log": {
-              "level": "info",
-              "message": "the train's cover could not be read; opening it once and going on",
-              "values": { "error": "error.message" }
-            }
-          }
-        ]
-      },
-      {
-        "id": "open-cover",
-        "if": "session.cover_state == 'unreadable'",
-        "then": [
-          {
+            "id": "read-cover",
             "try": [
               {
-                "tool": "open_cover",
+                "tool": "get_train_info",
                 "args": { "train_id": { "$expr": "params.train_id" } }
+              },
+              {
+                "if": "has(result.calibrator_id)",
+                "then": [
+                  {
+                    "tool": "get_cover_state",
+                    "args": { "train_id": { "$expr": "params.train_id" } }
+                  },
+                  { "set": { "session.cover_state": "result.cover_state" } }
+                ],
+                "else": [{ "set": { "session.cover_state": "'none'" } }]
               }
             ],
             "catch": [
+              { "set": { "session.cover_state": "'unreadable'" } },
               {
                 "log": {
                   "level": "info",
-                  "message": "open_cover failed on a cover that could not be read; the run goes on",
+                  "message": "the train's cover could not be read; opening it once and going on",
                   "values": { "error": "error.message" }
                 }
               }
             ]
-          }
-        ],
-        "else": [
+          },
           {
-            "if": "session.cover_state != 'none' && session.cover_state != 'Open' && session.cover_state != 'NotPresent'",
+            "id": "open-cover",
+            "if": "session.cover_state == 'unreadable'",
             "then": [
               {
                 "try": [
+                  {
+                    "tool": "open_cover",
+                    "args": { "train_id": { "$expr": "params.train_id" } }
+                  }
+                ],
+                "catch": [
+                  {
+                    "log": {
+                      "level": "info",
+                      "message": "open_cover failed on a cover that could not be read; the run goes on",
+                      "values": { "error": "error.message" }
+                    }
+                  }
+                ]
+              }
+            ],
+            "else": [
+              {
+                "if": "session.cover_state != 'none' && session.cover_state != 'Open' && session.cover_state != 'NotPresent'",
+                "then": [
                   {
                     "id": "open-cover-call",
                     "tool": "open_cover",
                     "args": { "train_id": { "$expr": "params.train_id" } },
                     "retry": { "max_attempts": 3, "backoff": "30s" }
                   }
-                ],
-                "catch": [
-                  {
-                    "try": [{ "tool": "start_warmup", "args": {} }],
-                    "catch": [
-                      {
-                        "log": {
-                          "level": "info",
-                          "message": "start_warmup failed after the cover would not open",
-                          "values": { "error": "error.message" }
-                        }
-                      }
-                    ]
-                  },
-                  { "id": "cover-will-not-open", "fail": { "message": "error.message" } }
                 ]
               }
             ]
-          }
-        ]
-      },
-      { "tool": "unpark", "args": {} },
-      { "tool": "set_tracking", "args": { "enabled": true } },
-      { "tool": "start_cooldown", "args": {} },
-      {
-        "id": "imaging",
-        "try": [
+          },
+          { "tool": "unpark", "args": {} },
+          { "tool": "set_tracking", "args": { "enabled": true } },
+          { "tool": "start_cooldown", "args": {} },
           {
             "id": "dispatch",
             "repeat": { "while": "session.session_over != true", "max_iterations": 20000 },
