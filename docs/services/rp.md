@@ -7870,9 +7870,16 @@ The planner's two knobs live in the `planner` block of rp's config:
 Each is a number of degrees in [−90, 90]; anything else, a number out
 of range or a value that is not a number, fails startup naming the key.
 A brighter limit suits a rig that can image in twilight: −12 starts a
-narrowband rig at the end of nautical twilight. A limit of 90 turns the
-Sun limit off, since no Sun altitude exceeds it; a target-less answer is
-then `AllBelowMinAltitude` at any time of day, unless every goal is met.
+narrowband rig at the end of nautical twilight. A rig far from the
+equator needs one in summer. Poleward of about 48.5° latitude, the Sun
+stays above −18° all night for a stretch around the summer solstice
+(at 51°, from about late May to late July). On those nights the default
+answers `WaitForTwilight` until the Sun's lowest point near local
+midnight and `EndOfSession` after it, so the night captures nothing. A
+limit of −12 keeps every night usable up to about 54.5°. A limit of 90
+turns the Sun limit off, since no Sun altitude exceeds it; a
+target-less answer is then `AllBelowMinAltitude` at any time of day,
+unless every goal is met.
 
 > **What `get_next_target` implements.** Five of the six bullets, some
 > in part: the Sun limit and the altitude half of bullet 1 (the
