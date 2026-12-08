@@ -741,10 +741,29 @@
             "if": "session.cover_state != 'none' && session.cover_state != 'Open' && session.cover_state != 'NotPresent'",
             "then": [
               {
-                "id": "open-cover-call",
-                "tool": "open_cover",
-                "args": { "train_id": { "$expr": "params.train_id" } },
-                "retry": { "max_attempts": 3, "backoff": "30s" }
+                "try": [
+                  {
+                    "id": "open-cover-call",
+                    "tool": "open_cover",
+                    "args": { "train_id": { "$expr": "params.train_id" } },
+                    "retry": { "max_attempts": 3, "backoff": "30s" }
+                  }
+                ],
+                "catch": [
+                  {
+                    "try": [{ "tool": "start_warmup", "args": {} }],
+                    "catch": [
+                      {
+                        "log": {
+                          "level": "info",
+                          "message": "start_warmup failed after the cover would not open",
+                          "values": { "error": "error.message" }
+                        }
+                      }
+                    ]
+                  },
+                  { "id": "cover-will-not-open", "fail": { "message": "error.message" } }
+                ]
               }
             ]
           }
