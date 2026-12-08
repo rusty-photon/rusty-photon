@@ -6011,6 +6011,10 @@ only how to make it.
    driver whose prediction disagrees with the side it reports would
    otherwise read due again at once and flip back, all night.
 
+Each read the flip makes, in step 4 and here, is tried up to three
+times, 100 ms apart, before it fails the flip: one read a busy link
+misses is not a flip that failed.
+
 `meridian_flip_complete {side_of_pier, method, ra, dec}` ends a flip
 that happened, and the watch is idle again. Every other ending —
 the driver keeps its side and cannot set it, the move failed or ran

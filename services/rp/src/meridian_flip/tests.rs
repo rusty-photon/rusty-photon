@@ -446,6 +446,8 @@ struct FlipMount {
     tracking: bool,
     side_not_implemented: bool,
     fail_at_park: bool,
+    /// The next this many `side_of_pier()` reads fail.
+    side_read_failures: AtomicU32,
     /// `slewing()` answers `true` forever.
     stuck_slewing: bool,
     side: Mutex<PierSide>,
@@ -469,6 +471,7 @@ impl FlipMount {
             tracking: true,
             side_not_implemented: false,
             fail_at_park: false,
+            side_read_failures: AtomicU32::new(0),
             stuck_slewing: false,
             side: Mutex::new(PierSide::West),
             ra: Mutex::new((lst - hour_angle).rem_euclid(24.0)),
@@ -578,6 +581,13 @@ impl Telescope for FlipMount {
     async fn side_of_pier(&self) -> ASCOMResult<PierSide> {
         if self.side_not_implemented {
             return Err(ASCOMError::NOT_IMPLEMENTED);
+        }
+        if self
+            .side_read_failures
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ASCOMError::invalid_operation("side_of_pier read failed"));
         }
         Ok(self.current_side())
     }
@@ -797,6 +807,56 @@ async fn an_hour_angle_driver_is_flipped_by_a_slew() {
     assert_eq!(complete.operation_id.as_deref(), Some("op-1"));
     assert_eq!(complete.payload["side_of_pier"], "east");
     assert_eq!(complete.payload["method"], "slew");
+}
+
+#[tokio::test]
+async fn a_flip_that_misses_a_read_after_the_move_still_completes() {
+    let mount = FlipMount::west_at(Driver::HourAngle, 0.05);
+    mount.side_read_failures.store(2, Ordering::SeqCst);
+    let mut rig = acknowledged(mount, None);
+    run_flip(
+        &rig.ctx,
+        &rig.flip,
+        Side::West,
+        "op-10",
+        Utc::now(),
+        &Cancel::never(),
+    )
+    .await;
+
+    assert_eq!(rig.flip.state(), FlipState::Idle);
+    let events = drain(&mut rig.events);
+    assert_eq!(events.last().unwrap().event, "meridian_flip_complete");
+}
+
+#[tokio::test]
+async fn a_flip_whose_reads_keep_failing_after_the_move_fails() {
+    let mount = FlipMount::west_at(Driver::HourAngle, 0.05);
+    mount
+        .side_read_failures
+        .store(FLIP_READ_ATTEMPTS, Ordering::SeqCst);
+    let mut rig = acknowledged(mount, None);
+    run_flip(
+        &rig.ctx,
+        &rig.flip,
+        Side::West,
+        "op-11",
+        Utc::now(),
+        &Cancel::never(),
+    )
+    .await;
+
+    assert_eq!(rig.flip.state(), FlipState::Failed);
+    let events = drain(&mut rig.events);
+    let failed = events.last().unwrap();
+    assert_eq!(failed.event, "meridian_flip_failed");
+    assert!(
+        failed.payload["error"]
+            .as_str()
+            .unwrap()
+            .contains("SideOfPier read failed"),
+        "{failed:?}"
+    );
 }
 
 #[tokio::test]

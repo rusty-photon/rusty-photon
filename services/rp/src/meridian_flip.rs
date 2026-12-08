@@ -39,6 +39,14 @@ const READ_BOUND: Duration = Duration::from_secs(5);
 /// moves the mount regardless — the bound the safety stop uses.
 const STOP_GUIDING_BOUND: Duration = Duration::from_secs(15);
 
+/// How many times the flip tries one of its reads before the read fails
+/// the flip: a mount that misses one read is not one whose flip failed,
+/// as the flip's `Slewing` poll tolerates a transient error too.
+const FLIP_READ_ATTEMPTS: u32 = 3;
+
+/// The pause between two tries of one of the flip's reads.
+const FLIP_READ_RETRY_PAUSE: Duration = Duration::from_millis(100);
+
 /// The flip's floor deadline, as a park's (rp.md § Event Envelope).
 const MIN_FLIP_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -634,6 +642,26 @@ async fn must<T>(
         .map_err(|e| format!("{what} read failed: {e}"))
 }
 
+/// One of the flip's reads, tried up to [`FLIP_READ_ATTEMPTS`] times.
+async fn retried<T, F, Fut>(mut read: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut attempt = 1;
+    loop {
+        match read().await {
+            Ok(value) => return Ok(value),
+            Err(e) if attempt >= FLIP_READ_ATTEMPTS => return Err(e),
+            Err(e) => {
+                debug!(attempt, error = %e, "a read of the flip failed; trying again");
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(FLIP_READ_RETRY_PAUSE).await;
+            }
+        }
+    }
+}
+
 /// What `DestinationSideOfPier` says, `NOT_IMPLEMENTED` and `Unknown` as
 /// [`Prediction::CannotPredict`].
 fn prediction_of(answer: ASCOMResult<PierSide>) -> Result<Prediction, ASCOMError> {
@@ -830,13 +858,13 @@ async fn flip_mount(
         .with_deadlines(predicted_ms, max_ms),
     );
 
-    let ra = must("RightAscension", mount.right_ascension()).await?;
-    let dec = must("Declination", mount.declination()).await?;
-    let prediction = predict(mount.as_ref(), ra, dec).await?;
+    let ra = retried(|| must("RightAscension", mount.right_ascension())).await?;
+    let dec = retried(|| must("Declination", mount.declination())).await?;
+    let prediction = retried(|| predict(mount.as_ref(), ra, dec)).await?;
     let can_set_pier_side = if prediction == Prediction::Side(to) {
         false
     } else {
-        must("CanSetPierSide", mount.can_set_pier_side()).await?
+        retried(|| must("CanSetPierSide", mount.can_set_pier_side())).await?
     };
     let method = choose_method(from, prediction, can_set_pier_side)?;
     // The unsafe transition may have cancelled the flip while it stopped
@@ -888,10 +916,10 @@ async fn flip_mount(
         }
     }
 
-    let reported = reported_side(mount.as_ref()).await?;
-    let ra = must("RightAscension", mount.right_ascension()).await?;
-    let dec = must("Declination", mount.declination()).await?;
-    let prediction = predict(mount.as_ref(), ra, dec).await?;
+    let reported = retried(|| reported_side(mount.as_ref())).await?;
+    let ra = retried(|| must("RightAscension", mount.right_ascension())).await?;
+    let dec = retried(|| must("Declination", mount.declination())).await?;
+    let prediction = retried(|| predict(mount.as_ref(), ra, dec)).await?;
     verify(to, reported, prediction)?;
     Ok(Flipped {
         side: to,
