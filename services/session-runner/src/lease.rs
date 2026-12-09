@@ -91,6 +91,9 @@ pub enum Renewed {
 /// The night's lease or a run's own.
 pub struct HeldLease {
     state: Mutex<LeaseState>,
+    /// How many of the lease's ids `rp` has refused as ended at its
+    /// unsafe transition, watched by the run that works under it.
+    unsafe_ends: tokio::sync::watch::Sender<u64>,
     persist: Persist,
     /// Held while the lease is taken again, so two calls that meet its
     /// end at once take it once.
@@ -105,10 +108,8 @@ struct LeaseState {
     dead: Option<(String, String)>,
     /// Why the lease ended for good, once it has.
     ended: Option<String>,
-    /// How many of the lease's ids `rp` has refused as ended at its
-    /// unsafe transition, and the last such id, so the refusals a call
-    /// and a renewal both meet count once.
-    unsafe_ends: u64,
+    /// The last id `rp` refused as ended at its unsafe transition, so the
+    /// refusals a call and a renewal both meet count once.
     last_unsafe_end: Option<String>,
 }
 
@@ -123,9 +124,9 @@ impl HeldLease {
                 id,
                 dead: None,
                 ended: None,
-                unsafe_ends: 0,
                 last_unsafe_end: None,
             }),
+            unsafe_ends: tokio::sync::watch::Sender::new(0),
             persist,
             acquiring: tokio::sync::Mutex::new(()),
         })
@@ -186,7 +187,14 @@ impl HeldLease {
     /// Behavior).
     #[must_use]
     pub fn unsafe_transitions(&self) -> u64 {
-        self.state().unsafe_ends
+        *self.unsafe_ends.borrow()
+    }
+
+    /// A watch on [`Self::unsafe_transitions`], which changes as `rp`
+    /// tells of each transition.
+    #[must_use]
+    pub fn watch_unsafe_transitions(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.unsafe_ends.subscribe()
     }
 
     /// Count `rp`'s refusal of `id` for `why` when the unsafe transition
@@ -198,7 +206,7 @@ impl HeldLease {
         let mut state = self.state();
         if state.last_unsafe_end.as_deref() != Some(id) {
             state.last_unsafe_end = Some(id.to_owned());
-            state.unsafe_ends = state.unsafe_ends.saturating_add(1);
+            self.unsafe_ends.send_modify(|n| *n = n.saturating_add(1));
             debug!(holder = %state.terms.holder, "rp's unsafe transition ended the train lease");
         }
     }
@@ -541,8 +549,8 @@ impl<'a, C> LeasedClient<'a, C> {
 }
 
 impl<C: ToolClient + Sync> ToolClient for LeasedClient<'_, C> {
-    fn unsafe_transitions(&self) -> u64 {
-        self.lease.unsafe_transitions()
+    fn unsafe_transitions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.lease.watch_unsafe_transitions())
     }
 
     async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
@@ -765,9 +773,9 @@ mod tests {
 
         // The renewal and the call meet the same transition's refusal.
         held.renew(&rp).await;
-        assert_eq!(client.unsafe_transitions(), 1);
+        assert_eq!(held.unsafe_transitions(), 1);
         client.call("capture", Map::new()).await.unwrap();
-        assert_eq!(client.unsafe_transitions(), 1);
+        assert_eq!(held.unsafe_transitions(), 1);
 
         // The lease taken again meets the next transition.
         let fresh = held.id().unwrap();
@@ -780,7 +788,7 @@ mod tests {
             )),
         );
         held.renew(&rp).await;
-        assert_eq!(client.unsafe_transitions(), 2);
+        assert_eq!(held.unsafe_transitions(), 2);
     }
 
     #[tokio::test]
@@ -797,7 +805,7 @@ mod tests {
 
         night.call("capture", Map::new()).await.unwrap();
 
-        assert_eq!(run.unsafe_transitions(), 1);
+        assert_eq!(*run.unsafe_transitions().unwrap().borrow(), 1);
     }
 
     #[tokio::test]
@@ -819,7 +827,7 @@ mod tests {
         held.renew(&rp).await;
         client.call("capture", Map::new()).await.unwrap();
 
-        assert_eq!(client.unsafe_transitions(), 0);
+        assert_eq!(held.unsafe_transitions(), 0);
     }
 
     #[tokio::test]

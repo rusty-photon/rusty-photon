@@ -1,11 +1,13 @@
-//! Dusk (design § Night Schedule → A night, steps 1 to 5, and
-//! § Restarts, cases 4 and 5).
+//! A session's start (design § Night Schedule → A night, steps 1 to 5,
+//! § Sessions, and § Restarts, cases 4 and 5): dusk's, and that of each
+//! later session after an end.
 //!
-//! Dusk waits for the roof to read safe and for the run slot, then holds
-//! the slot through the power-up: it records the daily outputs that do
-//! not read on, warms any cooler that runs on a daily output, has `rp`
-//! power the rig up, checks each camera for a wedge and cycles a wedged
-//! camera's outputs once, opens the covers and starts the cooldown.
+//! The start waits for the roof to read safe and for the run slot, then
+//! holds the slot through the power-up: it records the daily outputs
+//! that do not read on, warms any cooler that runs on a daily output,
+//! has `rp` power the rig up, checks each camera for a wedge and cycles
+//! a wedged camera's outputs once, opens the covers and starts the
+//! cooldown.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -42,8 +44,8 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// that stays shut, or a slot an operator's run holds, until dawn
     /// powers nothing and starts no run.
     pub(super) async fn dusk(&mut self, ahead: NightWindow, mut state: NightState) -> Duration {
-        if state.phase != Phase::Dusk {
-            state.phase = Phase::Dusk;
+        if state.phase != Phase::Waiting {
+            state.phase = Phase::Waiting;
             self.save(&state).await;
         }
         info!(night = %ahead.night, "dusk: waiting for the roof to read safe");
@@ -158,8 +160,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         let dawn = ahead.dawn;
         // No run starts before phase `runs`: an index past the list here
         // is an earlier power-up's, refused as a whole, and this one may
-        // go through.
-        state.next_run = 0;
+        // go through. An index inside it is a later session's, which goes
+        // on from the run an end stopped.
+        if state.next_run >= self.night.runs.len() {
+            state.next_run = 0;
+        }
         let map = self.power_map(dawn).await;
         if first {
             state.outputs_off_before_dusk = map
@@ -543,7 +548,7 @@ mod tests {
 
         schedule.tick().await;
         assert!(h.clock.now() >= at(24, 14) + chrono::TimeDelta::minutes(31));
-        assert_eq!(state(&h).phase, Phase::Dusk);
+        assert_eq!(state(&h).phase, Phase::Waiting);
         assert_eq!(h.rp.called("power_up"), 0);
         assert!(!h.slot.held.load(Ordering::SeqCst));
 
@@ -632,7 +637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_power_up_refused_as_a_whole_leaves_the_night_without_its_runs() {
+    async fn a_power_up_refused_as_a_whole_ends_the_session_without_its_runs() {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
         h.rp.rig.lock().unwrap().power_up_refused = true;
         let mut schedule = h.schedule();
@@ -646,11 +651,15 @@ mod tests {
             0,
             "the panel's output reads off: no power to open with"
         );
-        assert_eq!(h.rp.called("start_cooldown"), 1, "the night goes on");
+        assert_eq!(h.rp.called("start_cooldown"), 1, "the start goes on");
         assert_eq!(h.slot.sessions(), Vec::<String>::new());
-        assert!(
-            h.slot.held.load(Ordering::SeqCst),
-            "no run to start: the schedule keeps the slot until dawn"
+        assert_eq!(h.rp.called("start_warmup"), 1, "the session ended");
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
+        assert!(!h.slot.held.load(Ordering::SeqCst));
+        assert_eq!(
+            h.rp.called("power_up"),
+            1,
+            "no run is left: no other session starts"
         );
     }
 
@@ -663,6 +672,8 @@ mod tests {
         let mut restarted = state(&h);
         assert_eq!(restarted.next_run, 1, "no run is left to start");
 
+        // A restart in the middle of the camera check, as if the end had
+        // not run.
         h.rp.rig.lock().unwrap().power_up_refused = false;
         restarted.phase = Phase::CameraCheck;
         h.status.publish(restarted);
@@ -841,7 +852,7 @@ mod tests {
     async fn a_restart_in_phase_dusk_goes_back_to_the_safety_wait() {
         let h = at_dusk();
         let mut dusk = done_up_to(23);
-        dusk.phase = Phase::Dusk;
+        dusk.phase = Phase::Waiting;
         h.status.publish(dusk);
         h.rp.rig.lock().unwrap().unsafe_reads = 1;
         let mut schedule = h.schedule();

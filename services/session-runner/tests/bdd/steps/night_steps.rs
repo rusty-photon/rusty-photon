@@ -292,6 +292,22 @@ async fn starts_with_night_run_twice(world: &mut SessionRunnerWorld, workflow: S
     start_session_runner_service_with(world, night).await;
 }
 
+#[when(
+    expr = "session-runner starts with a night block that runs {string} with secure_after {string}"
+)]
+async fn starts_with_night_run_secured_after(
+    world: &mut SessionRunnerWorld,
+    workflow: String,
+    secure_after: String,
+) {
+    let night = json!({ "night": {
+        "settle": "1s",
+        "secure_after": secure_after,
+        "runs": [ { "workflow": workflow } ],
+    } });
+    start_session_runner_service_with(world, night).await;
+}
+
 #[then(expr = "the stub power box's {string} output should go on")]
 async fn output_goes_on(world: &mut SessionRunnerWorld, output: String) {
     let stub = world.power_box.as_ref().expect("a stub power box runs");
@@ -336,6 +352,78 @@ async fn night_run_completes(world: &mut SessionRunnerWorld, workflow: String, i
             tokio::time::Instant::now() < deadline,
             "no run of {workflow} completed under {session_id} within {DUSK_BUDGET:?}; \
              the night reads {night}; the runs read {runs}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The runs `GET /runs` lists under the session id of the night's run at
+/// `index`, with the night and the whole list for a failure's message.
+async fn night_runs_at(world: &SessionRunnerWorld, index: usize) -> (Vec<Value>, Value, Value) {
+    let night = get_night(world).await;
+    let session_id = format!("night-{}-{index}", night["night"].as_str().unwrap_or(""));
+    let runs: Value = reqwest::get(format!("{}/runs", world.session_runner_url()))
+        .await
+        .expect("GET /runs failed")
+        .json()
+        .await
+        .expect("GET /runs answers JSON");
+    let at_index = runs
+        .as_array()
+        .expect("GET /runs answers a list")
+        .iter()
+        .filter(|r| r["session_id"] == json!(session_id))
+        .cloned()
+        .collect();
+    (at_index, night, runs)
+}
+
+#[then(
+    expr = "the night's run of {string} should be running under the session id of its night and index {int}"
+)]
+async fn night_run_running(world: &mut SessionRunnerWorld, workflow: String, index: usize) {
+    let deadline = tokio::time::Instant::now() + DUSK_BUDGET;
+    loop {
+        let (at_index, night, runs) = night_runs_at(world, index).await;
+        if at_index
+            .iter()
+            .any(|r| r["workflow"] == json!(workflow) && r["state"] == json!("running"))
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no run of {workflow} ran at index {index} within {DUSK_BUDGET:?}; \
+             the night reads {night}; the runs read {runs}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[then(
+    expr = "the night's run of {string} should have started {int} times under the session id of its night and index {int}"
+)]
+async fn night_run_started_times(
+    world: &mut SessionRunnerWorld,
+    workflow: String,
+    times: usize,
+    index: usize,
+) {
+    let deadline = tokio::time::Instant::now() + DUSK_BUDGET;
+    loop {
+        let (at_index, night, runs) = night_runs_at(world, index).await;
+        let started = at_index
+            .iter()
+            .filter(|r| r["workflow"] == json!(workflow))
+            .count();
+        if started >= times {
+            assert_eq!(started, times, "the runs read {runs}");
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{workflow} started {started} times at index {index}, not {times}, within \
+             {DUSK_BUDGET:?}; the night reads {night}; the runs read {runs}"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

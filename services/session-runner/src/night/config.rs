@@ -38,6 +38,10 @@ pub struct NightConfig {
     /// its power-up.
     #[serde(default = "default_warmup_timeout", with = "humantime_serde")]
     pub warmup_timeout: Duration,
+    /// How long the night's run stays paused for safety, from its pause,
+    /// before the session ends (design § Sessions).
+    #[serde(default = "default_secure_after", with = "humantime_serde")]
+    pub secure_after: Duration,
     /// The documents the night runs, in order.
     #[serde(default)]
     pub runs: Vec<NightRun>,
@@ -49,6 +53,10 @@ const fn default_settle() -> Duration {
 
 const fn default_warmup_timeout() -> Duration {
     Duration::from_mins(45)
+}
+
+const fn default_secure_after() -> Duration {
+    Duration::from_mins(10)
 }
 
 /// One run of the night, as a `POST /runs` body names it.

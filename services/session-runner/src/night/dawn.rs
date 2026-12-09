@@ -1,11 +1,12 @@
-//! Dawn and the after-dawn checks (design § Night Schedule → A night,
-//! steps 7 and 8, and § The cut rules).
+//! A session's end and the checks after it (design § Night Schedule →
+//! A night, steps 7 and 8, § Sessions, and § The cut rules).
 //!
-//! Dawn ends the active run, warms the cameras, parks the mount, closes
-//! the covers, waits for the coolers to stop and has `rp` cut every daily
-//! output the cut rules allow. The checks that follow look at each output
-//! dawn left on every 5 minutes until the next dusk, and cut it once its
-//! reason has cleared.
+//! The end ends the active run, warms the cameras, parks the mount,
+//! closes the covers, waits for the coolers to stop and has `rp` cut
+//! every daily output the cut rules allow, at dawn and when a session
+//! ends before it. The checks that follow look at each output the end
+//! left on every 5 minutes until the next session's power-up or the next
+//! dusk, and cut it once its reason has cleared.
 //!
 //! The calls to `rp` that dusk shares live here too: the retried call,
 //! the power map, the readings the cut rules take, and the cooler wait.
@@ -21,7 +22,9 @@ use super::clock::NightWindow;
 use super::rules::{
     self, CameraReading, CoverReading, MappedDevice, MappedOutput, ParkReading, Readings, When,
 };
-use super::schedule::{until, NightMemory, RunSlot, Schedule, INITIAL_BACKOFF, MAX_BACKOFF};
+use super::schedule::{
+    until, NightMemory, RunSlot, Schedule, INITIAL_BACKOFF, MAX_BACKOFF, TWILIGHT_RETRY,
+};
 use super::state::{LeftOn, NightState, OutputRef, Phase};
 use crate::engine::{Clock, ToolCallError, ToolClient};
 
@@ -135,31 +138,65 @@ pub(super) fn later(then: DateTime<Utc>, d: Duration) -> DateTime<Utc> {
 }
 
 impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
-    /// Run dawn for `latest`: end the active run, warm the cameras, park,
-    /// close the covers, wait for the coolers, and cut what the rules
-    /// allow. Every step is an ungated tool, retried while `rp` is
-    /// unreachable until `ahead`'s dusk.
+    /// Run dawn's end for `latest`, its steps retried while `rp` is
+    /// unreachable until `ahead`'s dusk, and with nothing left on move
+    /// `night.json` to `ahead`.
     pub(super) async fn dawn(&mut self, latest: NightWindow, ahead: NightWindow) {
-        let deadline = ahead.dusk;
-        let mut state = match self.status.snapshot() {
+        let state = match self.status.snapshot() {
             Some(s) if s.night == latest.night => s,
             _ => NightState::ahead(latest.night, latest.dusk, latest.dawn),
         };
         self.memory = NightMemory::default();
+        let state = self.end_session(state, ahead.dusk, "dawn").await;
+        if state.outputs_left_on.is_empty() {
+            self.keep_on(ahead).await;
+        }
+    }
+
+    /// End the session of the night in progress before its dawn (design
+    /// § Sessions), its steps retried until that dawn, when dawn's end
+    /// takes over. The night keeps its place among its runs.
+    pub(super) async fn end_early(
+        &mut self,
+        night: NightWindow,
+        state: NightState,
+        why: &str,
+    ) -> Duration {
+        let runs_taken_up = self.memory.runs_taken_up;
+        self.memory = NightMemory::default();
+        self.memory.runs_taken_up = runs_taken_up;
+        self.end_session(state, night.dawn, why).await;
+        Duration::ZERO
+    }
+
+    /// A session's end: stop the active run, warm the cameras, park,
+    /// close the covers, wait for the coolers, and cut what the rules
+    /// allow. Every step is an ungated tool, retried while `rp` is
+    /// unreachable until `deadline`. Leaves the night in phase
+    /// `after_end`, and returns its place.
+    async fn end_session(
+        &mut self,
+        mut state: NightState,
+        deadline: DateTime<Utc>,
+        why: &str,
+    ) -> NightState {
         self.status.set_run(None);
         // A comeback counts from this dawn on: one noticed on an earlier
         // day says nothing about the coolers this dawn leaves running.
         self.rp_came_back = false;
         self.rp_was_down = false;
         self.seen_connects = self.connects.load(std::sync::atomic::Ordering::SeqCst);
-        state.phase = Phase::Dawn;
+        state.phase = Phase::End;
+        state.end_began_at = Some(self.clock.now());
+        state.paused_since = None;
         state.outputs_left_on.clear();
         state.covers_to_open.clear();
         self.save(&state).await;
-        info!(night = %latest.night, "dawn: ending the night");
+        let night = state.night;
+        info!(%night, why, "the session ends");
 
         let held = self.end_active_run().await;
-        self.lease_for_dawn(latest.night, deadline).await;
+        self.lease_for_dawn(night, deadline).await;
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;
         self.step("start_warmup", json!({}), deadline).await;
@@ -185,7 +222,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         );
         let running = self.wait_for_coolers(&map, warmed_by).await;
         if !running.is_empty() {
-            warn!(cameras = ?running, "dawn: coolers still run after warmup_timeout; the cut rules hold their outputs");
+            warn!(cameras = ?running, "the end: coolers still run after warmup_timeout; the cut rules hold their outputs");
         }
 
         let candidates: Vec<MapOutput> = self
@@ -196,36 +233,52 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             .collect();
         state.outputs_left_on = self.cut(&candidates, When::Dawn, &state, deadline).await;
         self.release_lease().await;
-        state.phase = Phase::AfterDawn;
+        state.phase = Phase::AfterEnd;
         self.save(&state).await;
         if held {
             self.slot.release();
         }
         self.memory.next_check = Some(later(self.clock.now(), CHECK_EVERY));
         if state.outputs_left_on.is_empty() {
-            info!(night = %latest.night, "dawn: every daily output is off");
-            self.keep_on(ahead).await;
+            info!(%night, "the end: every daily output is off");
         } else {
             info!(
-                night = %latest.night,
+                %night,
                 left_on = state.outputs_left_on.len(),
-                "dawn: done; the outputs left on are checked every 5 minutes until dusk"
+                "the end: done; the outputs left on are checked every 5 minutes"
             );
         }
+        state
     }
 
-    /// The after-dawn checks, when they are due: each output dawn left on
-    /// is cut once its reason has cleared. Returns how long until the next
-    /// pass.
+    /// The checks after dawn's end, when they are due, until `ahead`'s
+    /// dusk; with nothing left on, `night.json` moves to `ahead`.
     pub(super) async fn after_dawn(&mut self, ahead: NightWindow) -> Duration {
+        self.checks_after_end(ahead.dusk, Some(ahead)).await
+    }
+
+    /// The checks after an end, when they are due: each output the end
+    /// left on is cut once its reason has cleared, until `deadline`.
+    /// With nothing left on, `night.json` moves to `move_to` when one is
+    /// given, and otherwise stays on its night until `deadline`. Returns
+    /// how long until the next pass.
+    pub(super) async fn checks_after_end(
+        &mut self,
+        deadline: DateTime<Utc>,
+        move_to: Option<NightWindow>,
+    ) -> Duration {
         let now = self.clock.now();
-        let deadline = ahead.dusk;
         let Some(mut state) = self.status.snapshot() else {
             return Duration::ZERO;
         };
         if state.outputs_left_on.is_empty() {
-            self.keep_on(ahead).await;
-            return Duration::ZERO;
+            return match move_to {
+                Some(ahead) => {
+                    self.keep_on(ahead).await;
+                    Duration::ZERO
+                }
+                None => until(now, deadline).min(TWILIGHT_RETRY),
+            };
         }
         if let Some(next) = self.memory.next_check {
             if now < next {
@@ -267,9 +320,14 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         state.outputs_left_on = left_on;
         self.save(&state).await;
         if state.outputs_left_on.is_empty() {
-            info!("after dawn: every output dawn left on is off");
-            self.keep_on(ahead).await;
-            return Duration::ZERO;
+            info!("after the end: every output it left on is off");
+            return match move_to {
+                Some(ahead) => {
+                    self.keep_on(ahead).await;
+                    Duration::ZERO
+                }
+                None => until(self.clock.now(), deadline).min(TWILIGHT_RETRY),
+            };
         }
         CHECK_EVERY.min(until(self.clock.now(), deadline))
     }
@@ -409,12 +467,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// take the run slot. Whether the slot is held.
     async fn end_active_run(&self) -> bool {
         if let Some(run_id) = self.slot.active_run() {
-            info!(run_id, "dawn: stopping the active run");
+            info!(run_id, "the end: stopping the active run");
             self.slot.stop_run(&run_id);
             let asked = self.clock.now();
             while self.slot.active_run().is_some() {
                 if until(asked, self.clock.now()) >= RUN_END_WAIT {
-                    warn!(run_id, "dawn: the run has not ended 10 minutes after it was stopped; dawn goes on and leaves it to end");
+                    warn!(run_id, "the end: the run has not ended 10 minutes after it was stopped; the end goes on and leaves it to end");
                     return false;
                 }
                 self.clock.sleep(RUN_END_POLL).await;
@@ -862,7 +920,7 @@ mod tests {
             [("Camera Power".into(), "main-cam's cooler is running".into())]
         );
         let state = h.status.snapshot().unwrap();
-        assert_eq!((state.night, state.phase), (date(23), Phase::AfterDawn));
+        assert_eq!((state.night, state.phase), (date(23), Phase::AfterEnd));
         let rig = h.rp.rig.lock().unwrap();
         assert_eq!(rig.output("Mount Power").on, Some(false));
         assert_eq!(rig.output("Camera Power").on, Some(true));

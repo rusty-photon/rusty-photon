@@ -499,6 +499,9 @@ pub struct FakeSlot {
     /// The active run ends after this many more reads of `active_run`;
     /// `None` keeps it until it is stopped.
     pub reads_left: Mutex<Option<u32>>,
+    /// The active run reads paused for safety for this many more reads;
+    /// `u32::MAX` keeps it paused.
+    pub paused_reads: AtomicU32,
 }
 
 impl FakeSlot {
@@ -550,6 +553,17 @@ impl RunSlot for FakeSlot {
         if !self.never_ends.load(Ordering::SeqCst) {
             self.end_active();
         }
+    }
+
+    fn paused_for_safety(&self, run_id: &str) -> bool {
+        if self.active.lock().unwrap().as_deref() != Some(run_id) {
+            return false;
+        }
+        let left = self.paused_reads.load(Ordering::SeqCst);
+        if left != u32::MAX && left > 0 {
+            self.paused_reads.store(left - 1, Ordering::SeqCst);
+        }
+        left > 0
     }
 
     fn hold(&self) -> bool {

@@ -238,7 +238,7 @@ mod tests {
     async fn a_restart_in_phase_dusk_releases_an_id_rp_does_not_hold_and_takes_a_fresh_one() {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]).leased(Some("left"));
         let mut dusk = done_up_to(23);
-        dusk.phase = Phase::Dusk;
+        dusk.phase = Phase::Waiting;
         h.status.publish(dusk);
         let mut schedule = h.schedule();
 
@@ -262,7 +262,7 @@ mod tests {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]).leased(Some("left"));
         h.rp.rig.lock().unwrap().leases.insert("left".into());
         let mut dusk = done_up_to(23);
-        dusk.phase = Phase::Dusk;
+        dusk.phase = Phase::Waiting;
         h.status.publish(dusk);
         let mut schedule = h.schedule();
 
@@ -292,6 +292,12 @@ mod tests {
         assert_eq!(state.covers_to_open, Vec::<String>::new());
         assert_eq!(state.lease_id, None);
         assert!(!h.slot.held.load(Ordering::SeqCst));
+        assert_eq!(state.phase, Phase::AfterEnd);
+        assert_eq!(
+            h.rp.called("start_warmup"),
+            0,
+            "another workflow, or an operator, has the rig: no end until dawn's"
+        );
     }
 
     #[tokio::test]
@@ -351,7 +357,7 @@ mod tests {
     #[tokio::test]
     async fn a_night_left_in_its_dusk_wait_or_an_earlier_nights_checks_does_nothing_once_its_runs_are_removed(
     ) {
-        for (night, phase) in [(23, Phase::Dusk), (22, Phase::AfterDawn)] {
+        for (night, phase) in [(23, Phase::Waiting), (22, Phase::AfterEnd)] {
             let mut h = Harness::new(at(24, 1));
             h.night.runs.clear();
             let h = h.leased(None);

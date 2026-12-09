@@ -10,20 +10,28 @@ use tracing::warn;
 /// The file's name in `state_dir`.
 const FILE_NAME: &str = "night.json";
 
-/// The schedule's phase in its night.
+/// The schedule's phase in its night (design § Restarts). An older
+/// file's `dusk`, `dawn` and `after_dawn` read as `waiting`, `end` and
+/// `after_end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     /// Waiting for dusk.
     Day,
-    /// Dusk's wait for a safe roof and a free run slot.
-    Dusk,
+    /// A session's wait for a safe roof, the lease and a free run slot.
+    #[serde(alias = "dusk")]
+    Waiting,
     PowerUp,
     /// The camera check, the covers and the cooldown.
     CameraCheck,
     Runs,
-    Dawn,
-    AfterDawn,
+    /// A session's end.
+    #[serde(alias = "dawn")]
+    End,
+    /// After an end, with the checks of what it left on: until a night
+    /// with runs left reads the roof safe, or until dawn.
+    #[serde(alias = "after_dawn")]
+    AfterEnd,
 }
 
 /// A power-box output, as the power map names it.
@@ -65,9 +73,16 @@ pub struct NightState {
     /// When dawn called `start_warmup`.
     #[serde(default)]
     pub warmup_started_at: Option<DateTime<Utc>>,
-    /// The outputs dawn left on.
+    /// The outputs the last end left on.
     #[serde(default)]
     pub outputs_left_on: Vec<LeftOn>,
+    /// When the night's run paused for safety, while it stays paused.
+    #[serde(default)]
+    pub paused_since: Option<DateTime<Utc>>,
+    /// When the last end began: a dawn whose end has not begun since is
+    /// still owed.
+    #[serde(default)]
+    pub end_began_at: Option<DateTime<Utc>>,
     /// The id of the night's train lease, from just before its acquire
     /// until its release (design § The night's lease). `GET /night`
     /// never shows it: whoever presents it acts as the lease's holder.
@@ -90,6 +105,8 @@ impl NightState {
             cameras_given_up: Vec::new(),
             warmup_started_at: None,
             outputs_left_on: Vec::new(),
+            paused_since: None,
+            end_began_at: None,
             lease_id: None,
         }
     }
@@ -155,7 +172,7 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 11, 24, 0, 58, 0).unwrap(),
             Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap(),
         );
-        state.phase = Phase::AfterDawn;
+        state.phase = Phase::AfterEnd;
         state.cameras_given_up.push("main-cam".into());
         state.outputs_left_on.push(LeftOn {
             switch_id: "ppba".into(),
@@ -190,12 +207,12 @@ mod tests {
     fn the_phases_serialize_as_the_design_names_them() {
         let names: Vec<_> = [
             Phase::Day,
-            Phase::Dusk,
+            Phase::Waiting,
             Phase::PowerUp,
             Phase::CameraCheck,
             Phase::Runs,
-            Phase::Dawn,
-            Phase::AfterDawn,
+            Phase::End,
+            Phase::AfterEnd,
         ]
         .iter()
         .map(|p| serde_json::to_value(p).unwrap())
@@ -204,14 +221,22 @@ mod tests {
             serde_json::Value::Array(names),
             serde_json::json!([
                 "day",
-                "dusk",
+                "waiting",
                 "power_up",
                 "camera_check",
                 "runs",
-                "dawn",
-                "after_dawn"
+                "end",
+                "after_end"
             ])
         );
+    }
+
+    #[test]
+    fn a_file_written_before_sessions_reads_its_phase_by_its_old_name() {
+        let read = |name: &str| serde_json::from_value::<Phase>(serde_json::json!(name)).unwrap();
+        assert_eq!(read("dusk"), Phase::Waiting);
+        assert_eq!(read("dawn"), Phase::End);
+        assert_eq!(read("after_dawn"), Phase::AfterEnd);
     }
 
     #[test]

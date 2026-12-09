@@ -1,6 +1,6 @@
-//! The schedule's loop: it runs each dusk and the night's runs, each
-//! dawn and the after-dawn checks until the next dusk, and keeps
-//! `night.json` on the night ahead.
+//! The schedule's loop: it runs each night's sessions, each dawn's end
+//! and the checks after it until the next dusk, and keeps `night.json`
+//! on the night ahead.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -50,6 +50,8 @@ pub trait RunSlot: Sync {
     fn runs(&self) -> Vec<KnownRun>;
     /// End a run as `POST /runs/{id}/stop` ends it.
     fn stop_run(&self, run_id: &str);
+    /// Whether the run is paused for safety.
+    fn paused_for_safety(&self, run_id: &str) -> bool;
     /// Take the slot; `false` while a run holds it.
     fn hold(&self) -> bool;
     fn release(&self);
@@ -105,8 +107,6 @@ pub(super) struct NightMemory {
     pub(super) next_cover_retry: Option<DateTime<Utc>>,
     /// The operator's run whose wait has been logged.
     pub(super) logged_wait_for: Option<String>,
-    /// Whether the end of the night's runs has been logged.
-    pub(super) logged_runs_done: bool,
     /// Whether the night ended with its lease (design § The night's
     /// lease → A night that ends).
     pub(super) night_ended: bool,
@@ -245,7 +245,7 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
         // its dusk: its dawn and the checks after it still run, and by
         // night only this night's own.
         let left = self.status.snapshot().filter(|state| {
-            !matches!(state.phase, Phase::Day | Phase::Dusk)
+            !matches!(state.phase, Phase::Day | Phase::Waiting)
                 && (now < ahead.dusk || state.night == ahead.night)
         });
         if self.night.runs.is_empty() && left.is_none() {
@@ -269,7 +269,7 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
                 self.dawn(latest, ahead).await;
                 return Duration::ZERO;
             }
-            if state.is_some_and(|s| s.night == latest.night && s.phase == Phase::AfterDawn) {
+            if state.is_some_and(|s| s.night == latest.night && s.phase == Phase::AfterEnd) {
                 return self.after_dawn(ahead).await;
             }
         }
@@ -278,19 +278,48 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
     }
 
     /// The night between `ahead`'s dusk and its dawn, from wherever
-    /// `night.json` says it is (design § Restarts, cases 2 and 4 to 6).
+    /// `night.json` says it is (design § Restarts, cases 2 to 7).
     async fn night_time(&mut self, ahead: NightWindow) -> Duration {
         let Some(state) = self.status.snapshot().filter(|s| s.night == ahead.night) else {
             return Duration::ZERO;
         };
         match state.phase {
-            Phase::Day | Phase::Dusk => self.dusk(ahead, state).await,
+            Phase::Day | Phase::Waiting => self.dusk(ahead, state).await,
             Phase::PowerUp | Phase::CameraCheck => self.power_up_again(ahead, state).await,
             Phase::Runs => self.runs(ahead, state).await,
-            // A night's dawn and the checks after it come after its dawn.
-            Phase::Dawn | Phase::AfterDawn => {
-                until(self.clock.now(), ahead.dawn).min(TWILIGHT_RETRY)
+            // An end before this night's dawn, cut short by a restart.
+            Phase::End => {
+                self.end_early(ahead, state, "the end cut short by a restart")
+                    .await
             }
+            Phase::AfterEnd => self.between_sessions(ahead, state).await,
+        }
+    }
+
+    /// After an end before dawn (design § Sessions): the checks of what
+    /// it left on while the roof stays shut, and once it reads safe, a
+    /// night with runs left goes on to its next session's wait. A night
+    /// with none left waits for dawn, its checks running meanwhile.
+    async fn between_sessions(&mut self, ahead: NightWindow, mut state: NightState) -> Duration {
+        let runs_left = state.next_run < self.night.runs.len() && !self.memory.night_ended;
+        if runs_left {
+            let safe = self
+                .rp
+                .call("get_safety_status", Map::new())
+                .await
+                .is_ok_and(|status| status.get("overall").and_then(Value::as_str) == Some("safe"));
+            if safe {
+                debug!(night = %ahead.night, "the roof reads safe; the night's next session starts");
+                state.phase = Phase::Waiting;
+                self.save(&state).await;
+                return Duration::ZERO;
+            }
+        }
+        let wait = self.checks_after_end(ahead.dawn, None).await;
+        if runs_left {
+            wait.min(self.safety_poll)
+        } else {
+            wait
         }
     }
 
@@ -371,10 +400,16 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
 }
 
 /// Whether the dawn of `latest` is still owed: nothing shows it done.
-/// A file of an earlier night, or of this night in any phase before
-/// `after_dawn`, owes it; a file moved to a later night shows it done.
+/// A file of an earlier night owes it, and so does one of this night
+/// unless it is past an end that began at or after that dawn (a file in
+/// `after_end` that records no start of its end is an older file, whose
+/// only end is dawn's); a file moved to a later night shows it done.
 fn dawn_owed(latest: NaiveDate, state: Option<&NightState>) -> bool {
-    state.is_none_or(|s| s.night < latest || (s.night == latest && s.phase != Phase::AfterDawn))
+    state.is_none_or(|s| {
+        let dawns_end_done =
+            s.phase == Phase::AfterEnd && s.end_began_at.is_none_or(|began| began >= s.dawn);
+        s.night < latest || (s.night == latest && !dawns_end_done)
+    })
 }
 
 /// How long from `now` until `then`, zero once it has passed.
@@ -402,13 +437,23 @@ mod tests {
             "phase day of the same night"
         );
         let mut dawn = done_up_to(23);
-        dawn.phase = Phase::Dawn;
+        dawn.phase = Phase::End;
         assert!(
             dawn_owed(date(23), Some(&dawn)),
             "a dawn cut short runs again"
         );
         let mut after = done_up_to(23);
-        after.phase = Phase::AfterDawn;
+        after.phase = Phase::AfterEnd;
+        assert!(
+            !dawn_owed(date(23), Some(&after)),
+            "a file from before sessions: its end was dawn's"
+        );
+        after.end_began_at = Some(after.dawn - chrono::TimeDelta::hours(3));
+        assert!(
+            dawn_owed(date(23), Some(&after)),
+            "an end before dawn leaves dawn's owed"
+        );
+        after.end_began_at = Some(after.dawn);
         assert!(!dawn_owed(date(23), Some(&after)));
         assert!(
             !dawn_owed(date(23), Some(&done_up_to(24))),
@@ -451,10 +496,17 @@ mod tests {
             Phase::Runs,
             "a start between dusk and dawn takes the night up at dusk"
         );
+        schedule.tick().await;
+        assert_eq!(h.slot.sessions(), ["night-2026-11-23-0"]);
+        assert_eq!(
+            h.status.snapshot().unwrap().phase,
+            Phase::AfterEnd,
+            "the session ended once its run had"
+        );
         let wait = schedule.tick().await;
-        assert_eq!(h.status.snapshot().unwrap().night, date(23));
-        assert_eq!(wait, Duration::from_mins(31), "until dawn");
-        assert_eq!(h.rp.called("power_down"), 0);
+        let state = h.status.snapshot().unwrap();
+        assert_eq!(state.night, date(23));
+        assert_eq!(wait, until(h.clock.now(), state.dawn), "until dawn");
     }
 
     #[tokio::test]
@@ -465,7 +517,7 @@ mod tests {
             json!({ "kind": "civil", "begin_utc": null, "end_utc": null }),
         );
         let mut after_dawn = done_up_to(23);
-        after_dawn.phase = Phase::AfterDawn;
+        after_dawn.phase = Phase::AfterEnd;
         h.status.publish(after_dawn);
         let mut schedule = h.schedule();
 
@@ -522,7 +574,11 @@ mod tests {
             state.dusk,
             Utc.with_ymd_and_hms(2026, 11, 24, 0, 43, 0).unwrap()
         );
-        assert_eq!(state.phase, Phase::Runs);
+        assert_eq!(
+            state.phase,
+            Phase::AfterEnd,
+            "its last run done, the session ended"
+        );
         assert_eq!(state.cameras_given_up, ["main-cam"]);
         assert_eq!(h.rp.called("power_up"), 0, "dusk did not run again");
         assert_eq!(h.slot.sessions(), ["night-2026-11-23-1"]);

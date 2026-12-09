@@ -1,10 +1,12 @@
-//! The night's runs (design § Night Schedule → A night, step 6, and
-//! § Restarts, case 6).
+//! The night's runs (design § Night Schedule → A night, step 6,
+//! § Sessions, and § Restarts, case 6).
 //!
 //! Each configured run starts in turn under the session id
 //! `night-<date>-<n>`, once the one before it has ended, however it
 //! ended. Meanwhile the covers dusk could not open are tried again every
-//! 5 minutes.
+//! 5 minutes. A run paused for safety for `secure_after` ends the
+//! session, and so does a list with no run left; the run an end stopped
+//! starts again in the next session.
 
 use std::time::Duration;
 
@@ -18,7 +20,7 @@ use super::dusk::COVER_RETRY;
 use super::schedule::{
     until, KnownRun, RunSlot, Schedule, INITIAL_BACKOFF, MAX_BACKOFF, TWILIGHT_RETRY,
 };
-use super::state::NightState;
+use super::state::{NightState, Phase};
 use crate::engine::{Clock, ToolClient};
 use crate::runs::{RunManifest, StartRefused};
 
@@ -32,7 +34,7 @@ fn session_id(night: &NightState, index: usize) -> String {
 }
 
 impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
-    /// The runs phase until the list is done, or until dawn: start each
+    /// The runs phase until the session ends, or until dawn: start each
     /// run in turn and wait for it to end, and try the covers still to
     /// open again meanwhile. Returns how long until the next pass.
     pub(super) async fn runs(&mut self, ahead: NightWindow, mut state: NightState) -> Duration {
@@ -50,33 +52,35 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             self.retry_covers(&mut state, dawn).await;
             if let Some(run_id) = self.status.run() {
                 if self.slot.active_run().as_deref() == Some(run_id.as_str()) {
+                    if self.paused_past_grace(&mut state, &run_id).await {
+                        info!(run_id, "the night's run stayed paused for safety for secure_after; the session ends");
+                        return self
+                            .end_early(ahead, state, "its run stayed paused for safety")
+                            .await;
+                    }
                     self.clock.sleep(RUN_POLL.min(until(now, dawn))).await;
                     continue;
                 }
                 debug!(run_id, "the night's run ended");
                 self.status.set_run(None);
                 state.next_run = state.next_run.saturating_add(1);
+                state.paused_since = None;
                 self.save(&state).await;
             }
             self.end_night_with_its_lease(&mut state).await;
             let Some(run) = self.night.runs.get(state.next_run) else {
-                // With every run refused, the schedule keeps the slot it
-                // held until dawn, unless the night ended with its lease.
-                if self.memory.night_ended && self.slot.held() {
-                    self.slot.release();
+                if self.memory.night_ended {
+                    // Another workflow, or an operator working by hand,
+                    // has the rig: no end runs until dawn's.
+                    if self.slot.held() {
+                        self.slot.release();
+                    }
+                    state.phase = Phase::AfterEnd;
+                    self.save(&state).await;
+                    return until(now, dawn).min(TWILIGHT_RETRY);
                 }
-                if !self.memory.logged_runs_done {
-                    info!(night = %state.night, "the night's runs are done; the schedule waits for dawn");
-                    self.memory.logged_runs_done = true;
-                }
-                let mut wait = until(now, dawn).min(TWILIGHT_RETRY);
-                if let (false, Some(next)) = (
-                    state.covers_to_open.is_empty(),
-                    self.memory.next_cover_retry,
-                ) {
-                    wait = wait.min(until(now, next));
-                }
-                return wait;
+                info!(night = %state.night, "the session has no run left; it ends");
+                return self.end_early(ahead, state, "it has no run left").await;
             };
             if let Some(active) = self.slot.active_run() {
                 if self.memory.logged_wait_for.as_deref() != Some(active.as_str()) {
@@ -113,6 +117,29 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
                     self.save(&state).await;
                 }
             }
+        }
+    }
+
+    /// Whether the night's run has stayed paused for safety for
+    /// `secure_after`, the time since its pause kept in `night.json` so a
+    /// restart counts from the pause.
+    async fn paused_past_grace(&self, state: &mut NightState, run_id: &str) -> bool {
+        let paused = self.slot.paused_for_safety(run_id);
+        match (paused, state.paused_since) {
+            (true, Some(since)) => until(since, self.clock.now()) >= self.night.secure_after,
+            (true, None) => {
+                debug!(run_id, "the night's run paused for safety");
+                state.paused_since = Some(self.clock.now());
+                self.save(state).await;
+                self.night.secure_after.is_zero()
+            }
+            (false, Some(_)) => {
+                debug!(run_id, "the night's run goes on again");
+                state.paused_since = None;
+                self.save(state).await;
+                false
+            }
+            (false, None) => false,
         }
     }
 
@@ -226,6 +253,8 @@ mod tests {
 
     use chrono::TimeDelta;
 
+    use super::super::schedule::KnownRun;
+
     use super::super::state::Phase;
     use super::super::test_rig::{at, date, done_up_to, Harness};
     use super::*;
@@ -303,16 +332,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_run_refused_keeps_the_slot_until_dawn() {
+    async fn every_run_refused_ends_the_session() {
         let h = Harness::with_runs(at(24, 1), &["no_catalog"]);
         h.slot.refused.lock().unwrap().insert("no_catalog".into());
         let mut schedule = h.schedule();
 
         schedule.tick().await;
+        schedule.tick().await;
         let wait = schedule.tick().await;
 
         assert_eq!(h.slot.sessions(), Vec::<String>::new());
-        assert!(h.slot.held.load(Ordering::SeqCst));
+        assert!(!h.slot.held.load(Ordering::SeqCst));
+        assert_eq!(h.rp.called("start_warmup"), 1);
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
         assert_eq!(wait, TWILIGHT_RETRY, "waits for dawn, an hour at a time");
     }
 
@@ -346,66 +378,76 @@ mod tests {
         assert!(h.clock.now() > at(24, 1));
     }
 
+    /// night.json in the runs phase of night 23 with the panel's cover
+    /// still to open, as dusk left it.
+    fn cover_left_to_open(h: &Harness) -> NightState {
+        let mut runs = done_up_to(23);
+        runs.phase = Phase::Runs;
+        runs.covers_to_open = vec!["flat-panel".into()];
+        h.status.publish(runs.clone());
+        runs
+    }
+
     #[tokio::test]
     async fn a_cover_that_failed_to_open_is_tried_again_every_five_minutes() {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
         h.rp.rig.lock().unwrap().opens_fail = true;
         let mut schedule = h.schedule();
+        let mut state = cover_left_to_open(&h);
+        let dawn = state.dawn;
 
-        schedule.tick().await;
-        let wait = schedule.tick().await;
-        assert_eq!(wait, COVER_RETRY, "until the cover's retry");
+        schedule.retry_covers(&mut state, dawn).await;
         assert_eq!(h.rp.called("open_cover"), 1);
+        schedule.retry_covers(&mut state, dawn).await;
+        assert_eq!(h.rp.called("open_cover"), 1, "not again within 5 minutes");
 
-        h.clock.sleep(wait).await;
-        schedule.tick().await;
+        h.clock.sleep(COVER_RETRY).await;
+        schedule.retry_covers(&mut state, dawn).await;
         assert_eq!(h.rp.called("open_cover"), 2);
-        assert_eq!(state(&h).covers_to_open, ["flat-panel"]);
+        assert_eq!(state.covers_to_open, ["flat-panel"]);
 
         h.rp.rig.lock().unwrap().opens_fail = false;
         h.clock.sleep(COVER_RETRY).await;
-        schedule.tick().await;
+        schedule.retry_covers(&mut state, dawn).await;
         assert_eq!(h.rp.called("open_cover"), 3);
-        assert_eq!(state(&h).covers_to_open, Vec::<String>::new());
+        assert_eq!(state.covers_to_open, Vec::<String>::new());
         assert_eq!(h.rp.rig.lock().unwrap().covers["flat-panel"], "Open");
     }
 
     #[tokio::test]
     async fn a_cover_that_reads_open_is_not_opened_again() {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
-        h.rp.rig.lock().unwrap().opens_fail = true;
-        let mut schedule = h.schedule();
-
-        schedule.tick().await;
         h.rp.rig
             .lock()
             .unwrap()
             .covers
             .insert("flat-panel".into(), "Open".into());
-        h.clock.sleep(COVER_RETRY).await;
-        schedule.tick().await;
+        let mut schedule = h.schedule();
+        let mut state = cover_left_to_open(&h);
+        let dawn = state.dawn;
 
-        assert_eq!(h.rp.called("open_cover"), 1);
-        assert_eq!(state(&h).covers_to_open, Vec::<String>::new());
+        schedule.retry_covers(&mut state, dawn).await;
+
+        assert_eq!(h.rp.called("open_cover"), 0);
+        assert_eq!(state.covers_to_open, Vec::<String>::new());
     }
 
     #[tokio::test]
     async fn a_cover_rp_reports_moved_is_left_where_it_is() {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
-        h.rp.rig.lock().unwrap().opens_fail = true;
-        let mut schedule = h.schedule();
-
-        schedule.tick().await;
         h.signals.note(&EngineEvent {
             event: "close_cover_complete".into(),
             payload: json!({ "calibrator_id": "flat-panel", "status": "closed" }),
         });
-        h.clock.sleep(COVER_RETRY).await;
-        schedule.tick().await;
+        let mut schedule = h.schedule();
+        let mut state = cover_left_to_open(&h);
+        let dawn = state.dawn;
 
-        assert_eq!(h.rp.called("open_cover"), 1);
+        schedule.retry_covers(&mut state, dawn).await;
+
+        assert_eq!(h.rp.called("open_cover"), 0);
         assert_eq!(h.rp.called("get_cover_state"), 0);
-        assert_eq!(state(&h).covers_to_open, Vec::<String>::new());
+        assert_eq!(state.covers_to_open, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -554,16 +596,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_the_list_done_an_operators_run_is_not_waited_for() {
+    async fn with_the_list_done_the_session_ends_and_stops_an_operators_run() {
         let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
         left_in_runs(&h, 1);
         h.slot.operator_run("operator-run", u32::MAX);
         let mut schedule = h.schedule();
 
-        let wait = schedule.tick().await;
+        schedule.tick().await;
 
-        assert_eq!(wait, TWILIGHT_RETRY);
-        assert_eq!(h.clock.now(), at(24, 3), "no poll for the operator's run");
+        assert_eq!(*h.slot.stopped.lock().unwrap(), ["operator-run"]);
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
     }
 
     #[tokio::test]
@@ -583,13 +625,143 @@ mod tests {
         h.run_until(&mut schedule, 10, |h| {
             h.status
                 .snapshot()
-                .is_some_and(|s| s.night == date(23) && s.phase == Phase::AfterDawn)
+                .is_some_and(|s| s.night == date(23) && s.phase == Phase::AfterEnd)
         })
         .await;
 
         assert_eq!(*h.slot.stopped.lock().unwrap(), ["run-night-2026-11-23-0"]);
         assert_eq!(h.status.run(), None);
         assert_eq!(state(&h).covers_to_open, Vec::<String>::new());
+    }
+
+    /// A run paused for safety for `secure_after` ends the session: the
+    /// end stops it and keeps its index, the night waits for the roof
+    /// with the end's checks running, and the next session powers the rig
+    /// up again and starts that run again.
+    #[tokio::test]
+    async fn a_run_paused_for_safety_past_secure_after_ends_the_session_and_the_next_starts_it_again(
+    ) {
+        let h = Harness::with_runs(at(24, 1), &["no_catalog", "deep_sky"]);
+        h.slot.refused.lock().unwrap().insert("no_catalog".into());
+        *h.slot.run_reads.lock().unwrap() = Some(u32::MAX);
+        h.slot.paused_reads.store(u32::MAX, Ordering::SeqCst);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await; // dusk
+        schedule.tick().await; // the runs, until the grace runs out
+        assert_eq!(*h.slot.stopped.lock().unwrap(), ["run-night-2026-11-23-1"]);
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
+        assert_eq!(state(&h).next_run, 1, "the stopped run keeps its index");
+        assert_eq!(state(&h).paused_since, None);
+        assert_eq!(h.rp.called("start_warmup"), 1);
+
+        // The roof is shut for two more reads: the night waits for it.
+        h.rp.rig.lock().unwrap().unsafe_reads = 2;
+        h.slot.paused_reads.store(0, Ordering::SeqCst);
+        *h.slot.run_reads.lock().unwrap() = None;
+        let wait = schedule.tick().await;
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
+        assert_eq!(wait, Duration::from_secs(10), "the roof read again soon");
+        schedule.tick().await;
+        schedule.tick().await;
+        assert_eq!(state(&h).phase, Phase::Waiting);
+
+        schedule.tick().await; // the next session's start
+        assert_eq!(h.rp.called("power_up"), 2);
+        assert_eq!(
+            state(&h).next_run,
+            1,
+            "a later session goes on from the run the end stopped"
+        );
+        schedule.tick().await;
+        assert_eq!(h.slot.sessions(), sessions(&[1, 1]));
+    }
+
+    /// The grace counts from the pause: a run that resumes sooner ends
+    /// nothing, and the session goes on.
+    #[tokio::test]
+    async fn a_run_that_resumes_within_secure_after_ends_nothing() {
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]);
+        // Paused for 5 minutes of 5 s polls, then running, then done
+        // after 10 minutes.
+        h.slot.paused_reads.store(60, Ordering::SeqCst);
+        *h.slot.run_reads.lock().unwrap() = Some(120);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+        schedule.tick().await;
+
+        assert_eq!(*h.slot.stopped.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(h.slot.sessions(), sessions(&[0]));
+        assert_eq!(state(&h).next_run, 1, "the run ended on its own");
+    }
+
+    /// The pause is recorded when the run pauses and forgotten when it
+    /// goes on, so a later pause counts its grace afresh.
+    #[tokio::test]
+    async fn a_pause_is_recorded_and_forgotten_once_the_run_goes_on() {
+        let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
+        *h.slot.active.lock().unwrap() = Some("run".into());
+        let schedule = h.schedule();
+        let mut runs = done_up_to(23);
+        runs.phase = Phase::Runs;
+
+        h.slot.paused_reads.store(u32::MAX, Ordering::SeqCst);
+        assert!(!schedule.paused_past_grace(&mut runs, "run").await);
+        assert_eq!(runs.paused_since, Some(at(24, 3)));
+        assert_eq!(h.status.snapshot().unwrap().paused_since, Some(at(24, 3)));
+
+        h.slot.paused_reads.store(0, Ordering::SeqCst);
+        assert!(!schedule.paused_past_grace(&mut runs, "run").await);
+        assert_eq!(runs.paused_since, None);
+    }
+
+    /// A restart counts the grace from the pause `night.json` keeps, not
+    /// from the restart.
+    #[tokio::test]
+    async fn a_restart_counts_the_grace_from_the_recorded_pause() {
+        let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
+        let mut runs = done_up_to(23);
+        runs.phase = Phase::Runs;
+        runs.paused_since = Some(at(24, 3) - TimeDelta::minutes(9));
+        h.status.publish(runs);
+        h.slot.known.lock().unwrap().push(KnownRun {
+            run_id: "resumed".into(),
+            session_id: sessions(&[0])[0].clone(),
+            workflow: "deep_sky".into(),
+            active: true,
+        });
+        *h.slot.active.lock().unwrap() = Some("resumed".into());
+        h.slot.paused_reads.store(u32::MAX, Ordering::SeqCst);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(*h.slot.stopped.lock().unwrap(), ["resumed"]);
+        assert!(
+            state(&h).end_began_at.unwrap() <= at(24, 3) + TimeDelta::minutes(1),
+            "ended a minute after the restart: {:?}",
+            state(&h).end_began_at
+        );
+    }
+
+    /// A restart in the middle of an end before dawn runs it again, then
+    /// goes on as after any end.
+    #[tokio::test]
+    async fn a_restart_in_an_end_before_dawn_runs_the_end_again() {
+        let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
+        let mut end = done_up_to(23);
+        end.phase = Phase::End;
+        h.status.publish(end);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(h.rp.called("start_warmup"), 1);
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
+        assert_eq!(state(&h).next_run, 0, "its run is still to start");
+        schedule.tick().await;
+        assert_eq!(state(&h).phase, Phase::Waiting, "the roof reads safe");
     }
 
     #[tokio::test]
