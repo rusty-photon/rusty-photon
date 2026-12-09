@@ -64,6 +64,7 @@ different session types are different requests, not different services.
   "parameters": { /* declared inputs — see below */ },
   "estimated_duration": "8h",             // optional; advisory, for the document's readers
   "max_duration": "14h",                  // optional; advisory — nothing enforces it
+  "on_unsafe": "pause",                   // optional; "pause" (default) or "continue" — see Safety
   "triggers": [ /* reactive rules — see Triggers */ ],
   "root": { "sequence": [ /* the procedure — see Instructions */ ] }
 }
@@ -74,6 +75,8 @@ different session types are different requests, not different services.
 - `estimated_duration` / `max_duration` are advisory: parsed and
   validated as durations, enforced and reported by nothing. Keep them
   honest for the next reader.
+- `on_unsafe` is how your run reacts to `rp`'s unsafe transition
+  ([Safety](#safety-what-your-document-cannot-do)).
 - Durations everywhere in a document are humantime strings (`"300s"`,
   `"1h30m"`) matching the schema's surface pattern.
 
@@ -492,8 +495,20 @@ On an unsafe transition `rp` — never the document — cancels the
 in-flight call (it fails with `cancelled: safety`), aborts exposures,
 stops guiding, parks the mount, closes every cover, and refuses every
 further gated call with the safety error until conditions are safe
-again. Your document
-experiences this as a **pause**: trigger evaluation stops, the tree
+again. The engine tells your run of the transition even when none of
+its calls failed, a run sitting in a `wait` included, and your document
+chooses what it means with `on_unsafe`:
+
+- `"pause"`, the default, for a document whose frames need the sky. The
+  mount `rp` parked and the cover it closed are no place to take lights,
+  so the run pauses at its next safe point.
+- `"continue"`, for a document of darks, bias and panel flats, which
+  need neither: the run carries on through the spell and can finish. It
+  still pauses if it reaches a call that needs the sky while the roof is
+  shut, since `rp` refuses that call.
+
+A paused document
+experiences the pause as follows: trigger evaluation stops, the tree
 unwinds *without* running `finally` blocks (the run is not over — a
 `finally` that warmed the camera on every passing cloud would
 thermal-cycle the sensor for nothing), the blackboard is kept, and the
@@ -507,17 +522,16 @@ contract takes over. An `rp` outage pauses the same way
 frames need the sky opens its train's cover at every start, an
 idempotent step that every resume re-runs, as both shipped documents do
 ([session-runner.md § `deep_sky.json`](../services/session-runner.md#deep_skyjson-the-night-cycle-document)).
-A run of a night resumes the same way after a short spell. A spell
-that lasts `night.secure_after` ends the night's session instead: the
-night stops your run, at once and without its `finally` blocks when
-the spell has paused it, as it usually has, then warms, parks and powers
-the rig down, and once the roof reads open starts a new session, which
+A run of a night resumes the same way when the roof reads safe within
+`night.secure_after` of its pause. A run paused longer ends the night's
+session instead: the night stops it, at once and without its `finally`
+blocks, then warms, parks and powers the rig down, and once the roof reads open starts a new session, which
 powers the rig up, cools it and starts your run again from its
 beginning, with an empty blackboard
 ([session-runner.md § Sessions](../services/session-runner.md#sessions)).
-A document may subscribe to `safety_changed` to `log`, but by the time
-such a trigger would run, `rp` is refusing the run's calls —
-safety-reaction logic in documents is a smell.
+Choose the reaction with `on_unsafe`, not with triggers: a trigger on
+`safety_changed` may `log`, but pausing and resuming is the engine's,
+and a document that scripts its own would re-implement it.
 
 ## Validation and the authoring loop
 
@@ -636,6 +650,8 @@ Before a document earns a night:
       repeat? (Check every unconditional `set … = 0` and every
       non-idempotent tool call; that's where the bugs live.)
 - [ ] Triggers that must not end the session wrap their bodies in `try`.
+- [ ] `on_unsafe` is `"continue"` only if nothing the document does
+      needs the sky.
 - [ ] The session's outcome is legible from `session.report.*`.
 - [ ] `estimated_duration` / `max_duration` reflect the real session —
       advisory, but the next reader will trust them.

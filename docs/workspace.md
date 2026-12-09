@@ -42,9 +42,10 @@ these away, the decision is wrong.
    standing decision to run every night: power the rig up at dusk once
    the roof reads open, open its covers, cool it and start the configured
    runs; end the session, warming, parking, closing the covers and
-   powering down, at dawn, once its runs are done, or through an unsafe
-   spell that outlasts its grace; and after such a spell, once the roof
-   reads open again, power up, open the covers and cool as at dusk. So all of it runs on
+   powering down, at dawn, once its runs are done, or once an unsafe
+   spell has kept its run paused past its grace; and after such a spell,
+   once the roof reads open again, power up, open the covers and cool as
+   at dusk. So all of it runs on
    the schedule's clock at any time, a start of `session-runner` included
    ([session-runner.md § Night Schedule](services/session-runner.md#night-schedule)).
    A workflow's own cleanup

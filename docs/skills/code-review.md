@@ -135,8 +135,8 @@ record), most productive first:
   everything a night does, from a session's power-up, wedge-retry power
   cycle, covers and cooldown through its runs to its end's warm-up,
   park, covers, power-down and later re-parks, whether dawn, its runs
-  being done or an unsafe spell past its grace ends it — after a start
-  of the service too.
+  being done or an unsafe spell that keeps its run paused past its grace
+  ends it — after a start of the service too.
 - **Races and lifetimes** — guards held across `.await`, detached tasks,
   error paths that skip rollback, missing timeouts; in shell and infra
   state machines too (crash and restart windows).

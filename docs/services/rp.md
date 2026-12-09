@@ -8133,9 +8133,12 @@ On the overall safe → unsafe transition:
    (`get_safety_status`), secure hardware, and spend the hour on darks,
    bias, panel flats and cooling. There is no session to close — the transport is
    session-less (§ [MCP Server](#mcp-server)) and `rp` keeps no record
-   of who is driving; a client's next gated call is refused, and an
-   orchestrator such as `session-runner` pauses its run in-process and
-   waits for the safe transition, keeping its persisted state
+   of who is driving; a client's next gated call is refused, the
+   `safety_changed` event tells every subscriber, and an orchestrator
+   such as `session-runner` reacts as its run's document declares:
+   one that needs the sky pauses in-process and waits for the safe
+   transition, keeping its persisted state, and one of darks or panel
+   flats carries on
    ([session-runner.md § Safety Behavior](session-runner.md#safety-behavior)).
 2. End every [train lease](#train-lease), granted or still being
    acquired: no further call under it is admitted, and its taker

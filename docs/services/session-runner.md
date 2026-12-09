@@ -17,9 +17,9 @@ When its configuration carries a `night` block, `session-runner` also
 runs the rig's night in sessions: a session powers the rig up through
 `rp`, starts the configured documents one after another, and at its end
 ends whatever run is active and powers the rig down. The first starts
-at dusk, and one ends at dawn, once its runs are done, or through an
-unsafe spell that outlasts its grace, after which another starts once
-the roof reads open, each under one train lease on every train and the
+at dusk, and one ends at dawn, once its runs are done, or once an unsafe
+spell has kept its run paused past a grace, after which another starts
+once the roof reads open, each under one train lease on every train and the
 mount ([Night Schedule](#night-schedule)).
 
 ### Tenets
@@ -27,7 +27,9 @@ mount ([Night Schedule](#night-schedule)).
 1. **Documents describe procedure and reaction, never choice or safety.**
    Target/filter selection is delegated to `rp`'s planner tools; safety
    enforcement belongs exclusively to `rp` and cannot be expressed, delayed,
-   or overridden by a document.
+   or overridden by a document. A document declares only how it reacts to
+   `rp`'s unsafe transition (`on_unsafe`), which changes nothing `rp`
+   enforces.
 2. **Position is derived, not stored.** The engine never persists "where it
    is" in the tree. Resume re-executes the document from the root against
    the persisted blackboard and live device state; documents are written
@@ -100,6 +102,7 @@ A workflow document is a single JSON file. Top-level structure:
   },
   "estimated_duration": "8h",
   "max_duration": "12h",
+  "on_unsafe": "pause",
   "triggers": [ /* trigger objects — see Triggers */ ],
   "root": { "sequence": [ /* instructions — see Instructions */ ] }
 }
@@ -111,6 +114,7 @@ A workflow document is a single JSON file. Top-level structure:
 | `name` / `description` | Identification for logs, events, and the run's `outcome` payload on `GET /runs/{id}`. |
 | `parameters` | Declared run parameters. Each has a `type` (`string`, `integer`, `number`, `boolean`, `duration`, `array`), and either `required: true` or a `default`. Values supplied in the `POST /runs` body's `params` are type-checked against the declaration; missing required parameters fail validation before anything runs. Available to expressions as `params.*`. Names beginning with `_` are reserved for the engine — declaring one is a validation error. An `array` parameter is an opaque JSON array in v1 — no element shape is declared, so element errors surface as loud expression errors at run time (see [Limits of format version 1](#limits-of-format-version-1)). Durations stay humantime strings — expressions read them via `seconds()`. |
 | `estimated_duration` / `max_duration` | Advisory run-length estimates for the document's readers (humantime strings). Optional; parsed and validated, enforced by nothing. |
+| `on_unsafe` | How the run reacts to `rp`'s unsafe transition: `pause` (the default), for a document whose frames need the sky, or `continue`, for one of darks, bias and panel flats. Optional ([Safety Behavior](#safety-behavior)). |
 | `triggers` | Document-global reactive rules, evaluated alongside the procedure tree. |
 | `root` | The procedure tree — conventionally a `sequence` container, though any instruction is structurally valid as the root. |
 
@@ -764,20 +768,31 @@ the sky is gated for its call: a `Light`, and a `Flat` or an untyped
 capture that names no panel as its `light_source` (per `rp.md`
 § Safety and § Capture Tool Details). Ungated calls — reads, `park`,
 `close_cover`, a dark-frame or panel-flat `capture` — keep answering,
-and one in flight runs to its end, so a run of darks or panel flats
-carries on through the transition. The transition ends the run's lease,
-and the run takes it again at its next call, which goes on
+and one in flight runs to its end. The transition ends the run's lease,
+and the run takes it again at its next call
 ([The run's lease](#the-runs-lease)).
-There is no MCP session to terminate — the transport is session-less
-— so the engine sees a safety stop as two signals: the
-in-flight call fails with `cancelled: safety`, and its next gated call
-or sky capture fails with the safety error. Both are the engine's
-**safety pause**.
-Because `rp` refuses the next sky capture, a run
-pauses wherever the transition lands, between two frames as well as
-during one: `deep_sky.json`'s capture loop calls only ungated tools
-between frames and still pauses at its next frame, and so does
-`sky_flat.json`'s.
+
+There is no MCP session to terminate — the transport is session-less —
+so `rp` notifies the run instead, and the engine passes the transition
+to it whether or not a call of its failed: the `safety_changed` event
+on the stream, and, should the stream miss it, the run's next call or
+lease renewal, which `rp` refuses with the lease `ended at the unsafe
+transition`. The engine renews every minute through a `wait`, so a run
+that makes no call during a spell learns of it too, even once the roof
+reads safe again: the mount is parked and the covers closed either way.
+The document's `on_unsafe` decides what the transition means for the
+run:
+
+- **`pause`**, the default, for a document whose frames need the sky:
+  the run takes the engine's **safety pause** at its next safe point,
+  a `wait` cut short.
+- **`continue`**, for a document of darks, bias and panel flats: the
+  run carries on through the spell and can finish.
+
+Under either, an in-flight call that fails with `cancelled: safety`, or
+a gated call or sky capture refused with the safety error, is a safety
+pause as well, so a `continue` run that reaches work that needs the sky
+pauses there.
 
 The engine's error posture is three-way, pinned in the MCP client's
 error mapping:
@@ -848,8 +863,8 @@ during an outage there is nothing to talk to.
 
 A document cannot subscribe to `safety_changed` to *countermand* any of
 this; it may subscribe to it (e.g. to `log`), but by the time the trigger
-would run, `rp` is refusing the run's calls. Safety-reaction logic in
-documents is a smell the authoring docs warn about.
+would run, `rp` is refusing the run's calls. A document chooses its
+reaction with `on_unsafe`, and pausing and resuming stay the engine's.
 
 ## Event Subscription
 
@@ -1126,8 +1141,8 @@ the cooldown; the session then runs the configured runs it has left,
 one after another; and its end ends whatever run is active, warms the
 cameras, parks the mount, closes the covers and has `rp` power the rig
 down. The first session starts at dusk. A session ends at dawn, once it
-has no run left, or once an unsafe spell outlasts `secure_after`, and
-every end is the same; after a spell, a night with runs left starts
+has no run left, or once its run has been paused for safety for
+`secure_after`, and every end is the same; after a spell, a night with runs left starts
 another session once the roof reads open ([Sessions](#sessions)). Each
 session runs under one train lease on every train and the mount, taken
 once its wait for safe conditions ends and released after its end's
@@ -1171,7 +1186,7 @@ decision 12).
 | `dawn_offset` | signed duration | `"0s"` | When dawn starts, from the morning end of civil twilight (`get_twilight`'s `end_utc`) |
 | `settle` | duration | `"30s"` | Passed to `power_up`: the time the devices get between their outputs going on and their services restarting |
 | `warmup_timeout` | duration | `"45m"` | How long an end waits for the cameras' coolers to stop before it applies the cut rules, how long an output whose camera cannot be read stays on after the end's `start_warmup`, and how long a session's start waits for a cooler left running to stop before its power-up |
-| `secure_after` | duration | `"10m"` | How long an unsafe spell lasts, from its first overall unsafe reading, before it ends the session: the cameras warm, the mount parks, the covers close and the rig powers down, and a night with runs left starts another session once the roof reads open ([Sessions](#sessions)). A spell that ends sooner ends nothing: the run pauses and resumes as any run does. `"0s"` ends the session at the spell's first reading |
+| `secure_after` | duration | `"10m"` | How long the night's run stays paused for safety, from its pause, before the session ends: the cameras warm, the mount parks, the covers close and the rig powers down, and a night with runs left starts another session once the roof reads open ([Sessions](#sessions)). A run that resumes sooner ends nothing. `"0s"` ends the session at the pause |
 | `runs` | array | `[]` | The documents the night runs, in order, each `{ "workflow", "params" }` as in a `POST /runs` body. With none, dusk does nothing ([A night](#a-night), step 1) |
 
 The block is checked at load as far as `session-runner` can check it
@@ -1275,7 +1290,7 @@ with no civil darkness that night) is skipped with a `warn!`. Steps 1 to
    otherwise is not started again. Once no run is left, the session
    ends.
 7. **The end.** A session ends at dawn, once it has no run left, or
-   once an unsafe spell has lasted `secure_after`
+   once its run has been paused for safety for `secure_after`
    ([Sessions](#sessions)). The end stops the active run as
    `POST /runs/{id}/stop` ends it, the operator's included: a running run
    at its next safe point with its `finally` blocks, a paused one at once.
@@ -1362,7 +1377,7 @@ steps 1 to 5), the night's runs it has left (step 6) and an end (step
 
 - at dawn;
 - once it has no run left: its runs are done, or none could start;
-- once an unsafe spell has lasted `secure_after`.
+- once its run has been paused for safety for `secure_after`.
 
 Every end is the same, whatever ended the session, and so is every
 start. After an end before dawn, a night with runs left starts another
@@ -1375,25 +1390,23 @@ night with no run left waits for dawn with the rig down. An end, once
 begun, runs to its last step, even when a spell that set it off ends
 meanwhile; the next session starts after it.
 
-**An unsafe spell.** Through a session, from its lease until its end,
-the schedule watches `rp`'s overall safety: `get_safety_status` every
-`safety_poll_interval`, woken early by every `safety_changed` event. A
-spell begins at the first overall `unsafe` reading and ends at the first
-overall `safe` reading after it; a read that fails at the request level
-is neither (§ [Errors](#errors)). `rp`'s unsafe transition has already
-done what cannot wait: it has cancelled the run's sky work, parked the
-mount, closed every cover and ended the night's lease
-([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling)).
-
-A spell shorter than `secure_after` ends nothing. The run pauses for
-safety and resumes as any run does ([Safety Behavior](#safety-behavior)):
-its resume re-executes the document from the root, and the shipped
-documents open their train's cover, unpark and cool at every start
-([`deep_sky.json`](#deep_skyjson-the-night-cycle-document),
-[`sky_flat.json`](#sky_flatjson-the-twilight-adaptation-document)). A
-cover no run opens stays closed until the next session's start. A start
-in progress goes on through the spell: its `open_cover` meets the gate,
-and is tried again as step 4 tries any cover that fails to open.
+**An unsafe spell.** `rp`'s unsafe transition has already done what
+cannot wait: it has cancelled the run's sky work, parked the mount,
+closed every cover and ended the night's lease
+([rp.md § SafetyMonitor Polling](rp.md#safetymonitor-polling)). The
+run reacts as its document's `on_unsafe` declares
+([Safety Behavior](#safety-behavior)): the shipped documents pause, and
+a document of darks or panel flats carries on and can finish, which
+keeps the session going. A run paused for safety for `secure_after`
+ends the session; one that resumes sooner re-executes from the root,
+and the shipped documents open their train's cover, unpark and cool at
+every start ([`deep_sky.json`](#deep_skyjson-the-night-cycle-document),
+[`sky_flat.json`](#sky_flatjson-the-twilight-adaptation-document)). The
+grace counts from the pause: a run that starts while the roof is shut
+pauses at its first gated call, and its grace starts then. A cover no
+run opens stays closed until the next session's start. A start in
+progress goes on through a spell: its `open_cover` meets the gate, and
+is tried again as step 4 tries any cover that fails to open.
 
 ### The night's lease
 
@@ -1537,7 +1550,7 @@ dusk and dawn, its phase (`day`; `waiting`, a session's wait for safe
 conditions and the lease; `power_up`; `camera_check`, which lasts
 through the covers and the cooldown; `runs`, written once the cooldown
 has begun; `end`; `after_end`, a night with no session running and none
-to start before dawn), the start of the unsafe spell in progress, the
+to start before dawn), when the night's run paused for safety, the
 daily outputs that did not read on before
 the session's power-up, the index of the next run to start (moved on as
 each run ends, and left on a run an end stopped), the
@@ -1605,8 +1618,8 @@ taken in order, and the first that matches decides:
    as the night's, as in case 6, is the run the end was stopping, and
    is stopped again.
 
-A spell whose start the file records goes on across the restart, its
-grace counted from that start, not from the restart.
+A pause the file records goes on across the restart, its grace counted
+from the pause, not from the restart.
 
 **The lease across a restart.** A restart of `session-runner` leaves the
 night's lease live in `rp` until its idle window has passed, so a start
@@ -1636,7 +1649,7 @@ block.
   "night": "2026-11-23",
   "dusk": "2026-11-23T16:58:00Z",
   "dawn": "2026-11-24T06:31:00Z",
-  "spell_since": null,             // the start of the unsafe spell in progress
+  "paused_since": null,            // when the night's run paused for safety
   "run_id": "run-6f1c0e2a…",       // the run the schedule started, while it is active
   "cameras_given_up": [ "main-cam" ],
   "outputs_left_on": [
@@ -1648,15 +1661,14 @@ block.
 `phase` is `off` without a `night` block, and the other fields are then
 absent. `night`, `dusk` and `dawn` are `null` until the schedule knows
 its night, from the `night.json` the last process left or from `rp`'s
-twilight. `spell_since` is `null` with no unsafe spell in progress
-([Sessions](#sessions)).
+twilight. `paused_since` is `null` while the night's run is not paused
+for safety ([Sessions](#sessions)).
 
 ### Errors
 
 - **`rp` unreachable.** A step whose call fails at the request level
   is retried, backing off from 1 s to 30 s, until the phase's deadline:
-  a start's steps until dawn, an end's until the next dusk. A safety read that fails
-  this way leaves a spell as it was: it neither begins one nor ends one.
+  a start's steps until dawn, an end's until the next dusk.
 - **A tool error** at a step is logged at `warn!`, and the night goes
   on. A `power_up` refused as a whole leaves the session without its
   runs, and it ends. A power map `rp` cannot read leaves every output as
@@ -1794,7 +1806,7 @@ rejected — it names the blackboard file.
   "service_auth": null,         // optional { "username", "password" } presented to rp
   "ca_cert": null,              // optional PEM CA path for a TLS-enabled rp
   "rp_outage_grace": "10m",     // reconnect window before a paused run fails
-  "safety_poll_interval": "10s",// get_safety_status cadence: safety waits and the night's spell watch
+  "safety_poll_interval": "10s",// get_safety_status cadence: safety waits
   "resume_on_start": true,      // resume run manifests left by a previous process
   "night": null                 // the night schedule; null runs no night (§ Night Schedule)
 }
@@ -1808,7 +1820,7 @@ rejected — it names the blackboard file.
 | `mcp_server_url` | string or null | null | `rp`'s MCP endpoint — every `POST /runs` run and standalone `/validate` use it (a run cannot start without it). Doctor `--fix` moves it to `https://` once `rp` serves TLS ([doctor.md](doctor.md) §Client-target joins) |
 | `events_url` | string or null | null | Explicit SSE endpoint; null derives `<mcp origin>/api/events/subscribe`. When set, doctor judges and fixes it as it does `mcp_server_url` |
 | `rp_outage_grace` | duration | `"10m"` | How long a paused run keeps reconnecting after `rp` becomes unreachable before it fails (§ Safety Behavior). Startup self-resume waits unbounded |
-| `safety_poll_interval` | duration | `"10s"` | `get_safety_status` cadence while a run waits for safe conditions, while a session's start waits for them, and for the night's spell watch while a session holds its lease ([Sessions](#sessions)); a `safety_changed` event wakes each sooner |
+| `safety_poll_interval` | duration | `"10s"` | `get_safety_status` cadence while a run waits for safe conditions, and while a session's start waits for them; a `safety_changed` event wakes each sooner |
 | `resume_on_start` | bool | `true` | Resume every run manifest in `state_dir` on startup (§ Runs → Self-resume on startup) |
 | `night` | object or null | null | The night schedule: dusk and dawn offsets, the settle and warm-up times, and the runs in order (§ Night Schedule → `night` configuration). Null schedules nothing |
 | `service_auth` | object or null | null | HTTP Basic credentials presented to `rp` — MCP calls and the event stream alike. The observatory credential; doctor `--fix` wires it (see [doctor.md](doctor.md) §Provisioning) |
@@ -2507,6 +2519,7 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | SSE stream drops | Reconnect with `Last-Event-ID`; exact replay within `rp`'s 512-event retention; on `stream_gap`, log and continue (§ Event Subscription). |
 | Poll-trigger tool call fails | `debug!` log, skip cycle. |
 | `rp` cancelled or refused the run's call for safety | Safety pause: no `finally`, blackboard kept, wait for safe conditions in-process, then re-execute from the root with `_recovery.reason = "safety_interruption"` (§ Safety Behavior). |
+| `rp`'s unsafe transition, notified by `safety_changed` or by the lease's refusal | `on_unsafe: "pause"`, the default: a safety pause at the next safe point, a `wait` cut short; `"continue"`: the run carries on (§ Safety Behavior). |
 | `rp` unreachable (request-level failure) | Outage pause: reconnect with backoff up to `rp_outage_grace`, confirm safe conditions, re-execute from the root with `_recovery.reason = "rp_outage"`; grace spent → the run fails. |
 | `rp` refused the run's call because its lease is not held | After the unsafe transition, an `rp` restart or an idle end, the lease is taken again with a fresh id. A call `rp` refused itself is sent again under it: an ungated call goes on, and a gated one meets the safety gate, a safety pause while conditions stay unsafe. A call whose refusal came from inside it, a provider tool's, is a workflow error, retryable and catchable. A release, or a re-acquire `rp` refuses, ends the run `failed`, and a run of the night's ends the night (§ The run's lease). |
 | `POST /runs/{id}/stop` | Next safe point (in-flight call completes), `finally` best-effort, run ends `stopped`; a paused run ends at once. |
@@ -2516,7 +2529,7 @@ budget fallback), and the BDD scenario pins the plumbing end-to-end
 | Night schedule: a tool error at a step | Logged at `warn!`; the night goes on with its next step, and the end runs whatever happened at the start. |
 | Night schedule: `session-runner` restarts | `night.json` carries the night on from its phase, at any time of day (§ Night Schedule → Restarts), under the lease whose id it keeps while that lease is live. |
 | Night schedule: another workflow holds a train or the mount at a session's start | The acquire is tried again every minute until dawn; a night that never gets its lease powers nothing and starts no run (§ Night Schedule → The night's lease). |
-| Night schedule: an unsafe spell while a session holds the night's lease | Within `secure_after`, nothing ends: the run pauses and resumes as any run does, opening its own cover again; past it, the session ends as at dawn, and a night with runs left starts another once the roof reads safe, the stopped run starting again (§ Night Schedule → Sessions). |
+| Night schedule: the night's run paused for safety | Resumed within `secure_after`, nothing ends: the run re-executes from the root, opening its own cover again; paused past it, the session ends as at dawn, and a night with runs left starts another once the roof reads safe, the stopped run starting again (§ Night Schedule → Sessions). |
 | Night schedule: another workflow holds a train or the mount at an end without a lease | The end's acquire is tried again every minute until the next dusk, and the end secures the rig once it holds the lease (§ Night Schedule → A night, step 7). |
 
 ## Limits of format version 1
@@ -2559,7 +2572,7 @@ services/session-runner/
                        clock over rp's civil twilight, the cut rules, a
                        session's start from its safety wait to the
                        cooldown, its runs, its end and the checks after
-                       it, the spell watch, and the loop that runs the
+                       it, and the loop that runs the
                        sessions and keeps night.json on the night ahead
     routes.rs          Axum router: POST /runs, GET /runs[/{id}], POST /runs/{id}/stop,
                        GET /night, POST /validate, GET /health
@@ -2580,17 +2593,21 @@ Testing follows [`docs/skills/testing.md`](../skills/testing.md).
   scoping, `set` persistence ordering, `try`/`catch`/`finally` paths
   (including finally-does-not-mask), `retry`, loop bounds and
   `result.converged`, trigger safe-point interleaving, `once`/`cooldown`
-  bookkeeping.
+  bookkeeping, and the unsafe transition by `on_unsafe`: a `pause` run
+  paused at its next safe point, a `wait` cut short, whether the
+  transition came by `safety_changed` or by the lease's refusal after
+  the spell, and a `continue` run carrying on until a gated call.
 - Blackboard: atomic write, reload, reserved-key protection.
 - The night schedule against a mock MCP-client trait and an injected
   clock: dusk and dawn from the twilight window and the offsets, the
   safety wait bounded by dawn, the camera check's one retry and its
   give-ups, the runs in turn and the wait for an operator's run, an end
   stopping a paused run, every cut rule and the re-checks after an end,
-  a session ending at dawn, once its runs are done and past a spell's
-  `secure_after`, the next session after an early end starting the
-  stopped run again, a shorter spell that ends nothing, and a restart
-  from each phase of `night.json`.
+  a session ending at dawn, once its runs are done and once its run has
+  been paused for safety for `secure_after`, the next session after an
+  early end starting the stopped run again, a run resumed sooner ending
+  nothing, a `continue` run keeping the session through a spell, and a
+  restart from each phase of `night.json`.
 
 ### BDD tests (Cucumber, rp-harness)
 
