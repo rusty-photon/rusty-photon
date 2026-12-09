@@ -825,10 +825,15 @@ async fn run_guard(
 /// The guard's read again under the motion lock: the status, the pointing,
 /// the altitude and, under a horizon profile, the azimuth, each stored, and
 /// the limit they are past. The azimuth is read with the altitude so that a
-/// profile judges the altitude at the azimuth it was read at. A failing
-/// `:GZ#` keeps the last good azimuth, as the tick does, so that it holds
-/// back no stop: not a floor's, which has no use for it, nor the west
-/// limit's.
+/// profile judges the altitude at the azimuth it was read at.
+///
+/// A reading whose reply does not decode keeps its last good value, as at
+/// the tick, so that no stop waits on a reading it plays no part in: the
+/// meridian limits are judged on the pointing alone, and the horizon on the
+/// altitude and azimuth alone. A status that does not decode ends the
+/// attempt, since the status decides whether the stop may be sent at all,
+/// and so does a failure on the wire, on which no stop reaches the mount;
+/// the next tick tries again.
 async fn guard_fresh_read(
     context: &Context,
     wire: Wire<'_>,
@@ -840,18 +845,25 @@ async fn guard_fresh_read(
             return None;
         }
     };
+    let azimuth = context.guard.judges_azimuth().then_some(Read::Azimuth);
     for read in POSE_READS
         .into_iter()
         .chain(std::iter::once(Read::Altitude))
+        .chain(azimuth)
     {
-        if let Err(e) = context.read(wire, read).await {
-            debug!("the guard's fresh read failed: {e}");
-            return None;
-        }
-    }
-    if context.guard.judges_azimuth() {
-        if let Err(e) = context.read(wire, Read::Azimuth).await {
-            debug!("the guard's fresh azimuth read failed, keeping the last good azimuth: {e}");
+        match context.read(wire, read).await {
+            Ok(_) => {}
+            Err(SessionError::Transport(e)) => {
+                debug!(
+                    "the guard's fresh {} failed on the wire: {e}",
+                    Command::Read(read).mnemonic()
+                );
+                return None;
+            }
+            Err(e) => debug!(
+                "the guard's fresh {} failed; the last good value is kept: {e}",
+                Command::Read(read).mnemonic()
+            ),
         }
     }
     let breach = context.guard.breach_of(&context.controller.lock().readings);
