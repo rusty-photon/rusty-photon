@@ -8133,9 +8133,12 @@ On the overall safe → unsafe transition:
    (`get_safety_status`), secure hardware, and spend the hour on darks,
    bias, panel flats and cooling. There is no session to close — the transport is
    session-less (§ [MCP Server](#mcp-server)) and `rp` keeps no record
-   of who is driving; a client's next gated call is refused, and an
-   orchestrator such as `session-runner` pauses its run in-process and
-   waits for the safe transition, keeping its persisted state
+   of who is driving; a client's next gated call is refused, the
+   `safety_changed` event tells every subscriber, and an orchestrator
+   such as `session-runner` reacts as its run's document declares:
+   one that needs the sky pauses in-process and waits for the safe
+   transition, keeping its persisted state, and one of darks or panel
+   flats carries on
    ([session-runner.md § Safety Behavior](session-runner.md#safety-behavior)).
 2. End every [train lease](#train-lease), granted or still being
    acquired: no further call under it is admitted, and its taker
@@ -8222,10 +8225,10 @@ On the overall unsafe → safe transition:
    polls `get_safety_status`), confirms an overall safe reading, and
    decides how to resume — open the covers its frames need, verify
    pointing, re-acquire guiding, continue from its own persisted
-   progress. `session-runner`'s night opens the covers its power map
-   lists before its run resumes, and its shipped documents open their
-   train's cover at every start ([session-runner.md § An unsafe
-   spell](session-runner.md#an-unsafe-spell)).
+   progress. `session-runner`'s shipped documents open their train's
+   cover at every start, a resume's included, and its night opens every
+   cover its power map lists at each session's start
+   ([session-runner.md § Sessions](session-runner.md#sessions)).
 
 There is no debounce knob: the gate follows each poll. Flapping
 conditions produce repeated close/open cycles, each of which is safe by
@@ -8233,7 +8236,8 @@ construction; whether to wait out a flap before resuming is the
 orchestrator's call (`session-runner` confirms a safe reading before
 every resume, and its re-entrancy contract makes resume idempotent),
 and so is how long a spell lasts before the rig is warmed and powered
-down (`session-runner`'s `night.secure_after`).
+down (`session-runner`'s `night.secure_after`, which ends the night's
+session).
 
 ### In-Flight Tool Calls
 
