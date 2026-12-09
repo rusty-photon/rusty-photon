@@ -110,10 +110,11 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         }
     }
 
-    /// Whether the night's lease has ended for good, released by an
-    /// operator or not granted again: the lease the night holds is
-    /// renewed, or taken again when the unsafe transition ended it, to
-    /// find out.
+    /// Whether the night's lease has ended for good: it already has, or an
+    /// operator released it, which a renewal finds out. A lease the unsafe
+    /// transition ended, or one another workflow now holds a train of, is
+    /// no end of the night: an end takes its lease as dusk does, waiting
+    /// for that workflow (design § A night, step 7).
     pub(super) async fn lease_gone_for_good(&self) -> bool {
         let Some(held) = self.lease else {
             return false;
@@ -121,13 +122,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         if held.ended().is_some() {
             return true;
         }
-        if held.id().is_none() {
-            return false;
-        }
-        matches!(
-            held.hold_again(self.rp).await,
-            Err(ToolCallError::LeaseEnded(_))
-        )
+        held.id().is_some() && held.released(self.rp).await.is_some()
     }
 
     /// Whether the night's lease ended for good.

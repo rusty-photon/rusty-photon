@@ -767,6 +767,56 @@ mod tests {
         );
     }
 
+    /// Another workflow that takes a train while the run is paused is no
+    /// end of the night: the end takes its lease as dusk does, waiting
+    /// for that workflow, and secures the rig.
+    #[tokio::test]
+    async fn an_end_waits_for_a_train_another_workflow_took_during_the_grace() {
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]).leased(None);
+        *h.slot.run_reads.lock().unwrap() = Some(u32::MAX);
+        h.slot.paused_reads.store(u32::MAX, Ordering::SeqCst);
+        let mut schedule = h.schedule();
+        schedule.tick().await;
+        {
+            let mut rig = h.rp.rig.lock().unwrap();
+            rig.leases.clear();
+            rig.lease_why = "ended at the unsafe transition";
+            rig.acquires_refused = 2;
+        }
+
+        schedule.tick().await;
+
+        assert_eq!(h.rp.called("start_warmup"), 1, "the end ran");
+        assert_eq!(h.rp.called("power_down"), 1);
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
+        assert_eq!(state(&h).next_run, 0, "the stopped run keeps its index");
+    }
+
+    /// A restart in the middle of an end, with the run it was stopping
+    /// picked up again by the self-resume: the end stops it again, and the
+    /// next session starts that run, not the one after it.
+    #[tokio::test]
+    async fn a_restart_in_an_end_keeps_the_stopped_runs_index() {
+        let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
+        let mut end = done_up_to(23);
+        end.phase = Phase::End;
+        h.status.publish(end);
+        h.slot.known.lock().unwrap().push(KnownRun {
+            run_id: "resumed".into(),
+            session_id: sessions(&[0])[0].clone(),
+            workflow: "deep_sky".into(),
+            active: true,
+        });
+        *h.slot.active.lock().unwrap() = Some("resumed".into());
+        let mut schedule = h.schedule();
+
+        h.run_until(&mut schedule, 10, |h| !h.slot.sessions().is_empty())
+            .await;
+
+        assert_eq!(*h.slot.stopped.lock().unwrap(), ["resumed"]);
+        assert_eq!(h.slot.sessions(), sessions(&[0]));
+    }
+
     /// A restart in the middle of an end before dawn runs it again, then
     /// goes on as after any end.
     #[tokio::test]

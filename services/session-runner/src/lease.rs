@@ -367,6 +367,21 @@ impl HeldLease {
         }
     }
 
+    /// Whether an operator released the lease, renewed to find out: ends
+    /// it for good when so, and answers `rp`'s refusal. A lease the unsafe
+    /// transition ended, or one `rp` cannot be asked about, is not
+    /// released, and is left for the next call to take again.
+    pub async fn released<C: ToolClient + Sync>(&self, rp: &C) -> Option<String> {
+        let _acquiring = self.acquiring.lock().await;
+        let message = match self.renew(rp).await {
+            Renewed::NotHeld { why, message } if why.starts_with("released") => message,
+            Renewed::Nothing => self.released_since()?,
+            _ => return None,
+        };
+        self.end_for_good(&message).await;
+        Some(message)
+    }
+
     /// Take the lease again with a fresh id, and end it for good when `rp`
     /// refuses it. An acquire the unsafe transition or `rp`'s shutdown
     /// ended before it was granted is no refusal: the run pauses for it

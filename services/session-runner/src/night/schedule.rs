@@ -287,8 +287,12 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
             Phase::Day | Phase::Waiting => self.dusk(ahead, state).await,
             Phase::PowerUp | Phase::CameraCheck => self.power_up_again(ahead, state).await,
             Phase::Runs => self.runs(ahead, state).await,
-            // An end before this night's dawn, cut short by a restart.
+            // An end before this night's dawn, cut short by a restart. The
+            // run it was stopping, if the self-resume picked it up, is
+            // stopped again and keeps its index: the next session starts
+            // it, not the run after it.
             Phase::End => {
+                self.memory.runs_taken_up = true;
                 self.end_early(ahead, state, "the end cut short by a restart")
                     .await
             }

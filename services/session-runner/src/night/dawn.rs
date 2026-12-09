@@ -163,9 +163,8 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         why: &str,
     ) -> Duration {
         let mut state = state;
-        // An operator's release, or a lease `rp` will not grant again,
-        // ends the night instead: another workflow, or an operator
-        // working by hand, has the rig, and no end runs before dawn's.
+        // An operator's release ends the night instead: the operator is
+        // working on the rig by hand, and no end runs before dawn's.
         if self.lease_gone_for_good().await {
             self.end_night_with_its_lease(&mut state).await;
             if self.slot.held() {
