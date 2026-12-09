@@ -677,6 +677,28 @@ mod tests {
         assert_eq!(h.slot.sessions(), sessions(&[1, 1]));
     }
 
+    /// An operator's release of the night's lease ends the night, a run
+    /// paused past its grace included: no end runs before dawn's.
+    #[tokio::test]
+    async fn an_operators_release_ends_the_night_instead_of_a_session_end() {
+        let h = Harness::with_runs(at(24, 1), &["deep_sky"]).leased(None);
+        *h.slot.run_reads.lock().unwrap() = Some(u32::MAX);
+        h.slot.paused_reads.store(u32::MAX, Ordering::SeqCst);
+        let mut schedule = h.schedule();
+        schedule.tick().await;
+        {
+            let mut rig = h.rp.rig.lock().unwrap();
+            rig.leases.clear();
+            rig.lease_why = "released by an operator, by its handle";
+        }
+
+        schedule.tick().await;
+
+        assert_eq!(state(&h).phase, Phase::AfterEnd);
+        assert_eq!(h.rp.called("start_warmup"), 0, "no end before dawn's");
+        assert_eq!(state(&h).next_run, 1, "no run left to start");
+    }
+
     /// The grace counts from the pause: a run that resumes sooner ends
     /// nothing, and the session goes on.
     #[tokio::test]

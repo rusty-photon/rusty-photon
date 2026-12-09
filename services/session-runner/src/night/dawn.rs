@@ -162,6 +162,19 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         state: NightState,
         why: &str,
     ) -> Duration {
+        let mut state = state;
+        // An operator's release, or a lease `rp` will not grant again,
+        // ends the night instead: another workflow, or an operator
+        // working by hand, has the rig, and no end runs before dawn's.
+        if self.lease_gone_for_good().await {
+            self.end_night_with_its_lease(&mut state).await;
+            if self.slot.held() {
+                self.slot.release();
+            }
+            state.phase = Phase::AfterEnd;
+            self.save(&state).await;
+            return Duration::ZERO;
+        }
         let runs_taken_up = self.memory.runs_taken_up;
         self.memory = NightMemory::default();
         self.memory.runs_taken_up = runs_taken_up;
@@ -196,7 +209,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         info!(%night, why, "the session ends");
 
         let held = self.end_active_run().await;
-        self.lease_for_dawn(night, deadline).await;
+        self.lease_for_end(night, deadline).await;
         state.warmup_started_at = Some(self.clock.now());
         self.save(&state).await;
         self.step("start_warmup", json!({}), deadline).await;

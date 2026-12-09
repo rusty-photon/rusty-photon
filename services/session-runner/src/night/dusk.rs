@@ -146,11 +146,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         }
     }
 
-    /// Steps 2 to 5 of dusk, the run slot held: record the daily outputs
-    /// that do not read on (`first` only), warm a running cooler,
-    /// `power_up`, the camera check, the covers and the cooldown. Leaves
-    /// the night in phase `runs`, keeping the slot when no run is left to
-    /// start, and letting it go when the night ended with its lease.
+    /// Steps 2 to 5 of a session's start, the run slot held: record the
+    /// daily outputs that do not read on (`first` only), warm a running
+    /// cooler, `power_up`, the camera check, the covers and the cooldown.
+    /// Leaves the night in phase `runs`, where a session with no run left
+    /// to start ends, and lets the slot go when the night ended with its
+    /// lease.
     async fn power_up(
         &mut self,
         ahead: NightWindow,
@@ -165,6 +166,9 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         if state.next_run >= self.night.runs.len() {
             state.next_run = 0;
         }
+        // The power-up switches every daily output on: what the last end
+        // left on is the checks' no more.
+        state.outputs_left_on.clear();
         let map = self.power_map(dawn).await;
         if first {
             state.outputs_off_before_dusk = map
@@ -210,7 +214,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         } else if state.next_run < self.night.runs.len() {
             info!(night = %ahead.night, "dusk: done; the night's runs start");
         } else {
-            info!(night = %ahead.night, "dusk: done; no run to start, so the schedule keeps the run slot and the lease until dawn");
+            info!(night = %ahead.night, "dusk: done; no run to start, so the session ends");
         }
         Duration::ZERO
     }
@@ -473,6 +477,7 @@ fn connected_cameras(answer: &Value) -> Vec<String> {
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use super::super::state::LeftOn;
     use super::super::test_rig::{at, date, done_up_to, Harness, Rig};
     use super::*;
 
@@ -661,6 +666,27 @@ mod tests {
             1,
             "no run is left: no other session starts"
         );
+    }
+
+    /// A later session's power-up switches every daily output on, so what
+    /// the last end left on is forgotten.
+    #[tokio::test]
+    async fn a_later_sessions_start_forgets_what_the_last_end_left_on() {
+        let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
+        let mut waiting = done_up_to(23);
+        waiting.phase = Phase::Waiting;
+        waiting.outputs_left_on.push(LeftOn {
+            switch_id: "ppba".into(),
+            output: "Camera Power".into(),
+            reason: "main-cam's cooler is running".into(),
+        });
+        h.status.publish(waiting);
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(state(&h).phase, Phase::Runs);
+        assert_eq!(state(&h).outputs_left_on, Vec::<LeftOn>::new());
     }
 
     #[tokio::test]

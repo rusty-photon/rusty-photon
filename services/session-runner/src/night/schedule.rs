@@ -401,13 +401,13 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
 
 /// Whether the dawn of `latest` is still owed: nothing shows it done.
 /// A file of an earlier night owes it, and so does one of this night
-/// unless it is past an end that began at or after that dawn (a file in
-/// `after_end` that records no start of its end is an older file, whose
-/// only end is dawn's); a file moved to a later night shows it done.
+/// unless it is past an end that began at or after that dawn; a file
+/// moved to a later night shows it done. A night that ended with its
+/// lease is in `after_end` with no end begun, and owes its dawn.
 fn dawn_owed(latest: NaiveDate, state: Option<&NightState>) -> bool {
     state.is_none_or(|s| {
         let dawns_end_done =
-            s.phase == Phase::AfterEnd && s.end_began_at.is_none_or(|began| began >= s.dawn);
+            s.phase == Phase::AfterEnd && s.end_began_at.is_some_and(|began| began >= s.dawn);
         s.night < latest || (s.night == latest && !dawns_end_done)
     })
 }
@@ -445,8 +445,8 @@ mod tests {
         let mut after = done_up_to(23);
         after.phase = Phase::AfterEnd;
         assert!(
-            !dawn_owed(date(23), Some(&after)),
-            "a file from before sessions: its end was dawn's"
+            dawn_owed(date(23), Some(&after)),
+            "a night that ended with its lease ran no end"
         );
         after.end_began_at = Some(after.dawn - chrono::TimeDelta::hours(3));
         assert!(
