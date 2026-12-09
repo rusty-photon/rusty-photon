@@ -41,6 +41,8 @@ const LEASE_TOOLS: [&str; 4] = [
 /// The end of `rp`'s refusal of an acquire the unsafe transition ended
 /// while it waited for its trains.
 const UNSAFE_BEFORE_GRANTED: &str = "ended before it was granted: ended at the unsafe transition";
+/// The why of `rp`'s refusal of a lease its unsafe transition ended.
+const AT_THE_UNSAFE_TRANSITION: &str = "ended at the unsafe transition";
 /// The end of `rp`'s refusal of an acquire its shutdown ended.
 const SHUTDOWN_BEFORE_GRANTED: &str = "ended before it was granted: ended at rp's shutdown";
 /// How often one call meets the end of its lease before it is answered
@@ -103,6 +105,11 @@ struct LeaseState {
     dead: Option<(String, String)>,
     /// Why the lease ended for good, once it has.
     ended: Option<String>,
+    /// How many of the lease's ids `rp` has refused as ended at its
+    /// unsafe transition, and the last such id, so the refusals a call
+    /// and a renewal both meet count once.
+    unsafe_ends: u64,
+    last_unsafe_end: Option<String>,
 }
 
 impl HeldLease {
@@ -116,6 +123,8 @@ impl HeldLease {
                 id,
                 dead: None,
                 ended: None,
+                unsafe_ends: 0,
+                last_unsafe_end: None,
             }),
             persist,
             acquiring: tokio::sync::Mutex::new(()),
@@ -169,6 +178,29 @@ impl HeldLease {
     #[must_use]
     pub fn ended(&self) -> Option<String> {
         self.state().ended.clone()
+    }
+
+    /// How many unsafe transitions `rp` has told of by refusing the
+    /// lease, whoever met the refusal: the run's call or renewal, or the
+    /// night's, which share the night's lease (design § Safety
+    /// Behavior).
+    #[must_use]
+    pub fn unsafe_transitions(&self) -> u64 {
+        self.state().unsafe_ends
+    }
+
+    /// Count `rp`'s refusal of `id` for `why` when the unsafe transition
+    /// ended it, once per id.
+    fn note_not_held(&self, id: &str, why: &str) {
+        if !why.starts_with(AT_THE_UNSAFE_TRANSITION) {
+            return;
+        }
+        let mut state = self.state();
+        if state.last_unsafe_end.as_deref() != Some(id) {
+            state.last_unsafe_end = Some(id.to_owned());
+            state.unsafe_ends = state.unsafe_ends.saturating_add(1);
+            debug!(holder = %state.terms.holder, "rp's unsafe transition ended the train lease");
+        }
     }
 
     /// Stop the renewals of `id` until the lease is taken again, unless
@@ -276,6 +308,7 @@ impl HeldLease {
             Err(ToolCallError::Failed(message)) => match not_held_why(&message, &id) {
                 Some(why) => {
                     debug!(holder = %self.holder(), why, "a renewal found the train lease not held");
+                    self.note_not_held(&id, why);
                     let why = why.to_owned();
                     self.mark_dead(id, &message);
                     Renewed::NotHeld { why, message }
@@ -508,6 +541,10 @@ impl<'a, C> LeasedClient<'a, C> {
 }
 
 impl<C: ToolClient + Sync> ToolClient for LeasedClient<'_, C> {
+    fn unsafe_transitions(&self) -> u64 {
+        self.lease.unsafe_transitions()
+    }
+
     async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
         if LEASE_TOOLS.contains(&tool) || !self.takes_lease.contains(tool) {
             return self.rp.call(tool, args).await;
@@ -533,6 +570,7 @@ impl<C: ToolClient + Sync> ToolClient for LeasedClient<'_, C> {
             let Some(why) = not_held_why(&message, &id) else {
                 return Err(ToolCallError::Failed(message));
             };
+            self.lease.note_not_held(&id, why);
             if let Err(e) = self.lease.recover(self.rp, &id, why, &message).await {
                 return match e {
                     ToolCallError::LeaseEnded(why) => self.tell(why),
@@ -704,6 +742,84 @@ mod tests {
         let sent = rp.calls_to("capture");
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1]["lease_id"], json!(fresh));
+    }
+
+    #[tokio::test]
+    async fn the_unsafe_transitions_rp_tells_of_count_once_for_each_lease_id() {
+        let rp = Scripted::default();
+        let (held, _) = lease(Some("a"));
+        let takes = takes();
+        let client = LeasedClient::new(&rp, &held, &takes);
+        rp.answer(
+            "renew_train_lease",
+            Err(not_held(
+                "renew_train_lease",
+                "a",
+                "ended at the unsafe transition",
+            )),
+        );
+        rp.answer(
+            "capture",
+            Err(not_held("capture", "a", "ended at the unsafe transition")),
+        );
+
+        // The renewal and the call meet the same transition's refusal.
+        held.renew(&rp).await;
+        assert_eq!(client.unsafe_transitions(), 1);
+        client.call("capture", Map::new()).await.unwrap();
+        assert_eq!(client.unsafe_transitions(), 1);
+
+        // The lease taken again meets the next transition.
+        let fresh = held.id().unwrap();
+        rp.answer(
+            "renew_train_lease",
+            Err(not_held(
+                "renew_train_lease",
+                &fresh,
+                "ended at the unsafe transition",
+            )),
+        );
+        held.renew(&rp).await;
+        assert_eq!(client.unsafe_transitions(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_the_night_meets_tells_its_run_of_the_unsafe_transition() {
+        let rp = Scripted::default();
+        let (held, _) = lease(Some("a"));
+        let takes = takes();
+        let night = LeasedClient::new(&rp, &held, &takes);
+        let run = LeasedClient::new(&rp, &held, &takes);
+        rp.answer(
+            "capture",
+            Err(not_held("capture", "a", "ended at the unsafe transition")),
+        );
+
+        night.call("capture", Map::new()).await.unwrap();
+
+        assert_eq!(run.unsafe_transitions(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lease_ended_otherwise_tells_of_no_unsafe_transition() {
+        let rp = Scripted::default();
+        let (held, _) = lease(Some("a"));
+        let takes = takes();
+        let client = LeasedClient::new(&rp, &held, &takes);
+        rp.answer(
+            "renew_train_lease",
+            Err(not_held(
+                "renew_train_lease",
+                "a",
+                "never granted by this process (a restart forgets every lease)",
+            )),
+        );
+        rp.answer("capture", Err(not_held("capture", "a", "ended idle")));
+
+        held.renew(&rp).await;
+        client.call("capture", Map::new()).await.unwrap();
+
+        assert_eq!(client.unsafe_transitions(), 0);
     }
 
     #[tokio::test]

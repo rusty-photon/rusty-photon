@@ -28,8 +28,9 @@ use serde_json::{Map, Value};
 
 use super::duration;
 use super::model::{
-    ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, ParameterDecl,
-    ParameterType, Repeat, RepeatMode, Retry, SetEntry, ToolCall, Trigger, TriggerSource, Wait,
+    ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, OnUnsafe,
+    ParameterDecl, ParameterType, Repeat, RepeatMode, Retry, SetEntry, ToolCall, Trigger,
+    TriggerSource, Wait,
 };
 use super::ValidationIssue;
 use crate::expr::Expression;
@@ -189,13 +190,14 @@ impl Builder {
     // ---- document ------------------------------------------------------
 
     fn document(&mut self, value: &Value) -> Option<Document> {
-        const TOP_KEYS: [&str; 8] = [
+        const TOP_KEYS: [&str; 9] = [
             "version",
             "name",
             "description",
             "parameters",
             "estimated_duration",
             "max_duration",
+            "on_unsafe",
             "triggers",
             "root",
         ];
@@ -259,6 +261,18 @@ impl Builder {
         let max_duration = obj
             .get("max_duration")
             .and_then(|v| self.duration_field(v, "/max_duration", "`max_duration`"));
+        let on_unsafe = match obj.get("on_unsafe") {
+            None => Some(OnUnsafe::Pause),
+            Some(Value::String(s)) if s == "pause" => Some(OnUnsafe::Pause),
+            Some(Value::String(s)) if s == "continue" => Some(OnUnsafe::Continue),
+            Some(_) => {
+                self.issue(
+                    "/on_unsafe",
+                    "`on_unsafe` must be \"pause\" or \"continue\"",
+                );
+                None
+            }
+        };
 
         // The procedure tree before the triggers, so document-wide
         // bookkeeping (e.g. duplicate `once` keys) reports the tree
@@ -279,6 +293,7 @@ impl Builder {
             parameters: parameters?,
             estimated_duration,
             max_duration,
+            on_unsafe: on_unsafe?,
             triggers: triggers?,
             root: root?,
         })

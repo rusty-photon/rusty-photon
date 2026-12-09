@@ -27,10 +27,27 @@ pub struct Document {
     /// parsed and validated, enforced by nothing.
     pub estimated_duration: Option<Duration>,
     pub max_duration: Option<Duration>,
+    /// How the run reacts to `rp`'s unsafe transition.
+    pub on_unsafe: OnUnsafe,
     /// Document-global reactive rules.
     pub triggers: Vec<Trigger>,
     /// The procedure tree.
     pub root: Instruction,
+}
+
+/// How a run reacts to `rp`'s unsafe transition when nothing of it was
+/// cancelled or refused (design § Safety Behavior). A call `rp` cancels
+/// or refuses for safety pauses the run under either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnUnsafe {
+    /// The document's frames need the sky: the run takes the safety
+    /// pause at its next safe point, a `wait` cut short, and never
+    /// starts while conditions read unsafe.
+    #[default]
+    Pause,
+    /// The document takes darks, bias and panel flats: the run carries
+    /// on through the spell.
+    Continue,
 }
 
 /// A declared run parameter.

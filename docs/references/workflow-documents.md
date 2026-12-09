@@ -501,7 +501,8 @@ chooses what it means with `on_unsafe`:
 
 - `"pause"`, the default, for a document whose frames need the sky. The
   mount `rp` parked and the cover it closed are no place to take lights,
-  so the run pauses at its next safe point.
+  so the run pauses at its next safe point, and a run started while the
+  roof is shut waits for it to open before its first instruction.
 - `"continue"`, for a document of darks, bias and panel flats, which
   need neither: the run carries on through the spell and can finish. It
   still pauses if it reaches a call that needs the sky while the roof is

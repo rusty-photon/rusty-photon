@@ -158,15 +158,7 @@ where
     T: ToolClient + Sync,
     C: Clock + Sync,
 {
-    let mut exec = exec::Exec::new(
-        params,
-        blackboard,
-        tools,
-        clock,
-        events,
-        &doc.triggers,
-        stop,
-    );
+    let mut exec = exec::Exec::new(doc, params, blackboard, tools, clock, events, stop);
     match exec.exec_block(std::slice::from_ref(&doc.root)).await {
         Ok(()) => {
             debug!(document = %doc.name, "workflow completed");
