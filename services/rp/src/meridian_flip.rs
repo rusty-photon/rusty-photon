@@ -742,11 +742,8 @@ async fn read_pointing(mount: &dyn Telescope) -> Result<Reading, String> {
     let needs_can_set = side == Side::West
         && (0.0..12.0).contains(&hour_angle)
         && prediction == Prediction::Side(Side::West);
-    let can_set_pier_side = if needs_can_set {
-        must("CanSetPierSide", mount.can_set_pier_side()).await?
-    } else {
-        false
-    };
+    let can_set_pier_side =
+        needs_can_set && must("CanSetPierSide", mount.can_set_pier_side()).await?;
     Ok(Reading::Pointing(Pointing {
         side,
         hour_angle,
