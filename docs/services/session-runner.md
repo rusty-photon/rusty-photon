@@ -1901,6 +1901,16 @@ a directory of their own and are named by absolute path, in a
 documents it runs, which its operator keeps matched to the installed
 build.
 
+A document's parameters bind the config that names it. A night's
+`runs` bind their `params` to their documents when the config loads,
+and a parameter the document no longer declares, or a required one the
+config leaves out, fails the start, naming the field (§ Night Schedule
+→ `night` configuration). So an upgrade whose shipped document renames,
+drops or adds a required parameter fails every start of the service
+after it, until the config's `params` match the new document; the
+`doctor` subcommand names the field, as it names every field a start
+refuses.
+
 Panel flats are deliberately *not* a shipped document: a night
 document takes flats with one `take_flats` call and a `train_id`,
 because the exposure time and panel brightness that hit the target are
