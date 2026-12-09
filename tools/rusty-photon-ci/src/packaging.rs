@@ -141,6 +141,25 @@ pub const NO_MACOS_SDK: &str = "svbony-camera";
 /// ship (docs/services/svbony-camera.md, Windows).
 pub const NO_WINDOWS_SDK: &str = "svbony-camera";
 
+/// The service whose packages carry its first-party workflow documents
+/// with its binary, for a config's `workflows_dir` to name
+/// (docs/services/session-runner.md, Example Documents).
+pub const SESSION_RUNNER: &str = "session-runner";
+
+/// Where those documents are: each `*.json` here ([`workflows`]).
+pub const WORKFLOWS: &str = "services/session-runner/workflows";
+
+/// Where the .deb and the .rpm install them.
+pub const LINUX_WORKFLOWS: &str = "/usr/share/rusty-photon/session-runner/workflows";
+
+/// Where the Homebrew formula installs them: under the prefix, as the Linux
+/// packages do under `/usr`.
+pub const BREW_WORKFLOWS: &str = "share/rusty-photon/session-runner/workflows";
+
+/// The folder beside the binary that holds them, in the suite MSI's install
+/// folder and in the macOS tarball.
+pub const WORKFLOWS_FOLDER: &str = "workflows";
+
 /// The QHY SDK's pins, in a file of their own: the packaging jobs' SDK
 /// caches are keyed on it.
 pub mod qhy;
@@ -169,6 +188,8 @@ pub enum Error {
     NoWorkspaceVersion,
     #[error("--version must be {workspace} or {workspace}+nightly.<stamp> (got: {asked})")]
     BadVersion { workspace: String, asked: String },
+    #[error("{WORKFLOWS} holds no workflow document (*.json)")]
+    NoWorkflows,
     #[error("{module} has no `export const {name} = '…';` line")]
     NoPin { module: String, name: &'static str },
     #[error("sha256 mismatch for {path} (expected {expected}, got {actual})")]
@@ -210,6 +231,29 @@ pub fn packaged(root: &Path) -> Result<Vec<String>, Error> {
         .filter(|entry| entry.path().join("pkg").is_dir())
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The file names of session-runner's workflow documents, the `*.json` in
+/// [`WORKFLOWS`] under `root`, sorted.
+///
+/// # Errors
+///
+/// When the directory cannot be listed, or holds none: no package ships,
+/// and no verifier checks, an empty set.
+pub fn workflows(root: &Path) -> Result<Vec<String>, Error> {
+    let dir = root.join(WORKFLOWS);
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .map_err(io(&dir))?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    if names.is_empty() {
+        return Err(Error::NoWorkflows);
+    }
     names.sort();
     Ok(names)
 }
@@ -771,6 +815,34 @@ mod tests {
         assert_eq!(
             packaged(root.path()).unwrap(),
             ["filemonitor", "zwo-camera"]
+        );
+    }
+
+    #[test]
+    fn lists_the_workflow_documents_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(WORKFLOWS);
+        fs::create_dir_all(dir.join("drafts.json")).unwrap();
+        for file in ["sky_flat.json", "README.md", "deep_sky.json"] {
+            fs::write(dir.join(file), "{}").unwrap();
+        }
+        assert_eq!(
+            workflows(root.path()).unwrap(),
+            ["deep_sky.json", "sky_flat.json"]
+        );
+    }
+
+    #[test]
+    fn refuses_a_workflows_directory_with_no_document_or_none_at_all() {
+        let root = tempfile::tempdir().unwrap();
+        let error = workflows(root.path()).unwrap_err();
+        assert!(matches!(error, Error::Io { .. }), "{error}");
+        let dir = root.path().join(WORKFLOWS);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("README.md"), "").unwrap();
+        assert_eq!(
+            workflows(root.path()).unwrap_err().to_string(),
+            "services/session-runner/workflows holds no workflow document (*.json)"
         );
     }
 

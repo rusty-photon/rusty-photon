@@ -72,8 +72,14 @@ section = "science"
 priority = "optional"
 # $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.
 depends = "$auto, adduser"
+# The first-party workflow documents, which a config's `workflows_dir` may
+# name (docs/services/session-runner.md § Example Documents): every
+# workflows/*.json, in the rpm's assets too and the WiX fragment, as the
+# packaging guard (tools/rusty-photon-ci/src/pkg_assets.rs) checks.
 assets = [
     ["target/release/session-runner", "usr/bin/rusty-photon-session-runner", "755"],
+    ["workflows/deep_sky.json", "usr/share/rusty-photon/session-runner/workflows/deep_sky.json", "644"],
+    ["workflows/sky_flat.json", "usr/share/rusty-photon/session-runner/workflows/sky_flat.json", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -91,6 +97,8 @@ license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/session-runner", dest = "/usr/bin/rusty-photon-session-runner", mode = "755" },
     { source = "pkg/rusty-photon-session-runner.service", dest = "/usr/lib/systemd/system/rusty-photon-session-runner.service", mode = "644" },
+    { source = "workflows/deep_sky.json", dest = "/usr/share/rusty-photon/session-runner/workflows/deep_sky.json", mode = "644" },
+    { source = "workflows/sky_flat.json", dest = "/usr/share/rusty-photon/session-runner/workflows/sky_flat.json", mode = "644" },
 ]
 post_install_script = """
 getent passwd rusty-photon > /dev/null || useradd -r -d /var/lib/rusty-photon -s /sbin/nologin rusty-photon

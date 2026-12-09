@@ -65,6 +65,12 @@ its port:
 | focus-model | 11173 | `FocusModel` | config-gated |
 | guide-darks | 11174 | `GuideDarks` | config-gated |
 
+The `SessionRunner` feature also installs session-runner's first-party
+workflow documents in `%ProgramFiles%\rusty-photon\workflows`, which its
+config's `workflows_dir` may name; an upgrade replaces them with the
+binary ([session-runner.md § Example
+Documents](services/session-runner.md#example-documents)).
+
 Alpaca UDP discovery is deliberately not served (as on Linux): point
 clients (N.I.N.A. etc.) at `host:port` directly using the table above.
 

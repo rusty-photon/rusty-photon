@@ -26,7 +26,10 @@
 //!   cannot: it is held to staying alive under launchd, then probed in the
 //!   foreground;
 //! - each zwo service must load its own SDK dylib, and only that one,
-//!   through `@rpath`.
+//!   through `@rpath`;
+//! - session-runner's formula installs each first-party workflow document
+//!   the checkout holds ([`packaging::workflows`]), linked into the prefix's
+//!   `share`.
 //!
 //! A run refuses to start while any formula of either channel is installed:
 //! the scratch tap's formulas share their kegs, or conflict with them.
@@ -37,7 +40,9 @@ use std::time::Duration;
 
 use crate::brew_formulas::{self, Channel};
 use crate::build_tarballs::tarball;
-use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
+use crate::packaging::{
+    self, io, tries_device_at_start, GATED, HEALTH_PROBED, SESSION_RUNNER, UNCONFIGURED_503,
+};
 use crate::process::{self, Cmd, Runner};
 
 /// The scratch tap the formulas are rendered into.
@@ -180,6 +185,8 @@ struct Run<'a, R: Runner> {
     services: Vec<String>,
     subset: bool,
     started: Vec<String>,
+    /// session-runner's workflow documents, when it is verified.
+    workflows: Vec<String>,
 }
 
 impl<R: Runner> Run<'_, R> {
@@ -430,6 +437,29 @@ impl<R: Runner> Run<'_, R> {
         self.require(lint == Some(0), service, "renewal plist does not lint")
     }
 
+    /// session-runner's workflow documents, linked into the prefix's
+    /// `share`, where a config's `workflows_dir` may name them.
+    fn carries_workflows(&mut self, service: &str) -> Result<(), Error> {
+        let folder = self.prefix.join(packaging::BREW_WORKFLOWS);
+        for name in self.workflows.clone() {
+            let installed = folder.join(&name).is_file();
+            self.require(
+                installed,
+                service,
+                &format!(
+                    "workflow document {name} not installed in {}",
+                    folder.display()
+                ),
+            )?;
+        }
+        println!(
+            "== {service}: workflow documents in {}: {}",
+            folder.display(),
+            self.workflows.join(" ")
+        );
+        Ok(())
+    }
+
     /// zwo-focuser under launchd, blocked on the HID privacy grant: alive,
     /// not restarting, and serving when run in the foreground. Under
     /// launchd it blocks before `main`, so the foreground run is what
@@ -492,6 +522,7 @@ impl<R: Runner> Run<'_, R> {
                 self.zwo_dylib(service, "libEAFFocuser", ["libASICamera2", "libEFWFilter"])?;
             }
             "sentinel" => self.sentinel(service)?,
+            SESSION_RUNNER => self.carries_workflows(service)?,
             _ => {}
         }
 
@@ -688,6 +719,11 @@ pub fn verify(
             unmapped.join(" ")
         )));
     }
+    let workflows = if services.iter().any(|service| service == SESSION_RUNNER) {
+        packaging::workflows(root)?
+    } else {
+        Vec::new()
+    };
 
     // A clean slate, as a fresh container is on Linux: an installed
     // formula of either channel would be verified, and uninstalled, in
@@ -718,6 +754,7 @@ pub fn verify(
         services,
         subset: request.services.is_some(),
         started: Vec::new(),
+        workflows,
     };
     let result = verify_in_tap(&mut run, root, &dist, &version, request);
     if request.keep {
@@ -1081,6 +1118,48 @@ mod tests {
             &"brew install local/rp-verify/rusty-photon-plate-solver-nightly".to_owned()
         ));
         assert!(!lines.contains(&"brew uninstall rusty-photon-nightly".to_owned()));
+    }
+
+    #[test]
+    fn session_runner_installs_each_workflow_document_the_checkout_holds() {
+        let mac = Mac::new(&["session-runner"]);
+        let request = Mac::request(Some(&["session-runner"]));
+        let error = mac.verify(&mut mac.brew(), &request).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("services/session-runner/workflows"),
+            "{error}"
+        );
+
+        let workflows = mac.root().join(packaging::WORKFLOWS);
+        let installed = mac.path("prefix/share/rusty-photon/session-runner/workflows");
+        fs::create_dir_all(&workflows).unwrap();
+        fs::create_dir_all(&installed).unwrap();
+        for name in ["deep_sky.json", "sky_flat.json"] {
+            fs::write(workflows.join(name), "{}").unwrap();
+            fs::write(installed.join(name), "{}").unwrap();
+        }
+        mac.install("rusty-photon-session-runner");
+        let bin = mac.path("prefix/bin/rusty-photon-session-runner");
+        let mut runner = mac
+            .brew()
+            .on("brew uninstall rusty-photon-session-runner", move || {
+                let _ = fs::remove_file(&bin);
+                Ok(String::new())
+            });
+        mac.verify(&mut runner, &request).unwrap();
+
+        mac.install("rusty-photon-session-runner");
+        fs::remove_file(installed.join("sky_flat.json")).unwrap();
+        let error = mac.verify(&mut mac.brew(), &request).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "FAIL [session-runner]: workflow document sky_flat.json not installed in {}",
+                installed.display()
+            )
+        );
     }
 
     #[test]

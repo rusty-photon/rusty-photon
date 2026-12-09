@@ -36,6 +36,11 @@
 //!   the Linux binaries are built with (`build_packages::RUNPATH`) and
 //!   writes a development udev rule of its own, for the packaged rule's
 //!   vendor and with no MODE but 0660.
+//! - **Workflow documents.** Each `*.json` in [`packaging::WORKFLOWS`] is
+//!   in session-runner's deb and rpm, installed in
+//!   [`packaging::LINUX_WORKFLOWS`], and in its fragment, installed in the
+//!   install folder's `workflows`; nothing else from there is in any of
+//!   them.
 //! - **Names.** The deb, its systemd unit and the rpm are all
 //!   `rusty-photon-<service>`.
 //! - **SDK pins**, where they are copied: the QHY SDK's version and Linux
@@ -71,7 +76,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::build_packages::RUNPATH;
-use crate::packaging::{self, js_const, GATED, SERIAL, SVBONY_MODULE};
+use crate::packaging::{self, js_const, GATED, SERIAL, SESSION_RUNNER, SVBONY_MODULE};
 use crate::repo_root;
 
 /// Services that reload their config on SIGHUP.
@@ -276,6 +281,39 @@ impl Service {
         tables(self.rpm().and_then(|rpm| rpm.get("assets")))
             .into_iter()
             .any(|asset| asset.get(key).and_then(Value::as_str) == Some(value))
+    }
+
+    /// Whether one of the rpm's `assets` ships `source` as `dest` with `mode`.
+    fn rpm_ships_asset(&self, source: &str, dest: &str, mode: &str) -> bool {
+        tables(self.rpm().and_then(|rpm| rpm.get("assets")))
+            .into_iter()
+            .any(|asset| {
+                let field = |key| asset.get(key).and_then(Value::as_str);
+                field("source") == Some(source)
+                    && field("dest") == Some(dest)
+                    && field("mode") == Some(mode)
+            })
+    }
+
+    /// The source of each of the deb's `assets`.
+    fn deb_sources(&self) -> Vec<&str> {
+        self.deb()
+            .and_then(|deb| deb.get("assets"))
+            .and_then(Value::as_array)
+            .map_or_default(|assets| {
+                assets
+                    .iter()
+                    .filter_map(|entry| entry.as_array()?.first()?.as_str())
+                    .collect()
+            })
+    }
+
+    /// The source of each of the rpm's `assets`.
+    fn rpm_sources(&self) -> Vec<&str> {
+        tables(self.rpm().and_then(|rpm| rpm.get("assets")))
+            .into_iter()
+            .filter_map(|asset| asset.get("source").and_then(Value::as_str))
+            .collect()
     }
 }
 
@@ -650,6 +688,60 @@ fn own_files(check: &mut Check, service: &Service) {
     }
     if svc == SVBONY {
         svbony_helper(check, service);
+    }
+    if svc == SESSION_RUNNER {
+        workflows(check, service);
+    }
+}
+
+/// session-runner's first-party workflow documents: the names of the
+/// `*.json` in [`packaging::WORKFLOWS`].
+fn documents(repo: &Repo) -> BTreeSet<String> {
+    repo.files(packaging::WORKFLOWS)
+        .into_iter()
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "json"))
+        .collect()
+}
+
+/// session-runner's deb and rpm ship each workflow document from
+/// `workflows/` into [`packaging::LINUX_WORKFLOWS`], and nothing else from
+/// `workflows/`.
+fn workflows(check: &mut Check, service: &Service) {
+    let svc = &service.name;
+    let documents = documents(check.repo);
+    check.require(!documents.is_empty(), || {
+        format!(
+            "{svc}: no workflow documents in {} (under Bazel, is //services/{svc}:workflows in \
+             the unit test's data?)",
+            packaging::WORKFLOWS
+        )
+    });
+    for name in &documents {
+        let source = format!("workflows/{name}");
+        let dest = format!("{}/{name}", packaging::LINUX_WORKFLOWS);
+        let deb_dest = dest.trim_start_matches('/');
+        check.require(service.deb_ships([&source, deb_dest, "644"]), || {
+            format!("{svc}: deb assets must ship {source} as {deb_dest} (mode 644)")
+        });
+        check.require(service.rpm_ships_asset(&source, &dest, "644"), || {
+            format!("{svc}: rpm assets must ship {source} as {dest} (mode 644)")
+        });
+    }
+    for (flavor, sources) in [
+        ("deb", service.deb_sources()),
+        ("rpm", service.rpm_sources()),
+    ] {
+        for source in sources {
+            let Some(name) = source.strip_prefix("workflows/") else {
+                continue;
+            };
+            check.require(documents.contains(name), || {
+                format!(
+                    "{svc}: {flavor} assets ship {source}, which is no document in {}",
+                    packaging::WORKFLOWS
+                )
+            });
+        }
     }
 }
 
@@ -1035,6 +1127,9 @@ fn installer(check: &mut Check, packaged: &[&Service]) {
             continue;
         };
         fragment_contract(check, svc, &fragment, packaging::port(svc));
+        if *svc == SESSION_RUNNER {
+            fragment_workflows(check, &fragment);
+        }
         let feature = feature_id(svc);
         check.require(
             package_wxs.contains(&format!("ComponentGroupRef Id=\"{feature}Components\"")),
@@ -1146,6 +1241,49 @@ fn fragment_contract(check: &mut Check, svc: &str, fragment: &str, port: Option<
                 .all(|control| control.contains(r#"Wait="no""#)),
             || format!("{svc}: the ServiceControl that starts a gated service must not wait (Wait=\"no\")"),
         );
+    }
+}
+
+/// session-runner's fragment installs each workflow document in the
+/// install folder's `workflows`, and nothing else from `workflows/`.
+fn fragment_workflows(check: &mut Check, fragment: &str) {
+    const FOLDER: &str = "SessionRunnerWorkflowsFolder";
+    let source = format!(
+        r"!(bindpath.repo)\{}\",
+        packaging::WORKFLOWS.replace('/', r"\")
+    );
+    let folder = format!(
+        r#"<Directory Id="{FOLDER}" Name="{}" />"#,
+        packaging::WORKFLOWS_FOLDER
+    );
+    check.require(fragment.contains(&folder), || {
+        format!(
+            "{SESSION_RUNNER}: fragment must name the install folder's {} folder {FOLDER}",
+            packaging::WORKFLOWS_FOLDER
+        )
+    });
+    let documents = documents(check.repo);
+    let components = elements(fragment, "Component");
+    for name in &documents {
+        let file = format!(r#"Name="{name}" Source="{source}{name}""#);
+        let installed = components.iter().any(|component| {
+            component.contains(&format!(r#"Directory="{FOLDER}""#)) && component.contains(&file)
+        });
+        check.require(installed, || {
+            format!(
+                "{SESSION_RUNNER}: fragment must install {}/{name} in {FOLDER}",
+                packaging::WORKFLOWS
+            )
+        });
+    }
+    for rest in fragment.split(source.as_str()).skip(1) {
+        let name = rest.split('"').next().unwrap_or_default();
+        check.require(documents.contains(name), || {
+            format!(
+                "{SESSION_RUNNER}: fragment installs {name}, which is no document in {}",
+                packaging::WORKFLOWS
+            )
+        });
     }
 }
 
@@ -1881,6 +2019,73 @@ fn names_each_mistake_in_the_installer() {
         (
             &[Replace(PACKAGE_WXS, "tls renew", "tls check")],
             &["installer: the renewal task must run rusty-photon-doctor tls renew"],
+        ),
+    ]);
+}
+
+#[test]
+fn names_each_mistake_in_session_runners_workflow_documents() {
+    use Change::{Add, Remove, Replace};
+    const TOML: &str = "services/session-runner/Cargo.toml";
+    const FRAGMENT: &str = "installer/fragments/session-runner.wxs";
+    const SKY_FLAT: &str = "services/session-runner/workflows/sky_flat.json";
+    assert_named(&[
+        (
+            &[Add("services/session-runner/workflows/ghost.json", "{}\n")],
+            &[
+                "session-runner: deb assets must ship workflows/ghost.json as usr/share/rusty-photon/session-runner/workflows/ghost.json (mode 644)",
+                "session-runner: rpm assets must ship workflows/ghost.json as /usr/share/rusty-photon/session-runner/workflows/ghost.json (mode 644)",
+                "session-runner: fragment must install services/session-runner/workflows/ghost.json in SessionRunnerWorkflowsFolder",
+            ],
+        ),
+        (
+            &[Remove(SKY_FLAT)],
+            &[
+                "session-runner: deb assets ship workflows/sky_flat.json, which is no document in services/session-runner/workflows",
+                "session-runner: rpm assets ship workflows/sky_flat.json, which is no document in services/session-runner/workflows",
+                "session-runner: fragment installs sky_flat.json, which is no document in services/session-runner/workflows",
+            ],
+        ),
+        (
+            &[Remove("services/session-runner/workflows/deep_sky.json"), Remove(SKY_FLAT)],
+            &[
+                "session-runner: no workflow documents in services/session-runner/workflows",
+                "session-runner: deb assets ship workflows/",
+                "session-runner: rpm assets ship workflows/",
+                "session-runner: fragment installs ",
+            ],
+        ),
+        (
+            &[Replace(
+                TOML,
+                r#""usr/share/rusty-photon/session-runner/workflows/sky_flat.json", "644"]"#,
+                r#""usr/share/rusty-photon/sky_flat.json", "644"]"#,
+            )],
+            &["session-runner: deb assets must ship workflows/sky_flat.json"],
+        ),
+        (
+            &[Replace(
+                TOML,
+                r#"dest = "/usr/share/rusty-photon/session-runner/workflows/sky_flat.json", mode = "644""#,
+                r#"dest = "/usr/share/rusty-photon/session-runner/workflows/sky_flat.json", mode = "755""#,
+            )],
+            &["session-runner: rpm assets must ship workflows/sky_flat.json"],
+        ),
+        (
+            &[Replace(
+                FRAGMENT,
+                r#"<Component Id="SessionRunnerSkyFlat" Directory="SessionRunnerWorkflowsFolder">"#,
+                r#"<Component Id="SessionRunnerSkyFlat">"#,
+            )],
+            &["session-runner: fragment must install services/session-runner/workflows/sky_flat.json in SessionRunnerWorkflowsFolder"],
+        ),
+        (
+            &[Replace(
+                FRAGMENT,
+                r#"Id="SessionRunnerWorkflowsFolder" Name="workflows""#,
+                r#"Id="SessionRunnerWorkflowsFolder" Name="documents""#,
+            )],
+            &["session-runner: fragment must name the install folder's workflows folder SessionRunnerWorkflowsFolder"],
         ),
     ]);
 }

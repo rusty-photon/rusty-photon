@@ -1804,7 +1804,7 @@ rejected — it names the blackboard file.
     "tls": null,
     "auth": null
   },
-  "workflows_dir": "/var/lib/rusty-photon/workflows",
+  "workflows_dir": "/usr/share/rusty-photon/session-runner/workflows",
   "state_dir": "/var/lib/rusty-photon/session-runner",
   "mcp_server_url": "http://localhost:11115/mcp",   // rp's MCP endpoint: runs + standalone /validate
   "events_url": null,           // override; default derives from mcp_server_url origin
@@ -1820,7 +1820,7 @@ rejected — it names the blackboard file.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `server` | object | `{ "port": 11171 }` | The HTTP server for `/runs`, `/night`, `/validate`, `/health` |
-| `workflows_dir` | path | required | Directory of workflow documents; first-party documents ship in the package |
+| `workflows_dir` | path | required | Directory of workflow documents. Every package installs the first-party documents in a directory of their own, which this may name (§ Example Documents) |
 | `state_dir` | path | required | Blackboard + run-manifest persistence directory, and the night schedule's `night.json` |
 | `mcp_server_url` | string or null | null | `rp`'s MCP endpoint — every `POST /runs` run and standalone `/validate` use it (a run cannot start without it). Doctor `--fix` moves it to `https://` once `rp` serves TLS ([doctor.md](doctor.md) §Client-target joins) |
 | `events_url` | string or null | null | Explicit SSE endpoint; null derives `<mcp origin>/api/events/subscribe`. When set, doctor judges and fixes it as it does `mcp_server_url` |
@@ -1879,7 +1879,27 @@ stops at once with exit code 0, which the failure actions leave alone
 
 ## Example Documents
 
-Shipped first-party documents live in `services/session-runner/workflows/`.
+Shipped first-party documents live in `services/session-runner/workflows/`,
+and every package of `session-runner` installs each of them with its
+binary:
+
+| Package | Directory |
+|---------|-----------|
+| `.deb`, `.rpm` | `/usr/share/rusty-photon/session-runner/workflows` |
+| Windows suite MSI | `%ProgramFiles%\rusty-photon\workflows` |
+| Homebrew formula | `$(brew --prefix)/share/rusty-photon/session-runner/workflows` |
+
+The macOS tarball carries them in `workflows/`, beside the binary. A
+config whose `workflows_dir` names the package's directory runs the
+installed build's documents: an upgrade replaces them with the binary,
+so each document matches the engine and the `rp` catalog it was
+released with. The directory belongs to the package, which replaces and
+removes what it installed there, so an operator's own documents live in
+a directory of their own and are named by absolute path, in a
+`POST /runs` body and in the night's `runs` alike. A config whose
+`workflows_dir` is a directory of its own holds copies of the shipped
+documents it runs, which its operator keeps matched to the installed
+build.
 
 Panel flats are deliberately *not* a shipped document: a night
 document takes flats with one `take_flats` call and a `train_id`,

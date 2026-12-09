@@ -16,7 +16,8 @@
 //!    unifies features within a run, so building them together would link
 //!    both binaries to every ZWO SDK.
 //! 3. It packs each service as `rusty-photon-<svc>`, with sentinel's doctor,
-//!    and each zwo service's dylib under `lib/` with the MIT license.
+//!    each zwo service's dylib under `lib/` with the MIT license, and
+//!    session-runner's first-party workflow documents under `workflows/`.
 //!
 //! svbony-camera has no macOS SDK, so no tarball ([`packaging::NO_MACOS_SDK`]).
 
@@ -233,6 +234,18 @@ fn pack(
         )?;
         contents.extend(["lib".to_owned(), "ZWO-SDK-LICENSE.txt".to_owned()]);
     }
+    if service == packaging::SESSION_RUNNER {
+        // The formula installs the folder under the prefix's `share`.
+        let folder = stage.path().join(packaging::WORKFLOWS_FOLDER);
+        fs::create_dir(&folder).map_err(io(&folder))?;
+        for name in packaging::workflows(root)? {
+            copy(
+                &root.join(packaging::WORKFLOWS).join(&name),
+                &folder.join(&name),
+            )?;
+        }
+        contents.push(packaging::WORKFLOWS_FOLDER.to_owned());
+    }
     let out = dist.join(tarball(service, version));
     let out = out.to_string_lossy();
     let stage_arg = stage.path().to_string_lossy();
@@ -329,7 +342,7 @@ pub fn build(
 #[cfg(unix)]
 mod tests {
     use super::*;
-    use crate::process::Fake;
+    use crate::process::{Fake, Script};
 
     const REF: &str = "b0802f28055b67aa6a99580d260c3bb4c27eba4b";
 
@@ -681,6 +694,55 @@ mod tests {
         assert_eq!(
             tar.args[4..],
             ["rusty-photon-sentinel", "rusty-photon-doctor"]
+        );
+    }
+
+    #[test]
+    fn packs_session_runners_workflow_documents_beside_its_binary() {
+        let fixture = fixture(&["session-runner"]);
+        let workflows = fixture.root.path().join(packaging::WORKFLOWS);
+        fs::create_dir_all(&workflows).unwrap();
+        for name in ["deep_sky.json", "sky_flat.json"] {
+            fs::write(workflows.join(name), name).unwrap();
+        }
+        fs::write(workflows.join("README.md"), "").unwrap();
+        let staged = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&staged);
+        // The stage is gone with the run, so tar's run reads it.
+        let mut runner = Script::default().on_cmd("tar", move |cmd| {
+            let folder = Path::new(&cmd.args[3]).join("workflows");
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                seen.borrow_mut()
+                    .push((name, fs::read_to_string(&path).unwrap()));
+            }
+            Ok(String::new())
+        });
+        build(
+            &mut runner,
+            fixture.root.path(),
+            &fixture.host,
+            &Request::default(),
+        )
+        .unwrap();
+        let tar = runner
+            .lines
+            .iter()
+            .find(|line| line.contains("tar "))
+            .unwrap();
+        assert!(
+            tar.ends_with(" rusty-photon-session-runner workflows"),
+            "{tar}"
+        );
+        let mut staged = staged.borrow().clone();
+        staged.sort();
+        assert_eq!(
+            staged,
+            [
+                ("deep_sky.json".to_owned(), "deep_sky.json".to_owned()),
+                ("sky_flat.json".to_owned(), "sky_flat.json".to_owned()),
+            ]
         );
     }
 

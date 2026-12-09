@@ -67,6 +67,13 @@ The sentinel formula additionally installs `rusty-photon-doctor`
 doctor formula) and renders `rusty-photon-renew.plist` into its keg —
 see [TLS renewal](#tls-renewal) below.
 
+The session-runner formula also installs its first-party workflow
+documents in `$(brew --prefix)/share/rusty-photon/session-runner/workflows`,
+which its config's `workflows_dir` may name; an upgrade replaces them
+with the binary ([session-runner.md § Example
+Documents](services/session-runner.md#example-documents)). Its tarball
+carries them in `workflows/`, beside the binary.
+
 ## Installing
 
 ```sh
@@ -342,7 +349,8 @@ stop → uninstall clean — with the same class exceptions as
 `cargo ci verify-packages` (gated services are never started; serial drivers
 verify config + handshake-attempted from the log; the guider's probe takes
 a `503` from `/health`, since it names no device yet; the zwo binaries prove
-via `otool` that each loads exactly its own bundled dylib). An interrupted
+via `otool` that each loads exactly its own bundled dylib; session-runner's
+first-party workflow documents must be in the prefix's `share`). An interrupted
 run leaves its scratch formulas installed; the next run refuses to start
 and names the commands that remove them. The nightly
 `macos` leg runs exactly this pair as its pre-publish gate

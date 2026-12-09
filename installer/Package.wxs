@@ -52,7 +52,9 @@
     <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
 
     <!-- Flat install layout: every selected rusty-photon-<svc>.exe plus the
-         ZWO DLLs and licenses in one folder. No PATH entry. -->
+         ZWO DLLs and licenses in one folder, and session-runner's workflow
+         documents in its \workflows (fragments/session-runner.wxs). No PATH
+         entry. -->
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="rusty-photon" />
     </StandardDirectory>

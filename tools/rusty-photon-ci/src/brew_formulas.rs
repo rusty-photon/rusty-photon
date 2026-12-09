@@ -11,8 +11,8 @@
 //! (`services/*/pkg`, the discovery the builders share), each service's
 //! `Cargo.toml`
 //! `description`, and the particulars below: which services load libusb,
-//! which bundle a ZWO SDK dylib, sentinel's doctor and renewal job, and the
-//! caveats.
+//! which bundle a ZWO SDK dylib, sentinel's doctor and renewal job,
+//! session-runner's workflow documents, and the caveats.
 //!
 //! Each service's formula installs its arm64 tarball's binary (no source
 //! build), gives `brew services` a launchd service that is kept alive, as
@@ -182,6 +182,13 @@ const SENTINEL_INSTALL: &str = r#"    bin.install "rusty-photon-doctor"
     EOS
 "#;
 
+/// session-runner's tarball carries its first-party workflow documents in
+/// `workflows/`, which its formula installs at
+/// [`packaging::BREW_WORKFLOWS`] under the keg, which Homebrew links into
+/// the prefix, for a config's `workflows_dir` to name.
+const SESSION_RUNNER_INSTALL: &str =
+    "    (share/\"rusty-photon/session-runner\").install \"workflows\"\n";
+
 const QHY_CAMERA_CAVEATS: &str = r#"
   def caveats
     <<~EOS
@@ -263,6 +270,9 @@ fn formula(request: &Request, service: &str, description: &str, sha256: &str) ->
     }
     if service == "sentinel" {
         text.push_str(SENTINEL_INSTALL);
+    }
+    if service == packaging::SESSION_RUNNER {
+        text.push_str(SESSION_RUNNER_INSTALL);
     }
     let _ = write!(
         text,
@@ -429,6 +439,11 @@ mod tests {
                 "sentinel",
                 "Observatory monitoring and notification service",
                 include_str!("../testdata/brew-formulas/rusty-photon-sentinel-nightly.rb"),
+            ),
+            (
+                "session-runner",
+                "Generic imaging-workflow orchestrator: executes declarative JSON workflow documents against rp's tool catalog",
+                include_str!("../testdata/brew-formulas/rusty-photon-session-runner-nightly.rb"),
             ),
         ] {
             let sha256 = sha_of(&format!("{service}\n"));
