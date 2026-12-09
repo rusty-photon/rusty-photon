@@ -52,8 +52,9 @@ use serde_json::Value;
 pub use catalog::{validate_against_catalog, ToolSpec};
 pub use locate::resolve_workflow_path;
 pub use model::{
-    ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, ParameterDecl,
-    ParameterType, Repeat, RepeatMode, Retry, SetEntry, ToolCall, Trigger, TriggerSource, Wait,
+    ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, OnUnsafe,
+    ParameterDecl, ParameterType, Repeat, RepeatMode, Retry, SetEntry, ToolCall, Trigger,
+    TriggerSource, Wait,
 };
 pub use params::bind_parameters;
 

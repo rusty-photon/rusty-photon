@@ -22,8 +22,8 @@ use tracing::{debug, info, warn};
 
 use crate::blackboard::Blackboard;
 use crate::document::{
-    ArgValue, Bound, Instruction, InstructionKind, Log, LogLevel, Repeat, RepeatMode, SetEntry,
-    ToolCall, Trigger, TriggerSource, Wait,
+    ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, OnUnsafe, Repeat,
+    RepeatMode, SetEntry, ToolCall, Trigger, TriggerSource, Wait,
 };
 use crate::expr::num::ExactInt;
 use crate::expr::{EvalContext, Expression};
@@ -94,6 +94,16 @@ pub(super) struct Exec<'a, T, C> {
     /// Cleared while a stopped run's `finally` blocks run: the block
     /// must not be cut short by the very stop it is unwinding for.
     honour_stop: bool,
+    /// How the run reacts to `rp`'s unsafe transition (§ Safety
+    /// Behavior).
+    on_unsafe: OnUnsafe,
+    /// The tool client's count of unsafe transitions when the pass
+    /// began: a larger count tells of one since.
+    unsafe_seen: u64,
+    /// Set while the `finally` blocks of a run that is ending run (a
+    /// stop, or a lease that ended for good): a notified unsafe
+    /// transition does not cut them short.
+    ending: bool,
 }
 
 impl<'a, T, C> Exec<'a, T, C>
@@ -101,15 +111,18 @@ where
     T: ToolClient + Sync,
     C: Clock + Sync,
 {
+    /// The execution of `doc`'s procedure tree, its triggers pumped and
+    /// its `on_unsafe` honoured.
     pub(super) fn new(
+        doc: &'a Document,
         params: &'a Value,
         blackboard: &'a mut Blackboard,
         tools: &'a T,
         clock: &'a C,
         events: EventIntake,
-        triggers: &'a [Trigger],
         stop: &'a CancellationToken,
     ) -> Self {
+        let triggers = doc.triggers.as_slice();
         // Document validation caps every duration at 24h, so the add
         // returns `None` only if the monotonic clock itself sits within
         // a day of `Duration::MAX`. Defense in depth for that case: a
@@ -139,6 +152,9 @@ where
             poll_due,
             stop,
             honour_stop: true,
+            on_unsafe: doc.on_unsafe,
+            unsafe_seen: tools.unsafe_transitions(),
+            ending: false,
         }
     }
 
@@ -498,12 +514,16 @@ where
             Err(interrupt) => {
                 // Error path (or stop): best-effort — run, log failures,
                 // never let them mask the original interrupt.
+                let ending = matches!(interrupt, Interrupt::Stopped | Interrupt::LeaseEnded(_));
+                let saved_ending = self.ending;
+                self.ending = saved_ending || ending;
                 let outcome = match &interrupt {
                     Interrupt::Error(error) | Interrupt::LeaseEnded(error) => {
                         self.run_with_error_scope(finally, error.to_value()).await
                     }
                     _ => self.run_ignoring_stop(finally).await,
                 };
+                self.ending = saved_ending;
                 match outcome {
                     Ok(()) => {}
                     // A pause mid-`finally` supersedes a workflow error:
@@ -735,12 +755,51 @@ where
             return Ok(());
         }
         while let Some(received) = self.pending.pop_front() {
+            if let Some(reason) = self.notified_unsafe(Some(&received)) {
+                return Err(Interrupt::Paused(reason));
+            }
             let n = self.occurrences.entry(received.event.clone()).or_insert(0);
             *n = n.saturating_add(1);
             self.consider_event(&received)?;
         }
+        if let Some(reason) = self.notified_unsafe(None) {
+            return Err(Interrupt::Paused(reason));
+        }
         self.run_due_polls().await?;
         self.run_queued().await
+    }
+
+    /// The safety pause `rp`'s notice of its unsafe transition calls for
+    /// (§ Safety Behavior): a `safety_changed` event to `unsafe`, or the
+    /// tool client's count of unsafe transitions grown since the pass
+    /// began — the run's lease refused as ended at the transition, a
+    /// notice that survives a missed event. `None` for a document that
+    /// carries on (`on_unsafe: continue`), and while an ending run's
+    /// `finally` blocks run.
+    fn notified_unsafe(&self, received: Option<&EngineEvent>) -> Option<PauseReason> {
+        if self.on_unsafe == OnUnsafe::Continue || self.ending {
+            return None;
+        }
+        if let Some(received) = received {
+            let field = |name| received.payload.get(name).and_then(Value::as_str);
+            if received.event != "safety_changed" || field("new_state") != Some("unsafe") {
+                return None;
+            }
+            let monitor = field("monitor").unwrap_or("a safety monitor");
+            debug!(
+                monitor,
+                "rp reported its unsafe transition; pausing the run"
+            );
+            return Some(PauseReason::Safety(format!(
+                "rp's unsafe transition ({monitor} reads unsafe)"
+            )));
+        }
+        (self.tools.unsafe_transitions() > self.unsafe_seen).then(|| {
+            debug!("rp refused the run's lease as ended at its unsafe transition; pausing the run");
+            PauseReason::Safety(
+                "rp's unsafe transition (the run's train lease ended at it)".to_owned(),
+            )
+        })
     }
 
     /// Queue every event trigger this event fires: name match, then the

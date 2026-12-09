@@ -68,6 +68,15 @@ pub(super) fn cases() -> Vec<Case> {
             }),
         ),
         valid(
+            "on_unsafe_pause",
+            json!({ "version": 1, "name": "t", "on_unsafe": "pause", "root": { "sequence": [] } }),
+        ),
+        valid(
+            "on_unsafe_continue",
+            json!({ "version": 1, "name": "t", "on_unsafe": "continue",
+                    "root": { "sequence": [] } }),
+        ),
+        valid(
             "parameters_of_every_type",
             json!({
                 "version": 1, "name": "t",
@@ -286,6 +295,14 @@ pub(super) fn cases() -> Vec<Case> {
             json!({ "version": 1, "name": "t", "estimated_duration": "soon",
                     "root": { "sequence": [] } }),
             &[("/estimated_duration", "not a valid duration")],
+        ),
+        invalid(
+            "on_unsafe_not_a_reaction",
+            json!({ "version": 1, "name": "t", "on_unsafe": "abort", "root": { "sequence": [] } }),
+            &[(
+                "/on_unsafe",
+                "`on_unsafe` must be \"pause\" or \"continue\"",
+            )],
         ),
         invalid(
             "duration_outside_published_pattern",

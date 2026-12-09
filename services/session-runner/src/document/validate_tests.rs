@@ -211,6 +211,15 @@ fn parse(v: Value) -> Document {
 }
 
 #[test]
+fn test_on_unsafe_defaults_to_pause_and_reads_continue() {
+    let bare = parse(json!({ "version": 1, "name": "t", "root": { "sequence": [] } }));
+    assert_eq!(bare.on_unsafe, crate::document::OnUnsafe::Pause);
+    let darks = parse(json!({ "version": 1, "name": "t", "on_unsafe": "continue",
+                              "root": { "sequence": [] } }));
+    assert_eq!(darks.on_unsafe, crate::document::OnUnsafe::Continue);
+}
+
+#[test]
 fn test_golden_document_builds_the_expected_tree() {
     let doc = parse(corpus::golden_sky_flat());
     assert_eq!(doc.version, 1);

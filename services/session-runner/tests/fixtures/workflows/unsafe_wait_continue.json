@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "unsafe-wait-continue",
+  "description": "Unsafe-transition fixture for a document of darks, bias and panel flats (on_unsafe: continue). Its start counts itself in session.starts, then it waits with no call in flight; rp's unsafe transition leaves it running, and it completes while conditions are still unsafe.",
+  "estimated_duration": "10s",
+  "on_unsafe": "continue",
+  "root": {
+    "sequence": [
+      { "set": { "session.starts": "(has(session.starts) ? session.starts : 0) + 1" } },
+      { "wait": { "duration": "10s" } }
+    ]
+  }
+}

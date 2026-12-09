@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use cucumber::{given, then, when};
 
-use bdd_infra::rp_harness::{OmniSimHandle, SafetyMonitorConfig};
+use bdd_infra::rp_harness::{McpTestClient, OmniSimHandle, SafetyMonitorConfig};
 
 use crate::steps::infrastructure::{
     ensure_omnisim, start_rp_service, start_session_runner_service,
@@ -27,6 +27,45 @@ use crate::world::SessionRunnerWorld;
 #[when(expr = "the blackboard records at least {int} frames")]
 async fn blackboard_records_frames(world: &mut SessionRunnerWorld, frames: u64) {
     crate::steps::observation::await_blackboard_counter(world, "frames", frames).await;
+}
+
+/// The unsafe-transition fixtures count each start of their document in
+/// `session.starts`: a second start is a re-execution from the root.
+#[when(expr = "the blackboard records at least {int} starts")]
+async fn blackboard_records_starts(world: &mut SessionRunnerWorld, starts: u64) {
+    crate::steps::observation::await_blackboard_counter(world, "starts", starts).await;
+}
+
+/// The unsafe-transition fixtures' start has not run: no start is
+/// counted, nor any blackboard written.
+#[then("the blackboard records no starts")]
+async fn blackboard_records_no_starts(world: &mut SessionRunnerWorld) {
+    let starts = world.blackboard_counter("starts").await;
+    assert_eq!(starts, None, "the document's start ran");
+}
+
+/// Read `rp`'s overall safety until it reads `unsafe`: the barrier that
+/// puts the unsafe transition before the run's start.
+#[when(expr = "rp reports unsafe conditions within {int} seconds")]
+async fn rp_reports_unsafe(world: &mut SessionRunnerWorld, seconds: u64) {
+    let mcp = McpTestClient::connect(&format!("{}/mcp", world.rp_url()))
+        .await
+        .expect("failed to connect an MCP client to rp");
+    let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let status = mcp
+            .call_tool("get_safety_status", serde_json::json!({}))
+            .await
+            .expect("get_safety_status failed");
+        if status.get("overall").and_then(serde_json::Value::as_str) == Some("unsafe") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "rp did not report unsafe conditions within {seconds}s: {status}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 #[given("a safety monitor guards the session")]

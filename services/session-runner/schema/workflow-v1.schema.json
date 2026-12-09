@@ -33,6 +33,11 @@
     "max_duration": {
       "$ref": "#/$defs/humantime"
     },
+    "on_unsafe": {
+      "enum": ["pause", "continue"],
+      "default": "pause",
+      "description": "How the run reacts to rp's unsafe transition when nothing of it was cancelled or refused: \"pause\" (the default), for a document whose frames need the sky, takes the safety pause at the next safe point, a `wait` cut short; \"continue\", for a document of darks, bias and panel flats, carries on. A call rp cancels or refuses for safety pauses the run under either."
+    },
     "triggers": {
       "type": "array",
       "description": "Document-global reactive rules, evaluated alongside the procedure tree. Trigger `id` values must be unique within the document (enforced by the validator, not expressible in this schema).",

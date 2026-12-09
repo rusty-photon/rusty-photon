@@ -24,7 +24,8 @@ use tracing::{debug, info, warn};
 use crate::blackboard::Blackboard;
 use crate::config::{Config, RpConnection};
 use crate::document::{
-    bind_parameters, resolve_workflow_path, validate_against_catalog, Document, ValidationIssue,
+    bind_parameters, resolve_workflow_path, validate_against_catalog, Document, OnUnsafe,
+    ValidationIssue,
 };
 use crate::engine::{
     run_with_stop, PauseReason, RunOutcome, SystemClock, ToolCallError, ToolClient,
@@ -900,35 +901,42 @@ pub async fn supervise(
             },
         };
 
-        // A resume never re-executes into a closed gate.
-        if recovery.is_some() {
-            match wait_for_safe(&state, &run_id, &mcp, &mcp_url, &connection, &stop).await {
-                Ok(()) => {}
-                Err(WaitEnd::Stopped) => {
-                    lease.release_own(&mcp).await;
-                    end_stopped(&state, &manifest, None).await;
-                    return;
-                }
-                Err(WaitEnd::Unavailable(message)) => {
-                    state.runs.mark_paused(&run_id, "rp_outage", &message);
-                    recovery = Some("rp_outage");
-                    grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
-                    continue;
-                }
-            }
-            match hold_on_resume(&state, &manifest, &document, &mcp, &mut lease).await {
-                Ok(()) => {}
-                Err(Held::Paused(reason)) => {
-                    state
-                        .runs
-                        .mark_paused(&run_id, reason.name(), reason.detail());
-                    recovery = Some(recovery_reason(&reason));
-                    grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
-                    continue;
-                }
-                Err(Held::Ended(error)) => {
-                    end_failed(&state, &manifest, &error, None).await;
-                    return;
+        // A resume never re-executes into a closed gate, and a run whose
+        // frames need the sky never starts into one (design § Safety
+        // Behavior).
+        if recovery.is_some() || document.on_unsafe == OnUnsafe::Pause {
+            let waited =
+                match wait_for_safe(&state, &run_id, &mcp, &mcp_url, &connection, &stop).await {
+                    Ok(waited) => waited,
+                    Err(WaitEnd::Stopped) => {
+                        lease.release_own(&mcp).await;
+                        end_stopped(&state, &manifest, None).await;
+                        return;
+                    }
+                    Err(WaitEnd::Unavailable(message)) => {
+                        state.runs.mark_paused(&run_id, "rp_outage", &message);
+                        recovery = Some("rp_outage");
+                        grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
+                        continue;
+                    }
+                };
+            // A start that waited out a spell holds its lease again as a
+            // resume does: the transition ended it, or it idled out.
+            if recovery.is_some() || waited {
+                match hold_on_resume(&state, &manifest, &document, &mcp, &mut lease).await {
+                    Ok(()) => {}
+                    Err(Held::Paused(reason)) => {
+                        state
+                            .runs
+                            .mark_paused(&run_id, reason.name(), reason.detail());
+                        recovery = Some(recovery_reason(&reason));
+                        grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
+                        continue;
+                    }
+                    Err(Held::Ended(error)) => {
+                        end_failed(&state, &manifest, &error, None).await;
+                        return;
+                    }
                 }
             }
         }
@@ -1316,7 +1324,8 @@ pub(crate) fn issue_messages(issues: &[crate::document::ValidationIssue]) -> Str
 
 /// Wait until `rp` reports safe conditions: `get_safety_status` every
 /// `safety_poll_interval`, woken early by a `safety_changed` event with
-/// `new_state: "safe"`. Marks the run paused for safety while it waits.
+/// `new_state: "safe"`. Marks the run paused for safety while it waits,
+/// and answers whether it did: `false` when the first read was safe.
 async fn wait_for_safe(
     state: &AppState,
     run_id: &str,
@@ -1324,14 +1333,14 @@ async fn wait_for_safe(
     mcp_url: &str,
     connection: &RpConnection,
     stop: &CancellationToken,
-) -> Result<(), WaitEnd> {
+) -> Result<bool, WaitEnd> {
     let mut intake: Option<crate::engine::EventIntake> = None;
     loop {
         match mcp.call("get_safety_status", Map::new()).await {
             Ok(status) => {
                 if status.get("overall").and_then(Value::as_str) == Some("safe") {
                     debug!(run_id, "rp reports safe conditions");
-                    return Ok(());
+                    return Ok(intake.is_some());
                 }
                 let detail = unsafe_detail(&status);
                 debug!(run_id, %detail, "rp reports unsafe conditions; waiting");

@@ -1192,6 +1192,267 @@ async fn test_blackboard_reflects_every_completed_set_at_a_pause() {
     assert_eq!(on_disk["progress"], json!(7.0));
 }
 
+// --- rp's notice of its unsafe transition (on_unsafe) ----------------------------
+
+/// A clock whose sleeps never end: a `wait` ends only when something
+/// cuts it short.
+struct FrozenClock;
+
+impl Clock for FrozenClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 7, 1, 22, 0, 0).unwrap()
+    }
+
+    async fn sleep(&self, _duration: Duration) {
+        std::future::pending::<()>().await;
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// Tools whose count of unsafe transitions starts at `seen` and grows
+/// when `on` is called: the run's lease refused as ended at the
+/// transition.
+struct LeaseNotice<'a> {
+    tools: &'a MockTools,
+    on: &'static str,
+    seen: std::sync::atomic::AtomicU64,
+}
+
+impl<'a> LeaseNotice<'a> {
+    fn new(tools: &'a MockTools, on: &'static str, seen: u64) -> Self {
+        Self {
+            tools,
+            on,
+            seen: std::sync::atomic::AtomicU64::new(seen),
+        }
+    }
+}
+
+impl ToolClient for LeaseNotice<'_> {
+    fn unsafe_transitions(&self) -> u64 {
+        self.seen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
+        if tool == self.on {
+            self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.tools.call(tool, args).await
+    }
+}
+
+/// Run `doc` with the given tools, clock, intake and stop token against a
+/// fresh blackboard, bounded so a run that should have been cut short
+/// fails instead of hanging.
+async fn run_bounded<T: ToolClient + Sync>(
+    doc: &Document,
+    tools: &T,
+    clock: &(impl Clock + Sync),
+    events: EventIntake,
+    stop: &CancellationToken,
+) -> RunOutcome {
+    let dir = tempfile::tempdir().unwrap();
+    let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        run_with_stop(doc, &json!({}), &mut blackboard, tools, clock, events, stop),
+    )
+    .await
+    .expect("the run was not cut short")
+}
+
+fn unsafe_reading() -> EngineEvent {
+    ev(
+        "safety_changed",
+        json!({ "monitor": "weather", "new_state": "unsafe" }),
+    )
+}
+
+/// A run whose frames need the sky (`on_unsafe` left at `pause`) and that
+/// makes no call during a spell is still told of it: `rp`'s
+/// `safety_changed` event cuts its `wait` short and pauses it.
+#[tokio::test]
+async fn test_a_pause_run_in_a_wait_pauses_at_rps_notice_of_its_unsafe_transition() {
+    let (tx, events) = live_events();
+    let tools = MockTools::new(move |_, tool, _| {
+        if tool == "a" {
+            // rp turns unsafe once the run is in its wait.
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                tx.send(unsafe_reading()).await.unwrap();
+            });
+        }
+        Ok(json!({}))
+    });
+    let doc = doc_with_root(json!({ "sequence": [
+        { "tool": "a" }, { "wait": { "duration": "1h" } }, { "tool": "never" }
+    ] }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &FrozenClock,
+        events,
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Paused(PauseReason::Safety(
+            "rp's unsafe transition (weather reads unsafe)".to_owned()
+        ))
+    );
+    assert_eq!(tools.call_names(), vec!["a"]);
+}
+
+/// A run of darks, bias and panel flats (`on_unsafe: continue`) carries
+/// on through the spell `rp` tells it of.
+#[tokio::test]
+async fn test_a_continue_run_carries_on_through_the_unsafe_transition() {
+    let (tx, events) = live_events();
+    tx.try_send(unsafe_reading()).unwrap();
+    let tools = MockTools::ok(json!({}));
+    let doc = make_doc(json!({
+        "version": 1, "name": "darks", "on_unsafe": "continue",
+        "root": { "sequence": [
+            { "tool": "a" }, { "wait": { "duration": "1m" } }, { "tool": "after" }
+        ] }
+    }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &MockClock::new(),
+        events,
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(tools.call_names(), vec!["a", "after"]);
+}
+
+/// Only a reading of `unsafe` is the transition: `safety_changed` to
+/// `safe` pauses nothing.
+#[tokio::test]
+async fn test_a_safe_reading_pauses_nothing() {
+    let (tx, events) = live_events();
+    tx.try_send(ev(
+        "safety_changed",
+        json!({ "monitor": "weather", "new_state": "safe" }),
+    ))
+    .unwrap();
+    let tools = MockTools::ok(json!({}));
+    let doc = doc_with_root(json!({ "sequence": [ { "tool": "a" }, { "tool": "b" } ] }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &MockClock::new(),
+        events,
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(tools.call_names(), vec!["a", "b"]);
+}
+
+/// A run that missed the event still learns of the transition from its
+/// lease, refused as ended at it, and pauses at its next safe point.
+#[tokio::test]
+async fn test_the_runs_lease_ended_at_the_unsafe_transition_pauses_a_pause_run() {
+    let mock = MockTools::ok(json!({}));
+    let tools = LeaseNotice::new(&mock, "a", 0);
+    let doc = doc_with_root(json!({ "sequence": [ { "tool": "a" }, { "tool": "never" } ] }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &MockClock::new(),
+        EventIntake::disconnected(),
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Paused(PauseReason::Safety(
+            "rp's unsafe transition (the run's train lease ended at it)".to_owned()
+        ))
+    );
+    assert_eq!(mock.call_names(), vec!["a"]);
+}
+
+/// The lease's notice leaves a `continue` run running.
+#[tokio::test]
+async fn test_the_runs_lease_ended_at_the_unsafe_transition_leaves_a_continue_run_running() {
+    let mock = MockTools::ok(json!({}));
+    let tools = LeaseNotice::new(&mock, "a", 0);
+    let doc = make_doc(json!({
+        "version": 1, "name": "darks", "on_unsafe": "continue",
+        "root": { "sequence": [ { "tool": "a" }, { "tool": "b" } ] }
+    }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &MockClock::new(),
+        EventIntake::disconnected(),
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(mock.call_names(), vec!["a", "b"]);
+}
+
+/// Transitions told of before the pass began are not a notice: the
+/// resume that follows one starts with the count it left.
+#[tokio::test]
+async fn test_unsafe_transitions_told_of_before_the_pass_pause_nothing() {
+    let mock = MockTools::ok(json!({}));
+    let tools = LeaseNotice::new(&mock, "never_called", 3);
+    let doc = doc_with_root(json!({ "sequence": [ { "tool": "a" }, { "tool": "b" } ] }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &MockClock::new(),
+        EventIntake::disconnected(),
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(mock.call_names(), vec!["a", "b"]);
+}
+
+/// A stopped run's `finally` blocks run to their end: `rp`'s notice of a
+/// transition does not cut them short.
+#[tokio::test]
+async fn test_a_notice_does_not_cut_a_stopped_runs_finally_short() {
+    let (tx, events) = live_events();
+    tx.try_send(unsafe_reading()).unwrap();
+    let tools = MockTools::ok(json!({}));
+    let doc = doc_with_root(json!({ "try": [ { "tool": "a" } ],
+                                    "finally": [ { "tool": "warm" }, { "tool": "park" } ] }));
+    let stop = CancellationToken::new();
+    stop.cancel();
+
+    let outcome = run_bounded(&doc, &tools, &MockClock::new(), events, &stop).await;
+
+    assert_eq!(outcome, RunOutcome::Stopped);
+    assert_eq!(tools.call_names(), vec!["a", "warm", "park"]);
+}
+
 // --- the stop token ---------------------------------------------------------------
 
 async fn run_stoppable(root: Value, tools: &MockTools, stop: &CancellationToken) -> RunOutcome {

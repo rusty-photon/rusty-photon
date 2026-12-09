@@ -17,6 +17,14 @@ Feature: Resume (the re-entrancy contract)
   (recovery_capture_loop, tests/fixtures/workflows/) plans 4 frames of
   2s each; its progress counter lives in session.frames.
 
+  rp also tells the run of an unsafe transition that cancels and refuses
+  nothing of it, and the document's on_unsafe decides what that means:
+  a document whose frames need the sky (pause, the default) pauses at
+  its next safe point, a wait cut short, and never starts while
+  conditions read unsafe; one of darks, bias and panel flats (continue)
+  carries on. The fixtures unsafe_wait_pause and unsafe_wait_continue
+  count each start in session.starts, then wait with no call in flight.
+
   Scenario: A killed engine resumes on restart without repeating recorded frames
     Given a running Alpaca simulator
     And rp is running with a camera and session-runner running the "recovery_capture_loop" workflow
@@ -66,3 +74,43 @@ Feature: Resume (the re-entrancy contract)
     And the SSE stream should show between 4 and 5 "exposure_complete" events
     And the SSE stream should show exactly 1 "filter_switch" event
     And the SSE stream should show exactly 2 "safety_changed" events
+
+  Scenario: A run waiting with no call in flight pauses at the unsafe transition and re-runs its start once safe
+    Given a running Alpaca simulator
+    And a safety monitor guards the session
+    And rp is running with a camera and session-runner running the "unsafe_wait_pause" workflow
+    When a run is started
+    And the blackboard records at least 1 starts
+    And the safety monitor reports unsafe
+    Then the run reports "paused" within 5 seconds
+    And the run is paused for "safety"
+    When the safety monitor reports safe again
+    Then the run reports "running" within 5 seconds
+    When the blackboard records at least 2 starts
+    Then the run ends within 40 seconds
+    And the run should report "complete"
+
+  Scenario: A run of darks carries on through the unsafe transition
+    Given a running Alpaca simulator
+    And a safety monitor guards the session
+    And rp is running with a camera and session-runner running the "unsafe_wait_continue" workflow
+    When a run is started
+    And the blackboard records at least 1 starts
+    And the safety monitor reports unsafe
+    Then the run ends within 30 seconds
+    And the run should report "complete"
+
+  Scenario: A run whose frames need the sky does not start while conditions read unsafe
+    Given a running Alpaca simulator
+    And a safety monitor guards the session
+    And rp is running with a camera and session-runner running the "unsafe_wait_pause" workflow
+    When the safety monitor reports unsafe
+    And rp reports unsafe conditions within 5 seconds
+    And a run is started
+    Then the run reports "paused" within 5 seconds
+    And the run is paused for "safety"
+    And the blackboard records no starts
+    When the safety monitor reports safe again
+    Then the run reports "running" within 5 seconds
+    And the run ends within 40 seconds
+    And the run should report "complete"

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "unsafe-wait-pause",
+  "description": "Unsafe-transition fixture for a document whose frames need the sky (on_unsafe left at its default, pause). Its start counts itself in session.starts, then it waits with no call in flight, so rp's unsafe transition refuses and cancels nothing of it: only rp's notification can pause it. Paused, it re-executes from the root once conditions are safe, counting a second start.",
+  "estimated_duration": "20s",
+  "root": {
+    "sequence": [
+      { "set": { "session.starts": "(has(session.starts) ? session.starts : 0) + 1" } },
+      { "wait": { "duration": "20s" } }
+    ]
+  }
+}

@@ -53,6 +53,15 @@ pub trait ToolClient {
         tool: &str,
         args: Map<String, Value>,
     ) -> impl Future<Output = Result<Value, ToolCallError>> + Send;
+
+    /// How many unsafe transitions `rp` has told of by refusing the run's
+    /// train lease as ended at the transition (design § Safety
+    /// Behavior): a count that grows tells a run of a transition whose
+    /// `safety_changed` event it missed. A client that carries no lease
+    /// learns of none this way.
+    fn unsafe_transitions(&self) -> u64 {
+        0
+    }
 }
 
 /// The engine clock — one seam for the engine's time needs, so engine
