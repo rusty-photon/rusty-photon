@@ -501,24 +501,29 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
         reply: version.to_string(),
         reason: why.to_string(),
     })?;
+    // A right ascension still short after :U# can be the controller's
+    // rather than the port's: VCP4-P02-08 answers it short whatever its
+    // port's format until it is initialized. The declination, read next,
+    // tells the two apart: on a port still short it is short too.
+    let mut right_ascension_short = false;
     if right_ascension_precision(context, wire).await? == Precision::Short {
         debug!("the connection answers in short format; sending :U#");
         wire.ask(Command::Link(LinkCommand::LongFormat)).await?;
         if right_ascension_precision(context, wire).await? == Precision::Short {
-            let reply = context
-                .controller
-                .lock()
-                .readings
-                .right_ascension
-                .value()
-                .map_or_else(String::new, |ra| ra.format(Precision::Short));
-            return Err(GtoError::ShortAfterLongFormat { reply });
+            debug!("the right ascension still reads short after :U#; the declination decides");
+            right_ascension_short = true;
         }
     }
     let mut features = None;
     for read in HANDSHAKE_READS {
-        if let Reply::Features(mask) = context.read(wire, read).await? {
-            features = Some(mask);
+        match context.read(wire, read).await? {
+            Reply::Features(mask) => features = Some(mask),
+            Reply::Declination(dec)
+                if right_ascension_short && dec.precision == Precision::Short =>
+            {
+                return Err(short_after_long_format(context));
+            }
+            _ => {}
         }
     }
     context.controller.lock().identity = Some(Identity {
@@ -535,6 +540,19 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
     context.beat();
     debug!(%version, ?verdict, "handshake read the controller");
     Ok(())
+}
+
+/// The open's refusal of a port still short after its `:U#`, naming the
+/// right ascension it read.
+fn short_after_long_format(context: &Context) -> GtoError {
+    let reply = context
+        .controller
+        .lock()
+        .readings
+        .right_ascension
+        .value()
+        .map_or_else(String::new, |ra| ra.format(Precision::Short));
+    GtoError::ShortAfterLongFormat { reply }
 }
 
 async fn right_ascension_precision(
@@ -934,6 +952,73 @@ mod tests {
         m.transport().shutdown().await.unwrap();
         let f = frames(&sim);
         assert_eq!(f.iter().filter(|x| *x == ":U#").count(), 1, "{f:?}");
+    }
+
+    /// The AP1100's VCP4-P02-08 at a power-up: parked, uninitialized, on a
+    /// connection that answers short until its `:U#`.
+    fn ap1100_power_up() -> StatePatch {
+        StatePatch {
+            firmware: Some(crate::simulator::replies::AP1100_FIRMWARE.to_owned()),
+            initialized: Some(false),
+            mount: Some(MountSeed::Parked),
+            connections_answer: Some(crate::simulator::state::Format::Short),
+            ..StatePatch::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_start_short_advancing_right_ascension_after_long_format_is_served_uninitialized()
+    {
+        let sim = Simulator::with_state(&StatePatch {
+            mount: Some(MountSeed::Still),
+            ra_when_uninitialized_and_still: Some(crate::simulator::state::RaWhenStill::Advances),
+            // Two hours from the sidereal time, so the advancing right
+            // ascension reads well away from 00:00.0.
+            hour_angle_hours: Some(2.0),
+            ..ap1100_power_up()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.transport().start().await.unwrap();
+        assert_eq!(m.controller().verdict(), Verdict::Uninitialized);
+        m.transport().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_start_short_zero_right_ascension_after_long_format_is_served_uninitialized() {
+        let sim = Simulator::with_state(&ap1100_power_up());
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.transport().start().await.unwrap();
+        assert_eq!(m.controller().verdict(), Verdict::Uninitialized);
+        m.transport().shutdown().await.unwrap();
+        let f = frames(&sim);
+        assert_eq!(f.iter().filter(|x| *x == ":U#").count(), 1, "{f:?}");
+    }
+
+    #[tokio::test]
+    async fn test_start_refuses_a_port_short_after_long_format_reading_zero() {
+        let sim = Simulator::with_state(&StatePatch {
+            long_format_ignored: Some(true),
+            ..ap1100_power_up()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        let err = m.transport().start().await.unwrap_err();
+        assert!(err.to_string().contains("short format (00:00.0)"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_start_refuses_a_port_short_after_long_format() {
+        let sim = Simulator::with_state(&StatePatch {
+            connections_answer: Some(crate::simulator::state::Format::Short),
+            long_format_ignored: Some(true),
+            ..StatePatch::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        let err = m.transport().start().await.unwrap_err();
+        assert!(err.to_string().contains("after :U#"), "{err}");
     }
 
     #[tokio::test]

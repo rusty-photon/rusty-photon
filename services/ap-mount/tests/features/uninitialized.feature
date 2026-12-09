@@ -1,9 +1,9 @@
 @serial
 Feature: Initialized and uninitialized
   A controller is judged uninitialized when a long-format :GD# reads
-  exactly +90*00:00 or -90*00:00, or when :GC# reads 0/0/0, the date not
-  written since a power-up. Either sign decides alone. A short-format
-  reply is never judged. The verdict latches until an initialization or a
+  exactly +90*00:00 or -90*00:00, or when :GC# reads the date not written
+  since a power-up: 0/0/0, or 1/1/0 on VCP4-P02-08. Either sign decides
+  alone. A short-format reply is never judged. The verdict latches until an initialization or a
   resume the driver ran completes, or the operator declares the controller
   initialized, and it is written to the state record, so a reload and a
   restart read it back.
@@ -14,13 +14,15 @@ Feature: Initialized and uninitialized
   at the next tick when it appears mid-night.
 
   The uninitialized replies are rig2's VCP4-P02-22 at its power-up
-  (P29000272O000039, 00:00:00, +90*00:00, 0/0/0); what an uninitialized
+  (P29000272O000039, 00:00:00, +90*00:00, 0/0/0), and with VCP4-P02-08
+  seeded the AP1100's (00:00.0, +90*00:00, 1/1/0); what an uninitialized
   controller's right ascension does once its tracking stops is not on
   record, and the scenarios that read it run both ways.
 
   Scenario Outline: The <half> alone reads as uninitialized
     Given the controller is seeded with:
       | field               | value         |
+      | firmware            | <firmware>    |
       | connections_answer  | long          |
       | initialized         | <initialized> |
       | date_set            | <date_set>    |
@@ -34,10 +36,11 @@ Feature: Initialized and uninitialized
     And the state record holds "verdict" as "uninitialized"
 
     Examples:
-      | half                     | initialized | date_set | declination |
-      | declination at +90       | false       | true     | 90.0        |
-      | declination at -90       | false       | true     | -90.0       |
-      | date not set             | true        | false    | 45.0        |
+      | half                    | firmware    | initialized | date_set | declination |
+      | declination at +90      | VCP4-P02-22 | false       | true     | 90.0        |
+      | declination at -90      | VCP4-P02-22 | false       | true     | -90.0       |
+      | date not set            | VCP4-P02-22 | true        | false    | 45.0        |
+      | 1/1/0 date of P02-08    | VCP4-P02-08 | true        | false    | 45.0        |
 
   Scenario: A declination near the pole that is not exactly 90 with a date set is initialized
     Given the controller is seeded with:

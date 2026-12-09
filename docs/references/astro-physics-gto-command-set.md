@@ -424,11 +424,22 @@ directly is published. The sources:
   arcseconds, the string FindMounts compares against, and the date is a
   second sign: the controller keeps no date through a power cycle
   ([CP4M] p. 40). `ap-mount` counts a controller as uninitialized when
-  its declination reads exactly ±90° **or** its date reads `0/0/0`
-  (`ap-gto-protocol`'s `is_power_up_signature`). After APCC's `:PO#`,
+  its declination reads exactly ±90° **or** its date reads not set,
+  `0/0/0` or `1/1/0` (`ap-gto-protocol`'s `is_power_up_signature`).
+  After APCC's `:PO#`,
   `:RT3#`, `:RT2#` and `:RT9#`, the same controller reads
   `199000271P000039#`, `:GR#` `04:03:09.11#`, `:GD#` `+89*59:59.0#` and
   `:GH#` `-06:00:00.34#`.
+- **The AP1100's VCP4-P02-08, powered up and not initialized**
+  ([the pier3 record](../validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/README.md),
+  2026-12-08, over serial and TCP, no `:PO#` sent): `:GR#` `00:00.0#`,
+  in the short format FindMounts compares against, on a port whose other
+  reads answer long, `:GD#` `+90*00:00#`, `:GH#` `0:00.0#`, and `:GC#`
+  `1/1/0#` where VCP4-P02-22 reads `0/0/0#`. Its `:GOS#` reads
+  `P00000000O0000#`: parked, the tracking and rate fields `0`. So on this
+  firmware a second short `:GR#` after `:U#` is the uninitialized right
+  ascension, not a short port; `ap-mount`'s open tells the two apart by
+  the declination it reads next ([its design, § Start](../services/ap-mount.md#start)).
 
 How near the pole
 an initialized mount reads as the signature depends on the declination's
@@ -589,10 +600,38 @@ and a line feed.
 A0 captures every read of the first version over each network path and
 USB.
 
+### GTOCP4, VCP4-P02-08 (the AP1100, uninitialized)
+
+The AP1100's controller is a GTOCP4, `CP4-1284`, on `VCP4-P02-08`, read
+directly over its top RS-232 port (9600 8N1) and over TCP port 23
+before the upgrade stage A7 begins with
+([the pier3 record](../validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/README.md);
+the crate's fixtures `captured/vcp4-p02-08/2026-12-08-ap1100-uninitialized-serial.replies`
+and `…-tcp.replies`). Powered up, not initialized and parked by
+Auto-Park, with no other client:
+
+- `:V#` `VCP4-P02-08#`; `:G^N#` `1284#`; `:G_E#` `0#`, while the same
+  read with the control character itself (`0x05`) is not answered within
+  2 s on either path, though `:G^N#`, `:L^R#` and `:L^D#` sent that way
+  are.
+- `:GOS#` `P00000000O0000#`, fourteen characters; `:GR#` `00:00.0#`
+  (short); `:GD#` `+90*00:00#`; `:GH#` `0:00.0#`; `:pS#` `West#`.
+- `:GC#` `1/1/0#`, the date not set; `:GL#` the controller's own running
+  clock, not the host's; `:Gt#` `+42*38:00.0#`, `:Gg#` `+89*25:00.0#`
+  and `:GG#` `05:00:00.00#`, a site that is not pier3's.
+- `:GM#` `00:00:00.00#`; `:GP#`, `:GPH#` `00:00:00.00#` and `:GPD#`
+  `+00*00:00.0#`; `:pG#` `OFF#`; `:L^R#` `255#`, a value no document
+  gives, and `:L^D#` `2#`; `:AI#` `14.0#`; `:ITP#` and `:IUP#` `23#`.
+- Over TCP every reply is followed by a line feed; over serial none is,
+  and neither path sends anything unprompted. The two paths answer the
+  same but for the clocks.
+
 ### The AP1100's controller
 
-Nothing yet: very likely a GTOCP4, which its `:V#` settles at stage A7,
-whose first power-up captures an uninitialized controller's replies.
+A GTOCP4 on `VCP4-P02-08` (above). Stage A7 upgrades it to current
+firmware, after the one-time firmware load Astro-Physics applies to this
+controller first, and its first power-up on the new firmware captures an
+uninitialized controller's replies there.
 
 ### GTOCP5 and GTOCP6
 

@@ -3,7 +3,11 @@ Feature: Firmware gate, handshake, start and shutdown
   The link opens at start, before the HTTP listener binds, and stays open
   until shutdown. The handshake reads and nothing else: the buffer clear,
   :V# and the firmware gate, :GR# (and on a short reply :U#, once, then
-  :GR# again), and the reads that fill the state. The gate serves a
+  :GR# again), and the reads that fill the state. A second short :GR#
+  fails the start when the :GD# after it answers short too; when the :GD#
+  answers long, the short reply is the controller's, not the port's:
+  VCP4-P02-08 answers its uninitialized right ascension short whatever
+  the port's format. The gate serves a
   GTOCP4, GTOCP5 or GTOCP6 on the P02 firmware line and fails the start
   naming any other reply. Connected acquires and releases a session and
   sends nothing. A dropped link is retried every 5 s, and each reconnect
@@ -54,6 +58,55 @@ Feature: Firmware gate, handshake, start and shutdown
       | :U#   |
       | :GR#  |
     And the controller received ":U#" once since the note
+
+  Scenario: A VCP4-P02-08 at its power-up, its right ascension short after :U#, is served as uninitialized
+    Given the controller is seeded with:
+      | field               | value       |
+      | firmware            | VCP4-P02-08 |
+      | connections_answer  | short       |
+      | initialized         | false       |
+      | mount               | parked      |
+    When the service starts
+    Then the controller received, in order, since the note:
+      | frame |
+      | :GR#  |
+      | :U#   |
+      | :GR#  |
+      | :GD#  |
+    And the controller received ":U#" once since the note
+    And the state record holds "verdict" as "uninitialized"
+
+  Scenario: A VCP4-P02-08 uninitialized and still, its short right ascension advancing, is served as uninitialized
+    Given the controller is seeded with:
+      | field                           | value       |
+      | firmware                        | VCP4-P02-08 |
+      | connections_answer              | short       |
+      | initialized                     | false       |
+      | mount                           | still       |
+      | ra_when_uninitialized_and_still | advances    |
+      | hour_angle_hours                | 2.0         |
+    When the service starts
+    Then the controller received ":U#" once since the note
+    And the state record holds "verdict" as "uninitialized"
+
+  Scenario: A connection still short after :U# fails the start
+    Given the controller is seeded with:
+      | field               | value |
+      | connections_answer  | short |
+      | long_format_ignored | true  |
+    When the service starts and fails
+    Then the start fails, naming "short format"
+
+  Scenario: A connection still short after :U# fails the start though its right ascension reads 00:00.0
+    Given the controller is seeded with:
+      | field               | value       |
+      | firmware            | VCP4-P02-08 |
+      | connections_answer  | short       |
+      | long_format_ignored | true        |
+      | initialized         | false       |
+      | mount               | parked      |
+    When the service starts and fails
+    Then the start fails, naming "short format (00:00.0) after :U#"
 
   Scenario: A connection that answers long is sent no :U#
     Given the controller is seeded with:

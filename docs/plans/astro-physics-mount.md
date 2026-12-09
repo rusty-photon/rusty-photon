@@ -162,17 +162,18 @@ APCC's log after the firmware upgrade:
 
 ### The second mount
 
-The owner's AP1100 has no absolute encoders and will be connected to a
-new rig, which does not exist yet (owner, 2026-11-28). Like the Mach 1,
+The owner's AP1100 has no absolute encoders and is connected to its own
+rig, pier3. Like the Mach 1,
 its controller knows where it points only from a park it resumes from
 or a position it is given. The owner reported it on a GTOCP5.
 Astro-Physics documents the GTOCP5 as "Mach2GTO only", answering "Can I
 use the GTOCP5 control box with my other Astro-Physics mounts? No"
 ([CP5M]); its control page gives the GTOCP4 as "for all GTO mounts
 except the Mach2GTO" ([CTRL]); and its 1100GTO manual of 2024 is
-titled for "mounts with GTOCP4 servo motor drive" ([1100M]). So the
-AP1100 very likely runs on a GTOCP4, and its `:V#` reply settles it
-when its rig is up (stage A7). The plan holds either way: the GTOCP4,
+titled for "mounts with GTOCP4 servo motor drive" ([1100M]). The
+AP1100 runs on a GTOCP4: its `:V#` reads `VCP4-P02-08`
+([the pier3 record](../validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/README.md)),
+a firmware stage A7 upgrades. The plan holds for any of the three: the GTOCP4,
 GTOCP5 and GTOCP6 run one firmware line and one command language ([FW];
 INDI's driver treats the GTOCP6 as having "same command set as the
 GTOCP5").
@@ -1041,9 +1042,9 @@ A0b's night states, A6, A8's check and A11.
 8. **Night time** (tenet 1). Every on-sky stage is a night with the
    owner. The simulator, the fixtures and a day-time A5 keep the nights
    for checking, not debugging.
-9. **The AP1100's controller** is very likely a GTOCP4, not the GTOCP5
-   the owner reported (§ The second mount). The plan holds for any of
-   the three; A7 reads it.
+9. **The AP1100's controller** is a GTOCP4 on `VCP4-P02-08`, not the
+   GTOCP5 the owner reported (§ The second mount). The plan holds for
+   any of the three; A7 upgrades it.
 10. **APCC stays on rig2 longer.** Decisions 14 and 15 keep APCC, and
     with it the bridge, on rig2 until A8 and A10, so rig2's unattended
     nights depend on the owner's signed-in session, and on the bridge's
@@ -1082,7 +1083,7 @@ PEMPro writes the curve, when the owner also revised decision 2.
    mount); asked which box the AP1100 has, the owner was not sure and
    chose to check later. So the driver
    accepts every `VCP4`, `VCP5` and `VCP6` controller on the P02 line,
-   the AP1100's `:V#` names its box at A7, and the GTOCP3, whose
+   the AP1100's `:V#` names a GTOCP4 (§ The second mount), and the GTOCP3, whose
    firmware is a letter, is out of scope.
 4. **rig2's firmware.** **Settled: the owner upgrades rig2's GTOCP4 to
    the current firmware (P02-22 at this plan's date) before A0**, with
@@ -1192,10 +1193,9 @@ PEMPro writes the curve, when the owner also revised decision 2.
   slews.
 - How the controller arbitrates commands arriving on several ports at
   once.
-- Which controller the AP1100 has.
 - Whether an uninitialized controller keeps reading right ascension 0
-  and declination 90 once its tracking stops, and what it reads at all
-  while uninitialized: no stage before A7 captures that state.
+  and declination 90 once its tracking stops: the uninitialized reads on
+  record, rig2's and the AP1100's, are of a parked controller.
 - Where the PE curve sits in the controller's memory, how its values
   are encoded, and whether PEMPro uses the same memory commands as AP
   GTO Utilities.

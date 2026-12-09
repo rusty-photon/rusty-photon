@@ -1,0 +1,23 @@
+# controller: VCP4-P02-08 (GTOCP4, the AP1100's)
+# path: serial
+# state: uninitialized
+# source: docs/validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/serial.txt and serial-features.txt
+# note: the probe's reads over the controller's top RS-232 port at 9600 8N1, powered up and not initialized, parked by Auto-Park, after a #; only the commands of the crate's set are kept: the record has :G^N#, :GH#, :GM#, :GP#, :GPH#, :GPD#, :pG#, :HRG#, :HDG#, :L^R#, :L^D#, :AI#, :ICp#, :ICI# and the control-character :G^E#, which is not answered
+@ 2026-12-08T03:56:59-08:00 the probe's reads
+:V#	VCP4-P02-08#
+:GOS#	P00000000O0000#
+:GR#	00:00.0#
+:GD#	+90*00:00#
+:GA#	+03*50:45.4#
+:GZ#	+266*27:06.3#
+:pS#	West#
+:GC#	1/1/0#
+:GL#	17:09:53.09#
+:GS#	22:55:43.85#
+:GG#	05:00:00.00#
+:Gt#	+42*38:00.0#
+:Gg#	+89*25:00.0#
+:ITP#	23#
+:IUP#	23#
+@ 2026-12-08T04:09:40-08:00 the features read
+:G_E#	0#

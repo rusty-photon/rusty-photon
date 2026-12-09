@@ -5,13 +5,14 @@
 //!
 //! | Reply | Source |
 //! |---|---|
-//! | `:V#` | Captured: rig2's `VCP4-P02-22` at its power-up, until a scenario seeds another |
+//! | `:V#` | Captured: rig2's `VCP4-P02-22` at its power-up, until a scenario seeds another; the AP1100's `VCP4-P02-08` when seeded |
 //! | `:GOS#`, initialized | Captured layout: rig2's `P99000261P000039` (parked) and `199000271P000039` (after `:PO#`), each field set by the model |
 //! | `:GOS#`, uninitialized | Captured: rig2's `P29000272O000039` at its power-up, Auto-Park having parked it; the park character set by the model |
 //! | `:GR#`, `:GD#`, uninitialized, long | Captured: `00:00:00` and `+90*00:00` at rig2's power-up |
+//! | `:GR#`, uninitialized, seeded `VCP4-P02-08` | Captured: `00:00.0`, short on either format, from the AP1100's VCP4-P02-08; modelled short where it advances |
 //! | `:GR#`, `:GD#`, `:GS#`, `:GA#`, `:GZ#`, long | Captured form (rig2 answers high precision on a long port), values the model's |
 //! | The same, short | Documented form ([CMD]), values the model's |
-//! | `:GC#` with no date written | Captured: `0/0/0` at rig2's power-up |
+//! | `:GC#` with no date written | Captured: `0/0/0` at rig2's power-up; `1/1/0` from the AP1100's VCP4-P02-08, when the firmware seeded is that |
 //! | `:GL#`, `:GC#`, `:GG#`, `:Gt#`, `:Gg#` | Captured form (`:GL#`, `:GC#`, `:GG#` at rig2), values the model's |
 //! | `:pS#` | Captured `West`; `East` the documented other value ([CP4M] p. 32) |
 //! | `:Rr#`, `:Rd#` | Captured `0` with no custom rate; `-54148`, rig2's `:Rr#` after `:PO#`, with one set, its meaning not on record |
@@ -62,12 +63,18 @@ pub const POWER_UP: &str = fixtures::RIG2_POWER_UP_HTTP.name;
 pub const STILL: &str = fixtures::RIG2_STILL_HTTP.name;
 /// rig2's VCP4-P02-17, initialized and parked, over HTTP.
 pub const RIG2_PARKED: &str = fixtures::RIG2_PARKED_HTTP.name;
+/// The AP1100's VCP4-P02-08 powered up and not initialized, over serial.
+pub const AP1100: &str = fixtures::AP1100_UNINITIALIZED_SERIAL.name;
 /// [CMD]'s replies.
 pub const CMD: &str = fixtures::CMD.name;
 
 /// The firmware the simulator reports until a scenario seeds another: the
 /// power-up capture's, the controller whose replies it answers with.
 pub const DEFAULT_FIRMWARE: &str = "VCP4-P02-22";
+
+/// The AP1100's firmware: seeded, the simulator answers the uninitialized
+/// right ascension and the unset date as that controller does.
+pub const AP1100_FIRMWARE: &str = "VCP4-P02-08";
 
 /// The reply to the `nth` `read` in fixture `name`, the line feed the
 /// controller adds over TCP dropped, as the transport drops it.
@@ -112,6 +119,19 @@ pub fn power_up_right_ascension() -> Vec<u8> {
 #[must_use]
 pub fn power_up_date() -> Vec<u8> {
     read_reply(POWER_UP, Read::Date, 0)
+}
+
+/// The AP1100's uninitialized `:GR#`: `00:00.0#`, short whatever its
+/// port's format.
+#[must_use]
+pub fn ap1100_right_ascension() -> Vec<u8> {
+    read_reply(AP1100, Read::RightAscension, 0)
+}
+
+/// The AP1100's `:GC#` before a date is written: `1/1/0#`.
+#[must_use]
+pub fn ap1100_date() -> Vec<u8> {
+    read_reply(AP1100, Read::Date, 0)
 }
 
 /// The power-up capture's `:Rr#` with no custom rate: `0#`.
@@ -271,6 +291,14 @@ mod tests {
         assert_eq!(power_up_date(), b"0/0/0#");
         assert_eq!(no_custom_rate(), b"0#");
         assert_eq!(custom_rate(), b"-54148#");
+    }
+
+    #[test]
+    fn test_ap1100_replies_are_its_capture() {
+        let firmware = read_reply(AP1100, Read::Version, 0);
+        assert_eq!(firmware, format!("{AP1100_FIRMWARE}#").as_bytes());
+        assert_eq!(ap1100_right_ascension(), b"00:00.0#");
+        assert_eq!(ap1100_date(), b"1/1/0#");
     }
 
     #[test]

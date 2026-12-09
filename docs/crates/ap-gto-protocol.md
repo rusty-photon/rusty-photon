@@ -393,7 +393,7 @@ pub enum Reply {
     Azimuth(Reading<Azimuth>),
     SiderealTime(Reading<SiderealTime>),
     LocalTime(Reading<LocalTime>),
-    Date(DateReading),                         // Set(CalendarDate), or NotSet for 0/0/0
+    Date(DateReading),                         // Set(CalendarDate), or NotSet for 0/0/0 or 1/1/0
     Latitude(Reading<Latitude>),
     Longitude(Reading<Longitude>),
     UtcOffset(Reading<UtcOffset>),
@@ -521,7 +521,7 @@ derived ([development-workflow.md § Typed physical quantities](../skills/develo
 | `SiteLongitude` | writes `DDD*MM:SS` | whole arcseconds **west** of Greenwich | [0°, 360°) | `from_east_degrees(f64)`, `east_degrees()` |
 | `UtcOffset` | writes `±HH:MM:SS`; reads signed or 24-hour | seconds **added to local time to give UTC** | [−12 h, +12 h] | `from_iso_seconds(i32)`, `iso_seconds() -> i32` |
 | `CalendarDate` | `MM/DD/YY`; reads `/` or `:`, one or two digits | year, month, day | 1997-01-01 to 2096-12-31 | `from_ymd(u16, u8, u8)`, `ymd()` |
-| `DateReading` | what `:GC#` reads: a date, or `0/0/0` (each field one or two zeros) | `Set(CalendarDate)` or `NotSet` | — | `is_not_set()`, `date() -> Option<CalendarDate>` |
+| `DateReading` | what `:GC#` reads: a date, or not set: `0/0/0` (each field one or two zeros) or `1/1/0` (the month and the day one or two digits, the year one) | `Set(CalendarDate)` or `NotSet` | — | `is_not_set()`, `date() -> Option<CalendarDate>` |
 | `PierSide` | `East`, `West` | the side as reported | — | `pointing_state() -> PointingState`, `physical_side(counterweight_up: bool) -> PhysicalSide` |
 | `GuideDirection` | `n`, `s`, `e`, `w` | — | — | — |
 | `PulseDuration` | `NNN` | milliseconds | [1, 999] | `from_millis(u32)`, `millis()`, `split(total_ms: u32) -> impl Iterator<Item = PulseDuration>` |
@@ -568,8 +568,12 @@ exist to keep out of the service's arithmetic:
 - **`DateReading`**: a controller keeps no date through a power cycle
   ([CP4M] p. 40), and until one is written it answers `:GC#` with
   `0/0/0#` (rig2's VCP4-P02-22 after a power-up, before APCC's `:SC`,
-  2026-11-29). That reads `NotSet`, a reading and not an error; `:SC`
-  cannot write it (`from_wire` refuses `:SC0/0/0#` as `OutOfRange`).
+  2026-11-29) or `1/1/0#` (the AP1100's VCP4-P02-08, 2026-12-08,
+  `captured/vcp4-p02-08/`). Both read `NotSet`, a reading and not an
+  error. A set date's year has two digits, so `1/1/0` can be no date;
+  `01/01/00` is 2000-01-01 and reads as that. `:SC` cannot write a date
+  not set (`from_wire` refuses `:SC0/0/0#` and `:SC1/1/0#` as
+  `OutOfRange`).
 - **`PierSide`**: `:pS#` reports the pointing state, in the convention
   Astro-Physics calls "mandated by ASCOM" ([CP4M] p. 32), so
   `pointing_state()` maps `East` to the normal state (ASCOM's `pierEast`)
@@ -683,8 +687,10 @@ True when the declination is exactly +90° or −90°, in whatever
 precision it was read, **or** the date reads not set. rig2's VCP4-P02-22,
 powered up and not yet initialized, answers `:GD#` with `+90*00:00#` and,
 until a date is written, `:GC#` with `0/0/0#` (APCC's log, 2026-11-29;
-`captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies`); [V2M]
-names right ascension 0 and declination 90. Either half alone decides:
+`captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies`); the
+AP1100's VCP4-P02-08 in the same state answers `+90*00:00#` and
+`1/1/0#` (`captured/vcp4-p02-08/`); [V2M] names right ascension 0 and
+declination 90. Either half alone decides:
 the date stays unset only until the first `:SC`, which an initialization
 sends before its `:PO#`, and the declination stays at the pole only until
 the first sync or slew. One predicate over both reads, rather than two
@@ -789,6 +795,9 @@ same bytes, and a reply that rests on a document says so in its file.
 ```
 crates/ap-gto-protocol/tests/fixtures/
 ├── captured/
+│   ├── vcp4-p02-08/
+│   │   ├── 2026-12-08-ap1100-uninitialized-serial.replies  # the AP1100 before its upgrade, the pier3 record
+│   │   └── 2026-12-08-ap1100-uninitialized-tcp.replies     # the same, over TCP
 │   ├── vcp4-p02-17/
 │   │   └── 2026-11-27-rig2-parked-http.replies
 │   └── vcp4-p02-22/
@@ -857,13 +866,25 @@ stay in them as `\x0a`. Both read `:Rr#` (`0#`, then `-54148#`), which
 the test checks decodes to `FormatNotRecorded` and to nothing else:
 two integers do not settle the format's units.
 
+**The AP1100's fixtures** are the reads of the
+[pier3 record](../validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/README.md):
+its VCP4-P02-08, powered up and not initialized, over the controller's
+top RS-232 port and over TCP, before the upgrade A7 begins with replaces
+that firmware. They keep only the commands of the crate's set; the
+record has the rest. They read the date not set as `1/1/0`, the right
+ascension `00:00.0` in short format beside a long `+90*00:00`, and a
+fourteen-character `:GOS#` that reads parked; the test checks each of
+these in both files.
+
 **What A0 and A7 add.** A0 lands one file per state and path it
 captures on rig2 after the firmware upgrade, under
 `captured/vcp4-p02-22/`, with every read of the first version; A6 and A7
-add the writes' replies and the AP1100's uninitialized state
+add the writes' replies and the AP1100's uninitialized state on its
+current firmware
 (`captured/<firmware>/<date>-ap1100-uninitialized-<path>.replies` from
-its first power-up). A documented reply that a capture comes to
-cover stays in `documented/`, and the test that decodes it names both.
+its first power-up after the upgrade). A documented reply that a capture
+comes to cover stays in `documented/`, and the test that decodes it
+names both.
 
 **Shared with the service.** `tests/fixtures.rs` decodes every reply of
 every file with the decoder of its command and checks the header's

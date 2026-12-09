@@ -36,7 +36,8 @@ pub enum Reply {
     Azimuth(Reading<Azimuth>),
     SiderealTime(Reading<SiderealTime>),
     LocalTime(Reading<LocalTime>),
-    /// `:GC#`'s: a date, or `0/0/0`, a controller whose date is not set.
+    /// `:GC#`'s: a date, or `0/0/0` or `1/1/0`, a controller whose date is not
+    /// set.
     Date(DateReading),
     Latitude(Reading<Latitude>),
     Longitude(Reading<Longitude>),
@@ -443,9 +444,41 @@ mod tests {
     }
 
     #[test]
+    fn test_decode_p02_08_date_not_set() {
+        // The AP1100's uninitialized VCP4-P02-08, over serial and TCP,
+        // 2026-12-08.
+        assert_eq!(
+            read(Read::Date, b"1/1/0#").unwrap(),
+            Reply::Date(DateReading::NotSet)
+        );
+        assert_eq!(
+            read(Read::Date, b"01/01/0#").unwrap(),
+            Reply::Date(DateReading::NotSet)
+        );
+    }
+
+    #[test]
+    fn test_decode_date_first_of_january_2000_is_a_date() {
+        assert_eq!(
+            read(Read::Date, b"01/01/00#").unwrap(),
+            Reply::Date(DateReading::Set(
+                CalendarDate::from_ymd(2000, 1, 1).unwrap()
+            ))
+        );
+    }
+
+    #[test]
     fn test_decode_date_one_digit_year_is_malformed_unless_not_set() {
         assert_eq!(
             kind(read(Read::Date, b"11/29/6#")),
+            DecodeErrorKind::Malformed("date")
+        );
+        assert_eq!(
+            kind(read(Read::Date, b"1/1/6#")),
+            DecodeErrorKind::Malformed("date")
+        );
+        assert_eq!(
+            kind(read(Read::Date, b"1/2/0#")),
             DecodeErrorKind::Malformed("date")
         );
     }

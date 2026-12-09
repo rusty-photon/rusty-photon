@@ -991,7 +991,7 @@ impl MountDevice {
     /// then `:St` and `:Sg` from the configuration, read back within an
     /// arcsecond, and the date read back set. The read-back stores the
     /// date the next tick judges, so a verdict cleared after it is not
-    /// re-latched from the power-up's `0/0/0` held since the last slow
+    /// re-latched from the power-up's unset date held since the last slow
     /// read. Answers the controller's sidereal time, in hours.
     async fn write_clock_and_site(&self, session: &Session<GtoCodec>) -> Result<f64, ApMountError> {
         let (offset, date, time) = host_clock()?;
@@ -1043,7 +1043,7 @@ impl MountDevice {
         };
         if date_back.is_not_set() {
             return Err(refused(
-                "the controller's date read back unset (0/0/0) after :SC: the controller did not \
+                "the controller's date read back unset after :SC: the controller did not \
                  take the date",
             ));
         }
