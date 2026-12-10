@@ -6834,9 +6834,9 @@ land in another copy of the frame.
   is `debug!()`-logged.
 - When the cache holds the solved frame, the entry is updated along
   with its sidecar; otherwise only the sidecar is written.
-- Persistence failure (sidecar write error) is logged at `debug!()`
-  and does *not* fail the tool — same shape as the imaging-tool
-  convention.
+- Persistence failure (sidecar write error) drops the `wcs` section,
+  is logged at `warn!` and does *not* fail the tool — same shape as
+  the imaging tools ([Sections](#sections)).
 
 **Error policy**:
 - Configuration errors before the call:
