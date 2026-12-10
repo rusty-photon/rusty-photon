@@ -150,9 +150,9 @@ jobs:
       # nothing compiling it takes under 1 s. Ubuntu reads the same frame in
       # 1 to 3 s with every suite at once.
       #
-      # 45 minutes: the camera suites follow star-adventurer-gti's run, the
-      # longest at about 12 minutes, so they no longer overlap it, and the
-      # step took up to 24 minutes with every suite at once.
+      # 45 minutes leaves room on macOS for the camera suites, which start
+      # only once star-adventurer-gti's suite, the longest at about 12
+      # minutes, has ended.
       - name: Run ConformU tests (parallel)
         timeout-minutes: 45
         uses: ./.github/actions/conformu-run

@@ -3804,12 +3804,14 @@ camera suites start once the rest have ended; on Windows each service
 has its own job.
 
 The package is the rotation's long pole: its suite takes about 710 s on
-every OS. On Linux and macOS, where the other suites together finish
-the parallel step in four to six minutes, it stretches the step to
-about a quarter of an hour, against the step's 45-minute budget. On the
-shared runners the RA legs come about five minutes into the step, while
-two to four other suites are still running, and stay near the idle
-host's margin: none worse than 0.04 s against the 0.07 s tolerance. A
+every OS. On Linux and macOS, where the other suites together take four
+to six minutes, it stretches the parallel step to about a quarter of an
+hour, and on macOS the camera suites run after it, as they start only
+once every other suite has ended; the step's budget is 45 minutes. On
+the shared runners the RA legs come about five minutes into the step,
+while other suites are still running (two to four of them in the runs
+on record), and stay near the idle host's margin: none worse than
+0.04 s against the 0.07 s tolerance. A
 leg can still miss when a pulse's restore runs late: one has, on
 Windows, where a restore about half a second late put the leg 0.26 s
 off
