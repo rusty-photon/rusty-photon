@@ -18,6 +18,39 @@ impl From<StreamMode> for u8 {
     }
 }
 
+/// What [`Camera::set_shutter`](crate::Camera::set_shutter) asks of a
+/// camera's mechanical shutter: the status byte `ControlQHYCCDShutter` takes.
+///
+/// The variants are `qhyccdstruct.h`'s `MACHANICALSHUTTER_OPEN` / `_CLOSE` /
+/// `_FREE`, the values INDI's `indi-qhy` sends (`CLOSE` for a dark or a bias
+/// frame, `FREE` for any other). `qhyccd.h` documents the same byte as
+/// shutter positions instead (0x00 "shutter turn to right" … 0x03 "turn to
+/// left", 0xff idle), so which reading a camera with a shutter follows is
+/// the camera's to settle.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum MechanicalShutter {
+    /// `MACHANICALSHUTTER_OPEN` (0): hold the shutter open.
+    Open,
+    /// `MACHANICALSHUTTER_CLOSE` (1): hold the shutter closed, for a dark or
+    /// a bias frame.
+    Close,
+    /// `MACHANICALSHUTTER_FREE` (2): leave the shutter to the camera, for a
+    /// light frame.
+    Free,
+}
+
+impl From<MechanicalShutter> for u8 {
+    /// The SDK status byte for the command, from the `libqhyccd-sys`
+    /// constants that mirror `qhyccdstruct.h`.
+    fn from(shutter: MechanicalShutter) -> Self {
+        match shutter {
+            MechanicalShutter::Open => crate::sys::MACHANICALSHUTTER_OPEN,
+            MechanicalShutter::Close => crate::sys::MACHANICALSHUTTER_CLOSE,
+            MechanicalShutter::Free => crate::sys::MACHANICALSHUTTER_FREE,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 /// Camera sensor info
 pub struct CCDChipInfo {
@@ -143,7 +176,7 @@ pub struct SDKVersion {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))] // test code: don't count toward coverage
 mod tests {
-    use super::{BayerPattern, StreamMode};
+    use super::{BayerPattern, MechanicalShutter, StreamMode};
 
     #[test]
     fn bayer_pattern_try_from_maps_the_four_sdk_codes() {
@@ -178,5 +211,13 @@ mod tests {
     fn stream_mode_wire_values_match_the_sdk_numbering() {
         assert_eq!(u8::from(StreamMode::SingleFrameMode), 0);
         assert_eq!(u8::from(StreamMode::LiveMode), 1);
+    }
+
+    // `qhyccdstruct.h`'s `MACHANICALSHUTTER_OPEN 0`, `_CLOSE 1`, `_FREE 2`.
+    #[test]
+    fn mechanical_shutter_wire_values_match_qhyccdstruct_h() {
+        assert_eq!(u8::from(MechanicalShutter::Open), 0);
+        assert_eq!(u8::from(MechanicalShutter::Close), 1);
+        assert_eq!(u8::from(MechanicalShutter::Free), 2);
     }
 }

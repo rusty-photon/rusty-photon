@@ -60,6 +60,9 @@ pub struct CameraWorld {
     /// The file whose content the simulated camera's sensor reads while it
     /// exists (K2); `None` starts a camera whose reading tracks its cooler.
     pub temperature_file: Option<std::path::PathBuf>,
+    /// Start the simulated camera with a mechanical shutter (E4); `false`
+    /// starts the shutterless default.
+    pub mechanical_shutter: bool,
     /// The service is expected to register no camera although the backend has
     /// one (a camera its CFW probe cannot open, C0): startup then waits for the
     /// device list rather than for a camera.
@@ -215,6 +218,9 @@ impl CameraWorld {
                     .expect("utf8 temperature path")
                     .to_string(),
             );
+        }
+        if self.mechanical_shutter {
+            args.push("--simulation-mechanical-shutter".to_string());
         }
         if let Some(inventory) = &self.usb_inventory {
             args.push("--usb-inventory".to_string());

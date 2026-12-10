@@ -206,8 +206,9 @@ graph TD;
   `BackendError` at one boundary. The production wrappers drive the real SDK
   through `SharedCameraConnection` (*Camera + CFW share one physical handle*);
   the `#[cfg(test)]` `mock` module's `MockCameraHandle` and
-  `MockFilterWheelHandle` let the unit tests — the E9 `Error`-state path and
-  the colour and shutter models the mono simulation cannot show included — run
+  `MockFilterWheelHandle` let the unit tests — the E9 `Error`-state path, the
+  colour model the mono simulation cannot show, and a shutter the SDK refuses
+  included — run
   with no hardware and no real SDK call (*Testing*). The device logic reaches
   the well-known controls through **typed accessors** — `handle.gain()` /
   `set_gain(…)`, `current_temperature_celsius()`,
@@ -512,10 +513,13 @@ What the driver serves, and what it leaves out.
   from the device id.
 - **FilterWheel** as a second ASCOM device on the same port (when present):
   `Names`, `Position` (with moving state), `set_position`, `FocusOffsets`.
-- **Dark frames** — `Light = false` returns `NOT_IMPLEMENTED` on all models
-  (`qhyccd-rs` has no shutter actuation; see E4). `HasShutter` still
-  reports `CamMechanicalShutter` presence, for a device the driver is holding
-  open (E11).
+- **Dark frames** — `Light = false` is taken on every model (E4). A camera
+  with no mechanical shutter ignores `Light`, as ASCOM requires, and takes a
+  dark exactly as it takes a light frame, so the client darkens the camera
+  itself (a closed cover, a cap). A camera with one has its shutter closed
+  for a dark and left to the camera for a light frame, through the SDK's
+  `ControlQHYCCDShutter`. `HasShutter` reports `CamMechanicalShutter`
+  presence, for a device the driver is holding open (E11).
 - Setup pages (`/setup` with the Cameras section, a page per camera and per
   wheel — *Setup pages*); hardware-derived `UniqueID` (camera/CFW SDK
   serial); in-process reload.
@@ -524,10 +528,6 @@ What the driver serves, and what it leaves out.
 
 **Left out (see *Future Work*)**
 
-- **Dark/bias frames.** Every `Light = false` exposure is rejected with
-  `NOT_IMPLEMENTED` (`qhyccd-rs` has no shutter open/close actuation; see E4).
-  Shutter-actuated darks on mechanical-shutter models (e.g. QHY600M) and a
-  cap-on operator workflow for shutterless darks are Future Work.
 - `StopExposure` (graceful stop) — `NOT_IMPLEMENTED` (E8); only
   `AbortExposure` works.
 - `FastReadout` — `CanFastReadout` is `false` and `FastReadout` answers
@@ -2235,13 +2235,15 @@ replaces with the declaration.
   sample (SDK manual, *Example 1. Single-frame Mode*, which sets the bin and
   the resolution first, the gain and then the offset after them, and the
   exposure time last before `ExpQHYCCDSingleFrame`): the bin, the ROI, the
-  gain, the offset, then the exposure time. The bin goes first because a region
+  gain, the offset, the shutter on a camera that has one (E4), then the
+  exposure time. The bin goes first because a region
   is addressed in the bin's units, and a bin the camera refuses fails the
   exposure as `INVALID_OPERATION`, with no region armed. A gain or an offset is
   sent only for a control the camera has and a value it can arm (GO1); one the
   camera refuses fails the exposure as `INVALID_OPERATION` — `failed to set
   gain: …` or `failed to set offset: …`, with the SDK's own text — and hands
-  the device back. The bin and the region may be armed by then, which is
+  the device back, as a refused shutter command does (E4). The bin and the
+  region may be armed by then, which is
   harmless: every exposure arms them again. The ROI is **translated into
   the SDK's coordinates**: the SDK addresses every ROI from the chip's top-left
   corner, overscan included, and at bin *n* scales the whole layout — the
@@ -2324,14 +2326,50 @@ replaces with the declaration.
   under the lock a readout-mode change publishes under, so it is the range of
   the mode the exposure arms — not one a mode change finished replacing
   between the check and the claim (RM1).
-- **E4.** `StartExposure` with `Light = false` (dark/bias) returns
-  `NOT_IMPLEMENTED` on every model. `qhyccd-rs` exposes shutter *presence*
-  (`CamMechanicalShutter`) but no shutter open/close *actuation* call, so the
-  driver cannot close a mechanical shutter for a true dark, even on a model
-  that has one. `HasShutter` still reports presence (E11); shutter-actuated
-  darks are Future Work. The simulated QHY178M-Simulated is shutterless.
-- **E5.** A successful light `StartExposure` arms the cached bin, ROI, gain and
-  offset and then the exposure µs (R2), runs the SDK
+- **E4.** `StartExposure` takes a dark or a bias frame (`Light = false`) on
+  every model, as the
+  [ASCOM `StartExposure` contract](https://ascom-standards.org/newdocs/camera.html)
+  requires: the method "must not throw a MethodNotImplementedException", and
+  `Light` is "ignored if no shutter". Whether the camera has a shutter is
+  `HasShutter`'s probe (`CamMechanicalShutter`, E11), asked again by every
+  exposure as it arms, so an exposure acts on `Light` exactly when
+  `HasShutter` says the camera can.
+  - **No mechanical shutter** (`HasShutter` false). `Light` is ignored: a dark
+    is armed and captured exactly as a light frame is, nothing is sent to a
+    shutter, and the frame holds whatever light reaches the sensor. The client
+    darkens the camera itself, behind a closed cover or a cap, as it does on
+    `zwo-camera` and `svbony-camera`. The cameras on the rigs are of this kind
+    (rig2's QHY600M and QHY5III678M report `HasShutter` false, read
+    2026-12-10), as is the simulated QHY178M-Simulated.
+  - **A mechanical shutter** (`HasShutter` true). The exposure commands the
+    shutter through `ControlQHYCCDShutter` while it arms, after the offset and
+    before the exposure time (R2): `MACHANICALSHUTTER_CLOSE` (1) for a dark,
+    `MACHANICALSHUTTER_FREE` (2) for a light frame, which leaves the shutter to
+    the camera rather than holding it open (`MACHANICALSHUTTER_OPEN`, 0). The
+    command goes out on every exposure, as the bin and the gain do, so a light
+    frame after a dark never inherits a closed shutter and nothing depends on a
+    record of the state the shutter was left in. A command the SDK refuses
+    fails the exposure as `INVALID_OPERATION` — `failed to close the shutter:
+    …` or `failed to free the shutter: …`, with the SDK's own text — and hands
+    the device back, since a frame taken with the shutter in an unknown state
+    is neither a dark nor a light frame. With `debug` logging on, the exposure
+    reads the shutter's status back (`GetQHYCCDShutterStatus`) and logs the
+    raw value beside the command.
+
+  The values are `qhyccdstruct.h`'s `MACHANICALSHUTTER_OPEN` / `_CLOSE` /
+  `_FREE` (0, 1, 2), and the two INDI's `indi-qhy` sends: CLOSE for a dark or
+  bias frame and FREE for any other
+  ([`QHYCCD::StartExposure`](https://github.com/indilib/indi-3rdparty/blob/d53fca4d195abc03f8d699c2465b897092448403/indi-qhy/qhy_ccd.cpp#L1309-L1315)).
+  `qhyccd.h` documents the same byte as shutter positions instead — 0x00
+  "shutter turn to right", 0x01 "from right turn to middle", 0x02 "from left
+  turn to middle", 0x03 "turn to left", 0xff idle — for both
+  `ControlQHYCCDShutter` and `GetQHYCCDShutterStatus`. No camera here has a
+  mechanical shutter, so which reading a shuttered camera follows is
+  unverified on hardware (*Future Work*); the status line in the log is what
+  a run on one reads it from.
+- **E5.** A successful `StartExposure`, light or dark, arms the cached bin,
+  ROI, gain and offset, the shutter on a camera that has one (E4), and then
+  the exposure µs (R2), runs the SDK
   single-frame capture on the blocking bridge, and on completion produces an
   `ImageArray` of the binned sub-frame, `ImageReady = true`,
   `LastExposureStartTime`/`LastExposureDuration` set, `CameraState = Idle`.
@@ -3326,7 +3364,7 @@ device is there at all.
 | `PercentCompleted` | From remaining-exposure µs, clamped ≤ 100; `NOT_CONNECTED` while disconnected (E10) |
 | `CanAbortExposure` / `CanStopExposure` | `true` (`NOT_CONNECTED` while disconnected, E11) / `false` (never implemented, so answered at any time) |
 | `CanPulseGuide` | `false`; never implemented, so answered at any time (E11) |
-| `StartExposure` (`Light=false`) | `NOT_IMPLEMENTED` (no shutter actuation in `qhyccd-rs`; see E4) |
+| `StartExposure` (`Light=false`) | Taken on every model: as a light frame on a camera with no shutter, behind the shutter closed through `ControlQHYCCDShutter` on one with a shutter (E4) |
 | `StartExposure` / `AbortExposure` / `ImageReady` / `ImageArray` / `ImageArrayVariant` | Per *Exposure* contracts; `ImageArray` axes `[X, Y]`; all `NOT_CONNECTED` while disconnected (E1, E10) |
 | `LastExposureStartTime` / `LastExposureDuration` | The last frame of the **running** session; `VALUE_NOT_SET` before its first exposure, `NOT_CONNECTED` while disconnected (E10) |
 | `StopExposure` | `NOT_IMPLEMENTED`; never implemented, so answered at any time — the truth about a member no reconnect makes work (E11) |
@@ -3664,6 +3702,22 @@ Layered per [`testing.md`](../skills/testing.md).
   set while an exposure is in flight included — and what `Gain` and `Offset`
   then report; what an exposure arms, in what order and on every exposure
   (GO2, R2) is pinned by the unit tests against the mock's call log.
+- **Dark frames and the shutter (E4)** — `exposure.feature` takes a dark on
+  the default simulated camera, which has no shutter, and on a simulated
+  camera with one: the `simulation` binary's hidden
+  `--simulation-mechanical-shutter` flag gives the default simulated camera
+  `qhyccd-rs`'s mechanical shutter, which reports `HasShutter` true and,
+  while it is closed, reads out a frame of the sensor's 1000 ADU bias level
+  and read noise in place of the simulated scene. So the scenarios run the
+  shipped `QhyCameraHandle` end to end: a dark behind the closed shutter, and
+  a light frame after it with the shutter left to the camera again. The
+  unit tests against `MockCameraHandle` — given a shutter with
+  `with_control(CamMechanicalShutter, …)` — pin the command's place in the
+  arming order and that it goes out on every exposure (its call log names
+  each `set_shutter`), that a camera with no shutter is sent none, and that a
+  refused command fails the exposure and hands the device back
+  (`fail_shutter`). Both doubles are written from the same reading of the SDK
+  as the driver (E4), which no shuttered camera has checked.
 - **A connection's first move (FW7)** is unit-tested against
   `MockFilterWheelHandle`, whose status in transit names the slot commanded
   before the move, as the Linux SDK's does, or reports the wheel moving with
@@ -3793,10 +3847,14 @@ Layered per [`testing.md`](../skills/testing.md).
 
 ## Future Work
 
-- **Dark/bias frames** — the driver rejects all darks (`NOT_IMPLEMENTED`)
-  because `qhyccd-rs` exposes no shutter actuation. Add shutter open/close support
-  (plus a cap-on / explicit-override workflow for shutterless models, e.g. the
-  5III series) so `calibrator-flats` darks/bias work.
+- **The mechanical shutter on hardware.** The shutter commands (E4) follow
+  `qhyccdstruct.h` and INDI's `indi-qhy`, and `qhyccd.h` reads the same byte
+  as shutter positions; no camera here has a mechanical shutter. Which values
+  close the shutter and leave it to the camera, on which models, and whether
+  `ControlQHYCCDShutter` answers `QHYCCD_SUCCESS` when it has done so, is
+  settled by QHYCCD's word or a run on a shuttered camera, recorded in
+  [`docs/validation/`](../validation/README.md): a dark and a light frame,
+  each with the status line E4 logs.
 - **`StopExposure`** (graceful stop with readout) — currently `NOT_IMPLEMENTED`.
 - **A frame the SDK never delivers.** In a mode the camera cannot read out
   in (RM1, *Measured on hardware*), `GetQHYCCDSingleFrame` returns success

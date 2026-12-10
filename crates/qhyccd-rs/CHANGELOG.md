@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mechanical shutter control: `Camera::set_shutter(MechanicalShutter)`
+  (`ControlQHYCCDShutter`) and `Camera::get_shutter_status()`
+  (`GetQHYCCDShutterStatus`, the status as a raw `u32`). The new
+  `MechanicalShutter` enum's `Open` / `Close` / `Free` are `qhyccdstruct.h`'s
+  `MACHANICALSHUTTER_*` bytes (0, 1, 2), which `libqhyccd-sys` now declares
+  beside the two functions. `qhyccd.h` documents the byte as shutter
+  positions instead; the crate follows `qhyccdstruct.h`, as INDI's `indi-qhy`
+  does, unverified on a camera with a shutter.
+- `SimulatedCameraConfig::with_mechanical_shutter()`: the camera lists
+  `ControlType::CamMechanicalShutter` and takes the shutter calls, and while
+  its shutter is commanded `Close` an exposure reads out the 1000 ADU bias
+  level and read noise in place of the scene. Without it, both calls fail
+  with `QHYError::Sdk`. Simulation only.
 - `Sdk::rescan()`: `ScanQHYCCD` and `GetQHYCCDId` again, adding each camera
   the `Sdk` does not list yet after the ones it does. A listed camera stays
   listed as it is, its handle open or not, whether or not the scan finds it
