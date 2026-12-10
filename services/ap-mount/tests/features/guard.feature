@@ -18,8 +18,12 @@ Feature: The guard
 
   The hour angle takes a sidereal time kept from an earlier read advanced
   to the right ascension's read, so a :GS# that does not decode does not
-  freeze it. With no :GS# reply that decodes for 5 minutes, the guard
-  stops tracking as it does past a limit.
+  freeze it. An altitude, or under a horizon profile an azimuth, read
+  before the position is derived from the position and the site's
+  latitude, so a :GA# or :GZ# that does not decode does not freeze it
+  either. With no reply that decodes for 5 minutes from :GS#, from :GA#,
+  or from :GZ# under a profile, the guard stops tracking as it does past
+  a limit.
 
   Tracking carries a mount past the meridian on the side it stands on, so
   a patch that moves a tracking mount's hour angle names the side too.
@@ -98,6 +102,46 @@ Feature: The guard
       | pier_side           | west  |
     Then ":RT9#" reaches the controller after the note
     And the service log holds a warn line naming "min_altitude_degrees"
+
+  Scenario: A tracking mount below the altitude floor is stopped while its altitude read does not decode
+    Given the configuration sets "mount.guard.min_altitude_degrees" to "10.0"
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -1.0     |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    And a running ap-mount service
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GA#"] |
+    And the command log is noted
+    When the controller changes with:
+      | field               | value |
+      | hour_angle_hours    | -6.0  |
+      | declination_degrees | 0.0   |
+      | pier_side           | west  |
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "min_altitude_degrees"
+
+  Scenario: A mount tracked below the horizon profile is stopped while its azimuth read does not decode
+    Given the configuration sets "mount.guard.horizon" to:
+      """
+      [
+        { "azimuth_degrees": 0.0, "altitude_degrees": 10.0 },
+        { "azimuth_degrees": 180.0, "altitude_degrees": 30.0 }
+      ]
+      """
+    And a running ap-mount service
+    When the controller changes to tracking at azimuth 10.0 degrees and altitude 25.0 degrees
+    And the poll has read the controller twice
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GZ#"] |
+    And the command log is noted
+    And the controller changes to tracking at azimuth 90.0 degrees and altitude 15.0 degrees
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "horizon"
 
   Scenario: A mount tracking into the west limit is stopped while its sidereal time read does not decode
     Given the controller is seeded with:

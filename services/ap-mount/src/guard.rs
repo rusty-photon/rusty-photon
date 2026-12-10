@@ -32,17 +32,82 @@ const MIN_ALTITUDE: &str = "mount.guard.min_altitude_degrees";
 /// The field a horizon profile is written in.
 const HORIZON: &str = "mount.guard.horizon";
 
-/// How long the guard trusts a sidereal time it advances.
+/// How long the guard stands in for a reading whose reply does not decode.
 ///
-/// Past it with no `:GS#` reply that decodes, the guard stops tracking: a
+/// It advances a kept sidereal time (`crate::park::PoseReading`), and
+/// derives the altitude and, under a horizon profile, the azimuth from the
+/// position. Past this with no reply that decodes, it stops tracking: a
 /// clock someone re-set in the meantime moves the controller's sidereal
-/// time where the advanced value (`crate::park::PoseReading`) does not
-/// follow.
-pub const SIDEREAL_TIME_TRUSTED_FOR: Duration = Duration::from_mins(5);
+/// time where the advanced value does not follow, and the horizon is not
+/// judged for longer on values the controller has not given.
+pub const STAND_IN_TRUSTED_FOR: Duration = Duration::from_mins(5);
+
+/// A reading the guard stands in for while its reply does not decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoodIn {
+    /// `:GS#`, advanced.
+    SiderealTime,
+    /// `:GA#`, derived from the position.
+    Altitude,
+    /// `:GZ#`, derived from the position, judged under a horizon profile.
+    Azimuth,
+}
+
+impl StoodIn {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::SiderealTime => "sidereal time",
+            Self::Altitude => "altitude",
+            Self::Azimuth => "azimuth",
+        }
+    }
+
+    const fn judges(self) -> &'static str {
+        match self {
+            Self::SiderealTime => "the meridian limits",
+            Self::Altitude | Self::Azimuth => "the horizon",
+        }
+    }
+}
 
 /// Folds hours into [−12, +12).
 fn fold12(hours: f64) -> f64 {
     (hours + 12.0).rem_euclid(24.0) - 12.0
+}
+
+/// The altitude, in degrees, of a target, or the mount, at hour angle `ha_hours` and
+/// declination `dec_degrees` from latitude `lat_degrees`.
+#[must_use]
+pub fn altitude_of(ha_hours: f64, dec_degrees: f64, lat_degrees: f64) -> f64 {
+    let (ha, dec, lat) = (
+        (ha_hours * 15.0).to_radians(),
+        dec_degrees.to_radians(),
+        lat_degrees.to_radians(),
+    );
+    lat.sin()
+        .mul_add(dec.sin(), lat.cos() * dec.cos() * ha.cos())
+        .clamp(-1.0, 1.0)
+        .asin()
+        .to_degrees()
+}
+
+/// The azimuth, in degrees from north through east, of a target, or the
+/// mount, at hour angle `ha_hours` and declination `dec_degrees` from
+/// latitude `lat_degrees`.
+#[must_use]
+pub fn azimuth_of(ha_hours: f64, dec_degrees: f64, lat_degrees: f64) -> f64 {
+    let (ha, dec, lat) = (
+        (ha_hours * 15.0).to_radians(),
+        dec_degrees.to_radians(),
+        lat_degrees.to_radians(),
+    );
+    (-dec.cos() * ha.sin())
+        .atan2(
+            dec.sin()
+                .mul_add(lat.cos(), -(dec.cos() * lat.sin() * ha.cos())),
+        )
+        .to_degrees()
+        .rem_euclid(360.0)
 }
 
 /// The mechanical hour angle of ADR-006's convention.
@@ -156,9 +221,12 @@ pub enum Breach {
         floor_degrees: f64,
         field: &'static str,
     },
-    /// No sidereal time that decodes for longer than the guard trusts the
-    /// one it advances, which leaves the meridian limits unjudged.
-    SiderealTimeUnread { unread_for: Duration },
+    /// A reading with no reply that decodes for longer than the guard
+    /// stands in for it, which leaves the limit it judges unjudged.
+    Unread {
+        reading: StoodIn,
+        unread_for: Duration,
+    },
 }
 
 impl std::fmt::Display for Breach {
@@ -183,12 +251,17 @@ impl std::fmt::Display for Breach {
                 "the altitude {altitude_degrees:+.6}° is below the horizon {}° of {field}",
                 shown(*floor_degrees, 6)
             ),
-            Self::SiderealTimeUnread { unread_for } => write!(
+            Self::Unread {
+                reading,
+                unread_for,
+            } => write!(
                 f,
-                "the sidereal time has not decoded for {} s, longer than the {} s the \
-                 guard advances a kept one, so the meridian limits cannot be judged",
+                "the {} has not decoded for {} s, longer than the {} s the guard stands \
+                 in for it, so {} cannot be judged",
+                reading.name(),
                 unread_for.as_secs(),
-                SIDEREAL_TIME_TRUSTED_FOR.as_secs()
+                STAND_IN_TRUSTED_FOR.as_secs(),
+                reading.judges()
             ),
         }
     }
@@ -351,27 +424,80 @@ impl GuardLimits {
     }
 
     /// The limit the controller's last readings are past, or, once they
-    /// clear both, a sidereal time with no reply that decodes for longer
-    /// than [`SIDEREAL_TIME_TRUSTED_FOR`] at `now`.
+    /// clear both, a reading the guard stands in for with no reply that
+    /// decodes for longer than [`STAND_IN_TRUSTED_FOR`] at `now`.
+    ///
+    /// An altitude or azimuth older than the right ascension, which every
+    /// tick and fresh read reads before them, did not decode at the last
+    /// read, and is derived from the position and the site's latitude
+    /// instead of kept: kept, it would freeze a tracking mount's altitude.
     #[must_use]
     pub fn breach_of(&self, readings: &Readings, now: Instant) -> Option<Breach> {
-        self.breach(
-            PoseReading::from_readings(readings).as_ref(),
+        let reading = PoseReading::from_readings(readings);
+        let derived = reading.zip(
+            readings
+                .latitude
+                .value()
+                .map(ap_gto_protocol::Latitude::degrees),
+        );
+        let position_at = readings.right_ascension.read_at();
+        let altitude = read_or_derived(
             readings
                 .altitude
                 .value()
                 .map(ap_gto_protocol::Altitude::degrees),
+            readings.altitude.read_at(),
+            position_at,
+            derived.map(|(r, lat)| altitude_of(r.hour_angle_hours, r.declination_degrees, lat)),
+        );
+        let azimuth = read_or_derived(
             readings
                 .azimuth
                 .value()
                 .map(ap_gto_protocol::Azimuth::degrees),
-        )
-        .or_else(|| {
-            let unread_for = now.saturating_duration_since(readings.sidereal_time.read_at()?);
-            (unread_for > SIDEREAL_TIME_TRUSTED_FOR)
-                .then_some(Breach::SiderealTimeUnread { unread_for })
-        })
+            readings.azimuth.read_at(),
+            position_at,
+            derived.map(|(r, lat)| azimuth_of(r.hour_angle_hours, r.declination_degrees, lat)),
+        );
+        self.breach(reading.as_ref(), altitude, azimuth)
+            .or_else(|| unread(StoodIn::SiderealTime, readings.sidereal_time.read_at(), now))
+            .or_else(|| unread(StoodIn::Altitude, readings.altitude.read_at(), now))
+            .or_else(|| {
+                self.judges_azimuth()
+                    .then(|| unread(StoodIn::Azimuth, readings.azimuth.read_at(), now))
+                    .flatten()
+            })
     }
+}
+
+/// A reading's last good value, or `derived` where the reading was read
+/// before the position or never.
+fn read_or_derived(
+    value: Option<f64>,
+    read_at: Option<Instant>,
+    position_at: Option<Instant>,
+    derived: Option<f64>,
+) -> Option<f64> {
+    let stale = match (read_at, position_at) {
+        (Some(read), Some(position)) => read < position,
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
+    if stale {
+        derived.or(value)
+    } else {
+        value
+    }
+}
+
+/// `reading` as a breach once it has had no reply that decodes for longer
+/// than [`STAND_IN_TRUSTED_FOR`] at `now`.
+fn unread(reading: StoodIn, read_at: Option<Instant>, now: Instant) -> Option<Breach> {
+    let unread_for = now.saturating_duration_since(read_at?);
+    (unread_for > STAND_IN_TRUSTED_FOR).then_some(Breach::Unread {
+        reading,
+        unread_for,
+    })
 }
 
 /// The grace `Tracking = true` past a limit opens: the guard holds off
@@ -487,15 +613,147 @@ mod tests {
         readings
     }
 
+    /// The pose readings for a mount at `hour_angle_hours` and `dec`
+    /// degrees on the west side from latitude 31°, all read at
+    /// `position_at`, with no altitude or azimuth.
+    fn position_at(position_at: Instant, hour_angle_hours: f64, dec: i32) -> Readings {
+        let mut readings = Readings::default();
+        assert!(readings.sidereal_time.offer(
+            ap_gto_protocol::SiderealTime::from_centiseconds(6 * 360_000).unwrap(),
+            position_at
+        ));
+        assert!(readings.right_ascension.offer(
+            ap_gto_protocol::RightAscension::from_hours(6.0 - hour_angle_hours).unwrap(),
+            position_at
+        ));
+        assert!(readings.declination.offer(
+            ap_gto_protocol::Reading {
+                value: ap_gto_protocol::Declination::from_deciarcseconds(dec * 36_000).unwrap(),
+                precision: ap_gto_protocol::Precision::Long,
+            },
+            position_at
+        ));
+        assert!(readings.pier_side.offer(PierSide::West, position_at));
+        assert!(readings.latitude.offer(
+            ap_gto_protocol::Latitude::from_deciarcseconds(31 * 36_000).unwrap(),
+            position_at
+        ));
+        readings
+    }
+
+    fn read_altitude(readings: &mut Readings, degrees: i32, at: Instant) {
+        assert!(readings.altitude.offer(
+            ap_gto_protocol::Altitude::from_deciarcseconds(degrees * 36_000).unwrap(),
+            at
+        ));
+    }
+
+    fn read_azimuth(readings: &mut Readings, degrees: i32, at: Instant) {
+        assert!(readings.azimuth.offer(
+            ap_gto_protocol::Azimuth::from_deciarcseconds(degrees * 36_000).unwrap(),
+            at
+        ));
+    }
+
+    fn with_floor(degrees: f64) -> GuardLimits {
+        GuardLimits::from(GuardConfig {
+            min_altitude_degrees: degrees,
+            ..GuardConfig::default()
+        })
+    }
+
+    #[test]
+    fn test_altitude_read_before_the_position_is_derived_from_it() {
+        let altitude_at = Instant::now();
+        let position = altitude_at + Duration::from_secs(1);
+        // Six hours east on the equator: on the horizon, 0°.
+        let mut readings = position_at(position, -6.0, 0);
+        read_altitude(&mut readings, 40, altitude_at);
+        let breach = with_floor(10.0).breach_of(&readings, position).unwrap();
+        assert!(matches!(breach, Breach::Floor { .. }), "{breach:?}");
+    }
+
+    #[test]
+    fn test_altitude_read_after_the_position_is_taken_as_read() {
+        let position = Instant::now();
+        let mut readings = position_at(position, -6.0, 0);
+        read_altitude(&mut readings, 40, position + Duration::from_secs(1));
+        assert_eq!(with_floor(10.0).breach_of(&readings, position), None);
+    }
+
+    #[test]
+    fn test_azimuth_read_before_the_position_is_derived_under_a_profile() {
+        let azimuth_at = Instant::now();
+        let position = azimuth_at + Duration::from_secs(1);
+        let profile = with_profile(vec![point(0.0, 10.0), point(180.0, 30.0)]);
+        // Six hours east on the equator: due east, azimuth 90°, where the
+        // profile's horizon is 20°; kept, the azimuth 10° gives about 11°.
+        let mut readings = position_at(position, -6.0, 0);
+        read_altitude(&mut readings, 15, position + Duration::from_secs(1));
+        read_azimuth(&mut readings, 10, azimuth_at);
+        let breach = profile.breach_of(&readings, position).unwrap();
+        assert!(matches!(breach, Breach::Floor { .. }), "{breach:?}");
+    }
+
+    #[test]
+    fn test_altitude_unread_past_its_trust_is_a_breach() {
+        let altitude_at = Instant::now();
+        let now = altitude_at + STAND_IN_TRUSTED_FOR + Duration::from_secs(1);
+        // One hour east at declination 20°: high, so the derived altitude
+        // clears the floor and only its age stops tracking.
+        let mut readings = position_at(now, -1.0, 20);
+        read_altitude(&mut readings, 40, altitude_at);
+        let breach = with_floor(10.0).breach_of(&readings, now).unwrap();
+        assert!(
+            matches!(
+                breach,
+                Breach::Unread {
+                    reading: StoodIn::Altitude,
+                    ..
+                }
+            ),
+            "{breach:?}"
+        );
+        assert!(breach.to_string().contains("altitude"), "{breach}");
+    }
+
+    #[test]
+    fn test_azimuth_unread_past_its_trust_is_a_breach_under_a_profile_only() {
+        let azimuth_at = Instant::now();
+        let now = azimuth_at + STAND_IN_TRUSTED_FOR + Duration::from_secs(1);
+        let mut readings = position_at(now, -1.0, 20);
+        read_altitude(&mut readings, 60, now);
+        read_azimuth(&mut readings, 120, azimuth_at);
+        assert_eq!(with_floor(10.0).breach_of(&readings, now), None);
+        let profile = with_profile(vec![point(0.0, 10.0), point(180.0, 30.0)]);
+        let breach = profile.breach_of(&readings, now).unwrap();
+        assert!(
+            matches!(
+                breach,
+                Breach::Unread {
+                    reading: StoodIn::Azimuth,
+                    ..
+                }
+            ),
+            "{breach:?}"
+        );
+    }
+
     #[test]
     fn test_sidereal_time_unread_past_its_trust_is_a_breach() {
         let read_at = Instant::now();
-        let now = read_at + SIDEREAL_TIME_TRUSTED_FOR + Duration::from_secs(1);
+        let now = read_at + STAND_IN_TRUSTED_FOR + Duration::from_secs(1);
         let breach = limits()
             .breach_of(&readings_at(read_at, -1.0), now)
             .unwrap();
         assert!(
-            matches!(breach, Breach::SiderealTimeUnread { .. }),
+            matches!(
+                breach,
+                Breach::Unread {
+                    reading: StoodIn::SiderealTime,
+                    ..
+                }
+            ),
             "{breach:?}"
         );
         assert!(breach.to_string().contains("sidereal time"), "{breach}");
@@ -504,16 +762,47 @@ mod tests {
     #[test]
     fn test_sidereal_time_unread_within_its_trust_is_no_breach() {
         let read_at = Instant::now();
-        let now = read_at + SIDEREAL_TIME_TRUSTED_FOR - Duration::from_secs(1);
+        let now = read_at + STAND_IN_TRUSTED_FOR - Duration::from_secs(1);
         assert_eq!(limits().breach_of(&readings_at(read_at, -1.0), now), None);
     }
 
     #[test]
     fn test_limit_the_readings_are_past_is_named_before_an_unread_sidereal_time() {
         let read_at = Instant::now();
-        let now = read_at + SIDEREAL_TIME_TRUSTED_FOR + Duration::from_secs(1);
+        let now = read_at + STAND_IN_TRUSTED_FOR + Duration::from_secs(1);
         let breach = limits().breach_of(&readings_at(read_at, 0.6), now).unwrap();
         assert!(matches!(breach, Breach::WestLimit { .. }), "{breach:?}");
+    }
+
+    #[test]
+    fn test_altitude_on_the_meridian_is_ninety_less_the_zenith_distance() {
+        let alt = altitude_of(0.0, 20.0, 31.5);
+        assert!((alt - (90.0 - 11.5)).abs() < 1e-9, "{alt}");
+    }
+
+    #[test]
+    fn test_altitude_six_hours_east_follows_the_declination() {
+        let lat: f64 = 31.5;
+        let dec: f64 = 20.0;
+        let want = (lat.to_radians().sin() * dec.to_radians().sin())
+            .asin()
+            .to_degrees();
+        assert!((altitude_of(-6.0, dec, lat) - want).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_azimuth_of_reads_east_before_the_meridian_and_north_at_the_pole_side() {
+        assert!((azimuth_of(-6.0, 0.0, 30.0) - 90.0).abs() < 1e-9);
+        assert!((azimuth_of(6.0, 0.0, 30.0) - 270.0).abs() < 1e-9);
+        assert!((azimuth_of(0.0, 0.0, 30.0) - 180.0).abs() < 1e-9);
+        let north = azimuth_of(12.0, 60.0, 30.0);
+        assert!(north.min(360.0 - north) < 1e-9, "{north}");
+    }
+
+    #[test]
+    fn test_azimuth_of_in_the_southern_hemisphere_faces_north_at_the_meridian() {
+        let north = azimuth_of(0.0, 0.0, -30.0);
+        assert!(north.min(360.0 - north) < 1e-9, "{north}");
     }
 
     #[test]

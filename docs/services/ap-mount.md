@@ -1508,7 +1508,8 @@ single value a table leaves unused at `info!`
     the smallest `west_hours` of any row, whatever the declination: it
     stops earliest, and a stop is the safe side.
 - **The horizon**, the altitude below which tracking stops, against the
-  controller's `:GA#` at its `:GZ#`.
+  controller's `:GA#` at its `:GZ#`; each is derived from the position
+  where its reply does not decode (at its edges, below).
   - **`guard.min_altitude_degrees`**, the single value, is a floor at
     every azimuth.
   - **`guard.horizon`**, the profile, is a list of points
@@ -1615,13 +1616,22 @@ the operator's or the workflow's.
   earlier read, when `:GS#` does not decode, advanced so still gives the
   hour angle at the right ascension's read. Kept as it was read, it
   would freeze the hour angle of a tracking mount, whose right ascension
-  holds, and the meridian limits would never stop it. With no `:GS#`
-  reply that decodes for 5 minutes, the guard stops tracking as it does
-  past a limit, and the stop's `warn!` names the sidereal time: past
-  that, the driver does not trust the advance, since a clock someone
-  re-set in the outage moves the controller's sidereal time where the
-  advanced value does not follow. `Tracking = true` then opens the grace,
-  as past a limit.
+  holds, and the meridian limits would never stop it.
+- **An altitude or azimuth that does not decode.** An altitude, or under
+  a horizon profile an azimuth, read before the position, which every
+  tick and fresh read reads first, did not decode at the last read. The
+  guard derives it from the position and the site's latitude, as the
+  slew check derives a target's, rather than keep it: kept, it would
+  freeze the altitude of a tracking mount, and the horizon would never
+  stop it.
+- **Five minutes without a reply.** With no reply that decodes for 5
+  minutes from `:GS#`, from `:GA#`, or from `:GZ#` under a horizon
+  profile, the guard stops tracking as it does past a limit, and the
+  stop's `warn!` names the reading. Past that, it stands in for none of
+  them: a clock someone re-set in the outage moves the controller's
+  sidereal time where the advanced value does not follow, and the
+  horizon is not judged for longer on values the controller has not
+  given. `Tracking = true` then opens the grace, as past a limit.
 
 **Its values.** `west_limit_hours` defaults to 0.5 h (7.5° of
 counterweight-up excursion), in [0, 6) h; `min_altitude_degrees` to 0°,
@@ -2615,7 +2625,7 @@ of imaging logs its slews and parks at `debug!`.
 | `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
-| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value, a sidereal time advanced to each right ascension's read, and logs the failure at `debug!`; a sidereal time with none that decodes for 5 minutes has the guard stop tracking ([§ The guard](#the-guard)) |
+| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value, a sidereal time advanced to each right ascension's read and an altitude or azimuth derived from the position, and logs the failure at `debug!`; any of the three with none that decodes for 5 minutes has the guard stop tracking ([§ The guard](#the-guard)) |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
 | A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
@@ -2769,7 +2779,7 @@ while slewing answers are the model's, and say so.
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
-| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the table's smallest W where `:pS#` reads `East`, the horizon at an azimuth between points and across north; a stop while a reading it plays no part in does not decode; a mount tracking into the west limit while `:GS#` does not decode; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
+| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the table's smallest W where `:pS#` reads `East`, the horizon at an azimuth between points and across north; a stop while a reading it plays no part in does not decode; a mount tracking into the west limit while `:GS#` does not decode, below the floor while `:GA#` does not, and below a profile while `:GZ#` does not; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
@@ -2819,9 +2829,12 @@ by its class.
 - a target's azimuth from its hour angle, declination and latitude, in
   both hemispheres;
 - a sidereal time read before the right ascension advanced to its read,
-  and one read after it taken as read; a sidereal time unread past 5
-  minutes a breach, one within them none, and a limit the readings are
-  past named before it;
+  and one read after it taken as read; an altitude read before the
+  position derived from it, and one read after it taken as read; an
+  azimuth read before the position derived under a profile; a sidereal
+  time or an altitude unread past 5 minutes a breach, one within them
+  none, an azimuth unread past them a breach under a profile alone, and
+  a limit the readings are past named before them;
 - the pulse chain's segments: never 0, never above 999, summing to the
   duration;
 - the N.I.N.A. translation's sequences and its timeouts;
