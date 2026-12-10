@@ -807,10 +807,10 @@ fn write_sidecar_sync(final_path: &Path, body: &[u8]) -> Result<()> {
     })?;
     std::fs::create_dir_all(parent)?;
 
-    // `NamedTempFile::new_in(parent)` gives us an OS-generated unique name
+    // `StagedFile::new_in(parent)` gives us an OS-generated unique name
     // (so two concurrent writers can't collide on the staging path) and a
     // `Drop` guard that removes the staging file on panic or early return.
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut tmp = rusty_photon_config::StagedFile::new_in(parent)?;
     tmp.write_all(body)?;
     // fsync the file data so a crash after rename cannot surface a renamed-
     // but-zero-length sidecar.

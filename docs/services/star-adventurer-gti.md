@@ -1380,7 +1380,7 @@ rests. Concretely:
    in-memory typed `Config`** to disk — that path would round-trip the
    CLI overrides (`--port`, `--baud`, `--server-port`, `--transport`)
    back into the file and is structurally avoided here.
-5. **Atomic rename via `tempfile::NamedTempFile`.** The temp file is
+5. **Atomic rename via `rusty_photon_config::StagedFile`.** The temp file is
    created in the **same directory** as the destination (so the rename
    stays on one filesystem, where it is atomic), `sync_all`'d (fsync
    the file data) so a crash after rename can't surface a

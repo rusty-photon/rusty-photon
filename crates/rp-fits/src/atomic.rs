@@ -12,7 +12,10 @@
 //! 3. The parent directory entry is fsynced *after* the rename
 //!    (POSIX only) so the rename itself survives a crash.
 //! 4. If anything before the rename fails, the staging file is
-//!    removed by `tempfile::TempPath`'s Drop guard.
+//!    removed by its Drop guard.
+//! 5. On Windows no other process can open the staging file before the
+//!    rename (`rusty_photon_config::StagedFile`), so a process scanning
+//!    the directory cannot hold it open and make the rename fail.
 
 use std::io::Write;
 use std::path::Path;
@@ -65,13 +68,13 @@ where
 
     // Stage in the destination directory so the rename is on the same
     // filesystem (rename across mounts is not atomic).
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut staged = rusty_photon_config::StagedFile::new_in(parent)?;
 
     build(staged.as_file_mut())?;
 
     // Flush the user-buffered Vec/wrapper, then fsync the file's bytes
     // before persisting. `as_file()` borrows the underlying File without
-    // consuming the NamedTempFile so the Drop guard stays armed.
+    // consuming the staged file so the Drop guard stays armed.
     staged.as_file_mut().flush()?;
     staged.as_file().sync_all()?;
 

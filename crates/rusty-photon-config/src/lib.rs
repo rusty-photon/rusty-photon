@@ -332,10 +332,7 @@ impl<'de> serde::de::Visitor<'de> for UniqueKeys {
 
 /// Stage `value` as pretty JSON in a synced temp file next to `path` (same
 /// directory, so the final rename/link stays on one filesystem).
-fn stage_pretty_json<'p>(
-    path: &'p Path,
-    value: &Value,
-) -> std::io::Result<(tempfile::NamedTempFile, &'p Path)> {
+fn stage_pretty_json<'p>(path: &'p Path, value: &Value) -> std::io::Result<(StagedFile, &'p Path)> {
     use std::io::Write as _;
 
     let parent = match path.parent() {
@@ -347,7 +344,7 @@ fn stage_pretty_json<'p>(
     let mut bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
 
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut tmp = StagedFile::new_in(parent)?;
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;
     Ok((tmp, parent))
@@ -376,7 +373,7 @@ const fn sync_dir(_parent: &Path) -> std::io::Result<()> {
 /// `PermissionDenied` rather than silently re-own the file to the writer — surfacing the
 /// anomaly beats papering over it.
 #[cfg(unix)]
-fn preserve_owner_and_mode(path: &Path, tmp: &tempfile::NamedTempFile) -> std::io::Result<()> {
+fn preserve_owner_and_mode(path: &Path, tmp: &StagedFile) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     // Deliberately follows a symlinked config to its target: the target's
@@ -419,10 +416,7 @@ fn ownership_error(uid: u32, gid: u32, e: &std::io::Error) -> std::io::Error {
     clippy::unnecessary_wraps,
     reason = "mirrors the fallible unix variant's signature"
 )]
-const fn preserve_owner_and_mode(
-    _path: &Path,
-    _tmp: &tempfile::NamedTempFile,
-) -> std::io::Result<()> {
+const fn preserve_owner_and_mode(_path: &Path, _tmp: &StagedFile) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -446,42 +440,128 @@ pub fn save(path: &Path, value: &Value) -> std::io::Result<()> {
     sync_dir(parent)
 }
 
+/// A file staged in the directory of the file it is to replace, for [`persist_replacing`] to
+/// rename into place. Dropping it removes the file.
+///
+/// On Windows the staged file shares delete access only, so no other process can open it to read
+/// or write while it is staged. A process that walks the directory on its own schedule — a sync
+/// client, an indexer — and comes across the file mid-write is refused, and finds it again under
+/// its final name. Had it held the file open without delete sharing, the rename would be refused
+/// with a sharing violation until it let go. The rename itself opens the file for delete, which
+/// that sharing admits. Elsewhere the file is created as `tempfile` creates it: on Unix a rename
+/// does not depend on who else holds the file open.
+#[derive(Debug)]
+pub struct StagedFile(tempfile::NamedTempFile);
+
+impl StagedFile {
+    /// Create an empty staged file, uniquely named, in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error from creating the file.
+    pub fn new_in(dir: &Path) -> std::io::Result<Self> {
+        create_staged(dir).map(Self)
+    }
+
+    /// The open staged file.
+    #[must_use]
+    pub fn as_file(&self) -> &std::fs::File {
+        self.0.as_file()
+    }
+
+    /// The open staged file, to write through.
+    pub fn as_file_mut(&mut self) -> &mut std::fs::File {
+        self.0.as_file_mut()
+    }
+
+    /// The staged file's path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl std::io::Write for StagedFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.0, buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.0)
+    }
+}
+
+/// Create a staged file sharing delete access only (see [`StagedFile`]), with the temporary
+/// attribute `tempfile` gives the files it stages.
+#[cfg(windows)]
+fn create_staged(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    // Win32 `FILE_SHARE_DELETE` and `FILE_ATTRIBUTE_TEMPORARY`.
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+
+    tempfile::Builder::new().make_in(dir, |path| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .attributes(FILE_ATTRIBUTE_TEMPORARY)
+            .open(path)
+    })
+}
+
+#[cfg(not(windows))]
+fn create_staged(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::NamedTempFile::new_in(dir)
+}
+
 /// Rename the staged file onto `path`, replacing the file there — even one another process holds
 /// open for reading.
 ///
-/// Every write that stages a `tempfile::NamedTempFile` commits through this, and `clippy.toml`
-/// disallows `tempfile`'s `persist` in its favour. Writers that stage a sibling file by name and
-/// call [`std::fs::rename`] themselves get the same replace.
+/// Every write that stages a file to replace another stages a [`StagedFile`] and commits it
+/// through this, and `clippy.toml` disallows `tempfile`'s `persist` in its favour. Writers that
+/// stage a sibling file by name and call [`std::fs::rename`] themselves get the same replace.
 ///
 /// On Windows `persist` is a bare `MoveFileExW`, which is refused with `ERROR_ACCESS_DENIED` while
 /// any other handle holds the destination open (a reader of the file, a test polling it, an
 /// indexer). [`std::fs::rename`] retries that refusal with a POSIX-semantics rename, which
 /// replaces the file the way `rename(2)` does: the reader keeps the contents it opened. A reader
-/// that opened the file without delete sharing still refuses the replace.
+/// that opened the destination without delete sharing still refuses the replace.
 ///
 /// The caller stages and fsyncs the file in `path`'s directory, and fsyncs the directory after
 /// the rename where it wants the rename durable. The staged file stays open until the rename has
-/// landed, as with `persist`: a scanner that opens a file once it is closed opens the
-/// destination, not the staged file the rename still needs.
+/// landed, and on Windows no other process can open it meanwhile, so nothing that scans the
+/// directory holds it open against the rename.
 ///
 /// # Errors
 ///
 /// Returns the error from clearing the staged file's temporary attribute (Windows) or from the
-/// rename. The staged file is removed either way, best effort after a failed rename.
-pub fn persist_replacing(staged: tempfile::NamedTempFile, path: &Path) -> std::io::Result<()> {
-    // `keep` disarms the drop guard and, on Windows, clears the temporary-file attribute
-    // `tempfile` creates the file with; when it fails, the `NamedTempFile` it hands back drops
-    // and removes the file.
-    let (file, staged) = staged.keep().map_err(|e| e.error)?;
+/// rename. The staged file is removed either way. When the removal after a failed rename fails
+/// too, the error says so and names the staged file left behind.
+pub fn persist_replacing(staged: StagedFile, path: &Path) -> std::io::Result<()> {
+    // `keep` disarms the drop guard and, on Windows, clears the temporary-file attribute the file
+    // is created with; when it fails, the `NamedTempFile` it hands back drops and removes the
+    // file.
+    let (file, staged) = staged.0.keep().map_err(|e| e.error)?;
     let renamed = std::fs::rename(&staged, path);
     drop(file);
-    if let Err(e) = renamed {
-        // The staged file holds nothing the destination needs; a failed removal only leaves an
-        // orphan beside it.
-        let _ = std::fs::remove_file(&staged);
-        return Err(e);
+    match renamed {
+        Ok(()) => Ok(()),
+        // The staged file holds nothing the destination needs. One that cannot be removed stays
+        // beside the destination, so the error names it.
+        Err(e) => match std::fs::remove_file(&staged) {
+            Ok(()) => Err(e),
+            Err(removal) => Err(std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{e}; the staged file {} is left behind: {removal}",
+                    staged.display()
+                ),
+            )),
+        },
     }
-    Ok(())
 }
 
 /// Persist `default` at `path` if no config file exists there yet, so a
@@ -505,7 +585,7 @@ pub fn init_file_if_absent(path: &Path, default: &Value) -> Result<bool, ConfigE
         source,
     };
     let (tmp, parent) = stage_pretty_json(path, default).map_err(wrap)?;
-    match tmp.persist_noclobber(path) {
+    match tmp.0.persist_noclobber(path) {
         Ok(_) => {
             sync_dir(parent).map_err(wrap)?;
             Ok(true)
@@ -1273,11 +1353,44 @@ mod tests {
     }
 
     /// A staged file in `dir` holding `body`.
-    fn staged(dir: &Path, body: &[u8]) -> tempfile::NamedTempFile {
+    fn staged(dir: &Path, body: &[u8]) -> StagedFile {
         use std::io::Write as _;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).unwrap();
+        let mut tmp = StagedFile::new_in(dir).unwrap();
         tmp.write_all(body).unwrap();
         tmp
+    }
+
+    /// The names in `dir`, sorted.
+    fn entry_names(dir: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn dropping_a_staged_file_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+
+        drop(staged(dir.path(), b"new"));
+
+        assert_eq!(entry_names(dir.path()), Vec::<std::ffi::OsString>::new());
+    }
+
+    /// The most permissive opener there is, one sharing read, write and delete, is refused while
+    /// the file is staged.
+    #[cfg(windows)]
+    #[test]
+    fn no_other_opener_can_open_a_staged_file() {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = staged(dir.path(), b"new");
+
+        let err = std::fs::File::open(tmp.path()).unwrap_err();
+
+        assert_eq!(err.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "{err}");
     }
 
     #[test]
@@ -1305,11 +1418,30 @@ mod tests {
 
         persist_replacing(staged(dir.path(), b"new"), &path).unwrap_err();
 
-        let entries: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(entries, vec![std::ffi::OsString::from("s.json")]);
+        assert_eq!(
+            entry_names(dir.path()),
+            vec![std::ffi::OsString::from("s.json")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persist_replacing_failure_names_a_staged_file_it_cannot_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = staged(dir.path(), b"new");
+        let staged_path = tmp.path().to_path_buf();
+        // A read-only directory refuses both the rename and the removal.
+        let writable = std::fs::metadata(dir.path()).unwrap().permissions();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let err = persist_replacing(tmp, &dir.path().join("s.json")).unwrap_err();
+
+        std::fs::set_permissions(dir.path(), writable).unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+        let left_behind = format!("the staged file {} is left behind", staged_path.display());
+        assert!(err.to_string().contains(&left_behind), "{err}");
+        assert!(staged_path.exists());
     }
 
     #[test]

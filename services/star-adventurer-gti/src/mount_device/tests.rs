@@ -4274,7 +4274,7 @@ fn probe_park_file_writability_fails_on_a_read_only_directory() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("config.json");
     // Drop write permission on the parent directory so
-    // `NamedTempFile::new_in` cannot stage a sibling.
+    // `StagedFile::new_in` cannot stage a sibling.
     let mut perms = std::fs::metadata(dir.path()).unwrap().permissions();
     perms.set_mode(0o555);
     std::fs::set_permissions(dir.path(), perms).unwrap();

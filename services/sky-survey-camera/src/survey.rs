@@ -225,7 +225,7 @@ pub async fn try_cache_load(cache_dir: PathBuf, key: String) -> Option<Vec<u8>> 
 pub async fn try_cache_store(cache_dir: PathBuf, key: String, bytes: Vec<u8>) {
     let _ = tokio::task::spawn_blocking(move || {
         let target = cache_dir.join(format!("{key}.fits"));
-        let mut staging = match tempfile::NamedTempFile::new_in(&cache_dir) {
+        let mut staging = match rusty_photon_config::StagedFile::new_in(&cache_dir) {
             Ok(t) => t,
             Err(e) => {
                 warn!(?cache_dir, error = %e, "cache staging file create failed");

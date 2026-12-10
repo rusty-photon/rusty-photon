@@ -574,7 +574,7 @@ A `POST` to either page submits that page's fields. The shared handler:
    `serial.port`). On failure the form is answered again under `422` with
    each error beside its field and the submitted values kept, and the file
    is untouched.
-3. **Persists** atomically (stage to a unique `NamedTempFile` in the target dir →
+3. **Persists** atomically (stage to a unique `StagedFile` in the target dir →
    fsync → rename → fsync dir; the random `O_EXCL` temp name avoids collisions
    between concurrent saves and symlink attacks).
 4. **Answers** with a page that says the configuration was saved and that
