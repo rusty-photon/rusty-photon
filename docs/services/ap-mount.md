@@ -1917,14 +1917,15 @@ A tick whose readings void the record reads the status and the position
 again under the motion lock, where a park, a resume and an
 initialization write a holding record, and voids it only if the fresh
 readings still do, so a tick's reads taken before a park's `:KA#` never
-void the record that park writes after them. In that read, a position
-reply that does not decode keeps the reading's last good value, as at
-the tick, so that a void for motion, which the status alone decides,
-never waits on it. A kept value is never older than the reading a writer
-confirmed its pose with, since each writer reads the position afresh
-before it writes and an older reply is not stored. A status that does
-not decode ends the attempt, and so does a failure on the wire; the next
-tick tries again. The handshake judges its
+void the record that park writes after them. A fresh status that shows
+motion voids the record on its own, without the position being read, so
+no position read that fails holds that void back. Only a parked, still
+mount has its position read, and whole: the hour angle is the sidereal
+time less the right ascension, and a parked mount's right ascension
+advances with the sidereal time, so one of the two kept from an earlier
+read while the other is read again places the mount away from a pose it
+never left. A read that fails ends the attempt, and the next tick tries
+again. The handshake judges its
 own reads, with no client request served while the conduit opens.
 Voiding writes the state record and sends nothing.
 
@@ -2605,7 +2606,7 @@ of imaging logs its slews and parks at `debug!`.
 | `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
-| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's and the park record's reads again for a reading other than the status, keep the last good value and logs the failure at `debug!` |
+| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value and logs the failure at `debug!` |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
 | A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
@@ -2763,7 +2764,7 @@ while slewing answers are the model's, and say so.
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
-| The resume | `power_cut_resume.feature` | The record held, voided by each cause, voided by motion while a position read does not decode, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
+| The resume | `power_cut_resume.feature` | The record held, voided by each cause, voided by motion while a position read does not decode, kept by a parked mount while its sidereal time read does not decode, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
 | N.I.N.A.'s park | `nina_park.feature` | Each pose's sequence from a parked and an unparked mount; Park 0; a closing `:KA` after a refused park; joined to and superseded by a park to the configured pose; a string outside the park refused |
 | Custom Actions | `actions.feature` | `SupportedActions`; each Action's answer and refusals; an unknown name |
 | Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | The pages' fields, a save that reloads and sends nothing, the rules that span fields and a field's range refused; `doctor`'s report clean on a valid file naming a host that does not resolve, and failing on an unknown key and on a rule that spans fields, naming it; each command and refusal of the controller page, its outcome shown once |

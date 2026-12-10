@@ -493,6 +493,35 @@ impl ApMountWorld {
         .await;
     }
 
+    /// Waits until the log, past its first `from` frames, holds a `:GOS#`
+    /// that the next command on its connection, past the buffer clear the
+    /// codec sends before each, follows with `then`, and a later `:GOS#`
+    /// on that connection. No tick reads anything but the
+    /// right ascension straight after its status, so the pair is a fresh
+    /// read of the safety work's, and the later status read is the tick
+    /// after it, begun once whatever that read decided is in the driver's
+    /// memory.
+    pub async fn wait_for_fresh_read_then_tick(&self, from: usize, then: &str) {
+        let what =
+            format!("no {then} straight after a status read, then a tick, after frame {from}");
+        self.wait_on_log(TICKS_DEADLINE, &what, |log| {
+            let frames: Vec<&Value> = log.iter().skip(from).collect();
+            frames.iter().enumerate().any(|(i, frame)| {
+                if frame["command"].as_str() != Some(":GOS#") {
+                    return false;
+                }
+                let mut after = frames.iter().skip(i + 1).filter(|f| {
+                    f["connection"] == frame["connection"] && f["command"].as_str() != Some("#")
+                });
+                after
+                    .next()
+                    .is_some_and(|f| f["command"].as_str() == Some(then))
+                    && after.any(|f| f["command"].as_str() == Some(":GOS#"))
+            })
+        })
+        .await;
+    }
+
     /// The number of frames logged so far.
     pub async fn log_len(&self) -> usize {
         self.commands().await.len()

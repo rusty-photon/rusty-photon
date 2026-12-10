@@ -183,36 +183,6 @@ impl Context {
         Ok(reply)
     }
 
-    /// Reads `reads` again for the safety work's `work`, under the motion
-    /// lock its caller holds, each stored. A reply that does not decode
-    /// keeps the reading's last good value, as at the tick. Says whether
-    /// the reads ran: a failure on the wire ends them, and the next tick
-    /// tries again.
-    async fn read_again(
-        &self,
-        wire: Wire<'_>,
-        work: &str,
-        reads: impl IntoIterator<Item = Read> + Send,
-    ) -> bool {
-        for read in reads {
-            match self.read(wire, read).await {
-                Ok(_) => {}
-                Err(SessionError::Transport(e)) => {
-                    debug!(
-                        "{work}'s fresh {} failed on the wire: {e}",
-                        Command::Read(read).mnemonic()
-                    );
-                    return false;
-                }
-                Err(e) => debug!(
-                    "{work}'s fresh {} failed; the last good value is kept: {e}",
-                    Command::Read(read).mnemonic()
-                ),
-            }
-        }
-        true
-    }
-
     /// A status read of its own, stored.
     async fn fresh_status(&self, wire: Wire<'_>) -> Result<StatusString, GtoError> {
         match self.read(wire, Read::Status).await? {
@@ -257,7 +227,7 @@ fn void_reason(
     reading: Option<&PoseReading>,
     verdict: Verdict,
 ) -> Option<String> {
-    if status.park_state() != ParkState::Parked || status.is_slewing() || status.is_moving() {
+    if shows_motion(status) {
         return Some("the mount read not parked, slewing or moving".to_owned());
     }
     if verdict == Verdict::Uninitialized {
@@ -267,6 +237,12 @@ fn void_reason(
     let reading = reading?;
     (!pose.holds(reading, &park.tolerance))
         .then(|| format!("the mount read away from the recorded pose {pose}: {reading}"))
+}
+
+/// Motion that voids the park record on the status alone: the mount not
+/// parked, slewing or moving.
+const fn shows_motion(s: &StatusString) -> bool {
+    !matches!(s.park_state(), ParkState::Parked) || s.is_slewing() || s.is_moving()
 }
 
 /// A move with no end of its own: an axis moving with no goto in flight, on
@@ -773,25 +749,30 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
 /// readings still do. A tick's reads taken before a park's `:KA#` so never
 /// void the record that park writes after them.
 ///
-/// A pointing reply that does not decode keeps its last good value, as at
-/// the tick, so that a void for motion, which the status alone decides,
-/// never waits on it. A kept value is never older than the reading a
-/// writer confirmed its pose with, since each writer reads the pointing
-/// afresh before it writes and an older reply is not stored, so a kept
-/// value never voids a record written after the tick. A status that does
-/// not decode ends the attempt, and so does a failure on the wire; the next
-/// tick tries again.
+/// A status that shows motion voids the record on its own, so the position
+/// is not read for it, and no position read that fails holds that void
+/// back. Only a parked, still mount has its position read, and whole: the
+/// hour angle is the sidereal time less the right ascension, and a parked
+/// mount's right ascension advances with the sidereal time, so one of the
+/// two kept from an earlier read while the other is read again places the
+/// mount away from a pose it never left. A read that fails ends the
+/// attempt, and the next tick tries again.
 async fn void_park_record(context: &Context, wire: Wire<'_>) {
     let _motion = context.motion.lock().await;
-    if let Err(e) = context.fresh_status(wire).await {
-        debug!("the park record's status read failed: {e}");
-        return;
-    }
-    if !context
-        .read_again(wire, "the park record", POSE_READS)
-        .await
-    {
-        return;
+    let status = match context.fresh_status(wire).await {
+        Ok(s) => s,
+        Err(e) => {
+            debug!("the park record's status read failed: {e}");
+            return;
+        }
+    };
+    if !shows_motion(&status) {
+        for read in POSE_READS {
+            if let Err(e) = context.read(wire, read).await {
+                debug!("the park record's fresh read failed: {e}");
+                return;
+            }
+        }
     }
     let verdict = context.controller.verdict();
     if let Some(why) = context.park_record_void_reason(verdict) {
@@ -889,12 +870,25 @@ async fn guard_fresh_read(
         }
     };
     let azimuth = context.guard.judges_azimuth().then_some(Read::Azimuth);
-    let reads = POSE_READS
+    for read in POSE_READS
         .into_iter()
         .chain(std::iter::once(Read::Altitude))
-        .chain(azimuth);
-    if !context.read_again(wire, "the guard", reads).await {
-        return None;
+        .chain(azimuth)
+    {
+        match context.read(wire, read).await {
+            Ok(_) => {}
+            Err(SessionError::Transport(e)) => {
+                debug!(
+                    "the guard's fresh {} failed on the wire: {e}",
+                    Command::Read(read).mnemonic()
+                );
+                return None;
+            }
+            Err(e) => debug!(
+                "the guard's fresh {} failed; the last good value is kept: {e}",
+                Command::Read(read).mnemonic()
+            ),
+        }
     }
     let breach = context.guard.breach_of(&context.controller.lock().readings);
     Some((status, breach))
