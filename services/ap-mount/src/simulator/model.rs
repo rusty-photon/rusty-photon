@@ -132,7 +132,7 @@ struct Servo {
 }
 
 /// How the controller's replies reach the wire.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Wire {
     connections_answer: Format,
     long_format: LongFormat,
@@ -143,6 +143,8 @@ struct Wire {
     slew_degrees_per_second: f64,
     garble_reads_after_sync: bool,
     garbling: bool,
+    /// The frames of the reads that answer a reply that does not decode.
+    garbled_reads: Vec<String>,
     garble_after_goto: u32,
     garbled_statuses_left: u32,
 }
@@ -262,6 +264,7 @@ impl Default for Model {
                 slew_degrees_per_second: 3.75,
                 garble_reads_after_sync: false,
                 garbling: false,
+                garbled_reads: Vec::new(),
                 garble_after_goto: 0,
                 garbled_statuses_left: 0,
             },
@@ -754,6 +757,9 @@ impl Model {
         if let Some(v) = patch.garble_reads {
             self.wire.garbling = v;
         }
+        if let Some(reads) = &patch.garbled_reads {
+            self.wire.garbled_reads.clone_from(reads);
+        }
         if let Some(n) = patch.garble_after_goto {
             self.wire.garble_after_goto = n;
             self.wire.garbled_statuses_left = 0;
@@ -1043,6 +1049,8 @@ impl Model {
         self.advance(now);
         let answer = self.answer(now, frame, long);
         let is_read = matches!(frame, Ok(Command::Read(_)));
+        let named = matches!(frame, Ok(command @ Command::Read(_))
+            if self.wire.garbled_reads.iter().any(|r| r == command.mnemonic()));
         let counted =
             matches!(frame, Ok(Command::Read(Read::Status))) && self.wire.garbled_statuses_left > 0;
         if counted {
@@ -1051,7 +1059,7 @@ impl Model {
         let goto_garbled = self.wire.garble_after_goto > 0
             && matches!(frame, Ok(Command::Motion(Motion::Slew)))
             && answer.reply.first() == Some(&b'0');
-        let mut answer = if (self.wire.garbling && is_read) || counted || goto_garbled {
+        let mut answer = if (self.wire.garbling && is_read) || named || counted || goto_garbled {
             Answer::new(
                 b"?#".to_vec(),
                 Source::Modelled("a garbled reply, as a noisy line gives one"),

@@ -190,6 +190,10 @@ pub struct StatePatch {
     /// Every read answers a reply that does not decode from now on, as a
     /// noisy line gives one; the link stays up. `false` ends it.
     pub garble_reads: Option<bool>,
+    /// The reads named here by their frames (`":GA#"`) answer a reply that
+    /// does not decode from now on, as a noisy line gives one, while every
+    /// other read answers; the link stays up. An empty list ends it.
+    pub garbled_reads: Option<Vec<String>>,
     /// Each goto the controller accepts is carried out and its `:MS#`
     /// answers a reply that does not decode, and so do this many `:GOS#` reads after it, as a late
     /// `0` landing in a status reply gives them; `0` ends it.

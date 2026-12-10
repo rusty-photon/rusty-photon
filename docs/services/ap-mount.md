@@ -1547,9 +1547,15 @@ in flight, and no claim of the driver's on its slew slot: a slew from its
 acceptance, before the status shows it, through its settle, or a park), a
 reading inside the zone or below the horizon makes the guard take the
 motion lock, read again (the status, the pointing, the altitude and,
-under a horizon profile, the azimuth, a failing read of which keeps the
-last good azimuth as the tick does),
-judge the fresh readings, end every pulse chain and send `:RT9#`. The next tick confirms tracking
+under a horizon profile, the azimuth),
+judge the fresh readings, end every pulse chain and send `:RT9#`. In
+that read, a pointing, altitude or azimuth reply that does not decode
+keeps the reading's last good value, as at the tick, so that no stop
+waits on a reading it plays no part in: the meridian limits are judged
+on the pointing alone, and the horizon on the altitude and azimuth
+alone. A status that does not decode ends the attempt, since the status
+decides whether the stop may be sent, and so does a failure on the wire,
+on which no stop reaches the mount; the next tick tries again. The next tick confirms tracking
 stopped; a stop not confirmed is sent again at each tick and logged at
 `warn!` each time. Each stop is logged once at `warn!`, naming the limit,
 the reading and the limit's value there: the single value, or the
@@ -2592,7 +2598,7 @@ of imaging logs its slews and parks at `debug!`.
 | `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
-| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll keeps its last good value and logs the failure at `debug!` |
+| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value and logs the failure at `debug!` |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
 | A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
@@ -2701,8 +2707,9 @@ stopped, guide rate 1.0×, PEM playback, Auto-Park on, firmware
 - the trailing line feed the controller adds over TCP, and a delay on
   every reply long enough to stall the safety work, as knobs;
 - replies that do not decode, as a noisy line gives them, as knobs:
-  every read after the next sync, or a goto's `:MS#` reply and a given
-  number of the `:GOS#` reads after it, the goto carried out;
+  every read after the next sync, the reads named by their frames from
+  then on, or a goto's `:MS#` reply and a given number of the `:GOS#`
+  reads after it, the goto carried out;
 - another commander: a goto or a target set on another port, a keypad
   move held, a park made elsewhere;
 - the link dropped, with the controller powered or cut: a drop closes
@@ -2745,7 +2752,7 @@ while slewing answers are the model's, and say so.
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
-| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the table's smallest W where `:pS#` reads `East`, the horizon at an azimuth between points and across north; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
+| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the table's smallest W where `:pS#` reads `East`, the horizon at an azimuth between points and across north; a stop while a reading it plays no part in does not decode; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |

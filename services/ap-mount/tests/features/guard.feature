@@ -8,7 +8,11 @@ Feature: The guard
   controller that is not parked, tracks and is not slewing, a reading in
   the zone or below the floor makes the guard take the motion lock, read
   again, end every pulse chain and send :RT9#; the next tick confirms
-  it, and a stop not confirmed is sent again at each tick. It acts on no
+  it, and a stop not confirmed is sent again at each tick. In that read
+  a pointing, altitude or azimuth reply that does not decode keeps the
+  reading's last good value, so no stop waits on a reading it plays no
+  part in; a status that does not decode, or a failure on the wire, ends
+  the attempt until the next tick. It acts on no
   slew and no park and gates no sync. Tracking true past a limit opens a
   grace of mount.guard.tracking_grace (60 s) for the slew that follows.
 
@@ -49,6 +53,46 @@ Feature: The guard
     And a running ap-mount service
     When 2 polling intervals pass
     Then the controller is now "unparked and still"
+
+  Scenario: A tracking mount past the west limit is stopped while its altitude read does not decode
+    Given the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -1.0     |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    And a running ap-mount service
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GA#"] |
+    And the command log is noted
+    When the controller changes with:
+      | field            | value |
+      | hour_angle_hours | 0.6   |
+      | pier_side        | west  |
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "west_limit_hours"
+
+  Scenario: A tracking mount below the altitude floor is stopped while its declination read does not decode
+    Given the configuration sets "mount.guard.min_altitude_degrees" to "10.0"
+    And the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -1.0     |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    And a running ap-mount service
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GD#"] |
+    And the command log is noted
+    When the controller changes with:
+      | field               | value |
+      | hour_angle_hours    | -6.0  |
+      | declination_degrees | 0.0   |
+      | pier_side           | west  |
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "min_altitude_degrees"
 
   Scenario: A mount past a limit at a start is stopped by the first tick
     Given the controller is seeded with:
