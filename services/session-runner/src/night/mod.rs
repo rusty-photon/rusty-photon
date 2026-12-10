@@ -89,6 +89,7 @@ impl NightStatus {
                 "night": state.night,
                 "dusk": state.dusk,
                 "dawn": state.dawn,
+                "paused_since": state.paused_since,
                 "run_id": run_id,
                 "cameras_given_up": state.cameras_given_up,
                 "outputs_left_on": state.outputs_left_on,
@@ -98,6 +99,7 @@ impl NightStatus {
                 "night": null,
                 "dusk": null,
                 "dawn": null,
+                "paused_since": null,
                 "run_id": null,
                 "cameras_given_up": [],
                 "outputs_left_on": [],
@@ -218,6 +220,13 @@ impl RunSlot for ServiceSlot {
         if let Err(e) = self.state.runs.stop(run_id) {
             debug!(run_id, error = ?e, "the run ended before dawn could stop it");
         }
+    }
+
+    fn paused_for_safety(&self, run_id: &str) -> bool {
+        self.state
+            .runs
+            .get(run_id)
+            .is_some_and(|r| r.state == runs::RunState::Paused && r.paused_reason == Some("safety"))
     }
 
     fn hold(&self) -> bool {
@@ -452,7 +461,8 @@ mod tests {
         assert_eq!(
             NightStatus::default().report(true, None),
             json!({ "phase": "day", "night": null, "dusk": null, "dawn": null,
-                    "run_id": null, "cameras_given_up": [], "outputs_left_on": [] })
+                    "paused_since": null, "run_id": null, "cameras_given_up": [],
+                    "outputs_left_on": [] })
         );
     }
 
@@ -465,11 +475,14 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap(),
         );
         state.cameras_given_up.push("main-cam".into());
+        state.phase = Phase::Runs;
+        state.paused_since = Some(Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap());
         status.publish(state);
         assert_eq!(
             status.report(true, None),
-            json!({ "phase": "day", "night": "2026-11-23",
+            json!({ "phase": "runs", "night": "2026-11-23",
                     "dusk": "2026-11-24T00:58:00Z", "dawn": "2026-11-24T14:31:00Z",
+                    "paused_since": "2026-11-24T03:00:00Z",
                     "run_id": null, "cameras_given_up": ["main-cam"], "outputs_left_on": [] })
         );
     }

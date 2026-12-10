@@ -1,10 +1,11 @@
 //! The night's train lease (design § The night's lease).
 //!
-//! It is taken once dusk's wait for safe conditions ends, held again
-//! across a restart, taken first by a dawn the night reaches without it,
-//! and released after dawn's last step. A night whose lease ends for
-//! good, released by an operator or not granted again, starts no other
-//! run and stops its covers' retries, and its dawn still runs.
+//! It is taken once each session's wait for safe conditions ends, held
+//! again across a restart, taken first by an end the night reaches
+//! without it, and released after each end's last step. A night whose
+//! lease ends for good, released by an operator or not granted again,
+//! starts no other run, stops its covers' retries and runs no end until
+//! dawn's.
 
 use std::time::Duration;
 
@@ -109,6 +110,21 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         }
     }
 
+    /// Whether the night's lease has ended for good: it already has, or an
+    /// operator released it, which a renewal finds out. A lease the unsafe
+    /// transition ended, or one another workflow now holds a train of, is
+    /// no end of the night: an end takes its lease as dusk does, waiting
+    /// for that workflow (design § A night, step 7).
+    pub(super) async fn lease_gone_for_good(&self) -> bool {
+        let Some(held) = self.lease else {
+            return false;
+        };
+        if held.ended().is_some() {
+            return true;
+        }
+        held.id().is_some() && held.released(self.rp).await.is_some()
+    }
+
     /// Whether the night's lease ended for good.
     pub(super) fn lease_ended(&self) -> bool {
         self.lease.is_some_and(|held| held.ended().is_some())
@@ -134,12 +150,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         true
     }
 
-    /// Hold the lease dawn runs under: the night's, renewed, or taken
+    /// Hold the lease an end runs under: the night's, renewed, or taken
     /// again once it ended; or a fresh one, for a night that took none or
     /// ended, waiting while another workflow holds a train, until
-    /// `deadline`. Dawn goes on at `deadline` either way: its warm-up,
+    /// `deadline`. The end goes on at `deadline` either way: its warm-up,
     /// park and cover closing pass every lease.
-    pub(super) async fn lease_for_dawn(&mut self, night: NaiveDate, deadline: DateTime<Utc>) {
+    pub(super) async fn lease_for_end(&mut self, night: NaiveDate, deadline: DateTime<Utc>) {
         let Some(held) = self.lease else {
             return;
         };
@@ -147,16 +163,16 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             match held.hold_again(self.rp).await {
                 Ok(()) | Err(ToolCallError::Unavailable(_)) => return,
                 Err(e) => {
-                    debug!(error = %e, "dawn: the night's lease ended; dawn takes one of its own");
+                    debug!(error = %e, "the end: the night's lease ended; the end takes one of its own");
                 }
             }
         }
         if !self.take_lease(night, deadline).await {
-            warn!("dawn: no lease until the next dusk; dawn goes on without one");
+            warn!("the end: no lease until its deadline; the end goes on without one");
         }
     }
 
-    /// Release the night's lease after dawn's last step.
+    /// Release the night's lease after an end's last step.
     pub(super) async fn release_lease(&self) {
         if let Some(held) = self.lease {
             held.release(self.rp).await;
@@ -238,7 +254,7 @@ mod tests {
     async fn a_restart_in_phase_dusk_releases_an_id_rp_does_not_hold_and_takes_a_fresh_one() {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]).leased(Some("left"));
         let mut dusk = done_up_to(23);
-        dusk.phase = Phase::Dusk;
+        dusk.phase = Phase::Waiting;
         h.status.publish(dusk);
         let mut schedule = h.schedule();
 
@@ -262,7 +278,7 @@ mod tests {
         let h = Harness::with_runs(at(24, 1), &["deep_sky"]).leased(Some("left"));
         h.rp.rig.lock().unwrap().leases.insert("left".into());
         let mut dusk = done_up_to(23);
-        dusk.phase = Phase::Dusk;
+        dusk.phase = Phase::Waiting;
         h.status.publish(dusk);
         let mut schedule = h.schedule();
 
@@ -292,6 +308,18 @@ mod tests {
         assert_eq!(state.covers_to_open, Vec::<String>::new());
         assert_eq!(state.lease_id, None);
         assert!(!h.slot.held.load(Ordering::SeqCst));
+        assert_eq!(state.phase, Phase::AfterEnd);
+        assert_eq!(
+            h.rp.called("start_warmup"),
+            0,
+            "another workflow, or an operator, has the rig: no end until dawn's"
+        );
+
+        // Dawn's end still runs, under a lease it takes then.
+        h.clock.sleep(std::time::Duration::from_hours(14)).await;
+        schedule.tick().await;
+        assert_eq!(h.rp.called("start_warmup"), 1);
+        assert_eq!(h.rp.called("power_down"), 1);
     }
 
     #[tokio::test]
@@ -351,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn a_night_left_in_its_dusk_wait_or_an_earlier_nights_checks_does_nothing_once_its_runs_are_removed(
     ) {
-        for (night, phase) in [(23, Phase::Dusk), (22, Phase::AfterDawn)] {
+        for (night, phase) in [(23, Phase::Waiting), (22, Phase::AfterEnd)] {
             let mut h = Harness::new(at(24, 1));
             h.night.runs.clear();
             let h = h.leased(None);

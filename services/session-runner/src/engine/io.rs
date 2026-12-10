@@ -54,13 +54,14 @@ pub trait ToolClient {
         args: Map<String, Value>,
     ) -> impl Future<Output = Result<Value, ToolCallError>> + Send;
 
-    /// How many unsafe transitions `rp` has told of by refusing the run's
-    /// train lease as ended at the transition (design § Safety
-    /// Behavior): a count that grows tells a run of a transition whose
-    /// `safety_changed` event it missed. A client that carries no lease
-    /// learns of none this way.
-    fn unsafe_transitions(&self) -> u64 {
-        0
+    /// A watch on how many unsafe transitions `rp` has told of by
+    /// refusing the run's train lease as ended at the transition (design
+    /// § Safety Behavior): a count that grows tells a run of a transition
+    /// whose `safety_changed` event it missed, and wakes its `wait`.
+    /// `None` for a client that carries no lease and learns of none this
+    /// way.
+    fn unsafe_transitions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
     }
 }
 

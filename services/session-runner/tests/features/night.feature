@@ -6,20 +6,24 @@ Feature: Night schedule
   The schedule stays on a night until its dawn, in phase day until dusk.
   Without a night block, GET /night reports phase off and nothing else.
 
-  At dusk, once the roof reads safe, the schedule takes one train lease
-  on every train rp has and the mount, under the holder
+  The night runs in sessions. A session's start, at dusk and after an
+  early end once the roof reads safe again, takes one train lease on
+  every train rp has and the mount, under the holder
   "session-runner night <date>", has rp power the daily outputs up,
-  checks each camera for a wedge, opens the covers, starts the cooldown
-  and starts the configured runs in turn, each under the session id
-  night-<date>-<n> and under the night's lease.
+  checks each camera for a wedge, opens the covers and starts the
+  cooldown; the session then starts the configured runs it has left in
+  turn, each under the session id night-<date>-<n> and under the night's
+  lease. A session ends at dawn, once it has no run left, or once its
+  run has been paused for safety for secure_after, and the run that end
+  stopped starts again in the next session.
 
-  Dawn runs every morning of a night with a configured run, a start in
-  the day included. It stops the active run, warms the cameras, parks
-  the mount, closes the covers the power map lists, waits for the
+  Every end is the same: it stops the active run, warms the cameras,
+  parks the mount, closes the covers the power map lists, waits for the
   coolers to stop, has rp cut every daily output the cut rules allow,
-  and releases the night's lease. With nothing left on, night.json
-  moves to the night ahead. A night with no configured run does
-  nothing, at dusk or at dawn.
+  and releases the night's lease. Dawn's end runs every morning of a
+  night with a configured run, a start in the day included, and with
+  nothing left on, night.json moves to the night ahead. A night with no
+  configured run does nothing, at dusk or at dawn.
 
   The night block is checked when the service starts: a run whose
   document does not resolve in workflows_dir fails the start.
@@ -64,7 +68,7 @@ Feature: Night schedule
     And the stub power box's "Camera Power" output should go off
 
   @serial
-  Scenario: At a site whose dusk has passed, the schedule takes the night's lease, powers the rig up and runs the night's runs under it
+  Scenario: At a site whose dusk has passed, the schedule powers the rig up, runs the night's runs and ends the session once they are done
     Given a stub power box whose daily output "Camera Power" feeds the simulator's camera and reads off
     And rp's imaging train "main" holds the simulator's camera
     And rp is running at an observing site whose dusk has passed
@@ -72,8 +76,29 @@ Feature: Night schedule
     Then the stub power box's "Camera Power" output should go on
     And the night's run of "night_short" should complete under the session id of its night and index 0
     And the night's run of "night_short" should complete under the session id of its night and index 1
-    And the night schedule should reach phase "runs"
+    And the night schedule should reach phase "after_end"
+    And the stub power box's "Camera Power" output should go off
+    And rp lists no train lease held by the night
+
+  # The run waits with no call in flight, so rp's notice of its unsafe
+  # transition is what pauses it (on_unsafe left at pause); a two-second
+  # secure_after then ends the session.
+  @serial
+  Scenario: A run paused for safety past secure_after ends the session, and the next session starts it again
+    Given a stub power box whose daily output "Camera Power" feeds the simulator's camera and reads off
+    And rp's imaging train "main" holds the simulator's camera
+    And a safety monitor guards the session
+    And rp is running at an observing site whose dusk has passed
+    When session-runner starts with a night block that runs "night_long_wait" with secure_after "2s"
+    Then the stub power box's "Camera Power" output should go on
+    And the night's run of "night_long_wait" should be running under the session id of its night and index 0
     And rp lists one train lease held by the night on train "main", claiming the mount, within 10 seconds
+    When the safety monitor reports unsafe
+    Then the stub power box's "Camera Power" output should go off
+    And the night schedule should reach phase "after_end"
+    When the safety monitor reports safe again
+    Then the stub power box's "Camera Power" output should go on
+    And the night's run of "night_long_wait" should have started 2 times under the session id of its night and index 0
 
   @serial
   Scenario: A night with no configured run does nothing at dawn

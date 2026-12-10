@@ -1125,6 +1125,27 @@ async fn test_a_safety_pause_skips_catch_and_finally_and_unwinds() {
     assert_eq!(tools.call_names(), vec!["a", "b"]);
 }
 
+/// A pause inside `catch` skips `finally` as one in the body does: the
+/// run is paused, not over, and its `finally` must not warm the camera.
+#[tokio::test]
+async fn test_a_pause_inside_catch_skips_finally() {
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "b" => Err(ToolCallError::Failed("lens cap on".to_owned())),
+        "recover" => Err(ToolCallError::SafetyStopped("cancelled: safety".to_owned())),
+        other => panic!("`{other}` must not be called after the pause"),
+    });
+    let root = json!({ "try": [ { "tool": "b" } ],
+                       "catch": [ { "tool": "recover" } ],
+                       "finally": [ { "tool": "start_warmup" } ] });
+    let (outcome, _) = run_root(root, &tools).await;
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Paused(PauseReason::Safety("cancelled: safety".to_owned()))
+    );
+    assert_eq!(tools.call_names(), vec!["b", "recover"]);
+}
+
 /// An rp outage in a poll trigger's tool call pauses the run too — a
 /// flaky poll is skipped, an absent rp is not.
 #[tokio::test]
@@ -1213,12 +1234,12 @@ impl Clock for FrozenClock {
 }
 
 /// Tools whose count of unsafe transitions starts at `seen` and grows
-/// when `on` is called: the run's lease refused as ended at the
-/// transition.
+/// when `on` is called, or when [`LeaseNotice::tell`] is: the run's
+/// lease refused as ended at the transition.
 struct LeaseNotice<'a> {
     tools: &'a MockTools,
     on: &'static str,
-    seen: std::sync::atomic::AtomicU64,
+    seen: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl<'a> LeaseNotice<'a> {
@@ -1226,19 +1247,24 @@ impl<'a> LeaseNotice<'a> {
         Self {
             tools,
             on,
-            seen: std::sync::atomic::AtomicU64::new(seen),
+            seen: std::sync::Arc::new(tokio::sync::watch::Sender::new(seen)),
         }
+    }
+
+    /// Tell of one more transition, from wherever the lease met it.
+    fn tell(seen: &tokio::sync::watch::Sender<u64>) {
+        seen.send_modify(|n| *n += 1);
     }
 }
 
 impl ToolClient for LeaseNotice<'_> {
-    fn unsafe_transitions(&self) -> u64 {
-        self.seen.load(std::sync::atomic::Ordering::SeqCst)
+    fn unsafe_transitions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.seen.subscribe())
     }
 
     async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
         if tool == self.on {
-            self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Self::tell(&self.seen);
         }
         self.tools.call(tool, args).await
     }
@@ -1377,6 +1403,39 @@ async fn test_the_runs_lease_ended_at_the_unsafe_transition_pauses_a_pause_run()
         &doc,
         &tools,
         &MockClock::new(),
+        EventIntake::disconnected(),
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Paused(PauseReason::Safety(
+            "rp's unsafe transition (the run's train lease ended at it)".to_owned()
+        ))
+    );
+    assert_eq!(mock.call_names(), vec!["a"]);
+}
+
+/// The lease's notice cuts a `wait` short too: the night's renewal, or
+/// the run's own, meets the refusal while the run waits.
+#[tokio::test]
+async fn test_the_leases_notice_cuts_a_pause_runs_wait_short() {
+    let mock = MockTools::ok(json!({}));
+    let tools = LeaseNotice::new(&mock, "never_called", 0);
+    let seen = std::sync::Arc::clone(&tools.seen);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        LeaseNotice::tell(&seen);
+    });
+    let doc = doc_with_root(json!({ "sequence": [
+        { "tool": "a" }, { "wait": { "duration": "1h" } }, { "tool": "never" }
+    ] }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &FrozenClock,
         EventIntake::disconnected(),
         &CancellationToken::new(),
     )

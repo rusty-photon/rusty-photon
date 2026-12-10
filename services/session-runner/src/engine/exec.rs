@@ -52,6 +52,17 @@ pub(super) enum Interrupt {
 
 type ExecResult = Result<(), Interrupt>;
 
+/// Resolves once the watch tells of an unsafe transition since it was
+/// last looked at; never, without a watch, or once its lease is gone.
+async fn unsafe_notice(notices: Option<&mut tokio::sync::watch::Receiver<u64>>) {
+    if let Some(notices) = notices {
+        if notices.changed().await.is_ok() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 /// One run's execution state.
 pub(super) struct Exec<'a, T, C> {
     params: &'a Value,
@@ -97,8 +108,9 @@ pub(super) struct Exec<'a, T, C> {
     /// How the run reacts to `rp`'s unsafe transition (§ Safety
     /// Behavior).
     on_unsafe: OnUnsafe,
-    /// The tool client's count of unsafe transitions when the pass
-    /// began: a larger count tells of one since.
+    /// The tool client's watch on its count of unsafe transitions, and
+    /// the count when the pass began: a larger count tells of one since.
+    unsafe_notices: Option<tokio::sync::watch::Receiver<u64>>,
     unsafe_seen: u64,
     /// Set while the `finally` blocks of a run that is ending run (a
     /// stop, or a lease that ended for good): a notified unsafe
@@ -123,6 +135,10 @@ where
         stop: &'a CancellationToken,
     ) -> Self {
         let triggers = doc.triggers.as_slice();
+        let mut unsafe_notices = tools.unsafe_transitions();
+        let unsafe_seen = unsafe_notices
+            .as_mut()
+            .map_or(0, |notices| *notices.borrow_and_update());
         // Document validation caps every duration at 24h, so the add
         // returns `None` only if the monotonic clock itself sits within
         // a day of `Duration::MAX`. Defense in depth for that case: a
@@ -153,7 +169,8 @@ where
             stop,
             honour_stop: true,
             on_unsafe: doc.on_unsafe,
-            unsafe_seen: tools.unsafe_transitions(),
+            unsafe_notices,
+            unsafe_seen,
             ending: false,
         }
     }
@@ -501,6 +518,11 @@ where
             // the run is ending — but still runs `finally` below.
             other => other,
         };
+        // A pause inside `catch` skips `finally` too: the run is paused,
+        // not over.
+        if let Err(Interrupt::Paused(reason)) = after_catch {
+            return Err(Interrupt::Paused(reason));
+        }
         let Some(finally) = finally else {
             return after_catch;
         };
@@ -688,14 +710,18 @@ where
             .next_poll_due_in()
             .map_or(remaining, |until_due| remaining.min(until_due));
         let waited_from = self.clock.monotonic();
+        // The lease's notice of an unsafe transition wakes a run that
+        // pauses for one, as its event does.
+        let listening = self.on_unsafe == OnUnsafe::Pause && !self.ending;
         tokio::select! {
             // Biased so a stop, then a just-arrived event, beat an
             // already-expired sleep (the mock clock's sleeps resolve
             // instantly). The stop itself lands at the caller's next
-            // safe point.
+            // safe point, and the notice at the safe point too.
             biased;
             () = self.stop.cancelled(), if self.honour_stop => {}
             received = self.events.next() => self.pending.push_back(received),
+            () = unsafe_notice(self.unsafe_notices.as_mut()), if listening => {}
             () = self.clock.sleep(sleep_for) => {}
         }
         self.clock.monotonic().saturating_sub(waited_from)
@@ -794,7 +820,11 @@ where
                 "rp's unsafe transition ({monitor} reads unsafe)"
             )));
         }
-        (self.tools.unsafe_transitions() > self.unsafe_seen).then(|| {
+        let told = self
+            .unsafe_notices
+            .as_ref()
+            .is_some_and(|notices| *notices.borrow() > self.unsafe_seen);
+        told.then(|| {
             debug!("rp refused the run's lease as ended at its unsafe transition; pausing the run");
             PauseReason::Safety(
                 "rp's unsafe transition (the run's train lease ended at it)".to_owned(),
