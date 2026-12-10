@@ -25,7 +25,9 @@ why). Hand-authored WiX v5 sources, no generator — the same explicitness rule 
   their MIT SDK DLL; `zwo-sdk-license.wxs` is the shared
   license component. The sentinel fragment additionally installs
   `rusty-photon-doctor.exe` (doctor ships in Core with sentinel — no
-  separate package; the renewal scheduled task in `Package.wxs` runs it).
+  separate package; the renewal scheduled task in `Package.wxs` runs it),
+  and the session-runner fragment its first-party workflow documents, in
+  `Program Files\rusty-photon\workflows`.
 - `License.rtf` — the MIT license text shown by the installer UI
   (the family is MIT OR Apache-2.0; both full texts install with Core).
 
@@ -34,9 +36,9 @@ The tools crate's packaging guard
 checks the fragment contract (fragment per service, service name, exe
 rename, `--service`, failure actions + flag, firewall port, Automatic
 start type, a start on install and a stop that waits, a gated service's
-start that does not, the doctor exe + renewal-task wiring, QHY/ZWO pin
-parity) on every pull request. Run it after any edit here, with
-`cargo test -p rusty-photon-ci pkg_assets`.
+start that does not, the doctor exe + renewal-task wiring, session-runner's
+workflow documents, QHY/ZWO pin parity) on every pull request. Run it
+after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
 
 ## Fragment contract notes
 

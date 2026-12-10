@@ -26,7 +26,9 @@
 //! - each zwo service, and svbony-camera, must load its own SDK through the
 //!   RUNPATH, and no other;
 //! - sentinel's package carries the polkit rule that lets it restart the
-//!   services, and doctor with its renewal timer.
+//!   services, and doctor with its renewal timer;
+//! - session-runner's package carries each first-party workflow document the
+//!   checkout holds ([`packaging::workflows`]).
 //!
 //! The rpm flavor differs where rpm does. Its scriptlets enable a unit and
 //! leave it stopped, which the run checks before it starts the unit. dnf
@@ -48,7 +50,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::build_packages::RUNPATH;
-use crate::packaging::{self, io, tries_device_at_start, GATED, HEALTH_PROBED, UNCONFIGURED_503};
+use crate::packaging::{
+    self, io, tries_device_at_start, GATED, HEALTH_PROBED, SESSION_RUNNER, UNCONFIGURED_503,
+};
 use crate::process::{self, Clock, Cmd, Runner};
 
 /// The packages a run verifies, and how.
@@ -230,6 +234,8 @@ struct Run<'a, R: Runner, C: Clock> {
     clock: &'a mut C,
     container: String,
     flavor: Flavor,
+    /// session-runner's workflow documents, when it is verified.
+    workflows: Vec<String>,
 }
 
 impl<R: Runner, C: Clock> Run<'_, R, C> {
@@ -343,6 +349,9 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             let _ = self.ok(&["systemctl", "start", &unit]);
         }
 
+        if service == SESSION_RUNNER {
+            self.carries_workflows(service)?;
+        }
         if GATED.contains(&service) {
             return self.gated(service);
         }
@@ -353,6 +362,29 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             return self.serial(service);
         }
         self.serves(service)
+    }
+
+    /// Each of session-runner's workflow documents, where a config's
+    /// `workflows_dir` may name them.
+    fn carries_workflows(&mut self, service: &str) -> Result<(), Error> {
+        for name in self.workflows.clone() {
+            let path = format!("{}/{name}", packaging::LINUX_WORKFLOWS);
+            let installed = self.ok(&["test", "-f", &path]);
+            self.require(
+                installed,
+                service,
+                &format!(
+                    "workflow document {name} not installed in {}",
+                    packaging::LINUX_WORKFLOWS
+                ),
+            )?;
+        }
+        println!(
+            "== {service}: workflow documents in {}: {}",
+            packaging::LINUX_WORKFLOWS,
+            self.workflows.join(" ")
+        );
+        Ok(())
     }
 
     /// No config, so the unit waits on `ConditionPathExists`: enabled, but
@@ -827,6 +859,11 @@ pub fn verify(
             unmapped.join(" ")
         )));
     }
+    let workflows = if services.iter().any(|service| service == SESSION_RUNNER) {
+        packaging::workflows(root)?
+    } else {
+        Vec::new()
+    };
 
     let work = tempfile::tempdir().map_err(io(&std::env::temp_dir()))?;
     let containerfile = work.path().join("Containerfile");
@@ -865,6 +902,7 @@ pub fn verify(
         clock,
         container: container.clone(),
         flavor,
+        workflows,
     };
     let result = match started {
         Ok(_) => verify_in(&mut run, &services, &packages, work.path()),
@@ -1558,6 +1596,54 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "FAIL [sentinel]: rusty-photon-doctor tls renew (nothing due) did not exit 0"
+        );
+    }
+
+    #[test]
+    fn session_runner_carries_each_workflow_document_the_checkout_holds() {
+        let linux = Linux::new(&["session-runner"]);
+        let gated = || {
+            container_script().on(
+                &c("systemctl is-active --quiet rusty-photon-session-runner"),
+                || Err(()),
+            )
+        };
+        let error = linux
+            .verify(&mut gated(), &request(None, false))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("services/session-runner/workflows"),
+            "{error}"
+        );
+
+        let workflows = linux.root().join(packaging::WORKFLOWS);
+        fs::create_dir_all(&workflows).unwrap();
+        for name in ["deep_sky.json", "sky_flat.json"] {
+            fs::write(workflows.join(name), "{}").unwrap();
+        }
+        let mut runner = gated();
+        linux.verify(&mut runner, &request(None, false)).unwrap();
+        let lines = linux.shorten(&runner.lines);
+        for name in ["deep_sky.json", "sky_flat.json"] {
+            let line = format!(
+                "podman exec <c> test -f /usr/share/rusty-photon/session-runner/workflows/{name}"
+            );
+            assert!(lines.contains(&line), "{line} not in {lines:?}");
+        }
+
+        let mut runner = gated().on(
+            &c("test -f /usr/share/rusty-photon/session-runner/workflows/sky_flat.json"),
+            || Err(()),
+        );
+        let error = linux
+            .verify(&mut runner, &request(None, false))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "FAIL [session-runner]: workflow document sky_flat.json not installed in \
+             /usr/share/rusty-photon/session-runner/workflows"
         );
     }
 

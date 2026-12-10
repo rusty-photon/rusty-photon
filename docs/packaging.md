@@ -66,6 +66,12 @@ plus the TLS renewal units `rusty-photon-renew.service` /
 sentinel is the always-installed supervisor, so its artifact is the
 delivery vehicle.
 
+The session-runner package also installs its first-party workflow
+documents in `/usr/share/rusty-photon/session-runner/workflows`, which
+its config's `workflows_dir` may name; an upgrade replaces them with the
+binary ([session-runner.md § Example
+Documents](services/session-runner.md#example-documents)).
+
 ## Building packages
 
 Packages are built natively on the target architecture — in CI on hosted
@@ -552,7 +558,9 @@ enabled-but-not-started contract before starting each unit itself, its
 `dnf install` doubles as the proof that every rpm's declared requires
 resolve (nothing is preinstalled to compensate), and erase is verified as
 remove-not-purge — config and state must survive. Gated
-services verify enabled-but-inactive-and-not-failed instead. The guider
+services verify enabled-but-inactive-and-not-failed instead, and
+session-runner's run checks that each of its first-party workflow
+documents is installed. The guider
 names no device on a fresh install, so its probe takes a `503` from
 `/health` as the answer it is. The serial
 drivers are held to handshake-attempted plus config-self-created, since

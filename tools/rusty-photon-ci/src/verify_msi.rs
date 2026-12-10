@@ -24,6 +24,9 @@
 //!   crash, which its delay-load link prevents, would neither run nor serve;
 //! - sentinel, killed, is restarted; filemonitor takes a `ParamChange`, its
 //!   reload; doctor runs, and its renewal task is registered;
+//! - session-runner's first-party workflow documents, each the checkout
+//!   holds ([`packaging::workflows`]), are in the install folder's
+//!   `workflows`;
 //! - removing the `ZwoCamera` feature takes zwo-camera, its exe and its DLL,
 //!   and leaves zwo-focuser running with its DLL and the ZWO license both
 //!   install.
@@ -50,7 +53,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::packaging::{
-    self, io, tries_device_at_start, GATED, HEALTH_PROBED, SERIAL, UNCONFIGURED_503,
+    self, io, tries_device_at_start, GATED, HEALTH_PROBED, SERIAL, SESSION_RUNNER, UNCONFIGURED_503,
 };
 use crate::process::{self, Clock, Cmd, Runner};
 
@@ -251,6 +254,8 @@ struct Run<'a, R: Runner, C: Clock> {
     upgraded: bool,
     /// The gated services the seed wrote a config for, which run and serve.
     configured: Vec<String>,
+    /// session-runner's workflow documents.
+    workflows: Vec<String>,
 }
 
 impl<R: Runner, C: Clock> Run<'_, R, C> {
@@ -629,6 +634,30 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             service,
             &format!("SERVICE_CONFIG_FAILURE_ACTIONS_FLAG not set:\n{flag}"),
         )
+    }
+
+    /// session-runner's workflow documents, in the install folder's
+    /// `workflows`, where a config's `workflows_dir` may name them.
+    fn carries_workflows(&self) -> Result<(), Error> {
+        let folder = self.places.install.join(packaging::WORKFLOWS_FOLDER);
+        for name in &self.workflows {
+            self.require(
+                folder.join(name).is_file(),
+                SESSION_RUNNER,
+                &format!(
+                    "workflow document {name} not installed in {}",
+                    folder.display()
+                ),
+            )?;
+        }
+        if !self.workflows.is_empty() {
+            println!(
+                "== {SESSION_RUNNER}: workflow documents in {}: {}",
+                folder.display(),
+                self.workflows.join(" ")
+            );
+        }
+        Ok(())
     }
 
     /// Stopped with exit code 0, its log saying it did not start for want of
@@ -1080,6 +1109,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             "== static: {} services installed, start types and failure actions OK",
             services.len()
         );
+        self.carries_workflows()?;
         for service in &gated {
             self.gated(service)?;
         }
@@ -1215,6 +1245,11 @@ pub fn verify(
         .into_iter()
         .filter(|service| service != packaging::NO_WINDOWS_SDK)
         .collect();
+    let workflows = if services.iter().any(|service| service == SESSION_RUNNER) {
+        packaging::workflows(root)?
+    } else {
+        Vec::new()
+    };
 
     let mut run = Run {
         runner,
@@ -1225,6 +1260,7 @@ pub fn verify(
         credential: None,
         upgraded: upgrade_from.is_some(),
         configured: Vec::new(),
+        workflows,
     };
     // The checks assume a fresh install: what an earlier one left would fail
     // them, or pass them, for the wrong reason.
@@ -1269,11 +1305,15 @@ mod tests {
         "ppba-driver",
         "qhy-camera",
         "sentinel",
+        "session-runner",
         "sky-survey-camera",
         "ui-htmx",
         "zwo-camera",
         "zwo-focuser",
     ];
+
+    /// session-runner's workflow documents in the fixture's checkout.
+    const WORKFLOWS: &[&str] = &["deep_sky.json", "sky_flat.json"];
 
     const PRIOR: &str = "rusty-photon-0.1.0+nightly.202610210507.gdef5678-x64.msi";
     const NIGHTLY: &str = "0.1.0+nightly.202610220507.gabc1234";
@@ -1323,6 +1363,8 @@ mod tests {
         UninstallKeepsExe,
         /// The uninstall takes this, under the data directory.
         UninstallTakes(&'static str),
+        /// The install leaves out this workflow document.
+        NoWorkflow(&'static str),
     }
 
     fn write(path: &Path, text: &str) {
@@ -1386,6 +1428,11 @@ mod tests {
                 "ZWO-SDK-LICENSE.txt",
             ] {
                 write(&self.places.install.join(file), "");
+            }
+            for name in WORKFLOWS {
+                if self.broken != Some(Broken::NoWorkflow(name)) {
+                    write(&self.places.install.join("workflows").join(name), "{}");
+                }
             }
             let (gated, serial, active) = kinds(
                 &SERVICES.iter().map(|&s| s.to_owned()).collect::<Vec<_>>(),
@@ -1505,7 +1552,9 @@ mod tests {
                     for entry in fs::read_dir(&self.places.install).unwrap() {
                         let path = entry.unwrap().path();
                         let exe = path.extension().is_some_and(|e| e == "exe");
-                        if !(exe && self.broken == Some(Broken::UninstallKeepsExe)) {
+                        if path.is_dir() {
+                            fs::remove_dir_all(path).unwrap();
+                        } else if !(exe && self.broken == Some(Broken::UninstallKeepsExe)) {
                             fs::remove_file(path).unwrap();
                         }
                     }
@@ -1597,6 +1646,9 @@ mod tests {
             for service in SERVICES.iter().chain(&["svbony-camera"]) {
                 fs::create_dir_all(root.join("services").join(service).join("pkg")).unwrap();
             }
+            for name in WORKFLOWS {
+                write(&root.join(packaging::WORKFLOWS).join(name), "{}");
+            }
             write(&fixture.msi("0.1.0"), "msi");
             write(&fixture.msi(NIGHTLY), "msi");
             write(&fixture.dir.path().join("prior").join(PRIOR), "msi");
@@ -1681,7 +1733,7 @@ mod tests {
         let fixture = Fixture::new();
         let sim = fixture.sim();
         let (result, lines) = fixture.verify(&sim, Script::default(), &Request::default());
-        assert_eq!(result.unwrap(), 10, "svbony-camera is not in the MSI");
+        assert_eq!(result.unwrap(), 11, "svbony-camera is not in the MSI");
         let msi = "<dist>/0.1.0/rusty-photon-0.1.0-x64.msi";
         assert_eq!(
             lines,
@@ -1792,6 +1844,7 @@ mod tests {
             (Box::new(|sim| sim.broken = Some(Broken::FeatureRemoveTakes("ZWO-SDK-LICENSE.txt"))), Script::default(), "FAIL [zwo-focuser]: shared ZWO license disappeared while a zwo feature is installed"),
             (Box::new(|sim| sim.broken = Some(Broken::UninstallTakes("logs"))), Script::default(), "FAIL [msiexec]: log files did not survive uninstall"),
             (Box::new(|sim| sim.broken = Some(Broken::FeatureRemoveStopsFocuser)), Script::default(), "FAIL [zwo-focuser]: not running after removing the zwo-camera feature"),
+            (Box::new(|sim| sim.broken = Some(Broken::NoWorkflow("sky_flat.json"))), Script::default(), "FAIL [session-runner]: workflow document sky_flat.json not installed in "),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-sentinel", || Ok("        STATE              : 4  RUNNING\n        PID                : 0\n".to_owned())), "FAIL [sentinel]: no PID for the running service"),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-zwo-camera", || Ok("        STATE              : 4  RUNNING\n".to_owned())), "FAIL [zwo-camera]: service still installed after feature remove"),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-filemonitor", || Ok("        STATE              : 4  RUNNING\n".to_owned())), "FAIL [filemonitor]: service still installed after uninstall"),
@@ -1821,7 +1874,7 @@ mod tests {
         };
         assert_eq!(
             doctor("--json", 1).unwrap(),
-            10,
+            11,
             "a diagnosis with problems passes"
         );
         assert_eq!(
@@ -1903,7 +1956,7 @@ mod tests {
         let sim = fixture.sim();
         sim.borrow_mut().qhy_log = "Service started successfully\n";
         let (result, lines) = fixture.verify(&sim, Script::default(), &Request::default());
-        assert_eq!(result.unwrap(), 10, "{lines:#?}");
+        assert_eq!(result.unwrap(), 11, "{lines:#?}");
     }
 
     #[test]
@@ -1972,7 +2025,7 @@ mod tests {
             Ok(String::new())
         });
         let (result, lines) = fixture.verify(&sim, script, &upgrade(&fixture));
-        assert_eq!(result.unwrap(), 10);
+        assert_eq!(result.unwrap(), 11);
         assert_eq!(sim.borrow().logs_cleared_at_install, Some(true));
         assert_eq!(*credential.borrow(), "user = \"observatory:s3cret\"\n");
         let msi = format!("<dist>/{NIGHTLY}/rusty-photon-{NIGHTLY}-x64.msi");
@@ -2170,7 +2223,7 @@ mod tests {
                 let path = format!("{}: ", logs.display());
                 assert!(error.starts_with(&path), "{error}");
             } else {
-                assert_eq!(result.unwrap(), 10);
+                assert_eq!(result.unwrap(), 11);
             }
         }
     }
@@ -2208,7 +2261,7 @@ mod tests {
             ..Request::default()
         };
         let (result, lines) = fixture.verify(&sim, Script::default(), &request);
-        assert_eq!(result.unwrap(), 10);
+        assert_eq!(result.unwrap(), 11);
         assert!(sim.borrow().installed);
         assert!(
             lines.last().unwrap().ends_with("REMOVE=ZwoCamera"),
@@ -2321,6 +2374,7 @@ mod tests {
             credential: None,
             upgraded: false,
             configured: Vec::new(),
+            workflows: Vec::new(),
         };
         assert_eq!(run.log_tail("rp", 2), "2\n3");
         assert_eq!(run.log_tail("sentinel", 2), "");
@@ -2331,7 +2385,10 @@ mod tests {
     fn sorts_the_services_by_kind() {
         let services: Vec<String> = SERVICES.iter().map(|&s| s.to_owned()).collect();
         let (gated, serial, active) = kinds(&services, &[]);
-        assert_eq!(gated, ["focus-model", "sky-survey-camera"]);
+        assert_eq!(
+            gated,
+            ["focus-model", "session-runner", "sky-survey-camera"]
+        );
         assert_eq!(serial, ["ppba-driver"]);
         assert_eq!(
             active,
@@ -2379,7 +2436,7 @@ mod tests {
     fn sorts_a_configured_gated_service_with_the_ones_that_serve() {
         let services: Vec<String> = SERVICES.iter().map(|&s| s.to_owned()).collect();
         let (gated, _, active) = kinds(&services, &["focus-model".to_owned()]);
-        assert_eq!(gated, ["sky-survey-camera"]);
+        assert_eq!(gated, ["session-runner", "sky-survey-camera"]);
         assert!(active.contains(&"focus-model".to_owned()), "{active:?}");
     }
 }

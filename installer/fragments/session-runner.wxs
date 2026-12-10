@@ -4,14 +4,20 @@
   Port 11171/tcp; gated: no defaultable config — its workflows_dir/state_dir
   are required fields with no usable defaults, per
   docs/services/session-runner.md.
+  It also installs the first-party workflow documents, every
+  services/session-runner/workflows/*.json, in INSTALLFOLDER\workflows, which
+  a config's workflows_dir may name.
   The fragment contract (service name, exe rename,
-  failure actions + failure-actions flag, firewall port, start and stop) is
-  checked by tools/rusty-photon-ci/src/pkg_assets.rs.
+  failure actions + failure-actions flag, firewall port, start and stop) and
+  the documents are checked by tools/rusty-photon-ci/src/pkg_assets.rs.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
      xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
   <Fragment>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Directory Id="SessionRunnerWorkflowsFolder" Name="workflows" />
+    </DirectoryRef>
     <ComponentGroup Id="SessionRunnerComponents" Directory="INSTALLFOLDER">
       <Component Id="SessionRunnerExe">
         <File Id="SessionRunnerExeFile" Name="rusty-photon-session-runner.exe" Source="!(bindpath.bin)\session-runner.exe" KeyPath="yes" />
@@ -70,6 +76,12 @@
                               Port="11171"
                               Protocol="tcp"
                               Scope="any" />
+      </Component>
+      <Component Id="SessionRunnerDeepSky" Directory="SessionRunnerWorkflowsFolder">
+        <File Id="SessionRunnerDeepSkyFile" Name="deep_sky.json" Source="!(bindpath.repo)\services\session-runner\workflows\deep_sky.json" KeyPath="yes" />
+      </Component>
+      <Component Id="SessionRunnerSkyFlat" Directory="SessionRunnerWorkflowsFolder">
+        <File Id="SessionRunnerSkyFlatFile" Name="sky_flat.json" Source="!(bindpath.repo)\services\session-runner\workflows\sky_flat.json" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

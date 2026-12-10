@@ -167,6 +167,14 @@ filegroup(
     visibility = ["//tools/rusty-photon-ci:__pkg__"],
 )
 
+# The first-party workflow documents, each of which every package ships, as
+# the tools crate's packaging guard checks.
+filegroup(
+    name = "workflows",
+    srcs = glob(["workflows/*.json"]),
+    visibility = ["//tools/rusty-photon-ci:__pkg__"],
+)
+
 # The files the tools crate's bare-reference guard reads
 # (tools/rusty-photon-ci/src/bare_refs.rs).
 filegroup(

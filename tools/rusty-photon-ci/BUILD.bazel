@@ -139,7 +139,8 @@ _MEMBERS = [
 # toolchain_pins.rs MODULE.bazel and the root Cargo.toml, packaging.rs's tests
 # the install modules' pins and the services' pkg/, and pkg_assets.rs the
 # packaging files, among them doctor's Cargo.toml: doctor has no package of its
-# own, it ships in sentinel's. bare_refs.rs reads every member's sources, the
+# own, it ships in sentinel's, and session-runner's workflow documents, which
+# its packages ship. bare_refs.rs reads every member's sources, the
 # root's own files (this BUILD file among them), the workflows and the local
 # actions'. Cargo sets CARGO_MANIFEST_DIR when it runs a test; here it is
 # relative to the runfiles root the test starts in. The tests of
@@ -169,6 +170,7 @@ rust_test(
         "//crates/zwo-rs/libzwo-sys:sdk/include/license.txt",
         "//services/doctor:Cargo.toml",
         "//services/qhy-camera:src/preflight.rs",
+        "//services/session-runner:workflows",
     ] + ["//services/%s:Cargo.toml" % service for service in _SERVICES] + [
         "//services/%s:pkg" % service
         for service in _SERVICES
