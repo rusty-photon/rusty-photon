@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { capture } from '../lib/testing.mjs';
-import { lastNames, main, services, words } from './run.mjs';
+import { main, services, words } from './run.mjs';
 
 function tempDir() {
   const base = process.env.TEST_TMPDIR ?? path.join(process.cwd(), '.tmp');
@@ -18,8 +18,10 @@ const command = (name) => `cargo test -p ${name} --features conformu --test conf
 
 const SERVICES = ['filemonitor', 'qhy-camera', 'zwo-camera'];
 
-function input(names = SERVICES) {
-  return JSON.stringify(names.map((name) => ({ name, command: command(name) })));
+// The services input, as cargo-workspace/packages gives it, with the
+// services `last` names marked last.
+function input(names = SERVICES, last = []) {
+  return JSON.stringify(names.map((name) => ({ name, command: command(name), last: last.includes(name) })));
 }
 
 // A program the fake spawn starts in cargo's place: `node -e FAKE <args>`. It
@@ -93,11 +95,12 @@ test('an empty command is refused', () => {
   assert.throws(() => words('x', ' \t '), { message: 'the ConformU command of x is empty' });
 });
 
-test('the services are the input’s, in its order', () => {
+test('the services are the input’s, in its order, each with its last mark', () => {
   assert.deepEqual(
-    services(input()).map(({ name, program, args }) => [name, program, args[2]]),
-    SERVICES.map((name) => [name, 'cargo', name]),
+    services(input(SERVICES, ['zwo-camera'])).map(({ name, last, program, args }) => [name, last, program, args[2]]),
+    SERVICES.map((name) => [name, name === 'zwo-camera', 'cargo', name]),
   );
+  assert.equal(services('[{"name":"x","command":"cargo test"}]')[0].last, false);
 });
 
 test('services input that is not a list of named commands is refused', () => {
@@ -109,6 +112,7 @@ test('services input that is not a list of named commands is refused', () => {
     ['[{"command":"cargo test"}]', /^service 1 of the services input has no name/],
     ['[{"name":"../x","command":"cargo test"}]', /^service 1 of the services input has no name/],
     ['[{"name":"x"}]', /^the service x has no command$/],
+    ['[{"name":"x","command":"cargo test","last":"true"}]', /^the service x has a last that is not true or false: "true"$/],
     ['[{"name":"x","command":"cargo test"},{"name":"x","command":"cargo test"}]', /^the services input lists x twice$/],
   ];
   for (const [text, message] of cases) assert.throws(() => services(text), { message }, text);
@@ -118,27 +122,6 @@ test('a refused input runs nothing', async () => {
   const fake = fakeSpawn();
   const { error } = await runMain(fake, { text: '[]' });
   assert.equal(error.message, 'the services input lists no service');
-  assert.deepEqual(fake.calls, []);
-});
-
-test('the last input is the set of services it names, separated by spaces', () => {
-  const list = services(input());
-  assert.deepEqual(lastNames('  zwo-camera\tqhy-camera \n', list), new Set(['zwo-camera', 'qhy-camera']));
-  assert.deepEqual(lastNames('', list), new Set());
-});
-
-test('a last input naming a service the services input does not list, or one twice, is refused', () => {
-  const list = services(input());
-  assert.throws(() => lastNames('zwo-camera svbony-camera', list), {
-    message: 'the last input names svbony-camera, which the services input does not list',
-  });
-  assert.throws(() => lastNames('zwo-camera zwo-camera', list), { message: 'the last input names zwo-camera twice' });
-});
-
-test('a refused last input runs nothing', async () => {
-  const fake = fakeSpawn();
-  const { error } = await runMain(fake, { last: 'svbony-camera' });
-  assert.equal(error.message, 'the last input names svbony-camera, which the services input does not list');
   assert.deepEqual(fake.calls, []);
 });
 
@@ -197,18 +180,14 @@ test('a stopped run fails the step once, and still prints what each suite printe
 
 // --- The suites run last ------------------------------------------------------------
 
-test('the suites the last input names start, all at once, only once every other suite has ended', async () => {
-  // The last suites hang until both are ready, so they cannot have run one
-  // after another.
-  const stop = new AbortController();
-  let ready = 0;
-  const fake = fakeSpawn({ ready: () => ++ready === SERVICES.length && stop.abort() });
-  const { stdout } = await runMain(fake, {
-    last: 'zwo-camera qhy-camera',
-    env: { FAKE_HANG: 'qhy-camera,zwo-camera' },
-    signal: stop.signal,
-    graceMs: 600_000,
-  });
+// runStreams starts every stream of a run in one pass, before any program it
+// started can have ended, so what a call saw running is exact: a suite
+// started at once with another saw it running, and one started after another
+// had ended did not.
+
+test('with the last wave, the suites marked last start, all at once, only once every other suite has ended', async () => {
+  const fake = fakeSpawn();
+  const { stdout } = await runMain(fake, { text: input(SERVICES, ['qhy-camera', 'zwo-camera']), lastWave: true });
   assert.deepEqual(
     fake.calls.map(({ args, running }) => [args[2], running]),
     [
@@ -225,7 +204,11 @@ test('the suites the last input names start, all at once, only once every other 
 
 test('a suite that failed before the last suites start still lets them run, and every failure is named', async () => {
   const fake = fakeSpawn();
-  const { stdout, exitCode, error } = await runMain(fake, { last: 'zwo-camera', env: { FAKE_FAIL: 'filemonitor,zwo-camera' } });
+  const { stdout, exitCode, error } = await runMain(fake, {
+    text: input(SERVICES, ['zwo-camera']),
+    lastWave: true,
+    env: { FAKE_FAIL: 'filemonitor,zwo-camera' },
+  });
   assert.equal(error, undefined);
   assert.equal(exitCode, 1);
   assert.deepEqual(fake.calls.map(({ args }) => args[2]), SERVICES);
@@ -234,7 +217,7 @@ test('a suite that failed before the last suites start still lets them run, and 
 });
 
 test('the groups keep the input’s order when a suite runs last', async () => {
-  const { stdout } = await runMain(fakeSpawn(), { last: 'filemonitor' });
+  const { stdout } = await runMain(fakeSpawn(), { text: input(SERVICES, ['filemonitor']), lastWave: true });
   const groups = [...stdout.matchAll(/^::group::ConformU (.*)\n([\s\S]*?)^::endgroup::$/gm)].map(([, name, text]) => [name, text]);
   assert.deepEqual(groups, SERVICES.map((name) => [name, `suite of ${name}\n`]));
 });
@@ -243,7 +226,8 @@ test('a run stopped before the last suites start starts none of them, and prints
   const stop = new AbortController();
   const fake = fakeSpawn({ ready: () => stop.abort() });
   const { stdout, exitCode } = await runMain(fake, {
-    last: 'qhy-camera zwo-camera',
+    text: input(SERVICES, ['qhy-camera', 'zwo-camera']),
+    lastWave: true,
     env: { FAKE_HANG: 'filemonitor' },
     signal: stop.signal,
     graceMs: 600_000,
@@ -253,4 +237,18 @@ test('a run stopped before the last suites start starts none of them, and prints
   assert.deepEqual(stdout.match(/^::error::.*$/gm), ['::error::the ConformU suites were stopped before they finished']);
   assert.deepEqual([...stdout.matchAll(/^::group::ConformU (.*)$/gm)].map(([, name]) => name), ['filemonitor']);
   assert.equal(stdout.match(/^running .*$/gm).length, 1);
+});
+
+test('without the last wave, the suites marked last run at once with the rest', async () => {
+  const fake = fakeSpawn();
+  const { stdout } = await runMain(fake, { text: input(SERVICES, ['qhy-camera', 'zwo-camera']) });
+  assert.deepEqual(
+    fake.calls.map(({ args, running }) => [args[2], running]),
+    [
+      ['filemonitor', []],
+      ['qhy-camera', ['filemonitor']],
+      ['zwo-camera', ['filemonitor', 'qhy-camera']],
+    ],
+  );
+  assert.deepEqual(stdout.match(/^running .*$/gm), ['running 3 ConformU suites at once: filemonitor, qhy-camera, zwo-camera']);
 });

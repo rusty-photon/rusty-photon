@@ -14,8 +14,11 @@ export async function workspacePackages({ run = execute, signal } = {}) {
 
 /**
  * The packages whose [package.metadata.<table>] gives a `command`, as
- * `{ name, command }`, in the workspace's order. A `command` that is not a
- * command line throws, naming the package, rather than leave it out.
+ * `{ name, command, last }`, in the workspace's order. `last` is the table's
+ * own, false when it has none: it marks a package that a job running the
+ * packages at once may start once the rest have ended, as conformu.yml's
+ * macOS leg does. A `command` that is not a command line, or a `last` that is
+ * not true or false, throws, naming the package, rather than leave it out.
  */
 export function tagged(packages, table) {
   const found = [];
@@ -25,7 +28,11 @@ export function tagged(packages, table) {
     if (typeof command !== 'string' || command.trim() === '') {
       throw new Error(`${name}'s [package.metadata.${table}] command must be a command line, not ${JSON.stringify(command)}`);
     }
-    found.push({ name, command });
+    const last = metadata[table].last ?? false;
+    if (typeof last !== 'boolean') {
+      throw new Error(`${name}'s [package.metadata.${table}] last must be true or false, not ${JSON.stringify(last)}`);
+    }
+    found.push({ name, command, last });
   }
   return found;
 }
@@ -34,7 +41,7 @@ export function tagged(packages, table) {
 export async function discover(table, options = {}) {
   const found = tagged(await workspacePackages(options), table);
   io.stdout(`${found.length} package(s) with a [package.metadata.${table}] command:\n`);
-  for (const { name, command } of found) io.stdout(`  - ${name}: ${command}\n`);
+  for (const { name, command, last } of found) io.stdout(`  - ${name}: ${command}${last ? ' (last)' : ''}\n`);
   return found;
 }
 

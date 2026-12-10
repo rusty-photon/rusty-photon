@@ -82,8 +82,9 @@ the feature file rather than buried in step code).
 - They self-skip unless `CONFORMU_PATH` names a ConformU binary, so they
   are inert in the ordinary `cargo` / `bazel` suites and run in the nightly
   `conformu.yml` rotation (locally: `bazel test --config=conformu`)
-- Each ConformU mode runs under a 30-minute deadline — the `conformu.yml`
-  step's own limit — so a wedged ConformU fails the test naming the mode
+- Each ConformU mode runs under a 30-minute deadline — the limit of
+  `conformu.yml`'s per-service Windows step, the shortest step a suite runs
+  in — so a wedged ConformU fails the test naming the mode
   instead of hanging a local `cargo test`
 - Each ConformU mode writes its log into the run's own scratch directory,
   never ConformU's per-user log folder, whose file names (the time to the

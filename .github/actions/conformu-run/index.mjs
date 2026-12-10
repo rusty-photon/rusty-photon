@@ -1,6 +1,6 @@
 import os from 'node:os';
 
-import { getInput, run } from '../lib/helpers.mjs';
+import { getBooleanInput, getInput, run } from '../lib/helpers.mjs';
 import { main } from './run.mjs';
 
 // The runner stops a cancelled step, one that timed out included, with
@@ -13,7 +13,7 @@ for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => stop.abort());
 await run(() =>
   main({
     services: getInput('services', { required: true }),
-    last: getInput('last'),
+    lastWave: getBooleanInput('last-wave'),
     tmp: process.env.RUNNER_TEMP || os.tmpdir(),
     signal: stop.signal,
   }),

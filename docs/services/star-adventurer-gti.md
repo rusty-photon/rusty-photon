@@ -3799,13 +3799,14 @@ pulse that ends late moves RA further. Their margin on an idle host: all
 eight legs within 0.00–0.03 s of the expected ±2.51 s, against
 ConformU's 0.07 s tolerance (worst: HA −9 West, −2.48 s); North/South
 within 0.1″ of 37.6″, against 1″. On Linux and macOS the workflow runs
-every service's suite at once on one runner; on Windows each service
+every service's suite at once on one runner, except that on macOS the
+camera suites start once the rest have ended; on Windows each service
 has its own job.
 
 The package is the rotation's long pole: its suite takes about 710 s on
 every OS. On Linux and macOS, where the other suites together finish
 the parallel step in four to six minutes, it stretches the step to
-about a quarter of an hour, against the step's 30-minute budget. On the
+about a quarter of an hour, against the step's 45-minute budget. On the
 shared runners the RA legs come about five minutes into the step, while
 two to four other suites are still running, and stay near the idle
 host's margin: none worse than 0.04 s against the 0.07 s tolerance. A

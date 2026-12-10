@@ -264,7 +264,7 @@ and below anything that would stall what waits on it:
 | `plate-solver` ASTAP | the request's `timeout` | stderr `Tail` | Per request, see [plate-solver.md](../services/plate-solver.md#subprocess-supervision). |
 | `sentinel` discovery listings | 10 s, zero grace | stdout `Full`, stderr `Tail` | Listings are small and the tools quick. |
 | `sentinel` restart commands and recovery checks | their share of the restart budget, zero grace, finish if abandoned | stderr `Tail` | The budget is the caller's whole allowance for a restart and its recovery, so nothing runs past it while sentinel runs; see [sentinel.md](../services/sentinel.md#service-health-supervision) for a shutdown mid-restart. |
-| `bdd-infra` ConformU runner, per mode | 30 min | stdout line callback, stderr `Inherit` | The `conformu.yml` step's own limit: no run is allowed longer anywhere CI runs it, and a local `cargo test` against a wedged ConformU fails with the mode named rather than hanging. |
+| `bdd-infra` ConformU runner, per mode | 30 min | stdout line callback, stderr `Inherit` | The limit of `conformu.yml`'s per-service Windows step, the shortest step a suite runs in: no run is allowed longer anywhere CI runs it, and a local `cargo test` against a wedged ConformU fails with the mode named rather than hanging. |
 
 ## Errors
 

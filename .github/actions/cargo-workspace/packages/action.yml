@@ -9,7 +9,9 @@ inputs:
     required: true
 outputs:
   packages:
-    description: The packages found, as a JSON array of { name, command }.
+    description: >-
+      The packages found, as a JSON array of { name, command, last }, where
+      last is the table's own last, false when it has none.
   found:
     description: Whether any package was found, true or false.
 runs:
