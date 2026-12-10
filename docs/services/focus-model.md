@@ -203,17 +203,24 @@ asks for focus without knowing it:
 - **An imaging train**'s plan is its own focuser, since an imaging
   train holds at most one ([rp.md § Optical
   Trains](rp.md#optical-trains)): one sweep through its camera.
-- **A guiding train with a focuser of its own that shares an upstream
-  focuser with the imaging train** (`pier1`'s `[zwo-eaf, scops-oag,
-  guide camera]`) gets the shared focuser swept through the imaging
-  camera, then its own through the guide camera. Every call on it pays
-  for both sweeps.
+- **A guiding train with a focuser of its own behind a focuser it
+  shares with the imaging train** (`pier1`'s `[zwo-eaf, scops-oag,
+  guide camera]`) gets its own focuser swept through the guide camera,
+  and nothing else: the shared focuser is the imaging train's, and
+  only the imaging train's runs move it. The sweep focuses the guide
+  path for wherever the imaging train's last run left the shared
+  focuser; when the imaging train refocuses, the guide focus moves
+  with it, and `rp`'s Guide Focus Watch re-arms on that run
+  ([rp.md § Guide Focus Watch](rp.md#guide-focus-watch)).
 - **A guiding train with no focuser of its own**, behind a focuser the
-  imaging train holds, gets its plan's one step: that focuser swept
-  through the imaging camera, the guide camera taken as parfocal with
-  it. It is the only way such a guide path is focused.
+  imaging train holds, has no plan: `rp` refuses it, naming the
+  imaging train, and the call fails with that refusal before anything
+  moves. The imaging train's sweep is what focuses such a guide path.
 - **A guiding train that shares nothing** (a separate guide scope with
   its own focuser) gets its own focuser swept through the guide camera.
+
+`rp` plans one step for every train, so a walk is one sweep; the walk
+below takes a plan of any length.
 
 The whole walk runs under one train lease
 ([The run's lease](#the-runs-lease)): the caller's, when the call
@@ -276,10 +283,8 @@ completed steps are good positions.
 A `filter` is passed to each step whose
 run train has a wheel and checked against that wheel before anything
 moves; a step through a train without a wheel sweeps with nothing in
-the path. A walk on a guiding train whose guide path has no wheel
-therefore names the filter its imaging step focuses through. A
-`filter` on a call none of whose steps runs through a wheel is an
-error.
+the path. A `filter` on a call none of whose steps runs through a
+wheel is an error.
 
 One focus run at a time: a second `focus_train` while one is in
 flight is refused rather than queued, because the two would move the
@@ -900,17 +905,16 @@ Where the guide path's focuser sits decides how it is focused:
   — is swept in its own right through the guide camera, and carries
   filter offsets of its own when a wheel is in its light path. A guide
   path that shares an upstream focuser with the imaging train and
-  keeps its own terminal focuser is this case: its walk sweeps the
-  shared focuser through the imaging camera first.
-- **No focuser of its own.** Such a guide path gets no sweep through
-  the guide camera and carries no offsets. Behind a focuser the imaging
-  train holds, it is focused by that train's sweep: a focuser an
-  imaging train holds is focused through the imaging camera only, the
-  guide camera taken as parfocal with it, and `rp`'s refocus plan runs
-  that focuser in the imaging train. A `focus_train` call on such a
-  guiding train walks that one step. A fixed-focus guide scope is
-  focused by hand: `rp` accepts a camera-only train and reports
-  `terminal_focuser_id: null`, and the focus tools refuse it.
+  keeps its own terminal focuser is this case: its walk sweeps its own
+  focuser alone, and leaves the shared one to the imaging train.
+- **No focuser of its own.** Such a guide path gets no sweep and
+  carries no offsets. Behind a focuser the imaging train holds, it is
+  focused by that train's sweep, through the imaging camera, and
+  `rp`'s refocus plan refuses a `focus_train` on the guiding train
+  ([rp.md § `get_refocus_plan`
+  Contract](rp.md#get_refocus_plan-contract)). A fixed-focus guide
+  scope is focused by hand: `rp` accepts a camera-only train and
+  reports `terminal_focuser_id: null`, and the focus tools refuse it.
 
 A sweep through the guide camera keeps these rules:
 
@@ -926,9 +930,9 @@ A sweep through the guide camera keeps these rules:
   focuser 'main-focuser' is in train 'main', whose sweep focuses it"*.
   An upstream focuser the two trains share is no reason to refuse.
   `pier1`'s guiding train sweeps its Scops OAG, and its lease holds the
-  shared EAF with the rest of both trains. `focus_train` needs no such
-  refusal: its plan runs a focuser the imaging train holds in the
-  imaging train.
+  shared EAF with the rest of both trains. `focus_train` on such a
+  guiding train fails with `rp`'s refusal of its plan, in the same
+  words.
 - **The guider.** The provider stops a guider in any state but `idle`
   before the first sweep through the guide camera, and starts guiding
   again afterwards only when it stopped a run ([Guiding](#guiding)).
@@ -938,11 +942,10 @@ A sweep through the guide camera keeps these rules:
   of a focuser outside its travel and of a grid that cannot be walked,
   so a call refused for any of those leaves guiding as it found it.
   It comes before the sweep's first move.
-- **Ordering.** A walk carries the order of the focusers of one
-  train's plan: shared focusers upstream first, the guiding train's
-  own focuser last. Focusing the imaging train before the guiding
-  train is otherwise the caller's job: no `focus_train` call orders two
-  trains that share no focuser.
+- **Ordering.** A guiding train's walk moves its own focuser alone,
+  so it focuses the guide path behind wherever the shared focuser
+  stands: focusing the imaging train before the guiding train is the
+  caller's job, and no `focus_train` call orders two trains.
 
 **Real-hardware validation.** On the field rig (a Raspberry Pi 5; the
 guiding train `[zwo-eaf, scops-oag, guide camera]`), a 10-step move of
@@ -988,6 +991,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | A `temperature_sensor` on a train whose own focuser reports a temperature (`focus_train`, each sweep of `determine_filter_offsets`, and `set_focus_offsets` and `reset_focus_model` before they write) | `train 'main' names temperature_sensor 'oag-focuser', but its own focuser 'main-focuser' reports a temperature (11.5 °C): a session refocuses on that focuser's readings, so a stand-in would put its baseline on another sensor; remove trains.main.temperature_sensor from focus-model.json` |
 | A `temperature_sensor` that names a focuser `rp` does not know (the same calls) | `train 'main' names temperature_sensor 'oag-focusr', which rp does not know (focuser not found: oag-focusr); name a focuser in rp's config, or remove trains.main.temperature_sensor from focus-model.json` |
 | `determine_filter_offsets` on a guiding train whose terminal focuser an imaging train has | `guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it` |
+| `focus_train` on a guiding train whose terminal focuser an imaging train has | `rp`'s refusal of the plan, relayed, before anything moves: `guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it` |
 | `stop_guiding` fails | `rp`'s error, relayed, before the step's sweep moves anything; a pause the walk holds for its imaging steps is resumed on the way out |
 | `rp` refuses the run's own lease: another workflow's lease holds a device of the walk's trains or the mount | `rp`'s refusal, relayed, naming that lease's holder, before anything moves |
 | The re-centre after a sweep through the guide camera failed | `the target could not be re-centred after the sweep through the guide camera: <rp's error>; guiding was left stopped`, after the walk's own error and `; ` when the walk failed |
@@ -1857,10 +1861,9 @@ leaving the record as it was; `set_focus_offsets` validates and writes, `reset_f
 drops the history and keeps the offsets, `get_focus_runs` pages newest
 first; a cancelled sweep restores the start; a guide-coupled train
 pauses and resumes guiding around the sweep, on the failure path too;
-a walk stops at the failed step, a call on a guiding train whose only
-focuser the imaging train has is that train's sweep through the
-imaging camera, and a walk with a step whose focuser its run train
-does not end in is refused before anything pauses or moves;
+a walk stops at the failed step, and a walk with a step whose focuser
+its run train does not end in is refused before anything pauses or
+moves;
 `determine_filter_offsets` refuses a train without a wheel, a
 reference outside its filter list and a `rounds` out of range, and —
 every sweep being starless — runs a round and its closing sweep,
@@ -1876,9 +1879,10 @@ in temperature, naming each threshold.
 camera is the simulator's camera, a roster camera of `rp`'s like any
 other, so the sweep takes the simulator's starless frames. Its guider
 is `bdd-infra`'s guider stub, which answers the state reads of the
-guider's contract and records every request. `determine_filter_offsets`
-on a guiding train whose focuser the imaging train has is refused
-before anything moves. A `focus_train` sweep through both its attempts
+guider's contract and records every request. `focus_train` and
+`determine_filter_offsets` on a guiding train whose focuser the
+imaging train has are refused before anything moves, the first by
+`rp`'s refocus plan. A `focus_train` sweep through both its attempts
 with the guider idle puts the focuser back and sends the guider
 nothing but reads, and a `start_guiding` after it goes through: the
 run's own lease is released before the call answers. With the guider

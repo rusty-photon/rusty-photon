@@ -148,14 +148,6 @@ impl Train {
 /// One step of a dependency-ordered auto-focus sequence (rp.md
 /// § Optical Trains, derivation rules).
 ///
-/// Runs `focuser_id`'s AF in the context of `train_id` — capturing
-/// through that train's camera.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AfStep {
-    pub focuser_id: String,
-    pub train_id: String,
-}
-
 /// The validated, queryable train model. `Default` is the no-trains
 /// model — every query returns "nothing", as it does for a device left
 /// out of every train (trains are enrichment, not a gate).
@@ -547,11 +539,39 @@ impl TrainModel {
             });
         }
 
+        let model = Self { trains };
+        if let Some(error) = model.focus_watch_error(equipment) {
+            errors.push(error);
+        }
         if errors.is_empty() {
-            Ok(Self { trains })
+            Ok(model)
         } else {
             Err(errors)
         }
+    }
+
+    /// A Guide Focus Watch on a guiding train with no focuser of its own
+    /// is refused (rp.md § Guide Focus Watch): its `guide_focus_degraded`
+    /// asks for a focus `get_refocus_plan` refuses, so nothing could
+    /// answer it. A watch with no guiding train is left alone: it names
+    /// no train, and nothing acts on it.
+    fn focus_watch_error(&self, equipment: &EquipmentConfig) -> Option<FieldError> {
+        let watched = equipment
+            .mount
+            .as_ref()
+            .and_then(|m| m.guiding.as_ref())
+            .is_some_and(|g| g.focus_watch.is_some());
+        if !watched {
+            return None;
+        }
+        let refusal = self.refocus_plan(&self.guiding_train()?.id).err()?;
+        Some(FieldError {
+            path: "equipment.mount.guiding.focus_watch".to_string(),
+            msg: format!(
+                "a focus watch needs a guiding train with a focuser of its own, which \
+                 its guide_focus_degraded can focus: {refusal}"
+            ),
+        })
     }
 
     /// Every validated train, in config order.
@@ -601,58 +621,9 @@ impl TrainModel {
             .collect()
     }
 
-    /// The dependency-ordered auto-focus sequence for a refocus
-    /// trigger on `train_id`: shared focusers of the train
-    /// upstream-first, then the train's own terminal focuser, each in
-    /// its [run train](Self::run_train). `None` for an unknown train
-    /// id; empty for a train without focusers.
-    #[must_use]
-    pub fn af_sequence(&self, train_id: &str) -> Option<Vec<AfStep>> {
-        let train = self.train(train_id)?;
-        let terminal = train.terminal_focuser();
-        let mut steps = Vec::new();
-        for device in &train.devices {
-            if device.kind != TrainDeviceKind::Focuser || Some(device.id.as_str()) == terminal {
-                continue;
-            }
-            if self.trains_with_device(&device.id).len() < 2 {
-                // Not shared: no other train can run its AF, and this
-                // train's own AF belongs to the terminal focuser.
-                continue;
-            }
-            steps.push(AfStep {
-                focuser_id: device.id.clone(),
-                train_id: self.run_train(train, &device.id).to_string(),
-            });
-        }
-        if let Some(terminal) = terminal {
-            steps.push(AfStep {
-                focuser_id: terminal.to_string(),
-                train_id: self.run_train(train, terminal).to_string(),
-            });
-        }
-        Some(steps)
-    }
-
-    /// The train `focuser_id`'s step runs in when `train` is refocused
-    /// (rp.md § Optical Trains, the AF sequence row). A focuser an
-    /// imaging train holds is focused through that train's camera, the
-    /// guide camera taken as parfocal with it: an imaging `train` holds
-    /// one focuser and runs it itself, and the guiding train runs one an
-    /// imaging train holds in [`Self::imaging_train_focusing`]. Only a
-    /// focuser no imaging train holds runs in the guiding train.
-    fn run_train<'a>(&'a self, train: &'a Train, focuser_id: &str) -> &'a str {
-        let run = match train.purpose {
-            TrainPurpose::Imaging => train,
-            TrainPurpose::Guiding => self.imaging_train_focusing(focuser_id).unwrap_or(train),
-        };
-        &run.id
-    }
-
     /// The imaging train that focuses `focuser_id` through its camera:
     /// the first that holds it, where it is the only focuser and so the
-    /// terminal one. `None` when no imaging train holds it — the guiding
-    /// train's own focuser, swept through the guide camera.
+    /// terminal one. `None` when no imaging train holds it.
     #[must_use]
     pub fn imaging_train_focusing(&self, focuser_id: &str) -> Option<&Train> {
         self.imaging_trains()
@@ -665,39 +636,68 @@ impl TrainModel {
             .filter(|t| t.purpose == TrainPurpose::Imaging)
     }
 
-    /// The AF sequence as a plan a focus provider walks (rp.md §
-    /// `get_refocus_plan` Contract): each step with the camera it is
-    /// captured through, plus whether a step run in an imaging train
-    /// moves a focuser the guiding train shares. `None` for an unknown
-    /// train; empty `steps` for a train without focusers.
-    #[must_use]
-    pub fn refocus_plan(&self, train_id: &str) -> Option<RefocusPlan> {
-        let sequence = self.af_sequence(train_id)?;
-        let guiding_members: HashSet<&str> = self
-            .guiding_train()
-            .map_or_default(|t| t.devices.iter().map(|d| d.id.as_str()).collect());
-        let mut guide_coupled = false;
-        let steps: Vec<PlanStep> = sequence
-            .into_iter()
-            .map(|step| {
-                let run_train = self.train(&step.train_id);
-                let in_imaging_train =
-                    run_train.is_some_and(|t| t.purpose == TrainPurpose::Imaging);
-                guide_coupled |=
-                    in_imaging_train && guiding_members.contains(step.focuser_id.as_str());
-                PlanStep {
-                    camera_id: run_train.and_then(Train::camera_id).map(str::to_string),
-                    focuser_id: step.focuser_id,
-                    run_train_id: step.train_id,
-                }
-            })
-            .collect();
-        Some(RefocusPlan {
-            train_id: train_id.to_string(),
+    /// The refocus plan a focus provider walks (rp.md §
+    /// `get_refocus_plan` Contract): the train's own terminal focuser,
+    /// swept through the train's camera, plus whether that sweep moves a
+    /// focuser the guiding train shares. A focuser an imaging train holds
+    /// is that train's to focus: a guiding train whose terminal focuser
+    /// an imaging train holds has no focuser of its own and is refused,
+    /// and a guiding train's own focuser behind a shared one is the only
+    /// focuser its plan moves.
+    ///
+    /// # Errors
+    ///
+    /// [`RefocusPlanError`] for an unknown train, a train without
+    /// focusers, and a guiding train with no focuser of its own.
+    pub fn refocus_plan(&self, train_id: &str) -> Result<RefocusPlan, RefocusPlanError> {
+        let train = self
+            .train(train_id)
+            .ok_or_else(|| RefocusPlanError::UnknownTrain(train_id.to_string()))?;
+        let focuser = train
+            .terminal_focuser()
+            .ok_or_else(|| RefocusPlanError::NoFocusers(train.id.clone()))?;
+        if train.purpose == TrainPurpose::Guiding {
+            if let Some(imaging) = self.imaging_train_focusing(focuser) {
+                return Err(RefocusPlanError::NoFocuserOfItsOwn {
+                    train_id: train.id.clone(),
+                    focuser_id: focuser.to_string(),
+                    imaging_train_id: imaging.id.clone(),
+                });
+            }
+        }
+        let guide_coupled = train.purpose == TrainPurpose::Imaging
+            && self
+                .guiding_train()
+                .is_some_and(|guiding| guiding.devices.iter().any(|d| d.id == focuser));
+        Ok(RefocusPlan {
+            train_id: train.id.clone(),
             guide_coupled,
-            steps,
+            steps: vec![PlanStep {
+                focuser_id: focuser.to_string(),
+                run_train_id: train.id.clone(),
+                camera_id: train.camera_id().map(str::to_string),
+            }],
         })
     }
+}
+
+/// Why a train has no refocus plan (rp.md § `get_refocus_plan`
+/// Contract), each worded as the tool error that names it.
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
+pub enum RefocusPlanError {
+    #[display("train not found: {_0}")]
+    UnknownTrain(String),
+    #[display("train '{_0}' has no focusers")]
+    NoFocusers(String),
+    #[display(
+        "guiding train '{train_id}' has no focuser of its own: its terminal focuser \
+         '{focuser_id}' is in train '{imaging_train_id}', whose sweep focuses it"
+    )]
+    NoFocuserOfItsOwn {
+        train_id: String,
+        focuser_id: String,
+        imaging_train_id: String,
+    },
 }
 
 /// One step of a [`RefocusPlan`].
@@ -976,74 +976,51 @@ mod tests {
         assert!(model.train_for_camera("unknown-cam").is_none());
     }
 
-    /// Main AF first (shared EAF runs in the train where it is
-    /// terminal), guide AF after: the EAF moves the guide camera's focus
-    /// too, never the reverse.
+    /// The guiding train's plan is its own focuser behind the shared EAF,
+    /// swept through the guide camera: the EAF is the imaging train's to
+    /// focus. The sweep moves nothing the imaging train holds, so it is
+    /// not guide-coupled.
     #[test]
-    fn af_sequence_orders_shared_focusers_before_train_local_ones() {
-        let model = TrainModel::try_from_equipment(&reference_rig()).unwrap();
-
-        assert_eq!(
-            model.af_sequence("guide").unwrap(),
-            vec![
-                AfStep {
-                    focuser_id: "eaf".to_string(),
-                    train_id: "main".to_string()
-                },
-                AfStep {
-                    focuser_id: "scops-focuser".to_string(),
-                    train_id: "guide".to_string()
-                },
-            ]
-        );
-        // The main train's own trigger only re-runs its terminal focuser.
-        assert_eq!(
-            model.af_sequence("main").unwrap(),
-            vec![AfStep {
-                focuser_id: "eaf".to_string(),
-                train_id: "main".to_string()
-            }]
-        );
-        assert!(model.af_sequence("nope").is_none());
-    }
-
-    /// The plan is the sequence with each step's camera: the run
-    /// train's, the guide camera for the guiding train's own step, and
-    /// the coupling flag set because `eaf` — swept in `main` — is a
-    /// member of the guiding train.
-    #[test]
-    fn refocus_plan_measures_each_step_and_marks_guide_coupling() {
+    fn refocus_plan_of_a_guiding_train_is_its_own_focuser_behind_the_shared_one() {
         let model = TrainModel::try_from_equipment(&reference_rig()).unwrap();
 
         let plan = model.refocus_plan("guide").unwrap();
         assert_eq!(plan.train_id, "guide");
-        assert!(plan.guide_coupled);
+        assert!(!plan.guide_coupled);
         assert_eq!(
             plan.steps,
-            vec![
-                PlanStep {
-                    focuser_id: "eaf".to_string(),
-                    run_train_id: "main".to_string(),
-                    camera_id: Some("main-cam".to_string()),
-                },
-                PlanStep {
-                    focuser_id: "scops-focuser".to_string(),
-                    run_train_id: "guide".to_string(),
-                    camera_id: Some("guide-cam".to_string()),
-                },
-            ]
+            vec![PlanStep {
+                focuser_id: "scops-focuser".to_string(),
+                run_train_id: "guide".to_string(),
+                camera_id: Some("guide-cam".to_string()),
+            }]
         );
+    }
+
+    /// The imaging train's plan is its own focuser through its camera,
+    /// guide-coupled because the EAF is a member of the guiding train.
+    #[test]
+    fn refocus_plan_of_the_imaging_train_is_its_own_focuser_coupled_through_the_shared_one() {
+        let model = TrainModel::try_from_equipment(&reference_rig()).unwrap();
 
         let plan = model.refocus_plan("main").unwrap();
         assert!(plan.guide_coupled);
-        assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].camera_id.as_deref(), Some("main-cam"));
-
-        assert!(model.refocus_plan("nope").is_none());
+        assert_eq!(
+            plan.steps,
+            vec![PlanStep {
+                focuser_id: "eaf".to_string(),
+                run_train_id: "main".to_string(),
+                camera_id: Some("main-cam".to_string()),
+            }]
+        );
+        assert_eq!(
+            model.refocus_plan("nope").unwrap_err().to_string(),
+            "train not found: nope"
+        );
     }
 
     /// Without a guiding train nothing is guide-coupled, and a train
-    /// without focusers plans no steps.
+    /// without focusers has no plan.
     #[test]
     fn refocus_plan_without_a_guiding_train_is_uncoupled() {
         let model = TrainModel::try_from_equipment(&equipment(serde_json::json!({
@@ -1061,9 +1038,10 @@ mod tests {
         let plan = model.refocus_plan("main").unwrap();
         assert!(!plan.guide_coupled);
         assert_eq!(plan.steps.len(), 1);
-        let solo = model.refocus_plan("solo").unwrap();
-        assert!(solo.steps.is_empty(), "{:?}", solo.steps);
-        assert!(!solo.guide_coupled);
+        assert_eq!(
+            model.refocus_plan("solo").unwrap_err().to_string(),
+            "train 'solo' has no focusers"
+        );
         assert_eq!(
             serde_json::to_value(&plan.steps[0]).unwrap(),
             serde_json::json!({
@@ -1161,13 +1139,10 @@ mod tests {
         }));
         let model = TrainModel::try_from_equipment(&config).unwrap();
         assert_eq!(model.trains_with_device("main-focuser").len(), 1);
-        assert_eq!(
-            model.af_sequence("guide").unwrap(),
-            vec![AfStep {
-                focuser_id: "guide-focuser".to_string(),
-                train_id: "guide".to_string()
-            }]
-        );
+        let plan = model.refocus_plan("guide").unwrap();
+        assert!(!plan.guide_coupled);
+        assert_eq!(plan.steps[0].focuser_id, "guide-focuser");
+        assert_eq!(plan.steps[0].run_train_id, "guide");
         assert!(model.guiding_train().is_none());
     }
 
@@ -1201,7 +1176,10 @@ mod tests {
             Some(1000.0)
         );
         assert!(model.focuser_for_camera("main-cam").is_none());
-        assert_eq!(model.af_sequence("main").unwrap(), vec![]);
+        assert_eq!(
+            model.refocus_plan("main").unwrap_err(),
+            RefocusPlanError::NoFocusers("main".to_string())
+        );
     }
 
     #[test]
@@ -1513,20 +1491,16 @@ mod tests {
             ]
         }));
         let model = TrainModel::try_from_equipment(&config).unwrap();
-        assert_eq!(
-            model.af_sequence("a").unwrap(),
-            vec![AfStep {
-                focuser_id: "shared".to_string(),
-                train_id: "a".to_string()
-            }]
-        );
-        assert_eq!(
-            model.af_sequence("b").unwrap(),
-            vec![AfStep {
-                focuser_id: "shared".to_string(),
-                train_id: "b".to_string()
-            }]
-        );
+        for (train, camera) in [("a", "cam-a"), ("b", "cam-b")] {
+            assert_eq!(
+                model.refocus_plan(train).unwrap().steps,
+                vec![PlanStep {
+                    focuser_id: "shared".to_string(),
+                    run_train_id: train.to_string(),
+                    camera_id: Some(camera.to_string()),
+                }]
+            );
+        }
     }
 
     /// The reference roster with a third focuser, `helical`, and
@@ -1551,19 +1525,12 @@ mod tests {
         }))
     }
 
-    fn step(focuser_id: &str, train_id: &str) -> AfStep {
-        AfStep {
-            focuser_id: focuser_id.to_string(),
-            train_id: train_id.to_string(),
-        }
-    }
-
     /// A guide path with no focuser of its own, as behind an unmotorised
-    /// OAG: the guiding train's only focuser is the imaging train's, so
-    /// its sequence runs it in the imaging train — though the guiding
-    /// train comes first in config order — and plans no guide step.
+    /// OAG: the guiding train's only focuser is the imaging train's, which
+    /// only the imaging train's sweep focuses, so the guiding train has no
+    /// plan — though it comes first in config order.
     #[test]
-    fn a_guiding_train_without_a_focuser_of_its_own_runs_it_in_the_imaging_train() {
+    fn a_guiding_train_without_a_focuser_of_its_own_has_no_plan() {
         let model = TrainModel::try_from_equipment(&rig_with_trains(serde_json::json!([
             {"id": "guide", "purpose": "guiding", "devices": ["eaf", "guide-cam"]},
             {"id": "main", "devices": ["eaf", "main-cam"]}
@@ -1571,23 +1538,78 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            model.af_sequence("guide").unwrap(),
-            vec![step("eaf", "main")]
-        );
-        let plan = model.refocus_plan("guide").unwrap();
-        assert!(plan.guide_coupled);
-        assert_eq!(
-            plan.steps,
-            vec![PlanStep {
-                focuser_id: "eaf".to_string(),
-                run_train_id: "main".to_string(),
-                camera_id: Some("main-cam".to_string()),
-            }]
+            model.refocus_plan("guide").unwrap_err().to_string(),
+            "guiding train 'guide' has no focuser of its own: its terminal focuser 'eaf' is in \
+             train 'main', whose sweep focuses it"
         );
         assert_eq!(
-            model.af_sequence("main").unwrap(),
-            vec![step("eaf", "main")]
+            model.refocus_plan("main").unwrap().steps[0].focuser_id,
+            "eaf"
         );
+    }
+
+    /// `rig_with_trains` with a Guide Focus Watch configured.
+    fn watched_rig_with_trains(trains: serde_json::Value) -> EquipmentConfig {
+        let mut config = rig_with_trains(trains);
+        config
+            .mount
+            .as_mut()
+            .and_then(|mount| mount.guiding.as_mut())
+            .unwrap()
+            .focus_watch = Some(crate::config::guiding::FocusWatchConfig::default());
+        config
+    }
+
+    /// A focus watch on a guiding train that cannot be focused is refused
+    /// at the watch, naming why the train has no plan: its only focuser
+    /// is the imaging train's, or it has none.
+    #[test]
+    fn a_focus_watch_on_a_guiding_train_without_a_focuser_of_its_own_is_refused() {
+        for (trains, why) in [
+            (
+                serde_json::json!([
+                    {"id": "main", "devices": ["eaf", "main-cam"]},
+                    {"id": "guide", "purpose": "guiding", "devices": ["eaf", "guide-cam"]}
+                ]),
+                "guiding train 'guide' has no focuser of its own: its terminal focuser 'eaf' \
+                 is in train 'main', whose sweep focuses it",
+            ),
+            (
+                serde_json::json!([
+                    {"id": "main", "devices": ["eaf", "main-cam"]},
+                    {"id": "guide", "purpose": "guiding", "devices": ["guide-cam"]}
+                ]),
+                "train 'guide' has no focusers",
+            ),
+        ] {
+            let errors =
+                TrainModel::try_from_equipment(&watched_rig_with_trains(trains)).unwrap_err();
+            assert_eq!(paths(&errors), ["equipment.mount.guiding.focus_watch"]);
+            assert_eq!(
+                errors[0].msg,
+                format!(
+                    "a focus watch needs a guiding train with a focuser of its own, which its \
+                     guide_focus_degraded can focus: {why}"
+                )
+            );
+        }
+    }
+
+    /// A focus watch is accepted on a guiding train with a focuser of its
+    /// own behind the shared one, and with no guiding train at all, where
+    /// the watch names no train.
+    #[test]
+    fn a_focus_watch_is_accepted_on_a_guiding_train_with_a_focuser_of_its_own_or_none() {
+        for trains in [
+            serde_json::json!([
+                {"id": "main", "devices": ["eaf", "main-cam"]},
+                {"id": "guide", "purpose": "guiding",
+                 "devices": ["eaf", "scops-focuser", "guide-cam"]}
+            ]),
+            serde_json::json!([{"id": "main", "devices": ["eaf", "main-cam"]}]),
+        ] {
+            TrainModel::try_from_equipment(&watched_rig_with_trains(trains)).unwrap();
+        }
     }
 
     /// The imaging train that focuses a focuser is the first that holds

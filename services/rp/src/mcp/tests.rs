@@ -4914,8 +4914,9 @@ async fn get_train_info_falls_back_to_the_cached_step_size_and_nulls_unknown_opt
 }
 
 /// The reference rig's two trains sharing `eaf`: the guide train's plan
-/// runs `eaf` in `main` through `main-cam`, then its own focuser
-/// through `guide-cam`; both plans are guide-coupled through `eaf`.
+/// is its own focuser through `guide-cam`, the imaging train's `eaf`
+/// through `main-cam`, guide-coupled because the guiding train holds
+/// `eaf` too.
 fn refocus_plan_trains() -> crate::equipment::trains::TrainModel {
     let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
         "cameras": [
@@ -4939,7 +4940,7 @@ fn refocus_plan_trains() -> crate::equipment::trains::TrainModel {
 }
 
 #[tokio::test]
-async fn get_refocus_plan_orders_the_steps_and_marks_the_guide_coupling() {
+async fn get_refocus_plan_answers_the_trains_own_focuser_and_marks_the_guide_coupling() {
     use super::built_in::trains::GetRefocusPlanParams;
     let handler = test_handler(filter_wheel_registry(Arc::new(MockFilterWheel::default())))
         .with_trains(refocus_plan_trains());
@@ -4955,10 +4956,8 @@ async fn get_refocus_plan_orders_the_steps_and_marks_the_guide_coupling() {
         json,
         serde_json::json!({
             "train_id": "guide",
-            "guide_coupled": true,
+            "guide_coupled": false,
             "steps": [
-                {"focuser_id": "eaf", "run_train_id": "main",
-                 "camera_id": "main-cam"},
                 {"focuser_id": "guide-foc", "run_train_id": "guide",
                  "camera_id": "guide-cam"}
             ]
@@ -4995,6 +4994,36 @@ async fn get_refocus_plan_rejects_an_unknown_train_and_one_without_focusers() {
         }))
         .await;
     assert_tool_error(result, "train 'solo' has no focusers");
+}
+
+#[tokio::test]
+async fn get_refocus_plan_refuses_a_guiding_train_without_a_focuser_of_its_own() {
+    use super::built_in::trains::GetRefocusPlanParams;
+    let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
+        "cameras": [
+            {"id": "main-cam", "alpaca_url": "http://localhost:1"},
+            {"id": "guide-cam", "alpaca_url": "http://localhost:1"}
+        ],
+        "focusers": [{"id": "eaf", "alpaca_url": "http://localhost:1"}],
+        "mount": {"alpaca_url": "http://localhost:1", "guiding": {"url": "http://127.0.0.1:1"}},
+        "optical_trains": [
+            {"id": "main", "purpose": "imaging", "devices": ["eaf", "main-cam"]},
+            {"id": "guide", "purpose": "guiding", "devices": ["eaf", "guide-cam"]}
+        ]
+    }))
+    .unwrap();
+    let handler = test_handler(filter_wheel_registry(Arc::new(MockFilterWheel::default())))
+        .with_trains(crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap());
+    let result = handler
+        .get_refocus_plan(Parameters(GetRefocusPlanParams {
+            train_id: "guide".into(),
+        }))
+        .await;
+    assert_tool_error(
+        result,
+        "guiding train 'guide' has no focuser of its own: its terminal focuser 'eaf' is in \
+         train 'main', whose sweep focuses it",
+    );
 }
 
 // -----------------------------------------------------------------------
@@ -11224,6 +11253,16 @@ async fn capture_emits_exposure_triple_with_shared_operation_id() {
     assert!(started.payload["duration"].is_string());
     assert_eq!(complete.payload["document_id"], document_id);
     assert_eq!(complete.payload["file_path"], image_path);
+    assert_eq!(
+        complete.payload["train_id"],
+        serde_json::Value::Null,
+        "the camera ends no train"
+    );
+    assert_eq!(
+        complete.payload["frame_type"],
+        serde_json::Value::Null,
+        "the capture names no frame_type"
+    );
     assert_end_mirrors_start(&started, &complete);
 
     // The exposure deadline rides `exposure_started`. The camera has

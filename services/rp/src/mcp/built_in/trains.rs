@@ -109,21 +109,18 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "The dependency-ordered refocus sequence of an optical train, as a read — nothing moves: steps of {focuser_id, run_train_id, camera_id, metric} in run order (the train's shared focusers upstream-first, each run in the train where it is terminal, then the train's own focuser; a focuser an imaging train holds always runs in an imaging train, the guide camera taken as parfocal, so a guiding-train step, for a focuser only the guiding train holds, is last with metric \"guide\" and a null camera_id, every other step metric \"capture\" through the run train's camera), and guide_coupled, whether a capture step moves a focuser the guiding train shares (a walker pauses guide corrections around it). An unknown train, or one without focusers, is an error naming it"
+        description = "The refocus plan of an optical train, as a read — nothing moves: steps of {focuser_id, run_train_id, camera_id}, one step, the train's own terminal focuser swept through the train's own camera, and guide_coupled, whether that sweep moves a focuser the guiding train shares (a walker pauses guide corrections around it). A focuser an imaging train holds is that train's to focus: a guiding train whose terminal focuser an imaging train holds has no focuser of its own and is an error naming it, as are an unknown train and a train without focusers"
     )]
     pub(crate) async fn get_refocus_plan(
         &self,
         Parameters(params): Parameters<GetRefocusPlanParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
-        let Some(plan) = self.trains.refocus_plan(&params.train_id) else {
-            return Ok(tool_error!("train not found: {}", params.train_id));
+        let plan = match self.trains.refocus_plan(&params.train_id) {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(tool_error!("{}", refusal)),
         };
-        if plan.steps.is_empty() {
-            return Ok(tool_error!("train '{}' has no focusers", params.train_id));
-        }
         debug!(
             train_id = %params.train_id,
-            steps = plan.steps.len(),
             guide_coupled = plan.guide_coupled,
             "derived the refocus plan"
         );
