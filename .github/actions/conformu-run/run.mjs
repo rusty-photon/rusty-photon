@@ -1,9 +1,11 @@
 // The ConformU suites of the services conformu.yml's plan job found, all run
-// at once, for its Linux and macOS job. Each service's command is the one its
-// `[package.metadata.conformu]` gives, which cargo-workspace/packages read:
-// a `cargo test` of its conformu_integration test. Each suite's output goes to
-// a log of its own, printed once they all end, a cancelled or timed-out run
-// included. Conventions: docs/skills/ci-logic.md.
+// at once, for its Linux and macOS job, except those the job names to run
+// last, which start, all at once, once every other suite has ended. Each
+// service's command is the one its `[package.metadata.conformu]` gives, which
+// cargo-workspace/packages read: a `cargo test` of its conformu_integration
+// test. Each suite's output goes to a log of its own, printed once they all
+// end, a cancelled or timed-out run included. Conventions:
+// docs/skills/ci-logic.md.
 
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -63,32 +65,67 @@ export function services(text) {
 }
 
 /**
+ * The last input `text`: the names, separated by spaces, of the services of
+ * `list` whose suites run last, as a set. Throws for a name `list` does not
+ * have, which would leave a suite meant to run last running with the others,
+ * and for a name given twice.
+ */
+export function lastNames(text, list) {
+  const known = new Set(list.map(({ name }) => name));
+  const names = new Set();
+  for (const name of text.split(/\s+/).filter((word) => word !== '')) {
+    if (!known.has(name)) throw new Error(`the last input names ${name}, which the services input does not list`);
+    if (names.has(name)) throw new Error(`the last input names ${name} twice`);
+    names.add(name);
+  }
+  return names;
+}
+
+/**
  * The action: runs the suite of every service the services input `text`
  * lists at once, in `env` without the runner's variables, as a `run:` step
- * would run them, and prints each one's log as a group of its own
- * however the run ends. Fails the step for each suite that failed, by name,
- * or once when `signal` stopped them. Its logs go in `tmp`.
+ * would run them, except the suites the last input `last` names, which start,
+ * all at once, once every other suite has ended. Prints each suite's log as a
+ * group of its own however the run ends. Fails the step for each suite that
+ * failed, by name, or once when `signal` stopped them, and then starts no
+ * suite that has not started. Its logs go in `tmp`.
  */
-export async function main({ services: text, env = process.env, tmp, spawn, signal, graceMs }) {
+export async function main({ services: text, last = '', env = process.env, tmp, spawn, signal, graceMs }) {
   const list = services(text);
+  const lastly = lastNames(last, list);
   const logs = path.join(tmp, 'conformu-logs');
   mkdirSync(logs, { recursive: true });
   const runEnv = withoutRunnerVariables(env);
   const planned = list.map(({ name, program, args }) => ({ name, runs: [{ program, args, env: runEnv }] }));
-  io.stdout(`running ${list.length} ConformU suites at once: ${list.map(({ name }) => name).join(', ')}\n`);
+  const waves = [
+    planned.filter(({ name }) => !lastly.has(name)),
+    planned.filter(({ name }) => lastly.has(name)),
+  ].filter((wave) => wave.length > 0);
 
-  let result;
+  const started = new Set();
+  const failed = [];
+  let stopped = false;
   try {
-    result = await runStreams(planned, { logs, spawn, signal, graceMs });
+    for (const [i, wave] of waves.entries()) {
+      const when = i === 0 ? '' : ', now that the others have ended';
+      io.stdout(`running ${wave.length} ConformU suites at once${when}: ${wave.map(({ name }) => name).join(', ')}\n`);
+      wave.forEach((stream) => started.add(stream));
+      const result = await runStreams(wave, { logs, spawn, signal, graceMs });
+      failed.push(...result.failed);
+      if (result.stopped) {
+        stopped = true;
+        break;
+      }
+    }
   } finally {
-    await replay(planned, logs, (name) => `ConformU ${name}`);
+    await replay(planned.filter((stream) => started.has(stream)), logs, (name) => `ConformU ${name}`);
   }
-  if (result.stopped) {
+  if (stopped) {
     fail('the ConformU suites were stopped before they finished');
     return;
   }
   for (const { name } of list) {
-    if (result.failed.includes(name)) fail(`ConformU ${name} failed`);
+    if (failed.includes(name)) fail(`ConformU ${name} failed`);
     else io.stdout(`ConformU ${name} passed\n`);
   }
 }

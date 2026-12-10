@@ -13,6 +13,7 @@ for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => stop.abort());
 await run(() =>
   main({
     services: getInput('services', { required: true }),
+    last: getInput('last'),
     tmp: process.env.RUNNER_TEMP || os.tmpdir(),
     signal: stop.signal,
   }),

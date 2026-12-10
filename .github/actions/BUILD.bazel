@@ -78,7 +78,8 @@ node_test(
     ],
 )
 
-# conformu-run: conformu.yml's ConformU suites at once, on Linux and macOS.
+# conformu-run: conformu.yml's ConformU suites at once, on Linux and macOS,
+# those the job names last once the rest have ended.
 # The tests start a fake in cargo's place.
 node_test(
     name = "conformu_run_test",

@@ -468,7 +468,8 @@ second implementation of the module to keep in step.
 ### An action that runs processes
 
 `bdd-sharded` starts the BDD suites as processes at once and waits for
-them all, and `conformu-run` the ConformU suites. What they share is
+them all, and `conformu-run` the ConformU suites, starting those its job
+names last once the rest have ended. What they share is
 `lib/processes.mjs`: `runStreams` starts streams of programs at once,
 each stream's programs one after another, and `replay` prints each
 stream's log as a group.
