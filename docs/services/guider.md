@@ -677,8 +677,9 @@ The guider takes a dark from every frame it measures, and leaves the
 guide camera's defects out of detection and measurement, when its dark
 library holds a master dark that serves the frame. It takes no darks
 itself. The guider never covers its camera, and the guide cameras on the
-rigs have no shutter: `qhy-camera` refuses an exposure with `Light`
-false, since its SDK cannot close one. The
+rigs have no shutter: `qhy-camera` takes an exposure with `Light` false
+on them as it takes a light frame, so only a covered camera yields a
+dark. The
 [`guide-darks`](guide-darks.md) provider closes the guiding train's
 cover through `rp`, takes the darks with `rp`'s `capture`, and sends
 each master here

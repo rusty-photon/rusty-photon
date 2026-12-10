@@ -3436,7 +3436,7 @@ mod tests {
 
     #[tokio::test]
     async fn dark_frame_is_accepted_on_shutterless_camera() {
-        // ZWO divergence from qhy: darks are accepted (E4).
+        // ASI sensors have no shutter, so a dark is accepted and taken (E4).
         let device = connected_device(MockCameraHandle::default());
         assert!(!device.has_shutter().await.unwrap());
         device.set_num_x(64).await.unwrap();

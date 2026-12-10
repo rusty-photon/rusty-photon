@@ -92,6 +92,13 @@ struct Args {
     #[arg(long, hide = true, value_name = "PATH")]
     simulation_temperature_file: Option<PathBuf>,
 
+    /// Test-only: the simulated camera has a mechanical shutter, which a
+    /// dark frame closes (contract E4). Only meaningful when built with
+    /// `--features simulation`.
+    #[cfg(feature = "simulation")]
+    #[arg(long, hide = true)]
+    simulation_mechanical_shutter: bool,
+
     /// Test-only: stage the USB scan cameras are placed from, with a
     /// `usb_devices` list or without, with
     /// the document in this file (docs/services/doctor.md "USB inventory"),
@@ -202,6 +209,7 @@ fn main() -> ServiceResult {
         departure_file: args.simulation_departure_file,
         cfw_power_file: args.simulation_cfw_power_file,
         temperature_file: args.simulation_temperature_file,
+        mechanical_shutter: args.simulation_mechanical_shutter,
         usb_source: qhy_camera::claims::usb_source_from_flag(args.usb_inventory)
             .map_err(qhy_camera::QhyCameraError::UsbInventory)?,
         sdk_library: args
@@ -260,6 +268,7 @@ struct Simulation {
     departure_file: Option<PathBuf>,
     cfw_power_file: Option<PathBuf>,
     temperature_file: Option<PathBuf>,
+    mechanical_shutter: bool,
     usb_source: qhy_camera::UsbSource,
     sdk_library: qhy_camera::SdkLibrary,
 }
@@ -277,6 +286,7 @@ impl Simulation {
         } else if self.departure_file.is_some()
             || self.cfw_power_file.is_some()
             || self.temperature_file.is_some()
+            || self.mechanical_shutter
         {
             let mut camera = qhyccd_rs::simulation::SimulatedCameraConfig::sdk_default();
             if let Some(departure) = &self.departure_file {
@@ -287,6 +297,9 @@ impl Simulation {
             }
             if let Some(temperature) = &self.temperature_file {
                 camera = camera.with_temperature_file(temperature);
+            }
+            if self.mechanical_shutter {
+                camera = camera.with_mechanical_shutter();
             }
             let mut sdk = qhyccd_rs::Sdk::new_simulated();
             sdk.add_simulated_camera(camera);

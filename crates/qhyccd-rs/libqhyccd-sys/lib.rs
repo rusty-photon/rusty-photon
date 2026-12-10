@@ -26,6 +26,19 @@ pub const QHYCCD_READ_DIRECTLY: u32 = 0x2001;
 /// `4_294_967_295` IS `u32::MAX`, exactly representable in `f64`.
 pub const QHYCCD_ERROR_F64: f64 = 4_294_967_295.0;
 
+/// `ControlQHYCCDShutter` status byte `MACHANICALSHUTTER_OPEN`.
+///
+/// The three `MACHANICALSHUTTER_*` values are `qhyccdstruct.h`'s, in the
+/// SDK's own spelling. `qhyccd.h` documents the same byte as shutter
+/// positions instead — 0x00 "shutter turn to right", 0x01 "from right turn
+/// to middle", 0x02 "from left turn to middle", 0x03 "turn to left", 0xff
+/// idle — so which reading a camera follows is the camera's to settle.
+pub const MACHANICALSHUTTER_OPEN: u8 = 0;
+/// See [`MACHANICALSHUTTER_OPEN`].
+pub const MACHANICALSHUTTER_CLOSE: u8 = 1;
+/// See [`MACHANICALSHUTTER_OPEN`].
+pub const MACHANICALSHUTTER_FREE: u8 = 2;
+
 pub type QhyccdHandle = *const core::ffi::c_void;
 
 // `qhyccd_skip_link` is set by build.rs when QHYCCD_SKIP_NATIVE_LINK is in the
@@ -135,4 +148,6 @@ extern "C" {
     ) -> u32;
     pub fn GetQHYCCDCFWStatus(handle: QhyccdHandle, status: *mut c_char) -> u32;
     pub fn SendOrder2QHYCCDCFW(handle: QhyccdHandle, order: *const c_char, length: u32) -> u32;
+    pub fn ControlQHYCCDShutter(handle: QhyccdHandle, status: u8) -> u32;
+    pub fn GetQHYCCDShutterStatus(handle: QhyccdHandle) -> u32;
 }
