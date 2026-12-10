@@ -141,6 +141,14 @@ async fn received(world: &mut ApMountWorld, item: String) {
     );
 }
 
+/// Waits, against a deadline and after the note, for a fresh read of the
+/// safety work's that reads `item` straight after its status, and the tick
+/// after it.
+#[when(expr = "the poll reads {string} straight after a status read, then ticks again")]
+async fn fresh_read_then_tick(world: &mut ApMountWorld, item: String) {
+    world.wait_for_fresh_read_then_tick(world.mark, &item).await;
+}
+
 /// Waits, against a deadline, until `item` reaches the controller after the
 /// note.
 #[then(expr = "{string} reaches the controller after the note")]

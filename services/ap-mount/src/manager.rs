@@ -227,7 +227,7 @@ fn void_reason(
     reading: Option<&PoseReading>,
     verdict: Verdict,
 ) -> Option<String> {
-    if status.park_state() != ParkState::Parked || status.is_slewing() || status.is_moving() {
+    if shows_motion(status) {
         return Some("the mount read not parked, slewing or moving".to_owned());
     }
     if verdict == Verdict::Uninitialized {
@@ -237,6 +237,12 @@ fn void_reason(
     let reading = reading?;
     (!pose.holds(reading, &park.tolerance))
         .then(|| format!("the mount read away from the recorded pose {pose}: {reading}"))
+}
+
+/// Motion that voids the park record on the status alone: the mount not
+/// parked, slewing or moving.
+const fn shows_motion(s: &StatusString) -> bool {
+    !matches!(s.park_state(), ParkState::Parked) || s.is_slewing() || s.is_moving()
 }
 
 /// A move with no end of its own: an axis moving with no goto in flight, on
@@ -742,12 +748,30 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
 /// initialization writes a holding record, and voids it only if the fresh
 /// readings still do. A tick's reads taken before a park's `:KA#` so never
 /// void the record that park writes after them.
+///
+/// A status that shows motion voids the record on its own, so the position
+/// is not read for it, and no position read that fails holds that void
+/// back. Only a parked, still mount has its position read, and whole: the
+/// hour angle is the sidereal time less the right ascension, and a parked
+/// mount's right ascension advances with the sidereal time, so a right
+/// ascension kept from an earlier read places the mount away from a pose
+/// it never left. A read that fails ends the attempt, and the next tick
+/// tries again.
 async fn void_park_record(context: &Context, wire: Wire<'_>) {
     let _motion = context.motion.lock().await;
-    for read in std::iter::once(Read::Status).chain(POSE_READS) {
-        if let Err(e) = context.read(wire, read).await {
-            debug!("the park record's fresh read failed: {e}");
+    let status = match context.fresh_status(wire).await {
+        Ok(s) => s,
+        Err(e) => {
+            debug!("the park record's status read failed: {e}");
             return;
+        }
+    };
+    if !shows_motion(&status) {
+        for read in POSE_READS {
+            if let Err(e) = context.read(wire, read).await {
+                debug!("the park record's fresh read failed: {e}");
+                return;
+            }
         }
     }
     let verdict = context.controller.verdict();
