@@ -700,6 +700,28 @@ impl ApMountWorld {
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&text).expect("the state record parses")
     }
+
+    /// Reads the state record until the dotted `path` holds `value`, within
+    /// the time the poll's ticks take: for a value the poll writes, which
+    /// no earlier record of the scenario holds, so that the first read
+    /// cannot pass on the record as it was (docs/skills/testing.md §5.16).
+    pub async fn wait_for_state_record(&mut self, path: &str, value: &Value) {
+        let until = tokio::time::Instant::now() + TICKS_DEADLINE;
+        loop {
+            let record = self.read_state_record().await;
+            let found = path
+                .split('.')
+                .fold(&record, |node, part| node.get(part).unwrap_or(&Value::Null));
+            if found == value {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < until,
+                "{path} did not come to hold {value} within {TICKS_DEADLINE:?}: {record:#}"
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
+    }
 }
 
 /// Whether `command`'s class is a read or a link command: what a connect,
