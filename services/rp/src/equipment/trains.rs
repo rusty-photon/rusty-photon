@@ -145,9 +145,6 @@ impl Train {
     }
 }
 
-/// One step of a dependency-ordered auto-focus sequence (rp.md
-/// § Optical Trains, derivation rules).
-///
 /// The validated, queryable train model. `Default` is the no-trains
 /// model — every query returns "nothing", as it does for a device left
 /// out of every train (trains are enrichment, not a gate).
