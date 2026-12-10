@@ -48,6 +48,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 rp-auth = { workspace = true }
 rp-guiding = { workspace = true }
+rusty-photon-atomic-file = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-rolling-stats = { workspace = true }

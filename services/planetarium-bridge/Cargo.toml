@@ -90,6 +90,7 @@ humantime-serde = { workspace = true }
 rp-auth = { workspace = true }
 rp-ephemeris = { workspace = true }
 rp-mcp-client = { workspace = true }
+rusty-photon-atomic-file = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-driver = { workspace = true }

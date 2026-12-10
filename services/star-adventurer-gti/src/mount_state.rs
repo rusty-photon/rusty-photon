@@ -413,14 +413,17 @@ mod tests {
     #[tokio::test]
     async fn a_write_the_store_cannot_land_says_why() {
         let dir = tempfile::tempdir().unwrap();
-        let store = MountStateStore::beside(&dir.path().join("missing").join("config.json"));
+        // A file where the store's directory should be refuses the write.
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let store = MountStateStore::beside(&blocked.join("config.json"));
         let err = store
             .lock()
             .await
             .write(MountStateRecord::Lost)
             .await
             .unwrap_err();
-        assert!(err.contains("create temp file in"), "{err}");
+        assert!(err.contains("writing"), "{err}");
     }
 
     #[test]

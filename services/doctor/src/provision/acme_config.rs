@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use rusty_photon_atomic_file::AtomicWrite;
 use rusty_photon_tls::error::{Result, TlsError};
-use rusty_photon_tls::permissions::write_restricted;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
@@ -103,16 +103,15 @@ pub fn load_acme_config(path: &Path) -> Result<AcmeConfig> {
 /// # Errors
 ///
 /// Returns [`TlsError::Io`] if the parent directory cannot be created or
-/// the file cannot be created, restricted, or written, and
-/// [`TlsError::Other`] if `path` is a symlink. The serialization step
-/// cannot fail for this config shape.
+/// the file cannot be written whole (staged `0600`, renamed over `path`,
+/// so a symlink there is replaced, never written through). The
+/// serialization step cannot fail for this config shape.
 pub fn save_acme_config(config: &AcmeConfig, path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| TlsError::Config(format!("failed to serialize ACME config: {e}")))?;
-    write_restricted(path, json.as_bytes())?;
+    AtomicWrite::new()
+        .restricted()
+        .write(path, json.as_bytes())?;
     debug!("Saved ACME config to {}", path.display());
     Ok(())
 }

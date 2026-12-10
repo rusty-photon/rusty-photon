@@ -22,25 +22,13 @@ and this document does not.
   `UniqueID` into the file, and materialize the default file on first start.
 - Load the file as the service's configuration type (`load_file`), with errors
   that say what is actually wrong.
-- Save atomically, keeping the replaced file's owner and mode: a JSON
-  value (`save`) or bytes (`save_bytes`), staged, synced and renamed into
-  place, so a crash or power cut leaves the old file or the new one.
-- Stage a file next to the one it is to replace (`StagedFile`). On Windows
-  the staged file shares delete access only, so no other process can open
-  it while it is staged: a process that walks the directory on its own
-  schedule (a sync client, an indexer) is refused if it comes across the
-  file mid-write, and finds it again under its final name. Holding the
-  staged file open without delete sharing would refuse the rename. The
-  rename itself opens the file for delete, which that sharing admits.
-- Rename a staged file into place, replacing the file there even while
-  another process holds it open for reading (`persist_replacing`). Every
-  write that stages a file to replace another stages a `StagedFile` and
-  commits through it, and `clippy.toml` disallows `tempfile`'s `persist`:
-  on Windows that is a bare `MoveFileExW`, refused with
-  `ERROR_ACCESS_DENIED` while any other handle holds the destination open.
-  A failed rename removes the staged file; when that removal fails too, the
-  error names the staged file left behind. Writers that stage a sibling
-  file by name and call `std::fs::rename` themselves get the same replace.
+- Save a config atomically (`save`): the value as pretty JSON, written
+  through [`rusty-photon-atomic-file`](rusty-photon-atomic-file.md)'s
+  private, synced write, which keeps the replaced file's owner and mode,
+  so a privileged caller never leaves a config the owning service can no
+  longer read, and a crash or power cut leaves the old file or the new one.
+  The first start's default file goes through its no-clobber write, which
+  never touches a file already there.
 
 ## `ConfigFile`: what a config file must hold
 

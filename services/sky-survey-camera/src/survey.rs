@@ -211,34 +211,24 @@ pub async fn try_cache_load(cache_dir: PathBuf, key: String) -> Option<Vec<u8>> 
 /// Best-effort cache write — failures are logged but do not fail the
 /// exposure (contract S6).
 ///
-/// Writes are atomic: the FITS bytes are staged into a uniquely-named
-/// sibling file in `cache_dir`, then renamed onto the target. A
-/// crash mid-write therefore leaves either the old contents or the
-/// new ones at `<cache_dir>/<key>.fits`, never a torn file. The
-/// staging file's `Drop` guard removes the partial on panic / early
-/// return. We deliberately skip `fsync` and parent-dir fsync — the
-/// cache is rebuildable (a missing entry just triggers a fresh
-/// network fetch), so the cost of fsync per write is not justified.
+/// Writes are atomic, through `rusty_photon_atomic_file`: the FITS bytes
+/// are staged into a uniquely-named sibling file in `cache_dir`, then
+/// renamed onto the target. A crash mid-write therefore leaves either the
+/// old contents or the new ones at `<cache_dir>/<key>.fits`, never a torn
+/// file. The write is unsynced — no file or directory fsync — because the
+/// cache is rebuildable (a missing entry just triggers a fresh network
+/// fetch), so the cost of fsync per write is not justified.
 ///
 /// Runs on `tokio::task::spawn_blocking` for the same reason as
 /// `try_cache_load`.
 pub async fn try_cache_store(cache_dir: PathBuf, key: String, bytes: Vec<u8>) {
     let _ = tokio::task::spawn_blocking(move || {
         let target = cache_dir.join(format!("{key}.fits"));
-        let mut staging = match rusty_photon_config::StagedFile::new_in(&cache_dir) {
-            Ok(t) => t,
-            Err(e) => {
-                warn!(?cache_dir, error = %e, "cache staging file create failed");
-                return;
-            }
-        };
-        if let Err(e) = std::io::Write::write_all(&mut staging, &bytes) {
-            warn!(path = ?staging.path(), error = %e, "cache staging write failed");
-            // staging's Drop guard cleans up the partial.
-            return;
-        }
-        if let Err(e) = rusty_photon_config::persist_replacing(staging, &target) {
-            warn!(?target, error = %e, "cache rename failed");
+        if let Err(e) = rusty_photon_atomic_file::AtomicWrite::new()
+            .unsynced()
+            .write(&target, &bytes)
+        {
+            warn!(?target, error = %e, "cache write failed");
         }
     })
     .await;

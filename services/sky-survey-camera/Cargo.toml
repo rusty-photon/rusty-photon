@@ -39,6 +39,7 @@ parking_lot = { workspace = true }
 rp-auth = { workspace = true }
 rp-fits = { workspace = true }
 rusty-photon-tls = { workspace = true }
+rusty-photon-atomic-file = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-server-config = { workspace = true }

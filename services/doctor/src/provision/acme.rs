@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rusty_photon_atomic_file::AtomicWrite;
 use rusty_photon_tls::error::{Result, TlsError};
-use rusty_photon_tls::permissions::{create_restricted, refuse_symlink, write_restricted};
 use tokio::sync::Mutex;
 use tracing::{debug, info};
 
@@ -344,11 +344,8 @@ impl AcmeClient for RealAcmeClient<'_> {
 /// Returns the ACME client's own error if the account cannot be created or
 /// loaded or the order fails, and [`TlsError::Io`] if the saved account,
 /// the pki directory, or the certificate and key files cannot be read,
-/// created, or written. [`TlsError::Other`] covers the two symlink
-/// refusals: the account file itself, and the temp sibling each
-/// certificate or key file is staged in before the rename (the final path
-/// is only ever renamed over, so a symlink there is replaced, not
-/// refused).
+/// created, or written. Each file is written whole and renamed over its
+/// path, so a symlink there is replaced, never written through.
 pub async fn issue_certificate(
     config: &AcmeConfig,
     pki_dir: &Path,
@@ -373,7 +370,9 @@ pub async fn issue_certificate(
     // Persist new credentials if account was just created
     if let Some(creds_json) = new_creds {
         std::fs::create_dir_all(pki_dir)?;
-        write_restricted(&account_path, creds_json.as_bytes())?;
+        AtomicWrite::new()
+            .restricted()
+            .write(&account_path, creds_json.as_bytes())?;
         info!(
             "Saved ACME account credentials to {}",
             account_path.display()
@@ -392,47 +391,16 @@ pub async fn issue_certificate(
     let cert_path = acme_config::acme_cert_path(pki_dir);
     let key_path = acme_config::acme_key_path(pki_dir);
 
-    write_atomic(&cert_path, &cert_chain_pem, false)?;
-    write_atomic(&key_path, &private_key_pem, true)?;
+    AtomicWrite::new()
+        .readable()
+        .write(&cert_path, cert_chain_pem.as_bytes())?;
+    AtomicWrite::new()
+        .restricted()
+        .write(&key_path, private_key_pem.as_bytes())?;
 
     info!("Certificate written to {}", cert_path.display());
     info!("Private key written to {}", key_path.display());
 
-    Ok(())
-}
-
-/// Write `contents` to a temp sibling and rename it over `path`.
-/// `restrict` applies 0600 to the temp file first, so the final file never
-/// exists with open permissions. The temp name carries the pid so two
-/// doctor runs never stage into each other's file, and the data is synced
-/// to disk before the rename so a crash cannot leave `path` truncated —
-/// losing the rename itself is safe (the previous complete file remains),
-/// so the parent directory is not synced.
-fn write_atomic(path: &Path, contents: &str, restrict: bool) -> Result<()> {
-    let mut tmp_name = path
-        .file_name()
-        .map(std::ffi::OsString::from)
-        .ok_or_else(|| {
-            TlsError::Other(format!("{} has no file name to write to", path.display()))
-        })?;
-    tmp_name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    {
-        use std::io::Write;
-        // Key bytes must never be readable through any fd another process
-        // could hold: the staged file is born 0600, not chmod'd after. The
-        // certificate branch refuses symlinks too — a planted temp-sibling
-        // link must not redirect the write.
-        let mut file = if restrict {
-            create_restricted(&tmp)?
-        } else {
-            refuse_symlink(&tmp)?;
-            std::fs::File::create(&tmp)?
-        };
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -580,39 +548,31 @@ mod tests {
         );
     }
 
-    #[test]
-    fn write_atomic_replaces_the_file_and_leaves_no_tmp_sibling() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("acme-cert.pem");
-        std::fs::write(&path, "OLD").unwrap();
-        write_atomic(&path, "NEW", false).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "NEW");
-        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains(".tmp"))
-            .collect();
-        assert!(
-            leftovers.is_empty(),
-            "the temp sibling must be renamed away: {leftovers:?}"
-        );
-    }
-
     #[cfg(unix)]
-    #[test]
-    fn write_atomic_restricts_before_the_rename() {
+    #[tokio::test]
+    async fn issue_certificate_writes_the_certificate_with_the_mode_file_create_gives() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("acme-key.pem");
-        write_atomic(&path, "KEY", true).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "key mode {mode:o}");
-    }
 
-    #[test]
-    fn write_atomic_rejects_a_path_without_a_file_name() {
-        let err = write_atomic(Path::new("/"), "x", false).unwrap_err();
-        assert!(err.to_string().contains("no file name"), "{err}");
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("reference");
+        std::fs::File::create(&reference).unwrap();
+        let mut mock_acme = MockAcmeClient::new();
+        mock_acme
+            .expect_create_or_load_account()
+            .returning(|_, _, _| Ok(None));
+        mock_acme
+            .expect_order_certificate()
+            .returning(|_| Ok(("CERT".to_string(), "KEY".to_string())));
+
+        issue_certificate(&test_config(), dir.path(), &mock_acme)
+            .await
+            .unwrap();
+
+        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_of(&acme_config::acme_cert_path(dir.path())),
+            mode_of(&reference)
+        );
     }
 
     fn bad_nonce_error() -> instant_acme::Error {

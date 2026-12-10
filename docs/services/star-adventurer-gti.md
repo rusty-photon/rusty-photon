@@ -1380,18 +1380,18 @@ rests. Concretely:
    in-memory typed `Config`** to disk — that path would round-trip the
    CLI overrides (`--port`, `--baud`, `--server-port`, `--transport`)
    back into the file and is structurally avoided here.
-5. **Atomic rename via `rusty_photon_config::StagedFile`.** The temp file is
-   created in the **same directory** as the destination (so the rename
-   stays on one filesystem, where it is atomic), `sync_all`'d (fsync
-   the file data) so a crash after rename can't surface a
-   renamed-but-zero-length file, renamed into place with
-   `rusty_photon_config::persist_replacing` — which replaces the file
-   even while another process holds it open for reading, on Windows
-   too — then on unix the parent directory is fsync'd so the rename
-   itself is durable. Same pattern as
-   [`services/rp/src/persistence/document.rs::write_sidecar_sync`](../../services/rp/src/persistence/document.rs).
-   On any error path the temp file auto-deletes via `Drop`, so a
-   panic mid-write doesn't leave a `*.tmp` artifact behind.
+5. **Atomic write via
+   [`rusty-photon-atomic-file`](../crates/rusty-photon-atomic-file.md).**
+   The temp file is created in the **same directory** as the destination
+   (so the rename stays on one filesystem, where it is atomic),
+   `sync_all`'d (fsync the file data) so a crash after rename can't
+   surface a renamed-but-zero-length file, given the replaced file's
+   owner and mode, renamed into place — replacing the file even while
+   another process holds it open for reading, on Windows too — then on
+   unix the parent directory is fsync'd so the rename itself is durable.
+   The same write as `rp`'s sidecars and every other whole-file write
+   in the workspace. On any error path the temp file is removed, so a
+   failed write doesn't leave a `*.tmp` artifact behind.
 6. **Blocking I/O on the blocking pool.** The whole read+parse+stage+
    fsync+rename sequence runs inside `tokio::task::spawn_blocking` so
    the async runtime isn't held up. Same pattern as `write_sidecar`.

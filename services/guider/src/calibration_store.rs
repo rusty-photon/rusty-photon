@@ -416,7 +416,7 @@ impl CalibrationStore {
     fn write(&self, slots: &Slots) -> Result<(), String> {
         let text = serde_json::to_vec_pretty(&slots.body())
             .map_err(|e| format!("encoding the calibration store failed: {e}"))?;
-        rusty_photon_config::save_bytes(&self.path, &text)
+        rusty_photon_atomic_file::write(&self.path, &text)
             .map_err(|e| format!("writing {} failed: {e}", self.path.display()))?;
         debug!(path = %self.path.display(), "calibration store written");
         Ok(())

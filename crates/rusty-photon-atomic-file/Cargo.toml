@@ -1,0 +1,21 @@
+[package]
+name = "rusty-photon-atomic-file"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Atomic whole-file writes for rusty-photon: a staged file no other process can open on Windows, renamed over the destination even while a reader holds it, with fsync, the replaced file's owner and mode kept, and private, readable or restricted modes for new files"
+
+[lints]
+workspace = true
+
+# `tempfile` alone: every service that writes a file whole depends on this
+# crate, so it carries no serialiser, runtime or config machinery for its
+# consumers to inherit.
+[dependencies]
+tempfile = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

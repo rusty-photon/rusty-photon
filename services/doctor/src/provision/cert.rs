@@ -5,8 +5,8 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose, SanType,
 };
+use rusty_photon_atomic_file::AtomicWrite;
 use rusty_photon_tls::error::{Result, TlsError};
-use rusty_photon_tls::permissions::{refuse_symlink, write_restricted};
 use tracing::debug;
 
 /// Duration for CA certificate validity (10 years in days).
@@ -36,10 +36,11 @@ fn validity_end(days: i64) -> Result<time::OffsetDateTime> {
 /// # Errors
 ///
 /// Returns [`TlsError::Io`] if the directory cannot be created or either
-/// file cannot be written, [`TlsError::Other`] if `ca.pem` or `ca-key.pem`
-/// is a symlink, [`TlsError::CertGen`] if key generation or self-signing
-/// fails, and [`TlsError::Config`] if the validity period overflows the
-/// representable date range.
+/// file cannot be written, [`TlsError::CertGen`] if key generation or
+/// self-signing fails, and [`TlsError::Config`] if the validity period
+/// overflows the representable date range. Each file is written whole and
+/// renamed over its path, so a symlink there is replaced, never written
+/// through.
 pub fn generate_ca(output_dir: &Path) -> Result<()> {
     fs::create_dir_all(output_dir)?;
 
@@ -61,9 +62,12 @@ pub fn generate_ca(output_dir: &Path) -> Result<()> {
     let cert_path = output_dir.join("ca.pem");
     let key_path = output_dir.join("ca-key.pem");
 
-    refuse_symlink(&cert_path)?;
-    fs::write(&cert_path, cert.pem())?;
-    write_restricted(&key_path, key_pair.serialize_pem().as_bytes())?;
+    AtomicWrite::new()
+        .readable()
+        .write(&cert_path, cert.pem().as_bytes())?;
+    AtomicWrite::new()
+        .restricted()
+        .write(&key_path, key_pair.serialize_pem().as_bytes())?;
 
     debug!("Generated CA certificate: {}", cert_path.display());
     debug!("Generated CA private key: {}", key_path.display());
@@ -82,9 +86,8 @@ pub fn generate_ca(output_dir: &Path) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns [`TlsError::Other`] if the CA PEM does not load as an issuer, a
-/// DNS SAN (an extra one, or the system hostname) is not a valid DNS name,
-/// or a target file is a symlink;
+/// Returns [`TlsError::Other`] if the CA PEM does not load as an issuer, or
+/// a DNS SAN (an extra one, or the system hostname) is not a valid DNS name;
 /// [`TlsError::CertGen`] if the CA key does not parse or key generation or
 /// signing fails; [`TlsError::Config`] if the validity period overflows the
 /// representable date range; and [`TlsError::Io`] if the directory cannot
@@ -157,9 +160,12 @@ pub fn generate_service_cert(
     let cert_path = output_dir.join(format!("{service_name}.pem"));
     let key_path = output_dir.join(format!("{service_name}-key.pem"));
 
-    refuse_symlink(&cert_path)?;
-    fs::write(&cert_path, service_cert.pem())?;
-    write_restricted(&key_path, service_key.serialize_pem().as_bytes())?;
+    AtomicWrite::new()
+        .readable()
+        .write(&cert_path, service_cert.pem().as_bytes())?;
+    AtomicWrite::new()
+        .restricted()
+        .write(&key_path, service_key.serialize_pem().as_bytes())?;
 
     debug!(
         "Generated service certificate for '{}': {}",
@@ -219,40 +225,49 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn generate_ca_refuses_a_symlinked_cert_path() {
+    fn generate_ca_replaces_a_symlinked_cert_path_and_leaves_its_target() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
         fs::write(&target, "existing").unwrap();
-        std::os::unix::fs::symlink(&target, dir.path().join("ca.pem")).unwrap();
+        let link = dir.path().join("ca.pem");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        let err = generate_ca(dir.path()).unwrap_err();
-        assert!(err.to_string().contains("symlink"), "{err}");
+        generate_ca(dir.path()).unwrap();
+
         assert_eq!(
             fs::read(&target).unwrap(),
             b"existing",
             "the symlink target must be untouched"
         );
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_file());
+        assert!(fs::read_to_string(&link)
+            .unwrap()
+            .contains("BEGIN CERTIFICATE"));
     }
 
     #[cfg(unix)]
     #[test]
-    fn generate_service_cert_refuses_a_symlinked_cert_path() {
+    fn generate_service_cert_replaces_a_symlinked_key_path_and_leaves_its_target() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         generate_ca(dir.path()).unwrap();
         let ca_cert = fs::read_to_string(dir.path().join("ca.pem")).unwrap();
         let ca_key = fs::read_to_string(dir.path().join("ca-key.pem")).unwrap();
         let target = dir.path().join("target");
         fs::write(&target, "existing").unwrap();
-        std::os::unix::fs::symlink(&target, dir.path().join("sentinel.pem")).unwrap();
+        let link = dir.path().join("sentinel-key.pem");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        let err =
-            generate_service_cert(&ca_cert, &ca_key, "sentinel", &[], dir.path()).unwrap_err();
-        assert!(err.to_string().contains("symlink"), "{err}");
+        generate_service_cert(&ca_cert, &ca_key, "sentinel", &[], dir.path()).unwrap();
+
         assert_eq!(
             fs::read(&target).unwrap(),
             b"existing",
             "the symlink target must be untouched"
         );
+        let meta = fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_file(), "{meta:?}");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

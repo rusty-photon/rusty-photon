@@ -29,6 +29,7 @@ rcgen = { workspace = true }
 reqwest = { workspace = true }
 rp-auth = { workspace = true }
 rpassword = { workspace = true }
+rusty-photon-atomic-file = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-process = { workspace = true }

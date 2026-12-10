@@ -17,6 +17,9 @@ serde_json = { workspace = true }
 schemars = { workspace = true }
 directories = { workspace = true }
 uuid = { workspace = true }
-tempfile = { workspace = true }
+rusty-photon-atomic-file = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
