@@ -753,10 +753,10 @@ async fn tick(context: &Context, wire: Wire<'_>, slow: bool, memory: &mut PollMe
 /// is not read for it, and no position read that fails holds that void
 /// back. Only a parked, still mount has its position read, and whole: the
 /// hour angle is the sidereal time less the right ascension, and a parked
-/// mount's right ascension advances with the sidereal time, so one of the
-/// two kept from an earlier read while the other is read again places the
-/// mount away from a pose it never left. A read that fails ends the
-/// attempt, and the next tick tries again.
+/// mount's right ascension advances with the sidereal time, so a right
+/// ascension kept from an earlier read places the mount away from a pose
+/// it never left. A read that fails ends the attempt, and the next tick
+/// tries again.
 async fn void_park_record(context: &Context, wire: Wire<'_>) {
     let _motion = context.motion.lock().await;
     let status = match context.fresh_status(wire).await {

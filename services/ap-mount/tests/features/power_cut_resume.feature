@@ -107,7 +107,7 @@ Feature: The resume after a power cut
       | keypad_move | east  |
     Then the state record comes to hold "park_record.state" as "void"
 
-  Scenario: A parked mount keeps its record while its sidereal time read does not decode
+  Scenario: A parked mount keeps its record while its right ascension read does not decode
     Given the configuration sets "mount.park.pose_tolerance.hour_angle_minutes" to "0.02"
     And the service restarts
     And a client is connected
@@ -117,7 +117,7 @@ Feature: The resume after a power cut
     And the command log is noted
     And the controller changes with:
       | field         | value    |
-      | garbled_reads | [":GS#"] |
+      | garbled_reads | [":GR#"] |
     When the poll reads ":GS#" straight after a status read, then ticks again
     Then the state record holds "park_record.state" as "holds"
 

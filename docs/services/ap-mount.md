@@ -1922,9 +1922,9 @@ motion voids the record on its own, without the position being read, so
 no position read that fails holds that void back. Only a parked, still
 mount has its position read, and whole: the hour angle is the sidereal
 time less the right ascension, and a parked mount's right ascension
-advances with the sidereal time, so one of the two kept from an earlier
-read while the other is read again places the mount away from a pose it
-never left. A read that fails ends the attempt, and the next tick tries
+advances with the sidereal time, so a right ascension kept from an
+earlier read places the mount away from a pose it never left. A read
+that fails ends the attempt, and the next tick tries
 again. The handshake judges its
 own reads, with no client request served while the conduit opens.
 Voiding writes the state record and sends nothing.
@@ -2764,7 +2764,7 @@ while slewing answers are the model's, and say so.
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
-| The resume | `power_cut_resume.feature` | The record held, voided by each cause, voided by motion while a position read does not decode, kept by a parked mount while its sidereal time read does not decode, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
+| The resume | `power_cut_resume.feature` | The record held, voided by each cause, voided by motion while a position read does not decode, kept by a parked mount while its right ascension read does not decode, not holding on a changed pose, site or endpoint; the resume and its refusals; a resume that finds the mount away from the recorded pose; `ParkMatchesPowerUpPose` in each case |
 | N.I.N.A.'s park | `nina_park.feature` | Each pose's sequence from a parked and an unparked mount; Park 0; a closing `:KA` after a refused park; joined to and superseded by a park to the configured pose; a string outside the park refused |
 | Custom Actions | `actions.feature` | `SupportedActions`; each Action's answer and refusals; an unknown name |
 | Configuration, setup pages, the controller page, auth, TLS, doctor, restart on request | `setup_pages.feature`, `auth.feature`, `doctor.feature` and `restart.feature` on the shared `bdd-infra` steps, as the siblings', and `controller_page.feature` | The pages' fields, a save that reloads and sends nothing, the rules that span fields and a field's range refused; `doctor`'s report clean on a valid file naming a host that does not resolve, and failing on an unknown key and on a rule that spans fields, naming it; each command and refusal of the controller page, its outcome shown once |
