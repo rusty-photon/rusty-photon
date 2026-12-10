@@ -164,10 +164,10 @@ Feature: Optical trains configuration
     Then the save is refused
     And the page reports the submitted values were rejected naming "equipment.optical_trains"
 
-  # main-helical moves the main camera's focus and not the guide
-  # camera's, so main-focuser, the guide path's only focuser, could not
-  # be focused through the main camera with the guide camera parfocal;
-  # and the main camera is focused with one focuser.
+  # main-helical would be a second focuser in the imaging train, with no
+  # camera to focus it through on its own: the main camera is focused
+  # with one focuser, and main-focuser, which the guide path shares, is
+  # the imaging train's, focused through the main camera.
   Scenario: An imaging train holding two focusers is rejected, naming the train
     Given a temp rp config with the reference roster and the optical trains:
       """

@@ -709,11 +709,12 @@ pub struct PlanStep {
     pub camera_id: Option<String>,
 }
 
-/// The dependency-ordered refocus sequence of a train, as a read.
+/// The refocus plan of a train, as a read: one step, the train's own
+/// terminal focuser captured through the train's camera.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RefocusPlan {
     pub train_id: String,
-    /// Whether a step run in an imaging train moves a focuser that is a
+    /// Whether the step, an imaging train's, moves a focuser that is a
     /// member of the guiding train, so a walker pauses guide corrections
     /// around it.
     pub guide_coupled: bool,
