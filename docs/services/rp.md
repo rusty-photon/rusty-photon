@@ -787,6 +787,12 @@ route lets another process write one. `rp` merges each section into the
 document and persists the sidecar JSON. Each section is opaque to `rp`
 — it stores and serves whatever its writer provides.
 
+A section whose sidecar write fails is dropped: the document keeps only
+the sections its sidecar holds, the tool still returns its result, and
+`rp` logs a warning naming the document, the section and the error. On
+Windows the rewrite fails while another process holds the existing
+sidecar open without delete sharing.
+
 ```json
 {
   "id": "...",
