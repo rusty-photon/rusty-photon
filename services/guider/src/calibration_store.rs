@@ -410,14 +410,13 @@ impl CalibrationStore {
         Ok(())
     }
 
-    /// Write `slots` to the file whole: to a temporary file beside it that
-    /// then takes its name.
+    /// Write `slots` to the file whole: staged and synced beside it, then
+    /// renamed into place, so a crash or power cut leaves the old file or
+    /// the new one.
     fn write(&self, slots: &Slots) -> Result<(), String> {
         let text = serde_json::to_vec_pretty(&slots.body())
             .map_err(|e| format!("encoding the calibration store failed: {e}"))?;
-        let temporary = self.path.with_extension("json.writing");
-        std::fs::write(&temporary, text)
-            .and_then(|()| std::fs::rename(&temporary, &self.path))
+        rusty_photon_config::save_bytes(&self.path, &text)
             .map_err(|e| format!("writing {} failed: {e}", self.path.display()))?;
         debug!(path = %self.path.display(), "calibration store written");
         Ok(())
@@ -563,7 +562,11 @@ mod tests {
         assert!(body.west.is_some());
         assert!(body.east.is_none());
         assert_eq!(CalibrationStore::open(dir.path()).body(), body);
-        assert!(!dir.path().join("calibration.json.writing").exists());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(FILE)]);
     }
 
     #[test]
@@ -603,7 +606,10 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_written_leaves_the_slot_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
-        let store = CalibrationStore::open(&dir.path().join("missing"));
+        // A file where the store's directory should be refuses the write.
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let store = CalibrationStore::open(&blocked);
         let error = store.put(record(PierSide::East, 10.0)).unwrap_err();
         assert!(error.contains("writing"), "{error}");
         assert_eq!(store.body(), StoreBody::default());

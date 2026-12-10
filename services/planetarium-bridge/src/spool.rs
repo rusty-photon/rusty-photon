@@ -157,21 +157,12 @@ impl Spool {
     }
 
     fn rewrite(&self) {
-        let tmp = self.path.with_extension("jsonl.tmp");
-        // One writable handle for write + fsync: syncing through a separate
-        // read-only open fails on Windows (FlushFileBuffers needs write
-        // access). std::fs::rename replaces an existing destination on
-        // every supported platform.
-        let result = std::fs::File::create(&tmp)
-            .and_then(|mut file| {
-                for entry in &self.entries {
-                    file.write_all(entry.line.as_bytes())?;
-                    file.write_all(b"\n")?;
-                }
-                file.sync_all()
-            })
-            .and_then(|()| std::fs::rename(&tmp, &self.path));
-        if let Err(e) = result {
+        let mut body = Vec::new();
+        for entry in &self.entries {
+            body.extend_from_slice(entry.line.as_bytes());
+            body.push(b'\n');
+        }
+        if let Err(e) = rusty_photon_config::save_bytes(&self.path, &body) {
             error!(path = %self.path.display(), "spool rewrite failed: {e}");
         }
     }

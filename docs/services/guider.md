@@ -826,7 +826,7 @@ single hot pixel.
 **The library on disk.** In `darks/` in the
 [state directory](#state-directory), a file for each master, which
 holds its record, its pixels and its map. Each is written whole, to a
-temporary file beside it that then takes its name, as
+temporary file beside it that is synced and then takes its name, as
 `calibration.json` is. A file the guider cannot read when it starts is
 set aside as `<file>.unreadable-<UTC time>`, as an unreadable
 `calibration.json` is, and the library goes on without that master.
@@ -976,9 +976,10 @@ answers with it, and the slot keeps what it held.
   name is `calibration.json.unreadable-<UTC time>`, with the time as
   `YYYYMMDDTHHMMSSZ`, so that a later start sets aside a file of its own
   and the operator can still read what was there.
-- The file is written whole, to a temporary file beside it that then
-  takes its name, so that a write the service does not finish leaves the
-  old file as it was.
+- The file is written whole, to a temporary file beside it that is
+  synced and then takes its name, so that a write the service does not
+  finish leaves the old file as it was, and a power cut leaves the old
+  file or the new one, never a partial one.
 
 ### Control
 
