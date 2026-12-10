@@ -2300,7 +2300,10 @@ handle against the `zwo-rs` simulation, and three of `claims.rs`'s.
   `CONFORMU_PATH` is unset. **Passes both suites** (`alpacaprotocol` +
   `conformance`) against the simulation backend: *"no errors, warnings or issues
   found"*, all members within their response-time targets. `conformu.yml`
-  provisions the ZWO SDK and runs it on ubuntu, macOS and Windows.
+  provisions the ZWO SDK and runs it on ubuntu, macOS and Windows; on macOS
+  the camera suites start once the other services' suites have ended, since
+  ConformU gives each read of the simulated camera's 26 MPix image array
+  10 s, which that runner exceeds while the other suites run and compile.
 
 **Real-hardware validation.** The evidence trail is
 [`docs/validation/`](../validation/README.md). Both ConformU suites pass

@@ -66,7 +66,8 @@ jobs:
         with:
           table: conformu
 
-  # Ubuntu and macOS: run all conformu tests in parallel within a single job.
+  # Ubuntu and macOS: run all conformu tests in parallel within a single job
+  # (on macOS the camera suites after the rest; see the run step).
   conformu:
     name: ${{ matrix.os }}
     needs: plan
@@ -138,11 +139,26 @@ jobs:
       # Every service's suite at once, each one's output printed as a log
       # group of its own once they all end, a cancelled or timed-out run
       # included. The logic is the action's (docs/skills/ci-logic.md).
+      #
+      # On macOS the camera suites, those whose [package.metadata.conformu]
+      # sets `last = true`, start only once every other suite has ended.
+      # ConformU gives each read of a camera's image array 10 s (its
+      # CameraWaitTimeout, left at ConformU's default) and abandons the run
+      # past it. On the hosted macOS runner, with the other suites running
+      # and cargo still compiling their test binaries, the read of
+      # zwo-camera's 26 MPix frame as ImageArrayVariant takes 4 to 12 s; with
+      # nothing compiling it takes under 1 s. Ubuntu reads the same frame in
+      # 1 to 3 s with every suite at once.
+      #
+      # 45 minutes leaves room on macOS for the camera suites, which start
+      # only once star-adventurer-gti's suite, the longest at about 12
+      # minutes, has ended.
       - name: Run ConformU tests (parallel)
-        timeout-minutes: 30
+        timeout-minutes: 45
         uses: ./.github/actions/conformu-run
         with:
           services: ${{ needs.plan.outputs.services }}
+          last-wave: ${{ runner.os == 'macOS' }}
 
   # Windows: per-service jobs to avoid cargo lock contention.
   conformu-windows:

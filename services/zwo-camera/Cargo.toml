@@ -65,6 +65,9 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 
 [package.metadata.conformu]
 command = "cargo test -p zwo-camera --features conformu --test conformu_integration -- --nocapture"
+# A camera suite: conformu.yml's macOS leg starts it once the other suites
+# have ended (its run step says why).
+last = true
 
 [package.metadata.deb]
 name = "rusty-photon-zwo-camera"

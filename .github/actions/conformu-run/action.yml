@@ -2,16 +2,25 @@ name: Run the ConformU suites at once
 description: >-
   Runs the ConformU suite of every service the services input lists, all at
   once, each by the command its `[package.metadata.conformu]` gives, run
-  without a shell. Each suite's output is printed as a log group of its own
-  once they all end, a cancelled or timed-out run included, and the step
-  fails naming each suite that failed. The logic is run.mjs's.
+  without a shell; with last-wave, the suites of the services marked `last`
+  start, all at once, once every other suite has ended. Each suite's output
+  is printed as a log group of its own once they all end, a cancelled or
+  timed-out run included, and the step fails naming each suite that failed.
+  The logic is run.mjs's.
 
 inputs:
   services:
     description: >-
       The services, as cargo-workspace/packages's `packages` output gives
-      them: a JSON list of `{ name, command }`.
+      them: a JSON list of `{ name, command, last }`.
     required: true
+  last-wave:
+    description: >-
+      Whether the suites of the services the services input marks `last`
+      start only once every other suite has ended. False, the default, runs
+      every suite at once.
+    required: false
+    default: 'false'
 
 runs:
   using: node24

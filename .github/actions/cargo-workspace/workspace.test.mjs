@@ -66,12 +66,12 @@ test("workspacePackages reads the workspace's own packages from cargo metadata, 
 
 test("tagged finds the packages a table gives a command, in the workspace's order", () => {
   assert.deepEqual(tagged(PACKAGES, 'conformu'), [
-    { name: 'filemonitor', command: 'cargo test -p filemonitor --test conformu_integration -- --ignored' },
-    { name: 'ppba-driver', command: 'cargo test -p ppba-driver --test conformu_integration -- --ignored' },
+    { name: 'filemonitor', command: 'cargo test -p filemonitor --test conformu_integration -- --ignored', last: false },
+    { name: 'ppba-driver', command: 'cargo test -p ppba-driver --test conformu_integration -- --ignored', last: false },
   ]);
   assert.deepEqual(tagged(PACKAGES, 'miri'), [
-    { name: 'filemonitor', command: 'cargo miri test -p filemonitor' },
-    { name: 'rp-auth', command: 'cargo miri test -p rp-auth' },
+    { name: 'filemonitor', command: 'cargo miri test -p filemonitor', last: false },
+    { name: 'rp-auth', command: 'cargo miri test -p rp-auth', last: false },
   ]);
 });
 
@@ -87,6 +87,45 @@ test('tagged refuses a command that is not a command line, naming the package', 
       message: `broken's [package.metadata.conformu] command must be a command line, not ${JSON.stringify(command)}`,
     });
   }
+});
+
+test('tagged carries a table\'s last, false when the table has none', () => {
+  const packages = [
+    { name: 'zwo-camera', metadata: { conformu: { command: 'cargo test -p zwo-camera', last: true } } },
+    { name: 'filemonitor', metadata: { conformu: { command: 'cargo test -p filemonitor', last: false } } },
+    { name: 'ppba-driver', metadata: { conformu: { command: 'cargo test -p ppba-driver' } } },
+  ];
+  assert.deepEqual(
+    tagged(packages, 'conformu').map(({ name, last }) => [name, last]),
+    [
+      ['zwo-camera', true],
+      ['filemonitor', false],
+      ['ppba-driver', false],
+    ],
+  );
+});
+
+test('tagged refuses a last that is not true or false, naming the package', () => {
+  for (const last of ['true', 1, ['x']]) {
+    const packages = [{ name: 'broken', metadata: { conformu: { command: 'cargo test', last } } }];
+    assert.throws(() => tagged(packages, 'conformu'), {
+      message: `broken's [package.metadata.conformu] last must be true or false, not ${JSON.stringify(last)}`,
+    });
+  }
+});
+
+test('discover marks a package that runs last in the log', async () => {
+  const packages = [
+    { name: 'zwo-camera', metadata: { conformu: { command: 'cargo test -p zwo-camera', last: true } } },
+    { name: 'filemonitor', metadata: { conformu: { command: 'cargo test -p filemonitor' } } },
+  ];
+  const { stdout } = await capture(() => discover('conformu', { run: fakeRun([JSON.stringify({ packages })]).run }));
+  assert.equal(
+    stdout,
+    '2 package(s) with a [package.metadata.conformu] command:\n' +
+      '  - zwo-camera: cargo test -p zwo-camera (last)\n' +
+      '  - filemonitor: cargo test -p filemonitor\n',
+  );
 });
 
 test('discover logs what it found, and that it found nothing', async () => {

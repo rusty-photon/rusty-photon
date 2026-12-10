@@ -68,6 +68,9 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 
 [package.metadata.conformu]
 command = "cargo test -p svbony-camera --features conformu --test conformu_integration -- --nocapture"
+# A camera suite: conformu.yml's macOS leg starts it once the other suites
+# have ended (its run step says why).
+last = true
 
 # Packaging metadata (docs/services/svbony-camera.md "Packaging"). SVBony's
 # SDK ships no license grant, so — like qhy-camera — nothing bundles the SDK

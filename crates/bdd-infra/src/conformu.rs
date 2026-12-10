@@ -643,9 +643,11 @@ pub async fn run_conformu_from_settings(
     Ok(ConformuRun::Passed)
 }
 
-/// How long one `ConformU` mode may run: the `conformu.yml` step's own limit,
-/// so no run is allowed longer anywhere CI runs it, and a local `cargo test`
-/// against a wedged `ConformU` fails naming the mode instead of hanging.
+/// How long one `ConformU` mode may run: the limit of `conformu.yml`'s Windows
+/// step, which runs one service's suite and is the shortest step any suite
+/// runs in, so no run is allowed longer anywhere CI runs it, and a local
+/// `cargo test` against a wedged `ConformU` fails naming the mode instead of
+/// hanging.
 const MODE_DEADLINE: Duration = Duration::from_mins(30);
 
 /// What one `ConformU` mode left behind: its exit status and every line it
