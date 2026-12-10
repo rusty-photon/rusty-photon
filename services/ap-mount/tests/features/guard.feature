@@ -16,6 +16,11 @@ Feature: The guard
   slew and no park and gates no sync. Tracking true past a limit opens a
   grace of mount.guard.tracking_grace (60 s) for the slew that follows.
 
+  The hour angle takes a sidereal time kept from an earlier read advanced
+  to the right ascension's read, so a :GS# that does not decode does not
+  freeze it. With no :GS# reply that decodes for 5 minutes, the guard
+  stops tracking as it does past a limit.
+
   Tracking carries a mount past the meridian on the side it stands on, so
   a patch that moves a tracking mount's hour angle names the side too.
 
@@ -93,6 +98,25 @@ Feature: The guard
       | pier_side           | west  |
     Then ":RT9#" reaches the controller after the note
     And the service log holds a warn line naming "min_altitude_degrees"
+
+  Scenario: A mount tracking into the west limit is stopped while its sidereal time read does not decode
+    Given the controller is seeded with:
+      | field               | value    |
+      | mount               | tracking |
+      | hour_angle_hours    | -1.0     |
+      | declination_degrees | 20.0     |
+      | pier_side           | west     |
+    And a running ap-mount service
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GS#"] |
+    And the command log is noted
+    When the controller changes with:
+      | field            | value  |
+      | hour_angle_hours | 0.4975 |
+      | pier_side        | west   |
+    Then ":RT9#" reaches the controller after the note
+    And the service log holds a warn line naming "west_limit_hours"
 
   Scenario: A mount past a limit at a start is stopped by the first tick
     Given the controller is seeded with:

@@ -931,7 +931,9 @@ The mount is **at** pose N when one reading shows all three:
 - its declination within `mount.park.pose_tolerance.declination_degrees`
   (0.25° by default) of the pose's;
 - its hour angle, the controller's sidereal time less its right
-  ascension, within `mount.park.pose_tolerance.hour_angle_minutes`
+  ascension, a sidereal time read before the right ascension advanced
+  to the right ascension's read ([§ The guard](#the-guard), at its
+  edges), within `mount.park.pose_tolerance.hour_angle_minutes`
   (1 minute of time, 0.25°, by default) of the pose's, the
   difference taken around the 24 h circle (the smaller of |a − b| and
   24 h − |a − b|), so that a reading of −11:59:59.9 is 0.3 s from
@@ -1605,6 +1607,21 @@ the operator's or the workflow's.
   client that re-asserts tracking never holds the guard off.
 - **A slew whose path crosses a limit** is left to run, and its target
   cleared both checks when it was asked.
+- **A sidereal time that does not decode.** A reading's hour angle, the
+  guard's, a park's at its pose and the park record's alike, takes a
+  sidereal time read before the right ascension advanced by the
+  sidereal time elapsed between the two reads (1.0027379 s per second).
+  The controller's sidereal time is a clock, so a value kept from an
+  earlier read, when `:GS#` does not decode, advanced so still gives the
+  hour angle at the right ascension's read. Kept as it was read, it
+  would freeze the hour angle of a tracking mount, whose right ascension
+  holds, and the meridian limits would never stop it. With no `:GS#`
+  reply that decodes for 5 minutes, the guard stops tracking as it does
+  past a limit, and the stop's `warn!` names the sidereal time: past
+  that, the driver does not trust the advance, since a clock someone
+  re-set in the outage moves the controller's sidereal time where the
+  advanced value does not follow. `Tracking = true` then opens the grace,
+  as past a limit.
 
 **Its values.** `west_limit_hours` defaults to 0.5 h (7.5° of
 counterweight-up excursion), in [0, 6) h; `min_altitude_degrees` to 0°,
@@ -2598,7 +2615,7 @@ of imaging logs its slews and parks at `debug!`.
 | `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
-| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value and logs the failure at `debug!` |
+| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value, a sidereal time advanced to each right ascension's read, and logs the failure at `debug!`; a sidereal time with none that decodes for 5 minutes has the guard stop tracking ([§ The guard](#the-guard)) |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
 | A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |
@@ -2752,7 +2769,7 @@ while slewing answers are the model's, and say so.
 | Sync | `sync.feature` | A recalibration; the refusals; the pole margin |
 | Tracking | `tracking.feature` | On and off; each rate; a rate kept while off and sent at the next start of tracking; the custom rates read |
 | Pier side | `side_of_pier.feature` | `:pS#` mapped; `DestinationSideOfPier` with and without a meridian delay |
-| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the table's smallest W where `:pS#` reads `East`, the horizon at an azimuth between points and across north; a stop while a reading it plays no part in does not decode; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
+| The guard | `guard.feature` | Each limit stops tracking and is confirmed, as a single value and as a table: the west meridian limit at a declination between rows, a mount tracking across 6 h, an east excursion within W left tracking, the table's smallest W where `:pS#` reads `East`, the horizon at an azimuth between points and across north; a stop while a reading it plays no part in does not decode; a mount tracking into the west limit while `:GS#` does not decode; the grace after `Tracking = true`; a slew out of a limit; no action during a slew or a park; a mount past a limit at a start |
 | The watchdog | `watchdog.feature` | Each arming condition; the reset at start and every `reset_every`; no reset through an outage or with the safety work stopped; disarm and re-arm through a reload and a restart; the action's confirmation per run |
 | Pulses | `pulse_guide.feature` | One command, a chain and its segments, never a zero duration, a zero duration refused on a parked mount; each refusal; what ends a chain; `IsPulseGuiding`, and the declination read once it reads false |
 | PEM | `pem.feature` | Its state reported; turned on by each initialization unless configured off; never by a connect |
@@ -2801,6 +2818,10 @@ by its class.
   order, with a repeat, empty or over 360 entries;
 - a target's azimuth from its hour angle, declination and latitude, in
   both hemispheres;
+- a sidereal time read before the right ascension advanced to its read,
+  and one read after it taken as read; a sidereal time unread past 5
+  minutes a breach, one within them none, and a limit the readings are
+  past named before it;
 - the pulse chain's segments: never 0, never above 999, summing to the
   duration;
 - the N.I.N.A. translation's sequences and its timeouts;
