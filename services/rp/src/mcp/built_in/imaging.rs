@@ -3,7 +3,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::super::handler::McpHandler;
 use super::super::internals::{
@@ -286,7 +286,7 @@ impl McpHandler {
                 .put_section(doc_id, "image_stats", payload.clone())
                 .await
             {
-                debug!(error = %e, document_id = %doc_id, "failed to persist image_stats section");
+                warn!(error = %e, document_id = %doc_id, "image_stats section dropped: the sidecar write failed");
             }
         }
 
@@ -340,7 +340,7 @@ impl McpHandler {
                 .put_section(doc_id, "image_analysis", value)
                 .await
             {
-                debug!(error = %e, document_id = %doc_id, "failed to persist image_analysis section");
+                warn!(error = %e, document_id = %doc_id, "image_analysis section dropped: the sidecar write failed");
             }
         }
 
@@ -402,7 +402,7 @@ impl McpHandler {
                 .put_section(doc_id, "background", payload.clone())
                 .await
             {
-                debug!(error = %e, document_id = %doc_id, "failed to persist background section");
+                warn!(error = %e, document_id = %doc_id, "background section dropped: the sidecar write failed");
             }
         }
 
@@ -474,7 +474,7 @@ impl McpHandler {
                 .put_section(doc_id, "detected_stars", payload.clone())
                 .await
             {
-                debug!(error = %e, document_id = %doc_id, "failed to persist detected_stars section");
+                warn!(error = %e, document_id = %doc_id, "detected_stars section dropped: the sidecar write failed");
             }
         }
 
@@ -542,7 +542,7 @@ impl McpHandler {
                 .put_section(doc_id, "measured_stars", payload.clone())
                 .await
             {
-                debug!(error = %e, document_id = %doc_id, "failed to persist measured_stars section");
+                warn!(error = %e, document_id = %doc_id, "measured_stars section dropped: the sidecar write failed");
             }
         }
 
@@ -595,7 +595,7 @@ impl McpHandler {
                 .put_section(doc_id, "snr", payload.clone())
                 .await
             {
-                debug!(error = %e, document_id = %doc_id, "failed to persist snr section");
+                warn!(error = %e, document_id = %doc_id, "snr section dropped: the sidecar write failed");
             }
         }
 

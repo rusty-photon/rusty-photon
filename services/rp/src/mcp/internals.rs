@@ -2516,11 +2516,11 @@ impl McpHandler {
                 .put_section_at(record, "wcs", payload)
                 .await
             {
-                debug!(
+                warn!(
                     error = %e,
                     document_id = %record.document.id,
                     fits_path = %fits_path,
-                    "failed to persist wcs section"
+                    "wcs section dropped: the sidecar write failed"
                 );
             }
         } else {
