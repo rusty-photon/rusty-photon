@@ -23,7 +23,7 @@ use crate::error::StarAdvError;
 /// call. Does **not** change `CanSetPark` — the capability still
 /// advertises support; the probe is purely an early-warning signal.
 ///
-/// The probe creates a `NamedTempFile` in the same directory the real
+/// The probe creates a `StagedFile` in the same directory the real
 /// staging file would live in (`config_path.parent()`) and immediately
 /// drops it. Writability of the **parent directory** is what matters
 /// for the atomic-rename pattern: even if the target config file is
@@ -44,7 +44,7 @@ pub fn probe_park_file_writability(config_path: &Path) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     // Drop closes and deletes the temp file; the probe leaves no trace.
-    let _tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let _tmp = rusty_photon_config::StagedFile::new_in(parent)?;
     Ok(())
 }
 
@@ -218,7 +218,7 @@ fn extract_ap_park(
 /// Read-as-`Value` + atomic-rename pattern: load the file as
 /// `serde_json::Value`, mutate **only** the `mount.park_ra_ticks` and
 /// `mount.park_dec_ticks` keys, serialise pretty-printed, write via a
-/// `tempfile::NamedTempFile` in the same directory, rename it into place
+/// `rusty_photon_config::StagedFile` in the same directory, rename it into place
 /// atomically ([`write_atomically`]). Every other field of the JSON
 /// file — known and unknown — is preserved as a JSON value.
 /// Operator-level formatting
@@ -259,7 +259,7 @@ pub(super) fn write_park_to_config(
 ///
 /// Read-as-`Value` + atomic-rename pattern: load the file as
 /// `serde_json::Value`, mutate **only** the listed `mount` keys,
-/// serialise pretty-printed, write via a `tempfile::NamedTempFile` in
+/// serialise pretty-printed, write via a `rusty_photon_config::StagedFile` in
 /// the same directory, rename it into place atomically
 /// ([`write_atomically`]). Every other field — known and unknown — is
 /// preserved as a JSON value. Operator
@@ -329,7 +329,7 @@ pub fn write_atomically(path: &Path, contents: &str) -> crate::error::Result<()>
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
+    let mut tmp = rusty_photon_config::StagedFile::new_in(parent).map_err(|e| {
         StarAdvError::Config(format!("create temp file in {}: {e}", parent.display()))
     })?;
     tmp.write_all(contents.as_bytes())

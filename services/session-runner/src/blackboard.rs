@@ -372,10 +372,11 @@ pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), Blackbo
         .ok_or_else(|| write_err("path has no parent directory".to_owned()))?;
     std::fs::create_dir_all(parent).map_err(|e| write_err(e.to_string()))?;
 
-    // `NamedTempFile::new_in(parent)` gives an OS-generated unique name (so
+    // `StagedFile::new_in(parent)` gives an OS-generated unique name (so
     // concurrent writers cannot collide on the staging path) and a `Drop`
     // guard that removes the staging file on early return.
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| write_err(e.to_string()))?;
+    let mut tmp =
+        rusty_photon_config::StagedFile::new_in(parent).map_err(|e| write_err(e.to_string()))?;
     tmp.write_all(body).map_err(|e| write_err(e.to_string()))?;
     // fsync the file data so a crash after rename cannot surface a
     // renamed-but-empty blackboard.

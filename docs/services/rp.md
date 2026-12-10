@@ -1155,6 +1155,13 @@ directory fsynced. A crash mid-write cannot leave a torn file. The
 document is updated as plugins and tools contribute sections; each
 section update re-serializes the full sidecar atomically.
 
+On Windows no other process can open the staged file before its
+rename, so a process that scans `<data_directory>` on its own schedule
+(a sync client such as Syncthing, an indexer) cannot hold it open and
+make the rename fail; it finds the file under its final name. If a
+rename fails anyway and the staged file cannot be removed, the
+capture's error names the staged file left behind.
+
 The disk pair is durable beyond `rp`'s runtime. After eviction from
 the in-memory cache (or after `rp` restart), a document remains
 accessible via the API as long as its FITS+sidecar pair sits in
