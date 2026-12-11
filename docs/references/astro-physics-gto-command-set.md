@@ -150,11 +150,12 @@ the P02 line adds digits to long format.
   takes two or three degree digits.
 - [CMD]'s long degree format has no fraction (`sDD*MM:SS#`); its long
   hour format has tenths. An hours reply in whole seconds, Meade's
-  `HH:MM:SS#`, is on record once: an uninitialized VCP4-P02-22 answers
-  `:GR#` with `00:00:00#` while the same batch answers `:GS#` with
-  `22:03:06.66#` (rig2 after a power-up, APCC's log, 2026-11-29; § Verified
-  on each controller), so the precision of a reply belongs to the field,
-  not the port. The same batch answers `:GH#` and `:Gh#` with `0:00.0#`,
+  `HH:MM:SS#`, is on record for one read: an uninitialized VCP4-P02-22
+  that has received a `:U#` answers `:GR#` with `00:00:00#` while the
+  same batch answers `:GS#` with `22:03:06.66#` (rig2 after a power-up,
+  APCC's log, 2026-11-29; the AP1100, 2026-12-11; § Verified on each
+  controller); before any `:U#` it answers `00:00.0#` beside high-precision
+  reads, so the precision of a reply belongs to the field, not the port. The same batch answers `:GH#` and `:Gh#` with `0:00.0#`,
   one hour digit, and `:HDG#` with `+239*21:18.4#`, three signed degree
   digits. A parser takes one or two hour digits and the whole-seconds
   form.
@@ -443,8 +444,8 @@ directly is published. The sources:
 - **The AP1100's VCP4-P02-22, powered up and not initialized**
   ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md),
   2026-12-11): the same `00:00.0#` beside a long `+90*00:00#` until the
-  controller receives a `:U#`, and `00:00:00#` after it, on every
-  network path; `:GC#` `0/0/0#`.
+  controller receives a `:U#`, and `00:00:00#` after it, on new TCP connections
+  and over HTTP; `:GC#` `0/0/0#`.
 
 How near the pole
 an initialized mount reads as the signature depends on the declination's
@@ -496,7 +497,8 @@ seconds up to `60`, or truncates:
    long too. On the AP1100's, one `:U#` on a TCP connection turns the
    uninitialized `:GR#` long on new TCP connections and over HTTP
    ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md)),
-   so the controller's network paths share one port. Parse every
+   so its TCP connections and its HTTP interface share one port; UDP is
+   not read after a `:U#`. Parse every
    precision, and compare positions as values, not strings.
 8. **`:GC#`'s separator.** [CMD] and INDIGO's table give `MM:DD:YY#`;
    rig2 answers `MM/DD/YY#`. Month and day may have one digit.

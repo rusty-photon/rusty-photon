@@ -93,7 +93,7 @@ them.
 | `:G^N#` | `1284#` | The controller's serial number |
 | `:GOS#` | `P29000232O000039#` | Sixteen characters, as rig2's VCP4-P02-22 reads at its power-up (`P29000272O000039#`): parked by Auto-Park, the RA tracking field `2` (sidereal) beside the parked state, as rig2's, no Dec motion, **guide rate 1.0×**, the GTOCP4's power-up default by the 2022 command language, centering rate 400–600× (rig2's read 1.0×), slew rate 1200×, PEM off, no fault. VCP4-P02-08 read fourteen (`P00000000O0000#`) |
 | `:GR#`, `:GD#` | `00:00.0#`, `+90*00:00#` | The uninitialized signature; the right ascension in the short form on a new connection |
-| `:GR#` after `:U#` | `00:00:00#` | **Long, whole seconds**, on that connection and, 20 minutes later, on new TCP connections and over HTTP (step 7): one `:U#` holds for the controller's network paths until its power is cycled, as rig2's `00:00:00#` after APCC's `:U#` reads. Before it, the connection's other reads already answer long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#` in high precision): only the uninitialized `:GR#` is short. Whether VCP4-P02-08's turns long after `:U#` is not on record. `:GD#` reads `+90*00:00#` either way, and `:U#` answers nothing |
+| `:GR#` after `:U#` | `00:00:00#` | **Long, whole seconds**, on that connection and, 20 minutes later, on new TCP connections and over HTTP (step 7): one `:U#` holds for its TCP connections and its HTTP interface until its power is cycled (UDP is not read after it), as rig2's `00:00:00#` after APCC's `:U#` reads. Before it, the connection's other reads already answer long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#` in high precision): only the uninitialized `:GR#` is short. Whether VCP4-P02-08's turns long after `:U#` is not on record. `:GD#` reads `+90*00:00#` either way, and `:U#` answers nothing |
 | `:GH#`, `:Gh#` | `0:00.0#` | The hour angle, short |
 | `:GA#`, `:GZ#` | `-39*53:38.3#`, `+270*00:00.0#` | Computed from the uninitialized position and the latitude below |
 | `:pS#` | `West#` | |
@@ -128,7 +128,7 @@ the repository; nothing else is changed.
 A7's probe on current firmware is done: every read answered on each
 network path, and the uninitialized controller's replies are on record,
 the guide rate after power-up (1.0×) among them in `:GOS#`. The
-controller's network paths answer the uninitialized `:GR#` in long
-format until its power is next cycled. Left of A7:
+controller's TCP connections and HTTP interface answer the uninitialized
+`:GR#` in long format until its power is next cycled. Left of A7:
 A5 over the controller's USB port, with its USB identity read from the
 host's bus, and A6 on sky.

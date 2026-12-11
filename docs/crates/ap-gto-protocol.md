@@ -452,9 +452,11 @@ unit the wire carries, never as a float:
 | Degrees | deciarcseconds | `sDD*MM` | — | `sDD*MM:SS` | `sDD*MM:SS.S` |
 
 `WholeSeconds` is the form an uninitialized VCP4-P02-22 answers `:GR#` in
-(`00:00:00#`, rig2 after a power-up, 2026-11-29), while the same batch
-answers `:GS#` in `High`: a reading's precision is that field's, not
-the port's. It is an hours precision only; a degrees field in whole
+once the controller has received a `:U#` (`00:00:00#`, rig2 after a
+power-up and APCC's `:U#`, 2026-11-29; the AP1100, 2026-12-11), while the
+same batch answers `:GS#` in `High`; before any `:U#` it answers `Short`
+(`00:00.0#`) beside a long `:GD#`: a reading's precision is that
+field's, not the port's. It is an hours precision only; a degrees field in whole
 arcseconds is [CMD]'s `Long`, so no degrees reading carries
 `WholeSeconds`, and a degrees value formats at it as at `Long`.
 
