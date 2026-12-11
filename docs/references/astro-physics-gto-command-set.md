@@ -626,12 +626,42 @@ Auto-Park, with no other client:
   and neither path sends anything unprompted. The two paths answer the
   same but for the clocks.
 
+### GTOCP4, VCP4-P02-22 (the AP1100, uninitialized)
+
+The same controller, `CP4-1284`, after its upgrade to `VCP4-P02-22`,
+read directly over TCP port 23, UDP port 23 and HTTP
+([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md);
+the crate's fixtures `captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-tcp.replies`
+and `…-udp.replies`). Powered up, not initialized and parked by
+Auto-Park, with no other client:
+
+- `:V#` `VCP4-P02-22#`; `:G^N#` `1284#`; `:G_E#` `0#`, and `:G^E#`
+  unanswered within 2 s, as on VCP4-P02-08.
+- `:GOS#` `P29000232O000039#`, sixteen characters as on rig2's
+  VCP4-P02-22 at its power-up: parked, the RA tracking field `2` beside
+  the parked state, guide rate 1.0×, centering rate 400–600×, slew rate
+  1200×, PEM off.
+- `:GR#` `00:00.0#` in short format on a new connection, and
+  `00:00:00#` after `:U#` on it: on this firmware the uninitialized
+  right ascension follows the port's format, which rig2's `00:00:00#`
+  after APCC's `:U#` agrees with, where VCP4-P02-08 answers short
+  whatever the format. `:GD#` `+90*00:00#` either way; `:GH#` and `:Gh#`
+  `0:00.0#`; `:pS#` `West#`.
+- `:GC#` `0/0/0#`, the date not set, as on rig2's VCP4-P02-22; `:GL#`
+  the controller's own running clock; `:Gt#` `+00*00:00.0#`, `:Gg#`
+  `+89*25:00.1#` and `:GG#` `08:00:00.00#`: the latitude reads 0 where
+  VCP4-P02-08 read `+42*38:00.0#`, and the UTC offset 8 where it read 5.
+- `:GM#` `00:00:00.00#`; `:GP#`, `:GPH#` `00:00:00.00#` and `:GPD#`
+  `+00*00:00.0#`; `:pG#` `OFF#`; `:Rr#` and `:Rd#` `0#`; `:L^R#` `255#`
+  and `:L^D#` `2#`; `:AI#` `14.0#`; `:ITP#` and `:IUP#` `23#`.
+- Over TCP and UDP every reply is followed by a line feed; over HTTP
+  every body ends `#\x0a\x0d\x0a`. The three paths answer the same but
+  for the clocks.
+
 ### The AP1100's controller
 
-A GTOCP4 on `VCP4-P02-08` (above). Stage A7 upgrades it to current
-firmware, after the one-time firmware load Astro-Physics applies to this
-controller first, and its first power-up on the new firmware captures an
-uninitialized controller's replies there.
+A GTOCP4 that ran `VCP4-P02-08` and now runs `VCP4-P02-22`, the firmware
+rig2's controller runs (both above).
 
 ### GTOCP5 and GTOCP6
 

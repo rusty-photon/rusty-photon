@@ -1228,8 +1228,8 @@ impl Model {
                         )
                     } else {
                         Answer::new(
-                            b"00:00.0#".to_vec(),
-                            Source::Documented("FindMounts and INDI's short form"),
+                            replies::short_power_up_right_ascension(),
+                            Source::Captured(replies::AP1100_P02_22),
                         )
                     }
                 } else if self.lost && self.is_ap1100() {

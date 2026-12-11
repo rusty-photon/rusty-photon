@@ -65,6 +65,9 @@ pub const STILL: &str = fixtures::RIG2_STILL_HTTP.name;
 pub const RIG2_PARKED: &str = fixtures::RIG2_PARKED_HTTP.name;
 /// The AP1100's VCP4-P02-08 powered up and not initialized, over serial.
 pub const AP1100: &str = fixtures::AP1100_UNINITIALIZED_SERIAL.name;
+/// The AP1100 after its upgrade to VCP4-P02-22, powered up and not
+/// initialized, over TCP, the first commands on a new connection.
+pub const AP1100_P02_22: &str = fixtures::AP1100_P02_22_UNINITIALIZED_TCP.name;
 /// [CMD]'s replies.
 pub const CMD: &str = fixtures::CMD.name;
 
@@ -113,6 +116,13 @@ pub fn initialized_status() -> Vec<u8> {
 #[must_use]
 pub fn power_up_right_ascension() -> Vec<u8> {
     read_reply(POWER_UP, Read::RightAscension, 0)
+}
+
+/// An uninitialized VCP4-P02-22's `:GR#` on a port in short format:
+/// `00:00.0#`, the AP1100's on a new connection.
+#[must_use]
+pub fn short_power_up_right_ascension() -> Vec<u8> {
+    read_reply(AP1100_P02_22, Read::RightAscension, 0)
 }
 
 /// The power-up capture's `:GC#` before a date is written: `0/0/0#`.
@@ -299,6 +309,13 @@ mod tests {
         assert_eq!(firmware, format!("{AP1100_FIRMWARE}#").as_bytes());
         assert_eq!(ap1100_right_ascension(), b"00:00.0#");
         assert_eq!(ap1100_date(), b"1/1/0#");
+    }
+
+    #[test]
+    fn test_short_power_up_right_ascension_is_the_p02_22_capture() {
+        let firmware = read_reply(AP1100_P02_22, Read::Version, 0);
+        assert_eq!(firmware, format!("{DEFAULT_FIRMWARE}#").as_bytes());
+        assert_eq!(short_power_up_right_ascension(), b"00:00.0#");
     }
 
     #[test]

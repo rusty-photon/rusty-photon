@@ -1,0 +1,30 @@
+# controller: VCP4-P02-22 (GTOCP4, the AP1100 GTO)
+# path: http
+# state: parked
+# source: docs/validation/2026-12-11-ap-mount-a7-ap1100-pier3/2026-12-11-rig2-parked-http.replies
+# note: ap-gto-probe.ps1 sha256 03b5a4fe2b96, snapshot mode; the state is each snapshot's own :GOS# reply; idle 400 ms, total 3000 ms, gap 250 ms; timings, late bytes and outcomes in exchanges.tsv; uninitialized after the firmware upgrade, no APCC
+@ 2026-12-11T14:38:40-08:00 snapshot over http, one GET a command; uninitialized after the firmware upgrade, no APCC
+:V#	VCP4-P02-22#\x0a\x0d\x0a
+:GR#	00:00.0#\x0a\x0d\x0a
+:GD#	+90*00:00#\x0a\x0d\x0a
+:GOS#	P29000232O000039#\x0a\x0d\x0a
+:G_E#	0#\x0a\x0d\x0a
+:GA#	-39*53:38.4#\x0a\x0d\x0a
+:GZ#	+270*00:00.0#\x0a\x0d\x0a
+:GS#	09:16:11.87#\x0a\x0d\x0a
+:GL#	00:36:31.31#\x0a\x0d\x0a
+:GC#	0/0/0#\x0a\x0d\x0a
+:Gt#	+00*00:00.0#\x0a\x0d\x0a
+:Gg#	+89*25:00.1#\x0a\x0d\x0a
+:GG#	08:00:00.00#\x0a\x0d\x0a
+:pS#	West#\x0a\x0d\x0a
+:Rr#	0#\x0a\x0d\x0a
+:Rd#	0#\x0a\x0d\x0a
+:ITP#	23#\x0a\x0d\x0a
+:IUP#	23#\x0a\x0d\x0a
+:GH#	0:00.0#\x0a\x0d\x0a
+:Gh#	0:00.0#\x0a\x0d\x0a
+:GM#	00:00:00.00#\x0a\x0d\x0a
+:HRG#	+14*57:17.0#\x0a\x0d\x0a
+:HDG#	+00*00:59.9#\x0a\x0d\x0a
+:GP#	00:00:00.00#\x0a\x0d\x0a

@@ -305,3 +305,46 @@ fn rig2_still_after_park_off_is_initialized() {
         }
     }
 }
+
+#[test]
+fn ap1100_p02_22_reads_the_signature_short_on_a_new_connection() {
+    for fixture in [
+        fixtures::AP1100_P02_22_UNINITIALIZED_TCP,
+        fixtures::AP1100_P02_22_UNINITIALIZED_UDP,
+    ] {
+        assert_eq!(parse(fixture).header.state, State::Uninitialized);
+        let decoded = decoded(fixture);
+        assert_eq!(
+            decoded[0].1,
+            Reply::Version(ap_gto_protocol::ControllerVersion::Vcp {
+                generation: 4,
+                line: 2,
+                revision: 22
+            }),
+            "{}",
+            fixture.name
+        );
+        let mut dates = 0;
+        for (_, reply) in &decoded {
+            match reply {
+                Reply::Date(date) => {
+                    dates += 1;
+                    assert_eq!(*date, DateReading::NotSet, "{}", fixture.name);
+                }
+                Reply::RightAscension(ra) => {
+                    assert_eq!(ra.value.centiseconds(), 0, "{}", fixture.name);
+                    assert_eq!(ra.precision, Precision::Short, "{}", fixture.name);
+                }
+                Reply::Declination(dec) => {
+                    assert_eq!(dec.value.deciarcseconds(), 3_240_000, "{}", fixture.name);
+                    assert_eq!(dec.precision, Precision::Long, "{}", fixture.name);
+                }
+                Reply::Status(status) => {
+                    assert_eq!(status.park_state(), ParkState::Parked, "{}", fixture.name);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(dates, 1, "{}", fixture.name);
+    }
+}

@@ -1,0 +1,45 @@
+2026-12-11T14:44:59.659-08:00 ap-gto-probe.ps1 sha256 03b5a4fe2b9658e09dff582a69f52ac774ad5de184e6077feb99dd6e4b8a56fa
+2026-12-11T14:44:59.668-08:00 PowerShell 5.1.26100.9818 on Microsoft Windows NT 10.0.26300.0
+2026-12-11T14:44:59.678-08:00 parameter AllowLongFormatSwitch = True
+2026-12-11T14:44:59.682-08:00 parameter ControllerNote = the AP1100 GTO
+2026-12-11T14:44:59.684-08:00 parameter Note = uninitialized after the firmware upgrade, no APCC, with the long-format switch
+2026-12-11T14:44:59.686-08:00 parameter OutDir = .\a7-uswitch
+2026-12-11T14:44:59.690-08:00 parameter RecordPath = docs/validation/2026-12-11-ap-mount-a7-ap1100-pier3
+2026-12-11T14:44:59.692-08:00 parameter TcpHost = <mount>
+2026-12-11T14:44:59.694-08:00 mode snapshot; idle 400 ms, total 3000 ms, gap 250 ms, connect timeout 3000 ms; state from :GOS#
+2026-12-11T14:44:59.698-08:00 plan tcp snapshot: :V# :GR# :GD# :GOS# :G_E# :GA# :GZ# :GS# :GL# :GC# :Gt# :Gg# :GG# :pS# :Rr# :Rd# :ITP# :IUP# :GH# :Gh# :GM# :HRG# :HDG# :GP#
+2026-12-11T14:44:59.700-08:00 plan tcp after :U#: :U# :GR# :GD#
+2026-12-11T14:45:00.198-08:00 tcp: open
+2026-12-11T14:45:01.058-08:00 tcp #1.1 :V# -> reply first 28 ms last 28 ms reply VCP4-P02-22#\x0a
+2026-12-11T14:45:01.720-08:00 tcp #1.2 :GR# -> reply first 1 ms last 1 ms reply 00:00.0#\x0a
+2026-12-11T14:45:02.396-08:00 tcp #1.3 :GD# -> reply first 1 ms last 1 ms reply +90*00:00#\x0a
+2026-12-11T14:45:03.067-08:00 tcp #1.4 :GOS# -> reply first 1 ms last 1 ms reply P29000232O000039#\x0a
+2026-12-11T14:45:03.743-08:00 tcp #1.5 :G_E# -> reply first 2 ms last 2 ms reply 0#\x0a
+2026-12-11T14:45:04.414-08:00 tcp #1.6 :GA# -> reply first 3 ms last 3 ms reply -39*53:38.3#\x0a
+2026-12-11T14:45:05.073-08:00 tcp #1.7 :GZ# -> reply first 1 ms last 1 ms reply +270*00:00.0#\x0a
+2026-12-11T14:45:05.742-08:00 tcp #1.8 :GS# -> reply first 1 ms last 1 ms reply 09:22:37.55#\x0a
+2026-12-11T14:45:06.414-08:00 tcp #1.9 :GL# -> reply first 1 ms last 1 ms reply 00:42:56.61#\x0a
+2026-12-11T14:45:07.086-08:00 tcp #1.10 :GC# -> reply first 1 ms last 1 ms reply 0/0/0#\x0a
+2026-12-11T14:45:07.758-08:00 tcp #1.11 :Gt# -> reply first 1 ms last 1 ms reply +00*00:00.0#\x0a
+2026-12-11T14:45:08.430-08:00 tcp #1.12 :Gg# -> reply first 1 ms last 1 ms reply +89*25:00.1#\x0a
+2026-12-11T14:45:09.102-08:00 tcp #1.13 :GG# -> reply first 1 ms last 1 ms reply 08:00:00.00#\x0a
+2026-12-11T14:45:09.775-08:00 tcp #1.14 :pS# -> reply first 1 ms last 1 ms reply West#\x0a
+2026-12-11T14:45:10.446-08:00 tcp #1.15 :Rr# -> reply first 1 ms last 1 ms reply 0#\x0a
+2026-12-11T14:45:11.118-08:00 tcp #1.16 :Rd# -> reply first 1 ms last 1 ms reply 0#\x0a
+2026-12-11T14:45:11.791-08:00 tcp #1.17 :ITP# -> reply first 1 ms last 1 ms reply 23#\x0a
+2026-12-11T14:45:12.463-08:00 tcp #1.18 :IUP# -> reply first 1 ms last 1 ms reply 23#\x0a
+2026-12-11T14:45:13.134-08:00 tcp #1.19 :GH# -> reply first 1 ms last 1 ms reply 0:00.0#\x0a
+2026-12-11T14:45:13.807-08:00 tcp #1.20 :Gh# -> reply first 1 ms last 1 ms reply 0:00.0#\x0a
+2026-12-11T14:45:14.479-08:00 tcp #1.21 :GM# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a
+2026-12-11T14:45:15.150-08:00 tcp #1.22 :HRG# -> reply first 1 ms last 1 ms reply +14*57:17.0#\x0a
+2026-12-11T14:45:15.817-08:00 tcp #1.23 :HDG# -> reply first 1 ms last 1 ms reply +00*00:59.9#\x0a
+2026-12-11T14:45:16.493-08:00 tcp #1.24 :GP# -> reply first 1 ms last 1 ms reply 00:00:00.00#\x0a
+2026-12-11T14:45:19.908-08:00 tcp #2.1 :U# -> silence
+2026-12-11T14:45:20.579-08:00 tcp #2.2 :GR# -> reply first 1 ms last 1 ms reply 00:00:00#\x0a
+2026-12-11T14:45:21.249-08:00 tcp #2.3 :GD# -> reply first 1 ms last 1 ms reply +90*00:00#\x0a
+2026-12-11T14:45:21.254-08:00 tcp: snapshot 2 read no :GOS#; it takes the state its transport last read, parked
+2026-12-11T14:45:21.275-08:00 tcp: closed
+2026-12-11T14:45:21.285-08:00 summary tcp, reply: 26
+2026-12-11T14:45:21.287-08:00 summary tcp, silence: 1
+2026-12-11T14:45:21.295-08:00 wrote 2026-12-11-rig2-parked-tcp.replies (2 snapshots)
+2026-12-11T14:45:21.297-08:00 done at 2026-12-11T14:45:21.297-08:00

@@ -689,7 +689,8 @@ powered up and not yet initialized, answers `:GD#` with `+90*00:00#` and,
 until a date is written, `:GC#` with `0/0/0#` (APCC's log, 2026-11-29;
 `captured/vcp4-p02-22/2026-11-29-rig2-power-up-http.replies`); the
 AP1100's VCP4-P02-08 in the same state answers `+90*00:00#` and
-`1/1/0#` (`captured/vcp4-p02-08/`); [V2M] names right ascension 0 and
+`1/1/0#` (`captured/vcp4-p02-08/`), and on VCP4-P02-22 `+90*00:00#` and
+`0/0/0#` (`captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-tcp.replies`); [V2M] names right ascension 0 and
 declination 90. Either half alone decides:
 the date stays unset only until the first `:SC`, which an initialization
 sends before its `:PO#`, and the declination stays at the pole only until
@@ -802,7 +803,9 @@ crates/ap-gto-protocol/tests/fixtures/
 │   │   └── 2026-11-27-rig2-parked-http.replies
 │   └── vcp4-p02-22/
 │       ├── 2026-11-29-rig2-power-up-http.replies   # uninitialized, APCC's log before its :PO#
-│       └── 2026-11-29-rig2-still-http.replies      # the same start after :PO# and :RT9#
+│       ├── 2026-11-29-rig2-still-http.replies      # the same start after :PO# and :RT9#
+│       ├── 2026-12-11-ap1100-uninitialized-tcp.replies  # the AP1100 after its upgrade, the A7 record
+│       └── 2026-12-11-ap1100-uninitialized-udp.replies  # the same, over UDP
 └── documented/
     ├── cmd.replies          # [CMD]'s replies: :CM#, :CMR#, :MS#'s refusal, :SC, the one-character sets
     ├── indi.replies         # replies INDI's source records: Lima's :Gg#, its :SG
@@ -876,13 +879,22 @@ ascension `00:00.0` in short format beside a long `+90*00:00`, and a
 fourteen-character `:GOS#` that reads parked; the test checks each of
 these in both files.
 
-**What A0 and A7 add.** A0 lands one file per state and path it
+**The AP1100's fixtures on current firmware** are the snapshot of the
+[A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md):
+its VCP4-P02-22, powered up after the upgrade and not initialized, over
+TCP and UDP, the first commands on a new connection. They keep only the
+commands of the crate's set; the record has the rest, and its HTTP
+replies, whose bodies end in HTTP's own `\r\n`. They read the date not
+set as `0/0/0`, the right ascension `00:00.0` in short format beside a
+long `+90*00:00`, and a sixteen-character `:GOS#` that reads parked;
+the test checks each of these in both files. The record also shows the
+same controller's `:GR#` turn long, `00:00:00#`, after `:U#` on the
+connection, as rig2's reads in APCC's log.
+
+**What A0, A6 and A7 add.** A0 lands one file per state and path it
 captures on rig2 after the firmware upgrade, under
 `captured/vcp4-p02-22/`, with every read of the first version; A6 and A7
-add the writes' replies and the AP1100's uninitialized state on its
-current firmware
-(`captured/<firmware>/<date>-ap1100-uninitialized-<path>.replies` from
-its first power-up after the upgrade). A documented reply that a capture
+add the writes' replies. A documented reply that a capture
 comes to cover stays in `documented/`, and the test that decodes it
 names both.
 
