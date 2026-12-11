@@ -112,6 +112,7 @@ fn start(
     state: &mut State,
     now: SimTime,
     duration: Duration,
+    light: bool,
     readout: Duration,
 ) -> ASCOMResult<()> {
     if !(EXPOSURE_MIN..=EXPOSURE_MAX).contains(&duration) {
@@ -164,10 +165,12 @@ fn start(
         region,
         gain: state.camera.gain,
         offset: state.camera.offset,
+        light,
         truth: frame.truth,
     });
     debug!(
         ?duration,
+        light,
         bin,
         ?region,
         ?fault,
@@ -395,13 +398,11 @@ impl Camera for SimCamera {
     }
 
     async fn start_exposure(&self, duration: Duration, light: bool) -> ASCOMResult<()> {
+        // `Light` is recorded and otherwise ignored, as ASCOM has a camera
+        // whose `HasShutter` is false ignore it: only a covered camera
+        // takes a dark.
         let readout = self.rig.camera.readout;
-        self.session(|state, now| {
-            if !light {
-                return Err(ASCOMError::invalid_value("dark frames are not simulated"));
-            }
-            start(state, now, duration, readout)
-        })
+        self.session(|state, now| start(state, now, duration, light, readout))
     }
 
     async fn abort_exposure(&self) -> ASCOMResult<()> {

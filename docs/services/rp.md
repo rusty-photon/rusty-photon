@@ -2065,6 +2065,17 @@ frame lit by a wall or dome screen is spoiled when the park turns the
 telescope away from it. Such a flat names no light source, and counts
 as needing the sky.
 
+*Shutter.* `capture` starts a `Dark` or a `Bias` with `StartExposure`'s
+`Light` false, and a `Light`, a `Flat` or an untyped capture with
+`Light` true. So a camera with a mechanical shutter keeps it closed
+through a dark or a bias, and opens it for the rest. A focus sweep's
+captures and `center_on_target`'s are untyped and lit by the sky. A
+camera with no shutter ignores `Light`, as ASCOM requires of a camera
+whose `HasShutter` is false, so through it a dark holds no light only
+when the optics are covered, and covering them is the caller's part:
+[`guide-darks`](guide-darks.md) closes the guiding train's cover before
+its darks. `check_camera`'s test exposure is a dark as well.
+
 `capture` is classed call by call (§ [In-Flight Tool
 Calls](#in-flight-tool-calls)): the dispatch reads `frame_type` and
 `light_source` from the call's arguments, and a capture of a frame
