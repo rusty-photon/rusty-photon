@@ -721,6 +721,17 @@ mod tests {
     }
 
     #[test]
+    fn test_altitude_unread_within_its_trust_is_no_breach() {
+        let altitude_at = Instant::now();
+        let now = altitude_at + STAND_IN_TRUSTED_FOR - Duration::from_secs(1);
+        // One hour east at declination 20°: high, so the derived altitude
+        // clears the floor and only its age could stop tracking.
+        let mut readings = position_at(now, -1.0, 20);
+        read_altitude(&mut readings, 40, altitude_at);
+        assert_eq!(with_floor(10.0).breach_of(&readings, now), None);
+    }
+
+    #[test]
     fn test_azimuth_unread_past_its_trust_is_a_breach_under_a_profile_only() {
         let azimuth_at = Instant::now();
         let now = azimuth_at + STAND_IN_TRUSTED_FOR + Duration::from_secs(1);
