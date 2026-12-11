@@ -1,0 +1,11 @@
+guiding train: guide
+night.json: night 2026-12-10 phase after_end lease_id set: False
+active run file: 2026-12-10-andromeda.run.json
+connected: rmcp 3.12.1, protocol 2025-03-26
+[06:11:42.522Z] list_train_leases (before) (ok)
+  {"leases":[{"granted_at":"2026-12-11T01:07:01Z","handle":"lease-b44a52bf","holder":"session-runner run 2026-12-10-andromeda","in_flight":true,"last_call_at":"2026-12-11T06:07:23Z","mount":true,"trains":["main","guide"]}]}
+the guiding train is held by lease-b44a52bf (session-runner run 2026-12-10-andromeda)
+[06:11:42.629Z] build_guide_darks 'guide' with no lease_id (expect refused at its acquire) (TOOL ERROR)
+  acquire_train_lease: acquire_train_lease: cover calibrator 'flat-panel' in train 'guide' is held by lease lease-b44a52bf (session-runner run 2026-12-10-andromeda)
+[06:11:42.643Z] list_train_leases (after) (ok)
+  {"leases":[{"granted_at":"2026-12-11T01:07:01Z","handle":"lease-b44a52bf","holder":"session-runner run 2026-12-10-andromeda","in_flight":true,"last_call_at":"2026-12-11T06:07:23Z","mount":true,"trains":["main","guide"]}]}
