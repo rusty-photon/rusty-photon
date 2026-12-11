@@ -24,8 +24,10 @@ Feature: Sweeps through the guide camera, and the run's train lease
   call fails with rp's refusal, naming that lease's holder, before
   anything moves. The offsets procedure holds one lease across every
   sweep, and stops guiding once for all of them. A guiding train whose
-  terminal focuser an imaging train also has has no offsets of its own,
-  so the procedure on it is refused before anything moves.
+  terminal focuser an imaging train also has has no focuser of its own:
+  rp's refocus plan refuses it, so focus_train on it is refused, and it
+  has no offsets of its own, so the procedure on it is refused, both
+  before anything moves.
 
   The guiding train's camera here is the simulator's camera, a roster
   camera of rp's like any other, so the sweep takes real frames. They
@@ -45,6 +47,18 @@ Feature: Sweeps through the guide camera, and the run's train lease
     And an MCP client connected to rp
     And the focuser is at position 25000
     When the MCP client calls "determine_filter_offsets" with {"train_id": "guide"}
+    Then the tool call should return an error
+    And the error message should contain "guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it"
+    And the focuser should still be at position 25000
+
+  Scenario: focus_train on a guiding train whose focuser the imaging train has is refused before anything moves
+    Given rp's data_directory is pinned to a fresh tempdir
+    And a running Alpaca simulator
+    And a stub guider in state "idle"
+    And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    And the focuser is at position 25000
+    When the MCP client calls "focus_train" with {"train_id": "guide"}
     Then the tool call should return an error
     And the error message should contain "guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it"
     And the focuser should still be at position 25000

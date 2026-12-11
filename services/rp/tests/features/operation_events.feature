@@ -30,6 +30,11 @@ Feature: Operation event envelopes
   by a fixed ceiling, not a sized deadline, so its started event
   carries no deadline fields.
 
+  An `exposure_complete` names the train its camera ends (`null` for a
+  camera outside every train) and the capture's `frame_type` (`null`
+  for an untyped capture), so a subscriber tells a train's light frames
+  from a focus sweep's, a centring solve's and the guide camera's.
+
   Scenario: Slew emits a started and complete event under one operation_id
     Given a running Alpaca simulator
     And a webhook subscriber for the "slew" operation
@@ -112,6 +117,19 @@ Feature: Operation event envelopes
     And the "exposure_started" event payload includes "camera_id"
     And the "exposure_complete" event payload includes "document_id"
     And the "exposure_complete" event payload includes "file_path"
+    # The camera ends no train and the capture names no frame_type.
+    And the "exposure_complete" event payload at "/train_id" should be the JSON null
+    And the "exposure_complete" event payload at "/frame_type" should be the JSON null
+
+  Scenario: exposure_complete names the train a camera ends and the capture's frame_type
+    Given a running Alpaca simulator
+    And a webhook subscriber for the "exposure" operation
+    And rp is running with a camera in an imaging train and the operation-event plugin
+    And an MCP client connected to rp
+    When the operator captures a 200 ms "Dark" frame on camera "main-cam"
+    Then the webhook delivers the "exposure_complete" event
+    And the "exposure_complete" event payload at "/train_id" should be the JSON "main"
+    And the "exposure_complete" event payload at "/frame_type" should be the JSON "Dark"
 
   Scenario: Move-focuser emits a started and complete event under one operation_id
     Given a running Alpaca simulator

@@ -787,24 +787,3 @@ Feature: Focus tools served through rp
     Then the tool call should return an error
     And the error message should contain "not enough stars"
     And the focuser should be back at position 25000 within 60 seconds
-
-  # The guiding train's only focuser is the imaging train's, so rp plans
-  # it through the main camera: the walk is that one sweep, with nothing
-  # through the guide camera, so the guider is paused, not stopped, and
-  # the sweep fails on its stars like any other.
-  Scenario: A guiding train with no focuser of its own is focused through the imaging camera
-    Given rp's data_directory is pinned to a fresh tempdir
-    And a running Alpaca simulator
-    And a stub guider in state "guiding"
-    And the focus provider is configured for train "main" with max_attempts "1"
-    And rp is running with a focus train sharing its focuser with an offline guiding train and focus-model registered as a tool provider
-    And an MCP client connected to rp
-    And the focuser is at position 25000
-    When the MCP client calls "focus_train" with {"train_id": "guide"}
-    Then the tool call should return an error
-    And the error message should contain "not enough stars"
-    And the focuser should be back at position 25000 within 60 seconds
-    And the stub guider should have received a pause request with full false
-    And the stub guider should have received a resume request
-    And the stub guider should not have received a stop request
-

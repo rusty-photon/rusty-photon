@@ -303,26 +303,6 @@ async fn guiding_train_on_simulator_focuser(world: &mut SessionRunnerWorld, trai
     });
 }
 
-/// A guiding train whose only focuser is the imaging train's, as behind
-/// an unmotorised OAG: its plan is that focuser's step through the
-/// imaging camera and no step of its own.
-#[given(expr = "a guiding train {string} sharing the imaging train's focuser")]
-async fn guiding_train_sharing_imaging_focuser(world: &mut SessionRunnerWorld, train_id: String) {
-    ensure_omnisim(world).await;
-    crate::steps::infrastructure::ensure_focuser(world);
-    add_guide_camera(world);
-    world.optical_trains.push(OpticalTrainConfig {
-        telescope: None,
-        aperture_mm: None,
-        obstruction_mm: None,
-        id: train_id,
-        purpose: Some("guiding".to_string()),
-        focal_length_mm: None,
-        default_position_angle_degrees: None,
-        devices: vec!["main-focuser".to_string(), GUIDE_CAMERA_ID.to_string()],
-    });
-}
-
 /// The guiding train's camera in rp's roster.
 const GUIDE_CAMERA_ID: &str = "guide-cam";
 

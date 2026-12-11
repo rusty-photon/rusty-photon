@@ -3597,7 +3597,7 @@ async fn run_plan_turn(script: PlanTurnScript, overrides: Value) -> (MockTools, 
 #[tokio::test]
 async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_target() {
     let (tools, outcome, _) = run_plan_turn(
-        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())]),
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),
         json!({}),
     )
     .await;
@@ -3643,7 +3643,7 @@ async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_tar
 #[tokio::test]
 async fn test_golden_deep_sky_the_focus_after_a_filter_change_passes_center_when_centering_is_on() {
     let (tools, outcome, _) = run_plan_turn(
-        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())]),
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),
         json!({ "centering": true }),
     )
     .await;
@@ -3668,7 +3668,7 @@ async fn test_golden_deep_sky_the_focus_after_a_filter_change_passes_center_when
 #[tokio::test]
 async fn test_golden_deep_sky_the_focus_after_a_filter_change_records_its_focus() {
     let (_, outcome, session) = run_plan_turn(
-        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())]),
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),
         json!({}),
     )
     .await;
@@ -3717,18 +3717,18 @@ async fn test_golden_deep_sky_a_failed_focus_after_a_filter_change_still_takes_t
 
 #[tokio::test]
 async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_loop_rule() {
-    // The in-plan sweep's own frame and a probe reading taken during it,
-    // each judged against Red's focus, would wake a refocus rule: the
-    // frame count at refocus_every, the HFR rule out of its cooldown, and
-    // the temperature 5 °C from Red's focus. The Blue frame after the
-    // sweep is judged against Blue's focus, by the rules awake again.
+    // A probe reading taken during the in-plan sweep, judged against
+    // Red's focus, would wake the temperature rule: it is 5 °C from Red's
+    // focus. The sweep's own frame is untyped, which the frame rules pass
+    // over. The Blue frame after the sweep is judged against Blue's
+    // focus, by the rules awake again.
     let script = PlanTurnScript {
         events_during: vec![
             (
                 "focus_train",
                 2,
                 "exposure_complete",
-                json!({ "document_id": "sweep-1" }),
+                untyped_frame("sweep-1", "main"),
             ),
             (
                 "focus_train",
@@ -3736,14 +3736,9 @@ async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_l
                 "temperature_changed",
                 json!({ "sensor": "main-focuser", "value": 15.0 }),
             ),
-            (
-                "capture",
-                2,
-                "exposure_complete",
-                json!({ "document_id": "blue-1" }),
-            ),
+            ("capture", 2, "exposure_complete", light_frame("blue-1")),
         ],
-        ..PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(walk_through_the_imaging_train())])
+        ..PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())])
     };
     let (tools, outcome, _) = run_plan_turn(script, json!({ "refocus_every": 1 })).await;
 
@@ -3778,12 +3773,7 @@ async fn test_golden_deep_sky_a_target_back_after_a_target_less_pass_has_its_ima
             planned_recommendation(json!("Red"), json!(120)),
         ],
         focus: Vec::new(),
-        events_during: vec![(
-            "capture",
-            2,
-            "exposure_complete",
-            json!({ "document_id": "doc-1" }),
-        )],
+        events_during: vec![("capture", 2, "exposure_complete", light_frame("doc-1"))],
     };
     let (tools, outcome, _) = run_plan_turn(
         script,
@@ -4121,9 +4111,14 @@ impl Clock for SharedClock {
 struct GuideFocusScript {
     /// What every `get_meridian_status` answers as `time_to_flip_seconds`.
     time_to_flip: Value,
-    /// What a `focus_train` on the guiding train answers; one on the
-    /// imaging train answers [`main_walk`].
+    /// What a `focus_train` on the guiding train answers.
     guide_focus: Result<Value, ToolCallError>,
+    /// What the n-th `focus_train` on the imaging train (from 1) answers;
+    /// [`main_walk`] past the end.
+    main_focus: Vec<Result<Value, ToolCallError>>,
+    /// Events pushed while the n-th `focus_train` on the imaging train
+    /// (from 1) is in flight.
+    during_main_focus: Vec<(usize, &'static str, Value)>,
     /// What every `get_guiding_stats` answers.
     stats: Result<Value, ToolCallError>,
     /// Events pushed while the n-th `capture` (from 1) is in flight.
@@ -4149,6 +4144,8 @@ impl GuideFocusScript {
         Self {
             time_to_flip: Value::Null,
             guide_focus,
+            main_focus: Vec::new(),
+            during_main_focus: Vec::new(),
             stats: Ok(json!({ "state": "guiding" })),
             during_capture: vec![(1, "guide_focus_degraded", degraded("guide"))],
             acknowledged: true,
@@ -4178,17 +4175,26 @@ fn main_walk() -> Value {
     })
 }
 
-/// A guiding train's walk whose first step ran in the imaging train: the
-/// shared focuser through the imaging camera, then the guide focuser.
-fn walk_through_the_imaging_train() -> Value {
+/// A later walk of the imaging train's own focuser, at another HFR and
+/// temperature than [`main_walk`].
+fn second_main_walk() -> Value {
     json!({
         "position": 29770, "hfr": 1.4, "best_position": 29768, "best_hfr": 1.3,
         "confirmed": true, "temperature_c": 9.5,
-        "steps": [
-            { "focuser_id": "main-focuser", "run_train_id": "main" },
-            { "focuser_id": "guide-focuser", "run_train_id": "guide" }
-        ],
+        "steps": [{ "focuser_id": "main-focuser", "run_train_id": "main" }],
     })
+}
+
+/// rp's `exposure_complete` for a light frame through the imaging train
+/// (rp.md § Events).
+fn light_frame(document_id: &str) -> Value {
+    json!({ "document_id": document_id, "train_id": "main", "frame_type": "Light" })
+}
+
+/// rp's `exposure_complete` for an untyped frame through `train_id`: a
+/// focus sweep's, a centring solve's, the guide camera's.
+fn untyped_frame(document_id: &str, train_id: &str) -> Value {
+    json!({ "document_id": document_id, "train_id": train_id, "frame_type": null })
 }
 
 /// A guiding train's walk of its own focuser alone, through the guide
@@ -4207,11 +4213,22 @@ fn guide_focus_tools(
 ) -> (MockTools, EventIntake) {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let captures = std::sync::atomic::AtomicUsize::new(0);
+    let main_focuses = std::sync::atomic::AtomicUsize::new(0);
+    let push = move |n: usize, events: &[(usize, &'static str, Value)]| {
+        for (at, event, payload) in events {
+            if *at == n {
+                tx.try_send(EngineEvent {
+                    event: (*event).to_owned(),
+                    payload: payload.clone(),
+                })
+                .expect("the intake must accept the event");
+            }
+        }
+    };
     let tools = MockTools::new(move |_, tool, args| match tool {
         "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
-        | "center_on_target" | "record_exposure" | "stop_guiding" | "start_guiding" | "park" => {
-            Ok(json!({}))
-        }
+        | "center_on_target" | "record_exposure" | "stop_guiding" | "start_guiding" | "park"
+        | "move_rotator" => Ok(json!({})),
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "get_train_info" => Ok(main_train_info()),
         "get_meridian_status" => Ok(json!({
@@ -4229,19 +4246,19 @@ fn guide_focus_tools(
         }),
         "get_guiding_stats" => script.stats.clone(),
         "measure_basic" => Ok(json!({ "hfr": 5.0 })),
-        "focus_train" if args["train_id"] == "main" => Ok(main_walk()),
+        "focus_train" if args["train_id"] == "main" => {
+            let n = main_focuses.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            push(n, &script.during_main_focus);
+            script
+                .main_focus
+                .get(n - 1)
+                .cloned()
+                .unwrap_or_else(|| Ok(main_walk()))
+        }
         "focus_train" => script.guide_focus.clone(),
         "capture" => {
             let n = captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            for (at, event, payload) in &script.during_capture {
-                if *at == n {
-                    tx.try_send(EngineEvent {
-                        event: (*event).to_owned(),
-                        payload: payload.clone(),
-                    })
-                    .expect("the intake must accept the event");
-                }
-            }
+            push(n, &script.during_capture);
             if script.poll_due_after_capture == Some(n) {
                 clock.advance(Duration::from_secs(60));
             }
@@ -4341,7 +4358,7 @@ async fn test_golden_deep_sky_every_imaging_focus_passes_center_when_centering_i
                 "temperature_changed",
                 json!({ "sensor": "main-focuser", "value": 20.0 }),
             ),
-            (2, "exposure_complete", json!({ "document_id": "doc-1" })),
+            (2, "exposure_complete", light_frame("doc-1")),
         ],
         ..GuideFocusScript::degraded_during_the_first_frame(Ok(main_walk()))
     };
@@ -4368,25 +4385,9 @@ async fn test_golden_deep_sky_every_imaging_focus_passes_center_when_centering_i
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_walk_through_the_imaging_train_records_its_focus() {
-    let script = GuideFocusScript {
-        during_capture: vec![(2, "guide_focus_degraded", degraded("guide"))],
-        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_imaging_train()))
-    };
-    let (_, outcome, session) = run_guide_focus(script, 2, json!({})).await;
-
-    assert_eq!(outcome, RunOutcome::Completed);
-    assert_eq!(session["last_focus_hfr"], json!(1.4));
-    assert_eq!(session["last_focus_temperature"], json!(9.5));
-    assert_eq!(
-        session["frames_since_focus"],
-        json!(1.0),
-        "the walk refocused the imaging train after frame 2, so the count restarts there"
-    );
-}
-
-#[tokio::test]
-async fn test_golden_deep_sky_a_walk_through_the_guide_camera_alone_records_nothing() {
+async fn test_golden_deep_sky_a_guide_refocus_records_nothing() {
+    // The walk moves the guiding train's own focuser alone (rp.md §
+    // get_refocus_plan Contract), so the imaging train's focus stands.
     let script = GuideFocusScript {
         during_capture: vec![(2, "guide_focus_degraded", degraded("guide"))],
         ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
@@ -4404,7 +4405,7 @@ async fn test_golden_deep_sky_a_walk_through_the_guide_camera_alone_records_noth
     assert_eq!(
         session["frames_since_focus"],
         json!(2.0),
-        "the walk moved no imaging focuser, so both frames count"
+        "the walk moves no imaging focuser, so both frames count"
     );
 }
 
@@ -4634,6 +4635,8 @@ fn flip_during_the_first_frame(
     GuideFocusScript {
         time_to_flip: json!(0),
         guide_focus: Ok(walk_through_the_guide_camera()),
+        main_focus: Vec::new(),
+        during_main_focus: Vec::new(),
         stats: Ok(json!({ "state": "guiding" })),
         during_capture: vec![(1, "meridian_flip_due", flip_due())],
         acknowledged,
@@ -4675,7 +4678,7 @@ async fn test_golden_deep_sky_a_due_flip_is_acknowledged_then_recentred_and_guid
             "start_guiding"
         ],
         "rp flips and stops guiding itself; once rp reports the flip complete the rule \
-         re-centres and guides again: {names:?}"
+         re-centres and guides again, focusing nothing while focus is off: {names:?}"
     );
     assert_eq!(
         count_calls(&tools, "slew"),
@@ -4689,6 +4692,341 @@ async fn test_golden_deep_sky_a_due_flip_is_acknowledged_then_recentred_and_guid
     );
     assert_eq!(session["flip_restart_guiding"], json!(false));
     assert_eq!(session["flip_outcome"], json!("complete"));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_completed_flip_focuses_the_imaging_train_before_guiding_starts_again(
+) {
+    let (tools, outcome, _) = run_guide_focus(
+        flip_during_the_first_frame(true, Some("complete")),
+        2,
+        json!({ "focus": true, "centering": true, "rotate": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        from_the_acknowledgement(&tools, 6),
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "center_on_target",
+            "move_rotator",
+            "focus_train",
+            "start_guiding"
+        ],
+        "as after an acquisition's slew: re-centre, restore the angle, focus, then guide: \
+         {names:?}"
+    );
+    let focus = calls_to(&tools, "focus_train");
+    assert_eq!(
+        focus.len(),
+        2,
+        "the acquisition's focus and the flip's: {names:?}"
+    );
+    assert_eq!(
+        focus[1],
+        json!({
+            "train_id": "main",
+            "center": {
+                "train_id": "main",
+                "ra": 0.7,
+                "dec": 41,
+                "duration": "5s",
+                "tolerance_arcsec": 60,
+                "max_attempts": 5
+            }
+        }),
+        "the imaging train, with the committed target and the centering parameters"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_focus_after_a_flip_passes_no_center_when_centering_is_off() {
+    let (tools, outcome, _) = run_guide_focus(
+        flip_during_the_first_frame(true, Some("complete")),
+        2,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_to(&tools, "focus_train"),
+        vec![json!({ "train_id": "main" }), json!({ "train_id": "main" })],
+        "{:?}",
+        tools.call_names()
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_focus_after_a_flip_records_its_focus() {
+    // Two frames after the acquisition's focus, rp reports the flip due
+    // during the second; the third frame follows the flip's focus.
+    let (_, outcome, session) = run_guide_focus(
+        GuideFocusScript {
+            during_capture: vec![(2, "meridian_flip_due", flip_due())],
+            main_focus: vec![Ok(main_walk()), Ok(second_main_walk())],
+            ..flip_during_the_first_frame(true, Some("complete"))
+        },
+        3,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(session["last_focus_hfr"], json!(1.4));
+    assert_eq!(session["last_focus_temperature"], json!(9.5));
+    assert_eq!(
+        session["frames_since_focus"],
+        json!(2.0),
+        "the flip's focus restarts the count: the frame in flight at the flip and the one after"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_focus_after_a_flip_still_guides_and_takes_the_frame() {
+    let (tools, outcome, session) = run_guide_focus(
+        GuideFocusScript {
+            main_focus: vec![
+                Ok(main_walk()),
+                Err(ToolCallError::Failed("not_enough_stars".to_owned())),
+            ],
+            ..flip_during_the_first_frame(true, Some("complete"))
+        },
+        2,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        from_the_acknowledgement(&tools, 4),
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "focus_train",
+            "start_guiding"
+        ],
+        "the failed focus is logged and guiding starts again: {names:?}"
+    );
+    assert_eq!(count_calls(&tools, "capture"), 2, "{names:?}");
+    assert_eq!(
+        session["last_focus_hfr"],
+        json!(1.0),
+        "a failed focus records nothing: the acquisition's focus stands"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_sweep_after_a_flip_wakes_no_refocus_rule() {
+    // What the flip's sweep provokes reaches the rules once the flip
+    // rule has ended, the flip's focus recorded. Its frame is untyped,
+    // which the frame rules pass over, and a probe reading taken during
+    // it, 9.0 °C, is judged against the flip's focus (9.5 °C), not the
+    // acquisition's (10.0 °C), from which it is a full delta away. The
+    // frame after the flip is judged by the HFR rule.
+    let (tools, outcome, _) = run_guide_focus(
+        GuideFocusScript {
+            during_capture: vec![
+                (1, "meridian_flip_due", flip_due()),
+                (2, "exposure_complete", light_frame("light-2")),
+            ],
+            main_focus: vec![Ok(main_walk()), Ok(second_main_walk())],
+            during_main_focus: vec![
+                (2, "exposure_complete", untyped_frame("sweep-1", "main")),
+                (
+                    2,
+                    "temperature_changed",
+                    json!({ "sensor": "main-focuser", "value": 9.0 }),
+                ),
+            ],
+            ..flip_during_the_first_frame(true, Some("complete"))
+        },
+        2,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let measured: Vec<Value> = calls_to(&tools, "measure_basic")
+        .into_iter()
+        .map(|args| args["document_id"].clone())
+        .collect();
+    assert_eq!(
+        measured,
+        [json!("light-2")],
+        "the HFR rule measures the frame after the flip and never the sweep's: {names:?}"
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        3,
+        "the acquisition's focus, the flip's, and the HFR rule's after the next frame: {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_refocus_rules_sweep_does_not_wake_the_hfr_rule() {
+    // The temperature rule refocuses during frame 1. Its sweep's frame,
+    // drained once the rule has ended, finds the HFR rule out of its
+    // cooldown; it is untyped, so the rule passes it over rather than
+    // measuring a frame taken far from focus and sweeping again.
+    let (tools, outcome, _) = run_guide_focus(
+        GuideFocusScript {
+            during_capture: vec![(
+                1,
+                "temperature_changed",
+                json!({ "sensor": "main-focuser", "value": 20.0 }),
+            )],
+            during_main_focus: vec![(2, "exposure_complete", untyped_frame("sweep-1", "main"))],
+            ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+        },
+        2,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(count_calls(&tools, "measure_basic"), 0, "{names:?}");
+    assert_eq!(
+        calls_to(&tools, "focus_train")
+            .iter()
+            .filter(|args| args["train_id"] == "main")
+            .count(),
+        2,
+        "the acquisition's focus and the temperature rule's: {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_hfr_rule_measures_only_the_imaging_trains_light_frames() {
+    // Frame 1 lands among a centring solve's frame, a guide camera frame,
+    // a Dark through the imaging camera and another train's light frame:
+    // the rule queues once, on the imaging train's own light frame.
+    let (tools, outcome, _) = run_guide_focus(
+        GuideFocusScript {
+            during_capture: vec![
+                (1, "exposure_complete", untyped_frame("solve-1", "main")),
+                (1, "exposure_complete", untyped_frame("guide-1", "guide")),
+                (
+                    1,
+                    "exposure_complete",
+                    json!({ "document_id": "dark-1", "train_id": "main", "frame_type": "Dark" }),
+                ),
+                (
+                    1,
+                    "exposure_complete",
+                    json!({ "document_id": "wide-1", "train_id": "wide", "frame_type": "Light" }),
+                ),
+                (1, "exposure_complete", light_frame("light-1")),
+            ],
+            ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+        },
+        1,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let measured: Vec<Value> = calls_to(&tools, "measure_basic")
+        .into_iter()
+        .map(|args| args["document_id"].clone())
+        .collect();
+    assert_eq!(measured, [json!("light-1")], "{:?}", tools.call_names());
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_frame_count_rule_passes_over_a_frame_that_is_not_a_light_frame() {
+    // refocus_every 1: frame 1's count is due by frame 2, whose capture
+    // sees only a sweep's untyped frame. The HFR rule is off.
+    let (tools, outcome, _) = run_guide_focus(
+        GuideFocusScript {
+            during_capture: vec![(2, "exposure_complete", untyped_frame("sweep-1", "main"))],
+            ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+        },
+        2,
+        json!({ "focus": true, "refocus_every": 1, "refocus_hfr_factor": 0 }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_to(&tools, "focus_train")
+            .iter()
+            .filter(|args| args["train_id"] == "main")
+            .count(),
+        1,
+        "the acquisition's focus alone: {:?}",
+        tools.call_names()
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_focus_after_a_flip_precedes_the_put_off_guide_refocus() {
+    // The flip is 200 s away: the rule puts the walk off during frame 1.
+    // rp reports the flip due during frame 2 and complete at the rule's
+    // first read.
+    let script = GuideFocusScript {
+        time_to_flip: json!(200),
+        during_capture: vec![
+            (1, "guide_focus_degraded", degraded("guide")),
+            (2, "meridian_flip_due", flip_due()),
+        ],
+        ..GuideFocusScript::degraded_during_the_first_frame(Ok(walk_through_the_guide_camera()))
+    };
+    let (tools, outcome, _) = run_guide_focus(script, 2, json!({ "focus": true })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        from_the_acknowledgement(&tools, 5),
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "focus_train",
+            "start_guiding",
+            "focus_train"
+        ],
+        "{names:?}"
+    );
+    let focus = calls_to(&tools, "focus_train");
+    assert_eq!(
+        [&focus[1]["train_id"], &focus[2]["train_id"]],
+        [&json!("main"), &json!("guide")],
+        "the imaging train's focus, then the put-off walk of the guiding train: {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_flip_that_did_not_complete_is_focused_by_the_acquisition_alone() {
+    let (tools, outcome, _) = run_guide_focus(
+        flip_during_the_first_frame(true, Some("failed")),
+        2,
+        json!({ "focus": true }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        from_the_acknowledgement(&tools, 4),
+        [
+            "acknowledge_meridian_flip",
+            "get_meridian_status",
+            "unpark",
+            "set_tracking"
+        ],
+        "{names:?}"
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        2,
+        "the first acquisition's focus and the second's, after its slew: {names:?}"
+    );
 }
 
 #[tokio::test]
@@ -4817,6 +5155,8 @@ fn past_the_meridian_with(
     GuideFocusScript {
         time_to_flip: json!(0),
         guide_focus: Ok(walk_through_the_guide_camera()),
+        main_focus: Vec::new(),
+        during_main_focus: Vec::new(),
         stats: Ok(json!({ "state": "guiding" })),
         during_capture: Vec::new(),
         acknowledged: true,
@@ -5527,7 +5867,7 @@ async fn test_golden_deep_sky_the_frame_count_refocus_records_its_temperature_to
     let (tools, events) = temperature_tools(TemperatureScript {
         train_info: Ok(main_train_info()),
         focus_results: vec![focus_result(json!(10.0)), focus_result(json!(12.0))],
-        event_on_capture: Some(("exposure_complete", json!({ "document_id": "doc-1" }))),
+        event_on_capture: Some(("exposure_complete", light_frame("doc-1"))),
     });
     let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
 
