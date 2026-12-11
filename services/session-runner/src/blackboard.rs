@@ -16,7 +16,6 @@
 //! `_`-prefixed roots as defense in depth — the document validator already
 //! refuses such `set` keys at load.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -357,45 +356,20 @@ fn document_key(segments: &[String]) -> String {
     key
 }
 
-/// The workspace atomic-write pattern, as in `rp`'s
-/// `persistence::document::write_sidecar_sync`. Shared with the run
-/// manifest (`crate::runs`) and the night's state (`crate::night::state`),
-/// which must survive the same crashes the blackboard does.
+/// Write `body` to `final_path` whole, through `rusty_photon_atomic_file`:
+/// staged beside it, fsynced, renamed over it even while a reader holds it
+/// open, and the directory fsynced (Unix). Shared with the run manifest
+/// (`crate::runs`) and the night's state (`crate::night::state`), which must
+/// survive the same crashes the blackboard does.
 pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), BlackboardError> {
     let write_err = |message: String| BlackboardError::Write {
         path: final_path.to_path_buf(),
         message,
     };
-    let parent = final_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| write_err("path has no parent directory".to_owned()))?;
-    std::fs::create_dir_all(parent).map_err(|e| write_err(e.to_string()))?;
-
-    // `StagedFile::new_in(parent)` gives an OS-generated unique name (so
-    // concurrent writers cannot collide on the staging path) and a `Drop`
-    // guard that removes the staging file on early return.
-    let mut tmp =
-        rusty_photon_config::StagedFile::new_in(parent).map_err(|e| write_err(e.to_string()))?;
-    tmp.write_all(body).map_err(|e| write_err(e.to_string()))?;
-    // fsync the file data so a crash after rename cannot surface a
-    // renamed-but-empty blackboard.
-    tmp.as_file()
-        .sync_all()
-        .map_err(|e| write_err(e.to_string()))?;
-    // Replaces the file even while a reader of the blackboard holds it
-    // open, which `tempfile`'s own `persist` cannot on Windows.
-    rusty_photon_config::persist_replacing(tmp, final_path)
-        .map_err(|e| write_err(e.to_string()))?;
-    // fsync the parent directory so the rename itself is durable. Windows
-    // cannot open a directory as a regular file handle, so unix-only.
-    #[cfg(unix)]
-    {
-        std::fs::File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| write_err(e.to_string()))?;
+    if final_path.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return Err(write_err("path has no parent directory".to_owned()));
     }
-    Ok(())
+    rusty_photon_atomic_file::write(final_path, body).map_err(|e| write_err(e.to_string()))
 }
 
 #[cfg(test)]

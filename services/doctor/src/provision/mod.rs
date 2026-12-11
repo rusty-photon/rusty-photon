@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rand::distr::{Alphanumeric, SampleString};
-use rusty_photon_tls::permissions::write_restricted;
+use rusty_photon_atomic_file::AtomicWrite;
 use serde_json::json;
 use tracing::{debug, warn};
 
@@ -467,7 +467,8 @@ pub fn ensure_credential(config_dir: &Path) -> Result<(String, Vec<AppliedFix>),
 /// # Errors
 ///
 /// Returns a message if the pki directory cannot be created, if the
-/// credential file cannot be written (or is a symlink), or if the tree's
+/// credential file cannot be written whole (a symlink at its path is
+/// replaced, never written through), or if the tree's
 /// ownership cannot be aligned afterwards.
 pub fn mint_credential(config_dir: &Path) -> Result<String, String> {
     let password = Alphanumeric.sample_string(&mut rand::rng(), CREDENTIAL_LENGTH);
@@ -476,7 +477,9 @@ pub fn mint_credential(config_dir: &Path) -> Result<String, String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
     }
-    write_restricted(&path, format!("{password}\n").as_bytes())
+    AtomicWrite::new()
+        .restricted()
+        .write(&path, format!("{password}\n").as_bytes())
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     debug!(path = %path.display(), "wrote the observatory credential");
     align_pki_ownership(config_dir)?;

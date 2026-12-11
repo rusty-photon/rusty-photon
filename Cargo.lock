@@ -1319,6 +1319,7 @@ dependencies = [
  "rpassword",
  "rustls",
  "rustls-pemfile",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-process",
@@ -2081,6 +2082,7 @@ dependencies = [
  "rp-auth",
  "rp-guiding",
  "rustls-pemfile",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-rolling-stats",
@@ -3734,6 +3736,7 @@ dependencies = [
  "rp-auth",
  "rp-ephemeris",
  "rp-mcp-client",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-driver",
@@ -4549,6 +4552,7 @@ dependencies = [
  "rp-plate-solver",
  "rp-targets",
  "rp-vocabulary",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-rolling-stats",
@@ -4622,7 +4626,7 @@ name = "rp-fits"
 version = "0.1.0"
 dependencies = [
  "fitsrs",
- "rusty-photon-config",
+ "rusty-photon-atomic-file",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -4957,6 +4961,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-photon-atomic-file"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "rusty-photon-camera-core"
 version = "0.1.0"
 dependencies = [
@@ -4984,6 +4995,7 @@ name = "rusty-photon-config"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "rusty-photon-atomic-file",
  "schemars",
  "serde",
  "serde_json",
@@ -5512,6 +5524,7 @@ dependencies = [
  "reqwest",
  "rp-auth",
  "rp-mcp-client",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-server-config",
@@ -5619,6 +5632,7 @@ dependencies = [
  "reqwest",
  "rp-auth",
  "rp-fits",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-driver",
@@ -5730,6 +5744,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rp-auth",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-driver",

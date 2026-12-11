@@ -14,7 +14,7 @@ rust_library(
     edition = "2021",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
-    deps = ["//crates/rusty-photon-config"] + all_crate_deps(normal = True),
+    deps = ["//crates/rusty-photon-atomic-file"] + all_crate_deps(normal = True),
 )
 
 rust_test(

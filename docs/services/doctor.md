@@ -1409,6 +1409,12 @@ CA's SKI — RFC 5280 §4.2.1.1/§4.2.1.2 compliance that strict verifiers
 
 Key files and `credential` are `0600` and owned by the service user on
 packaged hosts (doctor runs privileged there and chowns what it writes).
+Each file in the tree, and `acme.json`, is written whole through
+[`rusty-photon-atomic-file`](../crates/rusty-photon-atomic-file.md):
+keys, `credential`, the ACME account and `acme.json` restricted (`0600`
+from the moment they exist), certificates readable. Each is staged beside
+its path and renamed over it, so a crash never leaves a truncated key, and
+a symlink at the path is replaced, never written through.
 The CA is **never regenerated** while `ca.pem` exists — replacing it
 invalidates every distributed trust anchor, so that is an explicit operator
 act: delete `ca.pem` and `ca-key.pem`, then `doctor tls issue --force` so

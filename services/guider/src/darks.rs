@@ -567,7 +567,7 @@ fn write_file(dir: &Path, file: &Path, record: &Record, dark: &Dark) -> Result<(
     for value in &pixels {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    rusty_photon_config::save_bytes(file, &bytes)
+    rusty_photon_atomic_file::write(file, &bytes)
         .map_err(|e| format!("writing {} failed: {e}", file.display()))?;
     debug!(file = %file.display(), "master dark written");
     Ok(())

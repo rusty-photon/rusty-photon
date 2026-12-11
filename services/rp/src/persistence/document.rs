@@ -15,7 +15,6 @@
 //! the disk-fallback resolution path together provide the "live as long
 //! as the file is on disk" contract.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -799,31 +798,15 @@ impl ExposureDocument {
 }
 
 fn write_sidecar_sync(final_path: &Path, body: &[u8]) -> Result<()> {
-    let parent = final_path.parent().ok_or_else(|| {
-        RpError::Imaging(format!(
+    if final_path.parent().is_none() {
+        return Err(RpError::Imaging(format!(
             "sidecar path has no parent: {}",
             final_path.display()
-        ))
-    })?;
-    std::fs::create_dir_all(parent)?;
-
-    // `StagedFile::new_in(parent)` gives us an OS-generated unique name
-    // (so two concurrent writers can't collide on the staging path) and a
-    // `Drop` guard that removes the staging file on panic or early return.
-    let mut tmp = rusty_photon_config::StagedFile::new_in(parent)?;
-    tmp.write_all(body)?;
-    // fsync the file data so a crash after rename cannot surface a renamed-
-    // but-zero-length sidecar.
-    tmp.as_file().sync_all()?;
-    // Replaces the sidecar even while another process holds it open for
-    // reading, which `tempfile`'s own `persist` cannot on Windows.
-    rusty_photon_config::persist_replacing(tmp, final_path).map_err(RpError::Io)?;
-    // fsync the parent directory so the rename itself is durable. Windows
-    // can't open a directory as a regular file handle, so this is unix-only.
-    #[cfg(unix)]
-    {
-        std::fs::File::open(parent)?.sync_all()?;
+        )));
     }
+    // Staged beside the sidecar, fsynced, renamed over it even while another
+    // process holds it open for reading, and the directory fsynced (Unix).
+    rusty_photon_atomic_file::write(final_path, body).map_err(RpError::Io)?;
     Ok(())
 }
 

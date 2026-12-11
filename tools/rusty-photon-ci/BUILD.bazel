@@ -85,6 +85,7 @@ _MEMBERS = [
     "crates/rp-plate-solver",
     "crates/rp-targets",
     "crates/rp-vocabulary",
+    "crates/rusty-photon-atomic-file",
     "crates/rusty-photon-camera-core",
     "crates/rusty-photon-config",
     "crates/rusty-photon-doctor-checks",

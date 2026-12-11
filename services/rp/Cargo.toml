@@ -45,6 +45,7 @@ rp-targets = { workspace = true }
 rp-vocabulary = { workspace = true, features = ["schema"] }
 rusty-photon-tls = { workspace = true }
 rp-fits = { workspace = true }
+rusty-photon-atomic-file = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-rolling-stats = { workspace = true }

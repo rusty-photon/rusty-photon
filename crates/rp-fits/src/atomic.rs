@@ -1,21 +1,9 @@
-//! Atomic file-write helper: the stage→fsync→rename→fsync-parent
-//! sequence, generic over what is written.
+//! Atomic FITS writes, through [`rusty_photon_atomic_file`].
 //!
-//! Guarantees:
-//! 1. Data is fsynced *before* the rename — a crash after rename
-//!    cannot surface a renamed-but-zero-length file.
-//! 2. The rename is atomic on POSIX (`rename(2)`) and on Windows
-//!    (`std::fs::rename`, through
-//!    `rusty_photon_config::persist_replacing`, which also replaces a
-//!    file another process holds open for reading). Readers either see
-//!    the old file or the new one, never a partial mix.
-//! 3. The parent directory entry is fsynced *after* the rename
-//!    (POSIX only) so the rename itself survives a crash.
-//! 4. If anything before the rename fails, the staging file is
-//!    removed by its Drop guard.
-//! 5. On Windows no other process can open the staging file before the
-//!    rename (`rusty_photon_config::StagedFile`), so a process scanning
-//!    the directory cannot hold it open and make the rename fail.
+//! The frame is staged beside its destination, fsynced, renamed into place
+//! (replacing a file another process holds open for reading, and on Windows
+//! with a staged file no other process can open), and the directory fsynced
+//! (Unix). A crash leaves the old file or the new one, never a partial one.
 
 use std::io::Write;
 use std::path::Path;
@@ -29,9 +17,8 @@ use crate::error::FitsError;
 /// # Errors
 ///
 /// Returns [`FitsError::Io`] if `path` has no parent directory or any
-/// step of the staged write fails — creating the parent dirs, writing,
-/// flushing, or fsyncing the temp file, the rename into place, or the
-/// post-rename directory fsync (Unix).
+/// step of the write fails — creating the parent dirs, staging, writing,
+/// fsyncing, the rename into place, or the directory fsync (Unix).
 pub fn write_atomic(path: &Path, body: &[u8]) -> Result<(), FitsError> {
     write_atomic_with(path, |w| {
         w.write_all(body)?;
@@ -45,50 +32,14 @@ pub fn write_atomic(path: &Path, body: &[u8]) -> Result<(), FitsError> {
 ///
 /// # Errors
 ///
-/// Returns [`FitsError::Io`] if `path` has no parent directory or any
-/// step of the staged write fails — creating the parent dirs, writing,
-/// flushing, or fsyncing the temp file, the rename into place, or the
-/// post-rename directory fsync (Unix) — and propagates whatever `build`
-/// returns.
+/// Returns [`FitsError::Io`] if `path` has no parent directory
+/// (`InvalidInput`) or any step of the write fails, and propagates
+/// whatever `build` returns.
 pub fn write_atomic_with<F>(path: &Path, build: F) -> Result<(), FitsError>
 where
     F: FnOnce(&mut dyn Write) -> Result<(), FitsError>,
 {
-    let parent = path.parent().ok_or_else(|| {
-        // Not a FITS *parse* failure — surface as I/O so callers can
-        // dispatch on `FitsError::Io` rather than guessing from the
-        // error text. The `InvalidInput` ErrorKind matches what
-        // `std::fs` would return for a similar precondition violation.
-        FitsError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("atomic write target has no parent dir: {}", path.display()),
-        ))
-    })?;
-    std::fs::create_dir_all(parent)?;
-
-    // Stage in the destination directory so the rename is on the same
-    // filesystem (rename across mounts is not atomic).
-    let mut staged = rusty_photon_config::StagedFile::new_in(parent)?;
-
-    build(staged.as_file_mut())?;
-
-    // Flush the user-buffered Vec/wrapper, then fsync the file's bytes
-    // before persisting. `as_file()` borrows the underlying File without
-    // consuming the staged file so the Drop guard stays armed.
-    staged.as_file_mut().flush()?;
-    staged.as_file().sync_all()?;
-
-    // Atomic rename, which removes the staging file if it fails.
-    rusty_photon_config::persist_replacing(staged, path).map_err(FitsError::Io)?;
-
-    // fsync the parent directory entry. Windows can't open a directory
-    // as a regular file handle, so unix-only.
-    #[cfg(unix)]
-    {
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-
-    Ok(())
+    rusty_photon_atomic_file::AtomicWrite::new().write_with(path, build)
 }
 
 #[cfg(test)]

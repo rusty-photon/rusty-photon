@@ -162,7 +162,7 @@ impl Spool {
             body.extend_from_slice(entry.line.as_bytes());
             body.push(b'\n');
         }
-        if let Err(e) = rusty_photon_config::save_bytes(&self.path, &body) {
+        if let Err(e) = rusty_photon_atomic_file::write(&self.path, &body) {
             error!(path = %self.path.display(), "spool rewrite failed: {e}");
         }
     }

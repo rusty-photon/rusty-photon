@@ -44,7 +44,7 @@ pub fn probe_park_file_writability(config_path: &Path) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     // Drop closes and deletes the temp file; the probe leaves no trace.
-    let _tmp = rusty_photon_config::StagedFile::new_in(parent)?;
+    let _tmp = rusty_photon_atomic_file::StagedFile::new_in(parent)?;
     Ok(())
 }
 
@@ -218,7 +218,7 @@ fn extract_ap_park(
 /// Read-as-`Value` + atomic-rename pattern: load the file as
 /// `serde_json::Value`, mutate **only** the `mount.park_ra_ticks` and
 /// `mount.park_dec_ticks` keys, serialise pretty-printed, write via a
-/// `rusty_photon_config::StagedFile` in the same directory, rename it into place
+/// `rusty_photon_atomic_file::StagedFile` in the same directory, rename it into place
 /// atomically ([`write_atomically`]). Every other field of the JSON
 /// file — known and unknown — is preserved as a JSON value.
 /// Operator-level formatting
@@ -259,7 +259,7 @@ pub(super) fn write_park_to_config(
 ///
 /// Read-as-`Value` + atomic-rename pattern: load the file as
 /// `serde_json::Value`, mutate **only** the listed `mount` keys,
-/// serialise pretty-printed, write via a `rusty_photon_config::StagedFile` in
+/// serialise pretty-printed, write via a `rusty_photon_atomic_file::StagedFile` in
 /// the same directory, rename it into place atomically
 /// ([`write_atomically`]). Every other field — known and unknown — is
 /// preserved as a JSON value. Operator
@@ -310,49 +310,15 @@ pub(super) fn write_mount_fields_to_config(
     write_atomically(config_path, &pretty)
 }
 
-/// Replace `path` with `contents` atomically and durably: a temp file in
-/// the same directory, `fsync`'d, renamed over `path`, then (on unix) the
-/// directory `fsync`'d so the rename itself survives a crash.
+/// Replace `path` with `contents` atomically and durably, through
+/// `rusty_photon_atomic_file`: staged in the same directory, `fsync`'d,
+/// renamed over `path` with the replaced file's owner and mode kept, then
+/// (on unix) the directory `fsync`'d so the rename itself survives a crash.
 ///
 /// # Errors
 ///
-/// Returns [`StarAdvError::Config`] naming the step that failed.
+/// Returns [`StarAdvError::Config`] naming the file and the I/O error.
 pub fn write_atomically(path: &Path, contents: &str) -> crate::error::Result<()> {
-    use std::io::Write;
-
-    // Temp file must live in the **same directory** as the destination
-    // so the rename stays on one filesystem, where it is atomic. Fall
-    // back to the current dir if the path has no parent (e.g. a bare
-    // filename), which is what Path::parent returns Some("") for —
-    // coerce to ".".
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut tmp = rusty_photon_config::StagedFile::new_in(parent).map_err(|e| {
-        StarAdvError::Config(format!("create temp file in {}: {e}", parent.display()))
-    })?;
-    tmp.write_all(contents.as_bytes())
-        .map_err(|e| StarAdvError::Config(format!("write temp file: {e}")))?;
-    // fsync the file data so a crash after rename cannot surface a
-    // renamed-but-zero-length sidecar.
-    tmp.as_file()
-        .sync_all()
-        .map_err(|e| StarAdvError::Config(format!("fsync temp file: {e}")))?;
-    // Replaces the file even while another process holds it open for
-    // reading, which `tempfile`'s own `persist` cannot on Windows.
-    rusty_photon_config::persist_replacing(tmp, path)
-        .map_err(|e| StarAdvError::Config(format!("atomic rename to {}: {e}", path.display())))?;
-    // fsync the parent directory so the rename itself is durable.
-    // Windows can't open a directory as a regular file handle, so this
-    // is unix-only. Mirrors `services/rp/src/persistence/document.rs`.
-    #[cfg(unix)]
-    {
-        std::fs::File::open(parent)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| {
-                StarAdvError::Config(format!("fsync parent dir {}: {e}", parent.display()))
-            })?;
-    }
-    Ok(())
+    rusty_photon_atomic_file::write(path, contents.as_bytes())
+        .map_err(|e| StarAdvError::Config(format!("writing {}: {e}", path.display())))
 }
