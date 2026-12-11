@@ -11,7 +11,7 @@
 //!
 //! See `docs/services/ap-mount.md` § Park poses and § The park record.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ap_gto_protocol::{Declination, HourAngle, PierSide, RangeError};
 
@@ -109,6 +109,10 @@ impl std::fmt::Display for Pose {
     }
 }
 
+/// Sidereal seconds per second of time: the rate the controller's sidereal
+/// time advances at.
+const SIDEREAL_RATIO: f64 = 1.002_737_909_35;
+
 /// Where one reading places the mount: the hour angle as the controller's
 /// sidereal time less its right ascension, folded into [−12 h, 12 h), the
 /// declination and the side `:pS#` reads.
@@ -122,9 +126,25 @@ pub struct PoseReading {
 impl PoseReading {
     /// The reading the controller's last replies make, once each of its
     /// four reads has one.
+    ///
+    /// A sidereal time read before the right ascension is advanced by the
+    /// sidereal time elapsed between the two reads, so that the hour angle
+    /// is the one at the right ascension's read. The controller's sidereal
+    /// time is a clock, so a value kept from an earlier read, when `:GS#`
+    /// does not decode, advanced so still gives the hour angle; kept as it
+    /// was read, it would freeze the hour angle of a tracking mount, whose
+    /// right ascension holds.
     #[must_use]
     pub fn from_readings(readings: &Readings) -> Option<Self> {
-        let lst = readings.sidereal_time.value()?.hours();
+        let elapsed = match (
+            readings.sidereal_time.read_at(),
+            readings.right_ascension.read_at(),
+        ) {
+            (Some(lst_at), Some(ra_at)) => ra_at.saturating_duration_since(lst_at),
+            _ => Duration::ZERO,
+        };
+        let lst = readings.sidereal_time.value()?.hours()
+            + elapsed.as_secs_f64() * SIDEREAL_RATIO / 3_600.0;
         let ra = readings.right_ascension.value()?.hours();
         let dec = readings.declination.value()?.value.degrees();
         let side = readings.pier_side.value()?;
@@ -234,6 +254,8 @@ impl ParkSettings {
 
 #[cfg(test)]
 mod tests {
+    use tokio::time::Instant;
+
     use super::*;
 
     fn tolerance() -> PoseTolerance {
@@ -246,6 +268,49 @@ mod tests {
             declination_degrees: dec,
             side,
         }
+    }
+
+    /// The four pose readings: a sidereal time of 6 h read at `lst_at` and
+    /// a right ascension of 5 h read at `ra_at`, at declination 20°.
+    fn readings_read_at(lst_at: Instant, ra_at: Instant) -> Readings {
+        let mut readings = Readings::default();
+        assert!(readings.sidereal_time.offer(
+            ap_gto_protocol::SiderealTime::from_centiseconds(6 * 360_000).unwrap(),
+            lst_at
+        ));
+        assert!(readings.right_ascension.offer(
+            ap_gto_protocol::RightAscension::from_hours(5.0).unwrap(),
+            ra_at
+        ));
+        assert!(readings.declination.offer(
+            ap_gto_protocol::Reading {
+                value: Declination::from_degrees(20.0).unwrap(),
+                precision: ap_gto_protocol::Precision::Long,
+            },
+            ra_at
+        ));
+        assert!(readings.pier_side.offer(PierSide::West, ra_at));
+        readings
+    }
+
+    #[test]
+    fn test_sidereal_time_read_before_the_right_ascension_is_advanced_to_its_read() {
+        let lst_at = Instant::now();
+        let ra_at = lst_at + Duration::from_secs(600);
+        let reading = PoseReading::from_readings(&readings_read_at(lst_at, ra_at)).unwrap();
+        let advanced_hours = 600.0 * SIDEREAL_RATIO / 3_600.0;
+        assert!(
+            (reading.hour_angle_hours - (1.0 + advanced_hours)).abs() < 1e-9,
+            "{reading:?}"
+        );
+    }
+
+    #[test]
+    fn test_sidereal_time_read_after_the_right_ascension_is_taken_as_read() {
+        let ra_at = Instant::now();
+        let lst_at = ra_at + Duration::from_secs(600);
+        let reading = PoseReading::from_readings(&readings_read_at(lst_at, ra_at)).unwrap();
+        assert!((reading.hour_angle_hours - 1.0).abs() < 1e-9, "{reading:?}");
     }
 
     #[test]

@@ -32,6 +32,14 @@ const MIN_ALTITUDE: &str = "mount.guard.min_altitude_degrees";
 /// The field a horizon profile is written in.
 const HORIZON: &str = "mount.guard.horizon";
 
+/// How long the guard trusts a sidereal time it advances.
+///
+/// Past it with no `:GS#` reply that decodes, the guard stops tracking: a
+/// clock someone re-set in the meantime moves the controller's sidereal
+/// time where the advanced value (`crate::park::PoseReading`) does not
+/// follow.
+pub const SIDEREAL_TIME_TRUSTED_FOR: Duration = Duration::from_mins(5);
+
 /// Folds hours into [−12, +12).
 fn fold12(hours: f64) -> f64 {
     (hours + 12.0).rem_euclid(24.0) - 12.0
@@ -148,6 +156,9 @@ pub enum Breach {
         floor_degrees: f64,
         field: &'static str,
     },
+    /// No sidereal time that decodes for longer than the guard trusts the
+    /// one it advances, which leaves the meridian limits unjudged.
+    SiderealTimeUnread { unread_for: Duration },
 }
 
 impl std::fmt::Display for Breach {
@@ -171,6 +182,13 @@ impl std::fmt::Display for Breach {
                 f,
                 "the altitude {altitude_degrees:+.6}° is below the horizon {}° of {field}",
                 shown(*floor_degrees, 6)
+            ),
+            Self::SiderealTimeUnread { unread_for } => write!(
+                f,
+                "the sidereal time has not decoded for {} s, longer than the {} s the \
+                 guard advances a kept one, so the meridian limits cannot be judged",
+                unread_for.as_secs(),
+                SIDEREAL_TIME_TRUSTED_FOR.as_secs()
             ),
         }
     }
@@ -332,9 +350,11 @@ impl GuardLimits {
         })
     }
 
-    /// The limit the controller's last readings are past.
+    /// The limit the controller's last readings are past, or, once they
+    /// clear both, a sidereal time with no reply that decodes for longer
+    /// than [`SIDEREAL_TIME_TRUSTED_FOR`] at `now`.
     #[must_use]
-    pub fn breach_of(&self, readings: &Readings) -> Option<Breach> {
+    pub fn breach_of(&self, readings: &Readings, now: Instant) -> Option<Breach> {
         self.breach(
             PoseReading::from_readings(readings).as_ref(),
             readings
@@ -346,6 +366,11 @@ impl GuardLimits {
                 .value()
                 .map(ap_gto_protocol::Azimuth::degrees),
         )
+        .or_else(|| {
+            let unread_for = now.saturating_duration_since(readings.sidereal_time.read_at()?);
+            (unread_for > SIDEREAL_TIME_TRUSTED_FOR)
+                .then_some(Breach::SiderealTimeUnread { unread_for })
+        })
     }
 }
 
@@ -436,6 +461,59 @@ mod tests {
             declination_degrees: 20.0,
             side,
         }
+    }
+
+    /// The pose readings, all read at `at`: a sidereal time of 6 h less
+    /// `hour_angle_hours` of right ascension, at declination 20° on the
+    /// west side, and no altitude.
+    fn readings_at(at: Instant, hour_angle_hours: f64) -> Readings {
+        let mut readings = Readings::default();
+        assert!(readings.sidereal_time.offer(
+            ap_gto_protocol::SiderealTime::from_centiseconds(6 * 360_000).unwrap(),
+            at
+        ));
+        assert!(readings.right_ascension.offer(
+            ap_gto_protocol::RightAscension::from_hours(6.0 - hour_angle_hours).unwrap(),
+            at
+        ));
+        assert!(readings.declination.offer(
+            ap_gto_protocol::Reading {
+                value: ap_gto_protocol::Declination::from_degrees(20.0).unwrap(),
+                precision: ap_gto_protocol::Precision::Long,
+            },
+            at
+        ));
+        assert!(readings.pier_side.offer(PierSide::West, at));
+        readings
+    }
+
+    #[test]
+    fn test_sidereal_time_unread_past_its_trust_is_a_breach() {
+        let read_at = Instant::now();
+        let now = read_at + SIDEREAL_TIME_TRUSTED_FOR + Duration::from_secs(1);
+        let breach = limits()
+            .breach_of(&readings_at(read_at, -1.0), now)
+            .unwrap();
+        assert!(
+            matches!(breach, Breach::SiderealTimeUnread { .. }),
+            "{breach:?}"
+        );
+        assert!(breach.to_string().contains("sidereal time"), "{breach}");
+    }
+
+    #[test]
+    fn test_sidereal_time_unread_within_its_trust_is_no_breach() {
+        let read_at = Instant::now();
+        let now = read_at + SIDEREAL_TIME_TRUSTED_FOR - Duration::from_secs(1);
+        assert_eq!(limits().breach_of(&readings_at(read_at, -1.0), now), None);
+    }
+
+    #[test]
+    fn test_limit_the_readings_are_past_is_named_before_an_unread_sidereal_time() {
+        let read_at = Instant::now();
+        let now = read_at + SIDEREAL_TIME_TRUSTED_FOR + Duration::from_secs(1);
+        let breach = limits().breach_of(&readings_at(read_at, 0.6), now).unwrap();
+        assert!(matches!(breach, Breach::WestLimit { .. }), "{breach:?}");
     }
 
     #[test]

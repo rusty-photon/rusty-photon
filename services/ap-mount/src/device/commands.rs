@@ -672,7 +672,7 @@ impl MountDevice {
     /// takes it before its stop, sees the grace.
     fn open_grace_past_a_limit(&self) {
         let guard = self.manager.guard();
-        let breach = guard.breach_of(&self.manager.controller().lock().readings);
+        let breach = guard.breach_of(&self.manager.controller().lock().readings, Instant::now());
         if let Some(breach) = breach {
             debug!(%breach, "Tracking true past a limit opens the guard's grace");
             self.motion.grace.open(guard.tracking_grace);

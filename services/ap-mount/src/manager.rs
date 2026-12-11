@@ -799,7 +799,11 @@ async fn run_guard(
     memory: &mut PollMemory,
 ) {
     let breach = guarded(context, status)
-        .then(|| context.guard.breach_of(&context.controller.lock().readings))
+        .then(|| {
+            context
+                .guard
+                .breach_of(&context.controller.lock().readings, Instant::now())
+        })
         .flatten();
     let Some(breach) = breach else {
         if memory.guard_stop_sent {
@@ -890,7 +894,9 @@ async fn guard_fresh_read(
             ),
         }
     }
-    let breach = context.guard.breach_of(&context.controller.lock().readings);
+    let breach = context
+        .guard
+        .breach_of(&context.controller.lock().readings, Instant::now());
     Some((status, breach))
 }
 
