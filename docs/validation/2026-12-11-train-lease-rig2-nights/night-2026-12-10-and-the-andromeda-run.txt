@@ -1,0 +1,22 @@
+2026-12-11T00:02:15.044675Z  INFO session_runner::night::dusk: dusk: waiting for the roof to read safe night=2026-12-10
+2026-12-11T00:02:15.054133Z  INFO session_runner::lease: took the train lease holder=session-runner night 2026-12-10 trains=["guide", "main"]
+2026-12-11T00:02:15.063940Z  INFO session_runner::night::dusk: dusk: powering the rig up night=2026-12-10
+2026-12-11T00:03:11.641508Z  WARN session_runner::night::dusk: camera check: the camera is unavailable; the night goes on without a retry camera="qhy5iii678m" error="failed to start exposure: ASCOM error NOT_IMPLEMENTED: Property or method not implemented."
+2026-12-11T00:03:11.647074Z  WARN session_runner::night::dusk: camera check: the camera is unavailable; the night goes on without a retry camera="qhy600m" error="failed to start exposure: ASCOM error NOT_IMPLEMENTED: Property or method not implemented."
+2026-12-11T00:03:17.725882Z  INFO session_runner::night::dusk: dusk: done; the night's runs start night=2026-12-10
+2026-12-11T00:03:17.801155Z  INFO session_runner::runs: run started run_id="run-6992a9208a5844f0bc397344d5cde759" session_id=night-2026-12-10-0 workflow=C:\ProgramData\rusty-photon\session-runner\workflows\panel_flats.json
+2026-12-11T00:09:39.557584Z  INFO session_runner::engine::exec: panel flats taken values={"total_frames":75,"warnings":[]}
+2026-12-11T00:09:39.557640Z  INFO session_runner::runs: run ended run_id=run-6992a9208a5844f0bc397344d5cde759 state=Complete
+2026-12-11T00:09:43.519393Z  INFO session_runner::runs: run started run_id="run-8d63067be33a4abe9bb6fcf0df678621" session_id=night-2026-12-10-1 workflow=deep_sky
+2026-12-11T00:09:43.763990Z  INFO session_runner::runs: run ended run_id=run-8d63067be33a4abe9bb6fcf0df678621 state=Complete
+2026-12-11T00:09:48.550221Z  INFO session_runner::night::dawn: the session ends night=2026-12-10 why="it has no run left"
+2026-12-11T00:17:45.653740Z  INFO session_runner::night::dawn: cut a daily output switch_id=upbv2 output=QHY600
+2026-12-11T00:17:45.653773Z  INFO session_runner::night::dawn: cut a daily output switch_id=upbv2 output=Flat Panel
+2026-12-11T00:17:45.653777Z  INFO session_runner::night::dawn: cut a daily output switch_id=upbv2 output=Focuser
+2026-12-11T00:17:45.653779Z  INFO session_runner::night::dawn: cut a daily output switch_id=upbv2 output=COM3 Focuser
+2026-12-11T00:17:45.653781Z  INFO session_runner::night::dawn: cut a daily output switch_id=upbv2 output=QHY5III678M
+2026-12-11T00:17:45.655096Z  INFO session_runner::lease: released the train lease holder=session-runner night 2026-12-10
+2026-12-11T00:17:45.673257Z  INFO session_runner::night::dawn: the end: every daily output is off night=2026-12-10
+2026-12-11T01:07:01.632765Z  INFO session_runner::lease: took the train lease holder=session-runner run 2026-12-10-andromeda trains=["main", "guide"]
+2026-12-11T01:07:01.632793Z  INFO session_runner::runs: run started run_id="run-00736952797d483ea9306d7b72490e3d" session_id=2026-12-10-andromeda workflow=deep_sky
+2026-12-11T02:36:32.087989Z  INFO session_runner::engine::exec: dither failed; continuing undithered values={"error":"tool `dither` failed: dither: settle_timeout: guiding did not settle within the settle timeout; guiding goes on"}
