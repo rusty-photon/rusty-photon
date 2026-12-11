@@ -5826,8 +5826,8 @@ cooldown:
   does not re-arm. That focus moves the guide path's focus too, but
   by what the imaging camera needs: a shared drift corrected there
   brings the guide path back, while a correction of the imaging path
-  alone (a filter's offset, a sag behind the pick-off after a meridian
-  flip, a drift the guide focuser had already taken up) leaves it
+  alone (a filter's offset, a sag behind the pick-off as the mount
+  tracks, a drift the guide focuser had already taken up) leaves it
   soft. So the watch keeps its baseline, its open episode and its
   cooldown, and judges the guide path only by what the guide camera
   measures after the focus: at its next poll that finds the guider
@@ -5842,7 +5842,10 @@ cooldown:
   against the baseline from before it, and the event's guide refocus
   moves the guiding train's own focuser alone, leaving the imaging
   train's focus where it put it. A re-arm drops the mark, since a new
-  `epoch` counts its frames anew.
+  `epoch` counts its frames anew. A meridian flip is no such case:
+  `rp` stops guiding for the flip, which re-arms the watch before the
+  flip's focus of the imaging train, so the guide run started after
+  it is a new reference.
 - **Degraded**: the median HFD of the trailing `window` frames
   exceeds `baseline × degrade_ratio` (default `1.25`). Emit
   `guide_focus_degraded {train_id, baseline_hfd, current_hfd, window}` once,

@@ -821,7 +821,7 @@ mod tests {
         );
     }
 
-    /// The baseline, the open episode and the cooldown all stand.
+    /// The baseline and the open episode stand.
     #[test]
     fn a_focus_of_the_shared_focuser_keeps_the_open_episode() {
         let t0 = Instant::now();
@@ -845,6 +845,49 @@ mod tests {
             "the episode is still open"
         );
         assert_eq!(core.baseline, Some(2.0));
+    }
+
+    /// The cooldown of the event before the focus stands: a recovery
+    /// after it, and a degradation inside the cooldown, stay quiet until
+    /// the cooldown has passed.
+    #[test]
+    fn a_focus_of_the_shared_focuser_keeps_the_cooldown() {
+        let cooldown = Duration::from_mins(10);
+        let t0 = Instant::now();
+        let mut core = fired(cooldown, t0);
+        core.on_focus(
+            FocusSignal::Completed {
+                train_id: "main".to_string(),
+                completion: Completion::Marks,
+            },
+            t0,
+        );
+        // The mark falls at frame 6; frames 7–9 recover, closing the
+        // episode, and frames 10–12 degrade again.
+        assert_eq!(
+            core.observe(true, &frames(&DEGRADED), t0),
+            Vec::<WatchEvent>::new()
+        );
+        let mut recovered = frames(&DEGRADED);
+        recovered.extend(numbered(7, &[2.0, 2.0, 2.0]));
+        assert_eq!(
+            core.observe(true, &recovered, t0 + Duration::from_mins(1)),
+            Vec::<WatchEvent>::new()
+        );
+        let mut degraded = recovered.clone();
+        degraded.extend(numbered(10, &[3.0, 3.0, 3.0]));
+        assert_eq!(
+            core.observe(true, &degraded, t0 + Duration::from_mins(2)),
+            Vec::<WatchEvent>::new(),
+            "inside the cooldown of the event before the focus"
+        );
+        assert_eq!(
+            core.observe(true, &degraded, t0 + cooldown + Duration::from_secs(1)),
+            vec![WatchEvent::Degraded {
+                baseline_hfd: 2.0,
+                current_hfd: 3.0
+            }]
+        );
     }
 
     /// A restarted guider counts its frames anew, so a re-arm drops the
