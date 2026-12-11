@@ -383,7 +383,7 @@ procedure tree runs. They are declared at the document top level.
 {
   "id": "refocus-on-hfr-degradation",
   "on": { "event": "exposure_complete" },
-  "when": "session.last_focus_hfr != null",
+  "when": "event.train_id == params.train_id && event.frame_type == 'Light' && session.last_focus_hfr != null",
   "while": "session.imaging == true",
   "cooldown": "15m",
   "do": [
@@ -396,11 +396,14 @@ procedure tree runs. They are declared at the document top level.
 }
 ```
 
-(`exposure_complete`'s payload carries `document_id` / `file_path` only —
-`rp.md` § Events — so the trigger measures HFR itself before deciding; the
-`when` gate keeps it idle until the first `focus_train` has seeded
-`session.last_focus_hfr`, and `cooldown` bounds how often the measurement
-itself runs.)
+(`exposure_complete`'s payload carries `document_id`, `file_path`, the
+`train_id` of the train the camera ends and the capture's `frame_type` —
+`rp.md` § Events — but no HFR, so the trigger measures HFR itself before
+deciding. The `when` gate takes the imaging train's light frames alone,
+since a focus sweep's, a centring solve's and the guide camera's frames
+are untyped, and keeps the trigger idle until the first `focus_train` has
+seeded `session.last_focus_hfr`; `cooldown` bounds how often the
+measurement itself runs.)
 
 | Field | Meaning |
 |-------|---------|

@@ -65,6 +65,8 @@ camera, the guide camera taken as parfocal with it; a guide path with
 no focuser of its own gets no sweep of its own; shared focusers run
 upstream first, the guiding train's own focuser last. Only the
 transport rules, 7 and 8, change: every step captures through `rp`.
+D7 replaces the order of a guiding train's walk: it sweeps its own
+focuser alone.
 
 ### D2 — `focus_train` always walks the train's refocus plan, and `shared` goes
 
@@ -254,9 +256,10 @@ run or, after its three attempts, in a failed session.
 
 ### D7 — A guiding train focuses only its own focuser
 
-Settled by the owner on 2026-12-10; it replaces D2's two bullets on
-guiding trains that share a focuser with the imaging train, and D6's
-paragraph on what the guide refocus records.
+Settled by the owner on 2026-12-10; it replaces D1's order of a
+guiding train's walk, D2's two bullets on guiding trains that share a
+focuser with the imaging train, and D6's paragraph on what the guide
+refocus records.
 
 A focuser an imaging train holds is that train's to focus: `rp`'s
 refocus plan is a train's own terminal focuser alone, captured through
