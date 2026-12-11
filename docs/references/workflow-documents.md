@@ -179,7 +179,7 @@ completed loop re-runs zero passes rather than one.
 ### `if` — conditional
 
 ```jsonc
-{ "if": "result.hfr > session.last_focus_hfr * 1.2",
+{ "if": "result.hfr > session.baseline_hfr * 1.2",
   "then": [ /* … */ ],
   "else": [ /* optional */ ] }
 ```
@@ -282,7 +282,7 @@ procedure runs:
 {
   "id": "refocus-on-hfr-degradation",
   "on": { "event": "exposure_complete" },
-  "when": "has(session.last_focus_hfr)",
+  "when": "has(session.baseline_hfr)",
   "while": "session.imaging == true",
   "cooldown": "15m",
   "do": [ /* instructions, same vocabulary as the tree */ ]

@@ -102,6 +102,35 @@ pub async fn await_blackboard_counter(world: &SessionRunnerWorld, key: &str, tar
     }
 }
 
+/// Polls the persisted blackboard until `shows` holds of it, within the
+/// budget of `frames` frames, then returns; panics with
+/// [`timeout_report`] naming `what` when the budget is spent.
+pub async fn await_blackboard(
+    world: &SessionRunnerWorld,
+    what: &str,
+    frames: u64,
+    shows: impl Fn(&serde_json::Value) -> bool,
+) {
+    let budget = frame_budget(world, frames);
+    let started = std::time::Instant::now();
+    loop {
+        let last = world.blackboard().await;
+        if last.as_ref().is_some_and(&shows) {
+            return;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= budget {
+            let headline =
+                format!("the blackboard never recorded {what} within {budget:?} (last: {last:?})");
+            panic!(
+                "{}",
+                timeout_report(world, &headline, budget, elapsed).await
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A timeout report that distinguishes a starved pipeline from a stopped
 /// one.
 ///

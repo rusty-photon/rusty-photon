@@ -24,7 +24,10 @@ Feature: Deep-sky workflow document
   train, and the document answers it with focus_train on that train,
   which sweeps the train's own focuser through the guide camera. The
   refocus rules that read exposure_complete read the imaging train's
-  light frames alone. Because the planner evaluates real ephemeris at
+  light frames alone, and the HFR rule holds each against a baseline:
+  the first light frame measured after the last focus, or after the
+  pass turned to another target, filter or exposure duration. Because
+  the planner evaluates real ephemeris at
   wall-clock now, every scenario computes its observing site to fit the
   clock: an equatorial site at the anti-solar longitude is always in
   deep astronomical night, and celestial-equator targets placed by hour
@@ -180,6 +183,37 @@ Feature: Deep-sky workflow document
     # simulator's starless frames (the document try-wraps focus_train
     # and continues on a failed sweep).
     And the SSE stream should show exactly 2 "focus_started" events
+
+  Scenario: The imaging train's light frames are measured for an HFR baseline, and frames of one star field refocus nothing
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And rp is running with a camera, a mount, a focuser, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration         | 2s    |
+      | max_frames                | 3     |
+      | focus                     | true  |
+      | refocus_every             | 0     |
+      | refocus_hfr_factor        | 1.2   |
+      | refocus_temperature_delta | 0     |
+      | centering                 | false |
+      | park_on_finish            | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # The first light frame is measured whether or not the acquisition's
+    # sweep, which reads the simulator's frames as starless, fits.
+    # Whether measure_basic finds a star in a simulator frame at the
+    # detector's default threshold is a coin flip (testing.md section
+    # 5.13): a frame with none records no baseline, and the frames with
+    # some, all of the simulator's one star field, measure alike. Either
+    # way nothing refocuses. A steady HFR held against its baseline, and
+    # a degraded one, are pinned by the engine exec tests against
+    # scripted measurements.
+    And the blackboard records a firing of the "record-hfr-baseline" trigger
+    Then the run ends within 180 seconds
+    And the run should report "complete"
+    # The acquisition's sweep alone: rp's focus bracket emits
+    # focus_started whether or not the fit succeeds.
+    And the SSE stream should show exactly 1 "focus_started" event
 
   Scenario: A filter change within a target's plan refocuses the imaging train
     Given a running Alpaca simulator
