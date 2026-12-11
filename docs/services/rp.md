@@ -5119,7 +5119,7 @@ focus provider's sweep through the guide
 camera stops a guiding run before it, and re-centres the target and
 starts guiding again after it, all under the run's lease, which keeps
 every other workflow off the train
-([train-leases.md](../plans/train-leases.md) D11). See the
+([The guide camera and the guider's run](#the-guide-camera-and-the-guiders-run)). See the
 rotate-while-guiding ladder under
 [Rotator Tool Details](#rotator-tool-details), and the
 [Guide Focus Watch](#guide-focus-watch).
@@ -5310,10 +5310,8 @@ enables auto-flip.
 
 ### Train Lease
 
-The lease below is designed in
-[`docs/plans/train-leases.md`](../plans/train-leases.md)
-([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md))
-and built.
+[ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+records the decision behind the lease below.
 
 A **train lease** is a workflow's claim on the trains it works with. At
 most one workflow holds a train at a time. A workflow takes one lease
@@ -5700,8 +5698,7 @@ that would tell them apart, so a capture of `rp`'s through the guide
 camera and a run of the guider's must not overlap.
 
 Keeping them apart is the holder's
-([train-leases.md](../plans/train-leases.md) D11,
-[ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)).
+([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)).
 A [train lease](#train-lease) on the guiding train keeps every other
 workflow's captures and starts of guiding off it, and a workflow that
 captures through the guide camera while it guides stops guiding first,

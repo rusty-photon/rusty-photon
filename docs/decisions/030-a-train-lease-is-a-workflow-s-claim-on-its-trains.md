@@ -7,7 +7,7 @@ Accepted (2026-12-02, by the owner). Supersedes in part
 decisions 2 and 3 whole, the guide camera guard and a lease's step that
 takes it. Its decision 1 stands: the guider serves no camera lease. The
 plan that carries this decision out is
-[`docs/plans/train-leases.md`](../plans/train-leases.md).
+[`docs/plans/archive/train-leases.md`](../plans/archive/train-leases.md).
 
 ## Context
 
@@ -104,7 +104,7 @@ most one workflow holds a train at a time.**
 
 ## References
 
-- [`docs/plans/train-leases.md`](../plans/train-leases.md): the
+- [`docs/plans/archive/train-leases.md`](../plans/archive/train-leases.md): the
   decisions in full, the lease's tools, and the stages.
 - [rp.md § Train Lease](../services/rp.md#train-lease): the lease as
   built.

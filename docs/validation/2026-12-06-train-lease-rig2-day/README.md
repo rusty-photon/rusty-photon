@@ -1,7 +1,7 @@
 # rig2's train lease by day: a second workflow and a dark build refused while it holds, 2026-12-06
 
 Stage L7 of the train-leases plan
-([the plan](../../plans/train-leases.md#stages)) asks for a night under
+([the plan](../../plans/archive/train-leases.md#stages)) asks for a night under
 leases on a rig, with a dark build refused while it runs. This record
 is its daytime part: `rp`'s train lease on rig2, taken by a stand-in
 for a night's lease, and other workflows refused while it holds, a dark

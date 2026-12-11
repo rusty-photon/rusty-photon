@@ -1,7 +1,7 @@
 # rig2's nights under the train lease, and a dark build refused during a run's imaging, 2026-12-09 to 2026-12-11
 
 Stage L7 of the train-leases plan
-([the plan](../../plans/train-leases.md#stages)) asks for a night under
+([the plan](../../plans/archive/train-leases.md#stages)) asks for a night under
 leases on a rig, with a dark build refused while it runs. With the
 [daytime record](../2026-12-06-train-lease-rig2-day/README.md), this
 record closes it.

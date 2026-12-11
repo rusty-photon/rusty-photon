@@ -2282,8 +2282,7 @@ service's records:
   what it expects of one and how it keeps its own captures through the
   guide camera apart from the guider's runs.
 - [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
-  and [`docs/plans/train-leases.md`](../plans/train-leases.md) — the
-  train lease as a workflow's claim on the guiding train, under which
+  — the train lease as a workflow's claim on the guiding train, under which
   guiding runs, in place of a guard of `rp`'s between its captures and
   the guider's runs.
 - [star-adventurer-gti.md § PulseGuide lifecycle](star-adventurer-gti.md#pulseguide-lifecycle)

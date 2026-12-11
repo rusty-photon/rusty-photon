@@ -1012,8 +1012,7 @@ ends as `stopped`. A paused run stops at once, without `finally` blocks
 ### The run's lease
 
 A run works under `rp`'s train lease as
-[rp.md § Train Lease](rp.md#train-lease) defines it
-([docs/plans/train-leases.md](../plans/train-leases.md)).
+[rp.md § Train Lease](rp.md#train-lease) defines it.
 
 Every run works under a train lease, so that no other workflow acts on
 its trains between two of its calls. A run the night starts works under
@@ -1424,7 +1423,7 @@ through each session, from the end of its start's wait for safe
 conditions to after its end's last step, so that no other workflow acts
 on the rig in between: a dark
 build, a flats run or an operator's run started meanwhile is refused at
-once, naming the night ([docs/plans/train-leases.md](../plans/train-leases.md)).
+once, naming the night.
 
 - **What it holds.** Every train the night's steps and runs reach, and
   the mount. Its steps reach every device on a daily output, every
@@ -2054,7 +2053,7 @@ expression builds no object. Every `focus_train` also carries the
 `lease_id` of the lease the night or the run holds, so the provider
 runs the walk under it — its stop, re-centre and start of guiding
 included — rather than taking a lease of its own
-([train-leases.md](../plans/train-leases.md) D3, D12).
+([The run's lease](#the-runs-lease), [The night's lease](#the-nights-lease)).
 The full document lives in `workflows/deep_sky.json`; the shape:
 
 ```jsonc
