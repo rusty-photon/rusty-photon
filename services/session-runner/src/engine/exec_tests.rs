@@ -4878,9 +4878,9 @@ async fn test_golden_deep_sky_the_sweep_after_a_flip_wakes_no_refocus_rule() {
 #[tokio::test]
 async fn test_golden_deep_sky_a_refocus_rules_sweep_does_not_wake_the_hfr_rule() {
     // The temperature rule refocuses during frame 1. Its sweep's frame,
-    // drained once the rule has ended, finds the HFR rule out of its
-    // cooldown; it is untyped, so the rule passes it over rather than
-    // measuring a frame taken far from focus and sweeping again.
+    // drained once the rule has ended, finds the HFR rules awake and the
+    // baseline cleared; it is untyped, so they pass it over rather than
+    // measuring a frame taken far from focus as the new baseline.
     let (tools, outcome, _) = run_guide_focus(
         GuideFocusScript {
             during_capture: vec![(
@@ -4949,7 +4949,7 @@ async fn test_golden_deep_sky_the_hfr_rule_measures_only_the_imaging_trains_ligh
 #[tokio::test]
 async fn test_golden_deep_sky_the_frame_count_rule_passes_over_a_frame_that_is_not_a_light_frame() {
     // refocus_every 1: frame 1's count is due by frame 2, whose capture
-    // sees only a sweep's untyped frame. The HFR rule is off.
+    // sees only a sweep's untyped frame. The HFR rules are off.
     let (tools, outcome, _) = run_guide_focus(
         GuideFocusScript {
             during_capture: vec![(2, "exposure_complete", untyped_frame("sweep-1", "main"))],
@@ -5865,7 +5865,7 @@ async fn test_golden_deep_sky_the_frame_count_refocus_records_its_temperature_to
     // while frames_since_focus still counts the previous frames — so
     // the rule fires on the second frame's event.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
-    // refocus_hfr_factor 0 keeps the HFR rule — the other consumer of
+    // refocus_hfr_factor 0 keeps the HFR rules — the other consumers of
     // exposure_complete — out of the picture.
     let params = temperature_params(
         &doc,
