@@ -1553,10 +1553,11 @@ motion lock, read again (the status, the pointing, the altitude and,
 under a horizon profile, the azimuth),
 judge the fresh readings, end every pulse chain and send `:RT9#`. In
 that read, a pointing, altitude or azimuth reply that does not decode
-keeps the reading's last good value, as at the tick, so that no stop
-waits on a reading it plays no part in: the meridian limits are judged
-on the pointing alone, and the horizon on the altitude and azimuth
-alone. A status that does not decode ends the attempt, since the status
+leaves the reading's last good value stored, as at the tick, and the
+guard stands in for it (at its edges, below), so that no stop waits on a
+reading it plays no part in: the meridian limits are judged on the
+pointing, and the horizon on the altitude and azimuth, or on the
+position where they did not decode. A status that does not decode ends the attempt, since the status
 decides whether the stop may be sent, and so does a failure on the wire,
 on which no stop reaches the mount; the next tick tries again. The next tick confirms tracking
 stopped; a stop not confirmed is sent again at each tick and logged at
@@ -1617,13 +1618,16 @@ the operator's or the workflow's.
   hour angle at the right ascension's read. Kept as it was read, it
   would freeze the hour angle of a tracking mount, whose right ascension
   holds, and the meridian limits would never stop it.
-- **An altitude or azimuth that does not decode.** An altitude, or under
-  a horizon profile an azimuth, read before the position, which every
-  tick and fresh read reads first, did not decode at the last read. The
-  guard derives it from the position and the site's latitude, as the
-  slew check derives a target's, rather than keep it: kept, it would
-  freeze the altitude of a tracking mount, and the horizon would never
-  stop it.
+- **An altitude or azimuth that does not decode.** Every tick and the
+  guard's fresh read read the position before the altitude and azimuth,
+  so an altitude, or under a horizon profile an azimuth, read before the
+  position did not decode at the last of them. The guard derives it from
+  the position and the site's latitude, as the slew check derives a
+  target's, rather than keep it: kept, it would freeze the altitude of a
+  tracking mount, and the horizon would never stop it. A read of the
+  position alone, as a client's guiding or a park takes, also leaves the
+  altitude and azimuth older, and the derived ones stand in until the
+  next tick reads them.
 - **Five minutes without a reply.** With no reply that decodes for 5
   minutes from `:GS#`, from `:GA#`, or from `:GZ#` under a horizon
   profile, the guard stops tracking as it does past a limit, and the
@@ -2633,7 +2637,7 @@ of imaging logs its slews and parks at `debug!`.
 | `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
 | The start's stop not landed or not confirmed | The start fails |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
-| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value, a sidereal time advanced to each right ascension's read and an altitude or azimuth derived from the position, and logs the failure at `debug!`; any of the three with none that decodes for 5 minutes has the guard stop tracking ([§ The guard](#the-guard)) |
+| A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value and logs the failure at `debug!`; the guard judges a kept sidereal time advanced to each right ascension's read, and a kept altitude or azimuth derived from the position, and any of the three with none that decodes for 5 minutes has it stop tracking ([§ The guard](#the-guard)); the ASCOM reads serve the kept value |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
 | A silent goto whose confirming reads never decode | `INVALID_OPERATION`, the outcome unknown; the claim is kept and watched, and `Slewing` reports the slew ([§ A goto's reply](#a-gotos-reply)) |
 | `:CMR#` answers anything but its match | `INVALID_OPERATION`, naming the reply |

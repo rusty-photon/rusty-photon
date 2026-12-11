@@ -9,10 +9,11 @@ Feature: The guard
   the zone or below the floor makes the guard take the motion lock, read
   again, end every pulse chain and send :RT9#; the next tick confirms
   it, and a stop not confirmed is sent again at each tick. In that read
-  a pointing, altitude or azimuth reply that does not decode keeps the
-  reading's last good value, so no stop waits on a reading it plays no
-  part in; a status that does not decode, or a failure on the wire, ends
-  the attempt until the next tick. It acts on no
+  a pointing, altitude or azimuth reply that does not decode leaves the
+  reading's last good value stored, and the guard stands in for it as
+  below, so no stop waits on a reading it plays no part in; a status that
+  does not decode, or a failure on the wire, ends the attempt until the
+  next tick. It acts on no
   slew and no park and gates no sync. Tracking true past a limit opens a
   grace of mount.guard.tracking_grace (60 s) for the slew that follows.
 

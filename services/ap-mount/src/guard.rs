@@ -427,10 +427,13 @@ impl GuardLimits {
     /// clear both, a reading the guard stands in for with no reply that
     /// decodes for longer than [`STAND_IN_TRUSTED_FOR`] at `now`.
     ///
-    /// An altitude or azimuth older than the right ascension, which every
-    /// tick and fresh read reads before them, did not decode at the last
-    /// read, and is derived from the position and the site's latitude
-    /// instead of kept: kept, it would freeze a tracking mount's altitude.
+    /// Every tick and the guard's fresh read read the right ascension before
+    /// the altitude and azimuth, so one older than it did not decode at the
+    /// last of them, and is derived from the position and the site's
+    /// latitude instead of kept: kept, it would freeze a tracking mount's
+    /// altitude. A read of the position alone, as a client's guiding or a
+    /// park takes, also leaves them older, and the derived ones stand in
+    /// until the next tick reads them.
     #[must_use]
     pub fn breach_of(&self, readings: &Readings, now: Instant) -> Option<Breach> {
         let reading = PoseReading::from_readings(readings);
