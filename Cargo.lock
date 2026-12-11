@@ -209,7 +209,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "if-addrs",
+ "if-addrs 0.15.0",
  "impl_serialize",
  "indexmap",
  "macro_rules_attribute",
@@ -490,7 +490,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -683,7 +683,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs",
+ "if-addrs 0.16.0",
  "libc",
  "mockall",
  "redb",
@@ -1667,7 +1667,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs",
+ "if-addrs 0.16.0",
  "libc",
  "mockall",
  "redb",
@@ -1990,7 +1990,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs",
+ "if-addrs 0.16.0",
  "ndarray",
  "reqwest",
  "rmcp",
@@ -2505,6 +2505,16 @@ name = "if-addrs"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3981,7 +3991,7 @@ dependencies = [
  "proc-macro-error-attr3",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4531,7 +4541,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs",
+ "if-addrs 0.16.0",
  "libc",
  "maud",
  "mockall",
@@ -5987,7 +5997,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
