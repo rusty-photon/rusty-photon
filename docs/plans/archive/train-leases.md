@@ -1,5 +1,7 @@
 # Plan: one workflow per train
 
+**Status: COMPLETE (archived 2026-12-11).** Every stage shipped. The plan and [ADR-030](../../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md) merged in [#2023](https://github.com/rusty-photon/rusty-photon/pull/2023); the design (L1) in [#2028](https://github.com/rusty-photon/rusty-photon/pull/2028); `rp`'s lease (L2) in [#2032](https://github.com/rusty-photon/rusty-photon/pull/2032) and [#2034](https://github.com/rusty-photon/rusty-photon/pull/2034); `session-runner` (L3) in [#2039](https://github.com/rusty-photon/rusty-photon/pull/2039); `calibrator-flats` and `guide-darks` (L4) in [#2044](https://github.com/rusty-photon/rusty-photon/pull/2044); `polar-align` (L5) in [#2046](https://github.com/rusty-photon/rusty-photon/pull/2046); the guide camera guard's retirement (L6) in [#2064](https://github.com/rusty-photon/rusty-photon/pull/2064); and the rig's records (L7) in [#2079](https://github.com/rusty-photon/rusty-photon/pull/2079) and [#2137](https://github.com/rusty-photon/rusty-photon/pull/2137). L7 closed with a dark build refused under an imaging run's own lease rather than the night schedule's, at the owner's decision ([the record](../../validation/2026-12-11-train-lease-rig2-nights/README.md)). The lease as built is [rp.md § Train Lease](../../services/rp.md#train-lease).
+
 ## Goal
 
 A workflow that works with optical trains holds them for as long as it
@@ -7,7 +9,7 @@ runs, and no other workflow acts on them meanwhile. At most one
 workflow is active on a train at a time. `rp`'s train lease becomes
 that claim: a workflow takes one lease for every train it works with,
 passes it to every call it makes on them, and gives it back when it
-ends. [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
+ends. [ADR-030](../../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)
 records the decision, which the owner took on 2026-12-02.
 
 The workflows are `session-runner`'s documents (a night of imaging on
@@ -30,7 +32,7 @@ first's calls:
 
 One workflow is protected today: a focus run on the guiding train takes
 `rp`'s current train lease
-([rp.md § Train Lease](../services/rp.md#train-lease)). That lease was
+([rp.md § Train Lease](../../services/rp.md#train-lease)). That lease was
 made for focus training runs, and its rules show it. It is refused on a
 train without a focuser, so a fixed-focus guide scope cannot take one.
 It lasts ten minutes at most, ends at the safety transition, holds mount
@@ -102,7 +104,7 @@ holds it. It does not wait: a lease can last a night.
 - **Reads are always allowed:** every `get_*` tool, image analysis, the
   equipment and image API.
 - **Securing calls are always allowed:** what `rp`'s safety transition
-  itself does ([rp.md § In-Flight Tool Calls](../services/rp.md#in-flight-tool-calls)),
+  itself does ([rp.md § In-Flight Tool Calls](../../services/rp.md#in-flight-tool-calls)),
   each a move toward the safe state: `abort_slew`, `park`,
   `stop_guiding`, `pause_guiding`, `close_cover`, `calibrator_off`,
   `start_warmup`, and the abort of an exposure. A cover closed or a
@@ -158,7 +160,7 @@ trains when it resumes.
 
 The end does not stop a call in flight: a dark, a bias or a panel flat
 runs to its end, as `rp` lets it today
-([rp.md § In-Flight Tool Calls](../services/rp.md#in-flight-tool-calls)).
+([rp.md § In-Flight Tool Calls](../../services/rp.md#in-flight-tool-calls)).
 It refuses the holder's next call until the holder acquires again.
 `rp`'s safety response, park, exposure aborts and stopping guiding,
 overrides every lease at all times.
@@ -206,7 +208,7 @@ main and the guiding train and the mount, and calls `start_guiding`
 with it.
 
 The guide camera guard
-(formerly in rp.md; [rp.md § The guide camera and the guider's run](../services/rp.md#the-guide-camera-and-the-guiders-run) states what holds in its place)
+(formerly in rp.md; [rp.md § The guide camera and the guider's run](../../services/rp.md#the-guide-camera-and-the-guiders-run) states what holds in its place)
 retires. It exists so that a start of guiding cannot land in another
 workflow's use of the guide camera, and the lease now refuses that
 start (D6). Alpaca still gives a camera one exposure, one image slot and
@@ -224,7 +226,7 @@ A refocus of the guiding train stops guiding, captures through the
 guide camera, re-centres and starts guiding again, all under its
 caller's lease, or a lease the provider takes of its own on every train
 the run reaches, claiming the mount
-([unified-focus.md](unified-focus.md) D3 and D4).
+([unified-focus.md](../unified-focus.md) D3 and D4).
 
 ### D12: A night holds one lease, dusk to dawn
 
@@ -357,7 +359,7 @@ apart (D7).
   unsafe transition cancels the run with its lease, and a lease lost
   any other way ends the run, which puts back what it can, nothing after
   an operator's release
-  ([focus-model.md § The run's lease](../services/focus-model.md#the-runs-lease)).
+  ([focus-model.md § The run's lease](../../services/focus-model.md#the-runs-lease)).
 - **`session-runner`:** the night's lease, dusk to dawn, around every
   step and run of the night (D12), and a run's own lease for a document
   run outside a night: its imaging train, and the guiding train when it
@@ -383,15 +385,15 @@ apart (D7).
 
 ## Other plans
 
-- **[unified-focus.md](unified-focus.md):** its walk stops guiding
+- **[unified-focus.md](../unified-focus.md):** its walk stops guiding
   before a sweep through the guide camera and re-centres and starts
   guiding again after it, all under one lease of this plan: its
   caller's, or one of its own (D3, D11). Its U2 lands after L2. And L6
   needs U2, so that no guiding-train focus run captures without stopping
   guiding once the guard is gone.
-- **[native-guider.md](native-guider.md) G8:** `guide-darks` takes the
+- **[native-guider.md](../native-guider.md) G8:** `guide-darks` takes the
   new lease in L4. The rig2 record needs nothing of this plan.
-- **[daily-power-cycle.md](daily-power-cycle.md):** the night schedule's
+- **[daily-power-cycle.md](../daily-power-cycle.md):** the night schedule's
   power steps reach devices, so they run under the night's lease (D6,
   D12), dawn's power-down among them, before the release. A night with
   no configured run no longer powers up, cools or hands the run slot to
@@ -400,7 +402,7 @@ apart (D7).
 ## Stages
 
 Each stage follows
-[development-workflow.md](../skills/development-workflow.md): design
+[development-workflow.md](../../skills/development-workflow.md): design
 first, BDD second, code third.
 
 | Stage | Work | Status |
@@ -411,7 +413,7 @@ first, BDD second, code third.
 | **L4** | `calibrator-flats` and `guide-darks`: a `lease_id` on their tools, a lease of their own without one, `guide-darks`' re-acquire after the unsafe transition | Merged 2026-12-05: [stage L4](https://github.com/rusty-photon/rusty-photon/pull/2044) |
 | **L5** | `polar-align`: a run's lease on its train, claiming the mount, and its configuration naming a train | Merged 2026-12-05: [stage L5](https://github.com/rusty-photon/rusty-photon/pull/2046) |
 | **L6** | `rp`: the guide camera guard retires (D11). Until then a capture and a start of guiding still refuse each other through it, and from L2 no lease holds it | Merged 2026-12-06: [stage L6](https://github.com/rusty-photon/rusty-photon/pull/2064) |
-| **L7** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../validation/README.md) | Merged 2026-12-11. The lease by day on rig2, 2026-12-06: a stand-in for a night's lease held both trains and the mount, and a second workflow's acquire, `calibrator-flats`' `take_flats` and `guide-darks`' `build_guide_darks` were refused naming it, before anything moved ([record](../validation/2026-12-06-train-lease-rig2-day/README.md), [stage L7, by day](https://github.com/rusty-photon/rusty-photon/pull/2079)). The nights of 2026-12-09 and 2026-12-10 on rig2: the night's lease taken when dusk's wait ended and released after dawn's steps; and on 2026-12-11, during an imaging run's own lease, `build_guide_darks` refused naming it. The owner closed the stage with that refusal under a run's lease, since no night-schedule run was imaging then ([record](../validation/2026-12-11-train-lease-rig2-nights/README.md)) |
+| **L7** | On a rig: a night under leases, with a dark build refused while it runs, recorded under [`docs/validation/`](../../validation/README.md) | Merged 2026-12-11. The lease by day on rig2, 2026-12-06: a stand-in for a night's lease held both trains and the mount, and a second workflow's acquire, `calibrator-flats`' `take_flats` and `guide-darks`' `build_guide_darks` were refused naming it, before anything moved ([record](../../validation/2026-12-06-train-lease-rig2-day/README.md), [stage L7, by day](https://github.com/rusty-photon/rusty-photon/pull/2079)). The nights of 2026-12-09 and 2026-12-10 on rig2: the night's lease taken when dusk's wait ended and released after dawn's steps; and on 2026-12-11, during an imaging run's own lease, `build_guide_darks` refused naming it. The owner closed the stage with that refusal under a run's lease, since no night-schedule run was imaging then ([record](../../validation/2026-12-11-train-lease-rig2-nights/README.md)) |
 
 L1 comes first and L2 next. L3, L4 and L5 need L2 and run in any order.
 L6 needs L3, L4 and unified-focus.md's U2: the guard keeps protecting

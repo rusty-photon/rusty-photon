@@ -824,7 +824,7 @@ to the record the reset had just emptied.
 ### The run's lease
 
 Every run, on any train, runs under one `rp` train lease
-([train-leases.md](../plans/train-leases.md), [ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)): a workflow's claim on
+([ADR-030](../decisions/030-a-train-lease-is-a-workflow-s-claim-on-its-trains.md)): a workflow's claim on
 its trains, which holds their devices, and the mount when it claims
 it, against every other caller. An actuating call on a held device
 without the lease is refused at once, naming the lease's handle, so
@@ -890,7 +890,7 @@ and holds it against every other caller: a `start_guiding`, a
 `dither` or a slew from elsewhere is refused while the run holds the
 guiding train and the mount. `rp` reads the guider's state before no
 capture, and keeping `rp`'s captures and the guider's run apart is the
-lease holder's job ([train-leases.md](../plans/train-leases.md) D11). Alpaca gives a
+lease holder's job ([rp.md § The guide camera and the guider's run](rp.md#the-guide-camera-and-the-guiders-run)). Alpaca gives a
 camera one exposure, one image slot and one set of settings for all
 its clients, so the provider stops whatever the guider runs on the
 camera first, and afterwards re-centres the target and starts a new
