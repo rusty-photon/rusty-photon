@@ -50,6 +50,26 @@ fn temp_config_reference_roster_with_trains(world: &mut RpWorld, step: &Step) {
     write_scenario_config(world, equipment);
 }
 
+/// As the step above, with no Guide Focus Watch: rp refuses a watch on
+/// a guiding train with no focuser of its own, a layout these trains
+/// may draw.
+#[given("a temp rp config with the reference roster, no focus watch, and the optical trains:")]
+fn temp_config_reference_roster_unwatched_with_trains(world: &mut RpWorld, step: &Step) {
+    let trains: Value = serde_json::from_str(
+        step.docstring
+            .as_deref()
+            .expect("this step takes the trains as a docstring"),
+    )
+    .expect("the docstring must be a JSON array of trains");
+    let mut equipment = reference_equipment();
+    equipment["mount"]["guiding"]
+        .as_object_mut()
+        .expect("the reference mount carries the guiding block")
+        .remove("focus_watch");
+    equipment["optical_trains"] = trains;
+    write_scenario_config(world, equipment);
+}
+
 /// The reference roster + trains from rp.md § Optical Trains: two
 /// cameras, two focusers, a rotator, and a filter wheel, a mount
 /// carrying the guiding block, and the main/guide trains sharing

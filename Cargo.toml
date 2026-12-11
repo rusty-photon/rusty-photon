@@ -192,7 +192,7 @@ png = "0.18"
 # "Schema migration"). Every table maps `&str` to `&[u8]` (JSON), so a change
 # to redb's encoding of its other value types does not reach the stores.
 redb = "5"
-if-addrs = "0.15"
+if-addrs = "0.16"
 tokio-serial = "5.4.5"
 # 0.10.1, not 0.10: rand 0.10.0's feature table references `rand/getrandom` as a
 # `dep:`-only dependency with no implicit feature, so a direct-minimal-versions

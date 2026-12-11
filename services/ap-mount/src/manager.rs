@@ -856,9 +856,11 @@ async fn run_guard(
 /// profile judges the altitude at the azimuth it was read at.
 ///
 /// A reading whose reply does not decode keeps its last good value, as at
-/// the tick, so that no stop waits on a reading it plays no part in: the
-/// meridian limits are judged on the pointing alone, and the horizon on the
-/// altitude and azimuth alone. A status that does not decode ends the
+/// the tick, and the guard stands in for it (`GuardLimits::breach_of`), so
+/// that no stop waits on a reading it plays no part in: the meridian limits
+/// are judged on the pointing, and the horizon on the altitude and azimuth,
+/// or on the position where they did not decode. A status that does not
+/// decode ends the
 /// attempt, since the status decides whether the stop may be sent at all,
 /// and so does a failure on the wire, on which no stop reaches the mount;
 /// the next tick tries again.

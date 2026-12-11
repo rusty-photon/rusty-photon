@@ -102,39 +102,6 @@ pub struct Accepted {
     pub status: StatusString,
 }
 
-/// The altitude, in degrees, of a target at hour angle `ha_hours` and
-/// declination `dec_degrees` from latitude `lat_degrees`.
-fn altitude_of(ha_hours: f64, dec_degrees: f64, lat_degrees: f64) -> f64 {
-    let (ha, dec, lat) = (
-        (ha_hours * 15.0).to_radians(),
-        dec_degrees.to_radians(),
-        lat_degrees.to_radians(),
-    );
-    lat.sin()
-        .mul_add(dec.sin(), lat.cos() * dec.cos() * ha.cos())
-        .clamp(-1.0, 1.0)
-        .asin()
-        .to_degrees()
-}
-
-/// The azimuth, in degrees from north through east, of a target at hour
-/// angle `ha_hours` and declination `dec_degrees` from latitude
-/// `lat_degrees`.
-fn azimuth_of(ha_hours: f64, dec_degrees: f64, lat_degrees: f64) -> f64 {
-    let (ha, dec, lat) = (
-        (ha_hours * 15.0).to_radians(),
-        dec_degrees.to_radians(),
-        lat_degrees.to_radians(),
-    );
-    (-dec.cos() * ha.sin())
-        .atan2(
-            dec.sin()
-                .mul_add(lat.cos(), -(dec.cos() * lat.sin() * ha.cos())),
-        )
-        .to_degrees()
-        .rem_euclid(360.0)
-}
-
 /// A position read for a silent goto's confirmation: the status, the right
 /// ascension in hours and the declination in degrees, and when it was read.
 #[derive(Debug)]
@@ -384,8 +351,8 @@ impl MountDevice {
                     .ok_or(ApMountError::NotRead("site latitude"))?,
             )
         };
-        let altitude = altitude_of(lst - ra, dec, lat);
-        let azimuth = azimuth_of(lst - ra, dec, lat);
+        let altitude = crate::guard::altitude_of(lst - ra, dec, lat);
+        let azimuth = crate::guard::azimuth_of(lst - ra, dec, lat);
         let (horizon, field) = self.manager.guard().horizon_at(azimuth);
         if altitude < horizon {
             debug!(
@@ -770,22 +737,6 @@ pub(super) fn target_commands(ra: f64, dec: f64) -> Result<(Command, Command), A
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_altitude_on_the_meridian_is_ninety_less_the_zenith_distance() {
-        let alt = altitude_of(0.0, 20.0, 31.5);
-        assert!((alt - (90.0 - 11.5)).abs() < 1e-9, "{alt}");
-    }
-
-    #[test]
-    fn test_altitude_six_hours_east_follows_the_declination() {
-        let lat: f64 = 31.5;
-        let dec: f64 = 20.0;
-        let want = (lat.to_radians().sin() * dec.to_radians().sin())
-            .asin()
-            .to_degrees();
-        assert!((altitude_of(-6.0, dec, lat) - want).abs() < 1e-9);
-    }
-
     fn status(text: &[u8]) -> StatusString {
         match Command::Read(Read::Status)
             .decode_reply(ap_gto_protocol::Received::Bytes(text))
@@ -945,21 +896,6 @@ mod served {
             .asin()
             .to_degrees();
         ((lst + 6.0).rem_euclid(24.0), dec)
-    }
-
-    #[test]
-    fn test_azimuth_of_reads_east_before_the_meridian_and_north_at_the_pole_side() {
-        assert!((azimuth_of(-6.0, 0.0, 30.0) - 90.0).abs() < 1e-9);
-        assert!((azimuth_of(6.0, 0.0, 30.0) - 270.0).abs() < 1e-9);
-        assert!((azimuth_of(0.0, 0.0, 30.0) - 180.0).abs() < 1e-9);
-        let north = azimuth_of(12.0, 60.0, 30.0);
-        assert!(north.min(360.0 - north) < 1e-9, "{north}");
-    }
-
-    #[test]
-    fn test_azimuth_of_in_the_southern_hemisphere_faces_north_at_the_meridian() {
-        let north = azimuth_of(0.0, 0.0, -30.0);
-        assert!(north.min(360.0 - north) < 1e-9, "{north}");
     }
 
     fn sent(sim: &Simulator, prefix: &str) -> bool {

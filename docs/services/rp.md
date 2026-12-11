@@ -1194,7 +1194,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | Event | Payload | When |
 |-------|---------|------|
 | `exposure_started` | camera_id, duration | Exposure begins |
-| `exposure_complete` | document_id, file_path | Readout finished, document persisted |
+| `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
 | `exposure_failed` | error | Exposure failed (start error, camera error state, readout timeout, or FITS write) |
 | `slew_started` | ra, dec | Mount begins slew |
 | `slew_complete` | ra, dec, actual_ra, actual_dec | Mount reports slew done |
@@ -1369,7 +1369,9 @@ Content-Type: application/json
   "elapsed_ms": 300437,
   "payload": {
     "document_id": "d4e5f6a7-0b1c-4d2e-8f3a-5b6c7d8e9f01",
-    "file_path": "/data/lights/M31/M31_L_5m_001.fits"
+    "file_path": "/data/lights/M31/M31_L_5m_001.fits",
+    "train_id": "main",
+    "frame_type": "Light"
   }
 }
 ```
@@ -1566,7 +1568,7 @@ Operators can move any tool across the line with `safety.gate`
 | `calibrator_on` | Ungated | calibrator_id *or* train_id (exactly one), brightness (optional), lease_id (optional, a held [train lease](#train-lease)) | calibrator_id, trains, status, brightness | Turn on flat panel at brightness (0..max_brightness, default max). Blocks until ready |
 | `calibrator_off` | Ungated | calibrator_id *or* train_id (exactly one), lease_id (optional; a securing call passes every [train lease](#train-lease)) | calibrator_id, trains, status | Turn off flat panel. Blocks until off |
 | `get_train_info` | Ungated | train_id | train_id, purpose, focal_length_mm, camera_id, filter_wheel_id, filters, filter_wavelengths_nm, calibrator_id, focusers, terminal_focuser_id, terminal_focuser_shared_with, rotator_id, devices, optics | Describe an optical train without touching any device: the terminal camera, the sole filter wheel with its configured filter names in position order (`filter_wheel_id`, `filters` and `filter_wavelengths_nm` all `null` when the train has none or several; `filter_wavelengths_nm` maps each name to its configured wavelength or `null`), the cover calibrator (`null` when none), the focusers in optical order plus `terminal_focuser_id`, the last of them — the one a focus sweep of the train moves and whose probe a `temperature_changed` names for this train (`null` when the train has no focuser), `terminal_focuser_shared_with`, the ids of the other trains that terminal focuser is a member of, in config order (empty when no other train has it, or the train has no focuser; the focus provider's `determine_filter_offsets` refuses a guiding train whose terminal focuser an imaging train has), the sole rotator (`null` when none or several), the ordered `devices` list as `{id, kind}`, and `optics` — `{focal_length_mm, aperture_mm, obstruction_mm, obstruction_ratio, focal_ratio, pixel_size_um, pixel_scale_arcsec_per_pixel, microns_per_step}`, each `null` when unknown, `obstruction_ratio` being `0.0` on a train with an aperture and no obstruction (see [Train optics](#train-optics)). An unknown train is an error naming it. See [Optical Trains](#optical-trains) |
-| `get_refocus_plan` | Ungated | train_id | train_id, guide_coupled, steps | The dependency-ordered refocus sequence of a train, as a read: `steps` lists `{focuser_id, run_train_id, camera_id}` in run order, each a capture sweep through `camera_id` — the train's shared focusers upstream-first, each run in the train where it is terminal, then the train's own focuser, a guiding-train step last through the guide camera; `guide_coupled` says whether a capture step moves a focuser the guiding train shares. Nothing moves. An unknown train, or one without focusers, is an error naming it. See the [`get_refocus_plan` Contract](#get_refocus_plan-contract) |
+| `get_refocus_plan` | Ungated | train_id | train_id, guide_coupled, steps | The refocus plan of a train, as a read: `steps` lists one `{focuser_id, run_train_id, camera_id}`, the train's own terminal focuser captured through the train's camera; `guide_coupled` says whether that sweep moves a focuser the guiding train shares. Nothing moves. An unknown train, one without focusers, or a guiding train whose terminal focuser an imaging train holds is an error naming it. See the [`get_refocus_plan` Contract](#get_refocus_plan-contract) |
 | `acquire_train_lease` | Ungated | lease_id, train_ids, claim_mount (optional, default `false`), idle (optional humantime, default `60s`, at most `1h`), holder (optional label) | lease_id, handle, trains, devices, cameras, mount, idle, holder | Take a workflow's lease on the trains it works with, under an id the caller names: every device of those trains, the cameras behind them, and the mount when `claim_mount` is set, all or none. Held until `release_train_lease`, `idle` with no call under it in flight, the unsafe transition or shutdown. An acquire that shares a device or the mount claim with another lease is refused at once, naming that lease's handle and holder. See [Train Lease](#train-lease) |
 | `renew_train_lease` | Ungated | lease_id | lease_id, idle | Start a held lease's idle window again without a call under it. A lease that is not held is refused with `lease '<lease_id>' is not held: <why>`. See [Train Lease](#train-lease) |
 | `release_train_lease` | Ungated | lease_id *or* handle (exactly one) | released | End a train lease, or the acquire still waiting for it: by its id, as its holder does, or by its handle, an operator's force release. A call that names both or neither is a tool error; otherwise it is never one: `released` is `false` for an id or a handle that holds nothing, and an id rp has not seen is recorded so a later acquire under it is refused. See [Train Lease](#train-lease) |
@@ -4938,9 +4940,9 @@ Semantics:
   a guide camera behind an off-axis pick-off with its own focuser has.
   A second focuser in an imaging train has no camera to focus it
   through on its own (the main camera is focused with one focuser, and
-  a focuser the guide path shares is focused through the imaging
-  camera, the guide camera taken as parfocal), so rp refuses it at
-  load, naming the train.
+  a focuser the guide path shares is the imaging train's, focused
+  through the imaging camera), so rp refuses it at load, naming the
+  train.
 - `purpose` is `"imaging"` (the default when omitted) or `"guiding"`.
   The guiding train tells rp which camera's focus and rotation state
   the guider depends on; at most one train may carry it, and it
@@ -5029,9 +5031,14 @@ the offending entry:
   requires `equipment.mount.guiding`;
 - an imaging train holds at most one focuser (the error names the
   train and its focusers, at its `devices`), so a focuser an imaging
-  train holds is always that train's terminal focuser, and the AF
-  sequence below focuses it through the imaging camera, the guide
-  camera taken as parfocal;
+  train holds is always that train's terminal focuser, and only that
+  train's refocus plan (below) moves it;
+- a `guiding.focus_watch` needs a guiding train with a focuser of its
+  own: on a guiding train whose only focuser an imaging train holds,
+  or one with no focuser, it is refused at
+  `equipment.mount.guiding.focus_watch`, naming why the train has no
+  refocus plan, since nothing could answer its `guide_focus_degraded`
+  ([Guide Focus Watch](#guide-focus-watch));
 - no train carries an `auto_focus` block (the error names the train
   and `focus-model.json`, at its `auto_focus`).
 
@@ -5040,7 +5047,7 @@ Derivation rules — the questions the derived train model answers:
 | Question | Rule |
 |---|---|
 | Which focuser focuses camera C? | Last focuser in C's train list |
-| AF sequence after a refocus trigger on train T | Shared focusers of T upstream-first, then T's terminal focuser, each run in its *run train*: a focuser an imaging train holds runs in that imaging train, through its camera (an imaging T's sequence is its own focuser alone), and only a focuser no imaging train holds runs in the guiding train, through the guide camera; every step is a capture sweep — `get_refocus_plan` returns it as a read, and the focus-model provider's `focus_train` walks it |
+| Refocus plan of train T | T's own terminal focuser, captured through T's camera. A focuser an imaging train holds is that train's to focus: a guiding T plans the focuser behind it that no imaging train holds (a guide camera behind an off-axis pick-off with a focuser of its own), and a guiding T whose terminal focuser an imaging train holds has no focuser of its own and no plan — `get_refocus_plan` returns it as a read, and the focus-model provider's `focus_train` walks it |
 | What does moving focuser F invalidate? | Focus of every train containing F |
 | What does rotator R rotate? | Every train containing R (when one is the guiding train and a guider is configured, `move_rotator` runs the rotate-while-guiding ladder — see [Rotator Tool Details](#rotator-tool-details)) |
 | What does a filter change on wheel W invalidate? | Focus offset of trains containing W — the guiding train too, whenever the wheel is in the guide path: upstream of an OAG pick-off (a pick-off in front of the wheel is the normal case and leaves the wheel imaging-only), or in front of a shared-aperture guide sensor as on a duo camera. The per-filter offsets themselves belong to the `focus-model` provider, which measures and stores them per train (on imaging trains, and on a guiding train that focuses independently of the imaging train and has the wheel in its light path, which has an offset table of its own. Any guiding train `rp` can address can hold offsets entered by hand through `set_focus_offsets`, invalidated by this row like any other, but `determine_filter_offsets` measures them only under a [train lease](#train-lease), which keeps every other workflow's start of guiding off the train (the provider stops a guiding run first, and re-centres and starts guiding again after the procedure), and refuses one whose terminal focuser belongs to an imaging train ([focus-model.md § Sweeps through the guide camera](focus-model.md#sweeps-through-the-guide-camera)); a guide camera in no `rp` train has no offset path of either kind) |
@@ -5087,9 +5094,9 @@ Consumers of the derived model:
   the only owner of the train model; its `optics` block and
   `filter_wavelengths_nm` give a focus provider the numbers it sizes a
   sweep from ([Train optics](#train-optics)).
-- `get_refocus_plan` returns the AF sequence a refocus of the train
-  runs, as a read, so a focus provider can walk it step by step — see
-  the [`get_refocus_plan` Contract](#get_refocus_plan-contract).
+- `get_refocus_plan` returns the plan a refocus of the train walks,
+  as a read, so a focus provider can walk it without the train model —
+  see the [`get_refocus_plan` Contract](#get_refocus_plan-contract).
 - `dither` converts a `main_px` amount to arcseconds via the imaging
   train's pixel scale (train `focal_length_mm` + the camera's
   connect-time pixel size) — see the note under the Guider tool
@@ -5102,10 +5109,10 @@ Consumers of the derived model:
 rp has no auto-focus of its own: every train, the guiding train
 included, is focused by the focus-model provider's `focus_train`, which
 captures through rp's tools, and a rig without the provider has no
-focus tool. A focuser an imaging train holds is focused through the
-imaging camera alone, the guide camera being taken as parfocal with it,
-so the AF sequence runs such a focuser in an imaging train; only a
-focuser no imaging train holds is swept through the guide camera. A
+focus tool. A focuser an imaging train holds is that train's to focus,
+through the imaging camera alone; a guiding train's focus moves only a
+focuser no imaging train holds, swept through the guide camera, and a
+guiding train with no such focuser is not focused at all. A
 client that captures through a guiding train's camera while it guides
 stops guiding first, since `rp` keeps no guard between the two. A
 focus provider's sweep through the guide
@@ -5838,7 +5845,12 @@ is rejected at load, by name. The upper bound is the
 guider's per-frame metrics window — 50 frames is the whole supply
 the watch draws medians from, so a larger window could never be filled
 and the watch would silently never fire. Omitting the block disables the
-watch entirely.
+watch entirely. The block needs a guiding train with a focuser of its
+own: on a guiding train whose only focuser an imaging train holds, or
+one with no focuser, `get_refocus_plan` refuses the guiding train, so
+nothing could answer the event, and rp refuses the block at load
+naming why ([Optical Trains](#optical-trains)). With no guiding train
+the watch runs and its events name no train.
 
 ### Focuser Temperature Watch
 
@@ -6669,48 +6681,44 @@ primitive's own path.
 
 #### `get_refocus_plan` Contract
 
-The train model's AF sequence, as a read: which focusers a refocus of
-a train touches, in what order, and through which camera each one is
-measured. A focus provider walks the plan without learning the train
-model — the focus-model provider's `focus_train` does
+The train model's refocus plan, as a read: which focuser a refocus of
+a train moves and through which camera it is measured. A focus
+provider walks the plan without learning the train model — the
+focus-model provider's `focus_train` does
 ([focus-model.md § `focus_train`](focus-model.md#focus_train-train_id-filter-center-lease_id))
 — and `rp` moves nothing in answering.
 
 **Input**: `train_id` — required, an `equipment.optical_trains[]` id.
 
-**Output**: `train_id`, `guide_coupled`, and `steps` in run order,
-each `{focuser_id, run_train_id, camera_id}`:
+**Output**: `train_id`, `guide_coupled`, and `steps`, one
+`{focuser_id, run_train_id, camera_id}`:
 
-- the train's shared focusers upstream-first, then the train's own
-  terminal focuser, each with its run train (`run_train_id`) — the AF
-  sequence of [Optical Trains](#optical-trains). A focuser an imaging
-  train holds runs in that imaging train, where it is the only focuser
-  and so the terminal one; a focuser no imaging train holds runs in the
-  guiding train. So an imaging train's plan is its own focuser alone,
-  and a guiding train whose only focuser is the imaging train's plans
-  that focuser's step in the imaging train alone;
-- every step is a capture sweep: its focuser is measured through
-  `camera_id`, the run train's terminal camera. A step run in the
-  guiding train names the guide camera and is always last, since only
-  the guiding train's own terminal focuser runs there. A step's
-  focuser is always its run train's terminal focuser, since an imaging
-  train holds one;
-- `guide_coupled` is `true` when a step run in an imaging train moves
-  a focuser that is a member of the guiding train. A walker pauses
-  guide corrections around such steps (`pause_guiding` /
-  `resume_guiding`), since the guide camera keeps exposing while the
-  focuser moves, and stops guiding before a step through the guide
-  camera, whose capture and the guider's run must not overlap
+- the step is the train's own terminal focuser, run in the train
+  itself (`run_train_id` is `train_id`) and captured through its
+  terminal camera (`camera_id`);
+- a focuser an imaging train holds is that train's to focus, through
+  the imaging camera. An imaging train holds one focuser, so its plan
+  is that focuser. A guiding train's plan is its own focuser, the one
+  behind a focuser it shares with the imaging train — a guide camera
+  behind an off-axis pick-off with a focuser of its own — swept through
+  the guide camera; the shared focuser is left to the imaging train's
+  own runs, so focusing the guide path never refocuses the imaging
+  train;
+- `guide_coupled` is `true` when the step moves a focuser that is a
+  member of the guiding train, which only an imaging train's step can
+  do. A walker pauses guide corrections around such a step
+  (`pause_guiding` / `resume_guiding`), since the guide camera keeps
+  exposing while the focuser moves, and stops guiding before a step
+  through the guide camera, whose capture and the guider's run must
+  not overlap
   ([The guide camera and the guider's run](#the-guide-camera-and-the-guiders-run));
   whether guiding is active is its runtime check, not this read's.
 
 ```json
 {
   "train_id": "guide",
-  "guide_coupled": true,
+  "guide_coupled": false,
   "steps": [
-    { "focuser_id": "main-focuser", "run_train_id": "main",
-      "camera_id": "main-cam" },
     { "focuser_id": "guide-focuser", "run_train_id": "guide",
       "camera_id": "guide-cam" }
   ]
@@ -6721,6 +6729,12 @@ each `{focuser_id, run_train_id, camera_id}`:
 - `train_id` unknown → tool error naming the train.
 - The train has no focusers → tool error naming the train (nothing
   to plan).
+- A guiding train whose terminal focuser an imaging train holds → tool
+  error naming the guiding train, the focuser and the imaging train:
+  *"guiding train 'guide' has no focuser of its own: its terminal
+  focuser 'main-focuser' is in train 'main', whose sweep focuses it"*.
+  Its guide path is focused by the imaging train's sweep, which moves
+  the focuser both paths share.
 
 Ungated: a read over the train model, like `get_train_info`.
 
@@ -9339,7 +9353,7 @@ services/rp/src/
     trains.rs           TrainModel: the derived optical-train coupling
                         model (§ Optical Trains) — graph validation +
                         the derivation queries (focuser-for-camera,
-                        AF sequence, invalidations, focal length)
+                        refocus plan, invalidations, focal length)
     test_support.rs     spawn_stub: the in-test Alpaca server the
                         device, supervisor, power, safety, cooling and
                         watch tests run against (§ I/O Abstractions)

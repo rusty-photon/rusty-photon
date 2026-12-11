@@ -36,17 +36,17 @@ Feature: Optical trains configuration
   obstruction — and the wavelengths of the filters whose entry carries
   one. The obstruction is a diameter: not negative, and smaller than
   the aperture when the train configures one.
-  get_refocus_plan returns the AF sequence a refocus of the train runs,
-  as a read: shared focusers upstream-first, each run in the train where
-  it is terminal, then the train's own focuser, a guiding-train step
-  last, plus whether a capture step moves a focuser the guiding train
+  get_refocus_plan returns the plan a refocus of the train walks, as a
+  read: the train's own terminal focuser, swept through the train's own
+  camera, plus whether that sweep moves a focuser the guiding train
   shares. An imaging train holds at most one focuser, the one its
   camera is focused with, and a train holding more is rejected naming
   it; only the guiding train may hold more. A focuser an imaging train
-  holds is focused through the imaging camera alone, the guide camera
-  taken as parfocal with it: it runs in that imaging train, so a guide
-  step appears only for a focuser the guiding train alone holds, and it
-  is captured through the guide camera. No train carries an auto_focus
+  holds is that train's to focus: a guiding train's plan is the guide
+  focuser behind it, and a guiding train whose only focuser the imaging
+  train holds has no focuser of its own, so its plan is an error naming
+  the imaging train, and a guiding.focus_watch on it is refused, since
+  nothing could answer its guide_focus_degraded. No train carries an auto_focus
   block — the focus-model provider focuses every train, from its own
   focus-model.json — so a block on any train is rejected naming the
   train and that file. Device-id addressing stays first-class.
@@ -164,10 +164,10 @@ Feature: Optical trains configuration
     Then the save is refused
     And the page reports the submitted values were rejected naming "equipment.optical_trains"
 
-  # main-helical moves the main camera's focus and not the guide
-  # camera's, so main-focuser, the guide path's only focuser, could not
-  # be focused through the main camera with the guide camera parfocal;
-  # and the main camera is focused with one focuser.
+  # main-helical would be a second focuser in the imaging train, with no
+  # camera to focus it through on its own: the main camera is focused
+  # with one focuser, and main-focuser, which the guide path shares, is
+  # the imaging train's, focused through the main camera.
   Scenario: An imaging train holding two focusers is rejected, naming the train
     Given a temp rp config with the reference roster and the optical trains:
       """
@@ -569,16 +569,18 @@ Feature: Optical trains configuration
   # --- get_refocus_plan ------------------------------------------------
   # The reference rig: main = [main-focuser, main-fw, falcon, main-cam],
   # guide = [main-focuser, guide-focuser, guide-cam]; main-focuser is
-  # terminal in main and a member of the guiding train.
+  # terminal in main and a member of the guiding train. A focuser an
+  # imaging train holds is that train's to focus, so a train's plan is
+  # its own terminal focuser alone, swept through its own camera.
 
-  Scenario: get_refocus_plan runs a shared focuser in the train where it is terminal, then the train's own
+  Scenario: get_refocus_plan on a guiding train is its own focuser behind the shared one
     Given a temp rp config with the reference optical trains
     And rp is started with that config file
     And an MCP client connected to rp
     When the MCP client calls "get_refocus_plan" with train "guide"
     Then the tool result at "/train_id" should be the JSON "guide"
-    And the tool result at "/guide_coupled" should be the JSON true
-    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam"}, {"focuser_id": "guide-focuser", "run_train_id": "guide", "camera_id": "guide-cam"}]
+    And the tool result at "/guide_coupled" should be the JSON false
+    And the tool result at "/steps" should be the JSON [{"focuser_id": "guide-focuser", "run_train_id": "guide", "camera_id": "guide-cam"}]
 
   Scenario: get_refocus_plan on the imaging train is its own focuser, guide-coupled through the shared one
     Given a temp rp config with the reference optical trains
@@ -588,10 +590,11 @@ Feature: Optical trains configuration
     Then the tool result at "/guide_coupled" should be the JSON true
     And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam"}]
 
-  # An unmotorised OAG behind the imaging focuser: focusing the imaging
-  # train focuses the guide path, so there is no guide step.
-  Scenario: get_refocus_plan on a guiding train with no focuser of its own is the imaging train's step
-    Given a temp rp config with the reference roster and the optical trains:
+  # An unmotorised OAG behind the imaging focuser: the guide path's only
+  # focuser is the imaging train's, which only the imaging train's sweep
+  # focuses, so the guiding train has nothing of its own to focus.
+  Scenario: get_refocus_plan on a guiding train with no focuser of its own is an error naming the imaging train
+    Given a temp rp config with the reference roster, no focus watch, and the optical trains:
       """
       [ { "id": "main",  "devices": ["main-focuser", "main-fw", "falcon", "main-cam"] },
         { "id": "guide", "purpose": "guiding", "devices": ["main-focuser", "guide-cam"] } ]
@@ -599,8 +602,19 @@ Feature: Optical trains configuration
     And rp is started with that config file
     And an MCP client connected to rp
     When the MCP client calls "get_refocus_plan" with train "guide"
-    Then the tool result at "/guide_coupled" should be the JSON true
-    And the tool result at "/steps" should be the JSON [{"focuser_id": "main-focuser", "run_train_id": "main", "camera_id": "main-cam"}]
+    Then the tool call should return an error
+    And the error message should contain "guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it"
+
+  # The watch's guide_focus_degraded asks for a focus of the guiding
+  # train, which get_refocus_plan refuses for a train with no focuser of
+  # its own: nothing could answer it.
+  Scenario: A focus watch on a guiding train with no focuser of its own is refused, naming why
+    Given a temp rp config with the reference optical trains
+    And rp is started with that config file
+    When I save rp's setup page after setting the file's "/equipment/optical_trains/1/devices" to the JSON ["main-focuser", "guide-cam"]
+    Then the save is refused
+    And the refusal at "equipment.mount.guiding.focus_watch" says "a focus watch needs a guiding train with a focuser of its own"
+    And the refusal at "equipment.mount.guiding.focus_watch" says "guiding train 'guide' has no focuser of its own: its terminal focuser 'main-focuser' is in train 'main', whose sweep focuses it"
 
   Scenario: get_refocus_plan on an unknown train is an error naming it
     Given a temp rp config with the reference optical trains

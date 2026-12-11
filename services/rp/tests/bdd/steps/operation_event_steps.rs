@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use cucumber::{given, then, when};
 
-use bdd_infra::rp_harness::{FocuserConfig, ReceivedEvent, WebhookReceiver};
+use bdd_infra::rp_harness::{FocuserConfig, OpticalTrainConfig, ReceivedEvent, WebhookReceiver};
 
 use crate::world::RpWorld;
 
@@ -53,6 +53,27 @@ async fn rp_with_mount_and_plugin(world: &mut RpWorld) {
 async fn rp_with_camera_and_plugin(world: &mut RpWorld) {
     crate::steps::tool_steps::ensure_omnisim(world).await;
     crate::steps::tool_steps::add_camera(world);
+    crate::steps::tool_steps::start_rp(world).await;
+}
+
+/// The camera ends an imaging train `main`, so its frames are the
+/// train's. A site lets a typed capture render the `{night_date}` of
+/// its directory.
+#[given("rp is running with a camera in an imaging train and the operation-event plugin")]
+async fn rp_with_camera_in_train_and_plugin(world: &mut RpWorld) {
+    crate::steps::tool_steps::ensure_omnisim(world).await;
+    crate::steps::tool_steps::add_camera(world);
+    world.site = Some((47.6062, -122.3321));
+    world.optical_trains.push(OpticalTrainConfig {
+        telescope: None,
+        aperture_mm: None,
+        obstruction_mm: None,
+        id: "main".to_string(),
+        purpose: Some("imaging".to_string()),
+        focal_length_mm: None,
+        default_position_angle_degrees: None,
+        devices: vec!["main-cam".to_string()],
+    });
     crate::steps::tool_steps::start_rp(world).await;
 }
 
@@ -120,6 +141,26 @@ async fn operator_captures(world: &mut RpWorld, duration_ms: i32, camera_id: Str
             serde_json::json!({
                 "camera_id": camera_id,
                 "duration": format!("{duration_ms}ms"),
+            }),
+        )
+        .await;
+}
+
+#[when(expr = "the operator captures a {int} ms {string} frame on camera {string}")]
+async fn operator_captures_typed(
+    world: &mut RpWorld,
+    duration_ms: i32,
+    frame_type: String,
+    camera_id: String,
+) {
+    let _ = world
+        .mcp()
+        .call_tool(
+            "capture",
+            serde_json::json!({
+                "camera_id": camera_id,
+                "duration": format!("{duration_ms}ms"),
+                "frame_type": frame_type,
             }),
         )
         .await;
@@ -266,6 +307,27 @@ async fn event_payload_includes(world: &mut RpWorld, event_type: String, field: 
     assert!(
         ev.payload.get(&field).is_some(),
         "'{event_type}' payload must include '{field}', got: {:?}",
+        ev.payload
+    );
+}
+
+/// A payload field's value, given as a JSON literal (`null`, `"main"`):
+/// a regex step, since a `{string}` cannot carry the quotes a JSON
+/// string needs (testing.md § 2.8).
+#[then(regex = r#"^the "([^"]+)" event payload at "([^"]+)" should be the JSON (.+)$"#)]
+async fn event_payload_at_is_json(
+    world: &mut RpWorld,
+    event_type: String,
+    pointer: String,
+    expected: String,
+) {
+    let expected: serde_json::Value =
+        serde_json::from_str(&expected).expect("the expected value must be JSON");
+    let ev = find_event(world, &event_type).await;
+    assert_eq!(
+        ev.payload.pointer(&pointer),
+        Some(&expected),
+        "'{event_type}' payload at {pointer}, payload: {:?}",
         ev.payload
     );
 }

@@ -8,7 +8,9 @@ Feature: Deep-sky workflow document
   get_next_target after every frame — on a target change it slews,
   optionally plate-solve-centers and auto-focuses, optionally starts
   guiding; on a filter change that keeps the target it focuses through
-  the new filter; then it captures one frame per pass, records it via
+  the new filter; after a meridian flip rp makes, it focuses the
+  imaging train again before imaging resumes, since the flip turns the
+  train over; then it captures one frame per pass, records it via
   record_exposure, and dithers on the dither_every cadence — ending at
   the max_frames budget, at dawn, or when every target's integration
   goal is met, stopping guiding, optionally parking, and warming the
@@ -20,7 +22,9 @@ Feature: Deep-sky workflow document
   its sweep for the imaging train configured to read the simulator's
   frames as starless. rp's guide_focus_degraded names the guiding
   train, and the document answers it with focus_train on that train,
-  which walks the train's refocus plan. Because the planner evaluates real ephemeris at
+  which sweeps the train's own focuser through the guide camera. The
+  refocus rules that read exposure_complete read the imaging train's
+  light frames alone. Because the planner evaluates real ephemeris at
   wall-clock now, every scenario computes its observing site to fit the
   clock: an equatorial site at the anti-solar longitude is always in
   deep astronomical night, and celestial-equator targets placed by hour
@@ -224,6 +228,32 @@ Feature: Deep-sky workflow document
     And at least 1 "exposure_complete" event should follow the first "meridian_flip_complete" on the stream
     And the simulated mount should report pier East
 
+  Scenario: A completed meridian flip focuses the imaging train before imaging resumes
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target 45 seconds east of the meridian
+    And the simulated mount matches the site and points at the first target
+    And rp's meridian flip watch reads every 1000 ms
+    And rp is running with a camera, a mount, a focuser, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration         | 2s    |
+      | max_frames                | 50    |
+      | focus                     | true  |
+      | refocus_every             | 0     |
+      | refocus_hfr_factor        | 0     |
+      | refocus_temperature_delta | 0     |
+      | centering                 | false |
+      | park_on_finish            | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # A flip turns the optical train over, which can shift its focus.
+    # The acquisition focuses once; the flip rule focuses again after
+    # rp reports the flip complete. The refocus rules are off, so
+    # nothing else focuses.
+    Then the run ends within 240 seconds
+    And the run should report "complete"
+    And the SSE stream should show exactly 1 "meridian_flip_complete" event
+    And the SSE stream should show exactly 2 "focus_started" events
+    And at least 1 "focus_started" event should follow the first "meridian_flip_complete" on the stream
+
   Scenario: A safety interruption pauses the session and the resumed run re-acquires the target
     Given a running Alpaca simulator
     And a safety monitor guards the session
@@ -315,29 +345,3 @@ Feature: Deep-sky workflow document
     And at least 1 "focus_started" event should follow the first "guide_focus_degraded" on the stream
     # The watch degrades once: its cooldown is 10 minutes.
     And the SSE stream should show exactly 1 "focus_started" events
-
-  Scenario: A degraded guide focus walks a guiding train whose only focuser the imaging train holds
-    Given a running Alpaca simulator
-    And an observing site where it is astronomical night with one planner target
-    And the simulated mount matches the site and points at the first target
-    And a stub guider in state "idle"
-    And the stub guider serves the HFD script "2.0,3.0"
-    And the stub guider has a focus watch of window 3 and poll interval "250ms"
-    And a guiding train "guide" sharing the imaging train's focuser
-    And rp is running with a camera, a mount, a focuser, and session-runner running the "deep_sky" workflow with parameters:
-      | exposure_duration      | 2s    |
-      | max_frames     | 8     |
-      | focus          | false |
-      | centering      | false |
-      | park_on_finish | false |
-      | guide          | true  |
-    And an SSE client is watching rp's event stream
-    When a run is started
-    Then the run ends within 240 seconds
-    # The guiding train's only focuser is the imaging train's, so its
-    # plan is that focuser's step through the imaging camera, and the
-    # document's focus_train on the guiding train walks it: rp's focus
-    # bracket emits a focus_started. focus is off, so no acquisition
-    # sweep runs.
-    And the SSE stream should show at least 1 "guide_focus_degraded" events
-    And at least 1 "focus_started" event should follow the first "guide_focus_degraded" on the stream

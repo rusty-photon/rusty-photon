@@ -1252,6 +1252,16 @@ const fn exposure_light(frame_type: Option<FrameType>) -> bool {
     !matches!(frame_type, Some(FrameType::Dark | FrameType::Bias))
 }
 
+/// One capture's `exposure` operation: the `operation_id` and start its
+/// started and ending envelopes share, and what the ending one names of
+/// the frame.
+struct ExposureOperation<'a> {
+    id: String,
+    started_at: DateTime<Utc>,
+    camera_id: &'a str,
+    frame_type: Option<FrameType>,
+}
+
 /// Write the frame geometry every exposure runs with, and return the
 /// binning the camera reports afterwards (rp.md § Capture Tool
 /// Details, "Binning").
@@ -2148,15 +2158,13 @@ impl McpHandler {
         let (document_id, uuid8) = new_document_ids();
         let mut image_path = self.flat_frame_path(&uuid8);
 
-        let operation_id = Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
-        self.emit_exposure_started(
-            &operation_id,
-            started_at,
+        let exposure = ExposureOperation {
+            id: Uuid::new_v4().to_string(),
+            started_at: chrono::Utc::now(),
             camera_id,
-            duration,
-            readout_time_estimate,
-        );
+            frame_type: req.frame_type,
+        };
+        self.emit_exposure_started(&exposure, duration, readout_time_estimate);
 
         // Run the exposure body (start → poll → download → write FITS →
         // persist) inside one future so the public method emits exactly
@@ -2192,7 +2200,7 @@ impl McpHandler {
                 return Err(e.into_message());
             }
             let window = ExposureWindow {
-                requested: started_at,
+                requested: exposure.started_at,
                 start_returned: start_returned_at,
                 ready: chrono::Utc::now(),
             };
@@ -2243,13 +2251,7 @@ impl McpHandler {
         }
         .await;
 
-        self.emit_exposure_outcome(
-            &operation_id,
-            started_at,
-            &capture_result,
-            &document_id,
-            &image_path,
-        );
+        self.emit_exposure_outcome(&exposure, &capture_result, &document_id, &image_path);
         capture_result.map(|()| (image_path, document_id))
     }
 
@@ -2447,9 +2449,7 @@ impl McpHandler {
     /// deadlines.
     fn emit_exposure_started(
         &self,
-        operation_id: &str,
-        started_at: chrono::DateTime<chrono::Utc>,
-        camera_id: &str,
+        exposure: &ExposureOperation<'_>,
         duration: Duration,
         readout_time_estimate: Duration,
     ) {
@@ -2457,10 +2457,10 @@ impl McpHandler {
         self.event_bus.emit_operation(
             EventEnvelope::started(
                 "exposure",
-                operation_id,
-                started_at,
+                &exposure.id,
+                exposure.started_at,
                 serde_json::json!({
-                    "camera_id": camera_id,
+                    "camera_id": exposure.camera_id,
                     "duration": humantime::format_duration(duration).to_string(),
                 }),
             )
@@ -2470,11 +2470,14 @@ impl McpHandler {
 
     /// Mirror the `exposure` started envelope with exactly one of
     /// `exposure_complete` / `exposure_failed` under the shared
-    /// `operation_id`.
+    /// `operation_id`. `exposure_complete` names the train the camera
+    /// ends (`null` for a camera outside every train) and the capture's
+    /// `frame_type` (`null` for an untyped capture), so a subscriber
+    /// tells a train's light frames from a focus sweep's, a centring
+    /// solve's or the guide camera's (rp.md § Events).
     fn emit_exposure_outcome(
         &self,
-        operation_id: &str,
-        started_at: chrono::DateTime<chrono::Utc>,
+        exposure: &ExposureOperation<'_>,
         capture_result: &std::result::Result<(), String>,
         document_id: &str,
         image_path: &str,
@@ -2482,17 +2485,22 @@ impl McpHandler {
         match capture_result {
             Ok(()) => self.event_bus.emit_operation(EventEnvelope::complete(
                 "exposure",
-                operation_id,
-                started_at,
+                &exposure.id,
+                exposure.started_at,
                 serde_json::json!({
                     "document_id": document_id,
                     "file_path": image_path,
+                    "train_id": self
+                        .trains
+                        .train_for_camera(exposure.camera_id)
+                        .map(|train| train.id.as_str()),
+                    "frame_type": exposure.frame_type,
                 }),
             )),
             Err(e) => self.event_bus.emit_operation(EventEnvelope::failed(
                 "exposure",
-                operation_id,
-                started_at,
+                &exposure.id,
+                exposure.started_at,
                 e,
             )),
         }

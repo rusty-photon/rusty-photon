@@ -65,6 +65,8 @@ camera, the guide camera taken as parfocal with it; a guide path with
 no focuser of its own gets no sweep of its own; shared focusers run
 upstream first, the guiding train's own focuser last. Only the
 transport rules, 7 and 8, change: every step captures through `rp`.
+D7 replaces the order of a guiding train's walk: it sweeps its own
+focuser alone.
 
 ### D2 — `focus_train` always walks the train's refocus plan, and `shared` goes
 
@@ -81,12 +83,13 @@ training run and in-session focus that it drew.
   focuser with the imaging train (pier1's `[zwo-eaf, scops-oag, guide
   camera]`) gets the shared focuser swept through the main camera, then
   its own through the guide camera. Every call on it pays for both
-  sweeps, a direct one included.
+  sweeps, a direct one included. D7 replaces this bullet.
 - **A guiding train with no focuser of its own** (rig2's guide path
   behind the FocusLynx) gets its plan's one step, the shared focuser
   swept through the imaging camera. A call on it is no longer refused:
   it focuses the guide path the only way the path can be focused, so a
-  client need not know the topology to ask for focus.
+  client need not know the topology to ask for focus. D7 replaces this
+  bullet.
 - **A guiding train that shares nothing** (a separate guide scope with
   its own focuser) gets its own focuser swept through the guide camera.
 
@@ -239,6 +242,7 @@ holds a step run in an imaging train, it records the result's `hfr` as
 `session.last_focus_temperature`, and resets
 `session.frames_since_focus`, as the imaging train's own rules do. A
 walk with no such step moved no imaging focuser and records nothing.
+D7 replaces this paragraph.
 
 A failed call can leave guiding stopped: the re-centre or the restart
 failed, or the call was cancelled after the stop. The Guide Focus Watch
@@ -249,6 +253,32 @@ does not guide, sets `session.reacquire`, as `reacquire-on-guider-stop`
 does for a guider that stopped by itself: the next pass acquires the
 target again from the slew, and its `start_guiding` ends in a settled
 run or, after its three attempts, in a failed session.
+
+### D7 — A guiding train focuses only its own focuser
+
+Settled by the owner on 2026-12-10; it replaces D1's order of a
+guiding train's walk, D2's two bullets on guiding trains that share a
+focuser with the imaging train, and D6's paragraph on what the guide
+refocus records.
+
+A focuser an imaging train holds is that train's to focus: `rp`'s
+refocus plan is a train's own terminal focuser alone, captured through
+its own camera.
+
+- **A guiding train with a focuser of its own behind a shared one**
+  (pier1's `[zwo-eaf, scops-oag, guide camera]`) gets that focuser
+  swept through the guide camera, and nothing else. The shared focuser
+  is left to the imaging train's own runs, so a guide refocus never
+  refocuses the imaging train, and a meridian flip's focus of the
+  imaging train followed by a guide refocus put off for the flip sweeps
+  the shared focuser once.
+- **A guiding train with no focuser of its own** (rig2's guide path
+  behind the FocusLynx) has no plan: `get_refocus_plan` refuses it,
+  naming the imaging train whose sweep focuses it, and `rp` refuses a
+  `guiding.focus_watch` on such a train at load, since nothing could
+  answer its `guide_focus_degraded`.
+- `deep_sky.json`'s guide refocus records nothing: its walk moves no
+  imaging focuser.
 
 ## Slices
 
@@ -261,7 +291,7 @@ design first, BDD second, code third.
 | U2 | `focus-model`: every call walks the plan; the guide step captures through the guide camera, guiding stopped before it, the field re-centred and guiding started after it, all under the run's lease (D1–D4), the lease of [train-leases.md](train-leases.md), so U2 follows its L2; the registration's `requires_tools` and gate map, and `bdd-infra`'s registration, lose `auto_focus` and gain `stop_guiding`, `start_guiding` and `center_on_target`, and their gate maps leave `focus_train` and `determine_filter_offsets` gated (D3, D5). Before a U2 build is installed on a rig, its `plugins[]` entry for focus-model drops the `"none"` gate of those two tools, since the U2 provider is the one that stops guiding and re-centres. Until U3 lands, `deep_sky.json` still sends `shared: true`, so U2's `focus_train` accepts a `shared` argument and ignores it, and U3 removes that acceptance with the document's last `shared` | Merged 2026-12-05: [U2](https://github.com/rusty-photon/rusty-photon/pull/2051) |
 | U3 | `session-runner` (with or after train-leases L3, whose lease id every `focus_train` carries): the DSL accepts a `$expr` one level inside an object argument, and catalog validation checks such an object by its literal members; `deep_sky.json`'s `guide-af-on-degraded` calls `focus_train` clear of the meridian flip (`focus_flip_clearance`), and one it puts off runs at the next start of guiding, the flip's or an acquisition's; every `focus_train` passes `center`, `refocus-on-escalation` retires (D6); focus-model's `focus_train` stops accepting `shared` | Merged 2026-12-05: [U3](https://github.com/rusty-photon/rusty-photon/pull/2055) |
 | U4 | `rp`: `auto_focus`, the guiding train's `auto_focus` block, the `guide` metric and the watch's escalation retire; the refocus plan's guide-train step names the guide camera (D1, D5). The focus bracket's events carry `train_id`; the Guide Focus Watch holds its baseline through a stop of guiding inside a focus of the guiding train, re-arms on its `focus_complete`, on its cancelled `focus_failed` (the event gains `cancelled`) re-arms, and on any other `focus_failed` keeps the baseline, closes the episode and restarts the cooldown, so a focus still degraded is answered again after the cooldown. Before a U4 build is installed on a rig, its `rp` config drops the guiding train's `auto_focus` block and `focus_watch.escalation_deadline` (both refused at load), the block's `step_size` and `half_width` carried into `focus-model.json`'s `trains.<guide>` where the guiding train's optics leave the provider no derived sweep (not `frames_per_step`: the block's counts guider frames, focus-model's counts captures, so it stays at focus-model's default of 1), and its `plugins[]` entry for focus-model drops `auto_focus` | In progress |
-| U5 | On sky: a guide refocus on pier1, the EAF through the main camera and the Scops OAG's focuser through the guide camera, guiding stopped, the field re-centred and guiding started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |
+| U5 | On sky: a guide refocus on pier1, the Scops OAG's focuser through the guide camera (D7), guiding stopped, the field re-centred and guiding started again; recorded under [`docs/validation/`](../validation/README.md). It is the guide-focus walk of the native guider's stage G5, run with this plan's method | Not started |
 
 U2 lands after train-leases L2, since its walk spans trains and outlasts today's lease. U2 lands before U3 and U3 before U4, so no build has a night document
 calling a tool `rp` no longer serves. U5 needs pier1 at G5.
