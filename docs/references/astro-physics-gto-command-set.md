@@ -153,9 +153,9 @@ the P02 line adds digits to long format.
   `HH:MM:SS#`, is on record for one read: an uninitialized VCP4-P02-22
   that has received a `:U#` answers `:GR#` with `00:00:00#` while the
   same batch answers `:GS#` with `22:03:06.66#` (rig2 after a power-up,
-  APCC's log, 2026-11-29; the AP1100, 2026-12-11; § Verified on each
-  controller); before any `:U#` it answers `00:00.0#` beside high-precision
-  reads, so the precision of a reply belongs to the field, not the port. The same batch answers `:GH#` and `:Gh#` with `0:00.0#`,
+  APCC's log, 2026-11-29; the AP1100's reads after its `:U#` agree,
+  2026-12-11; § Verified on each controller); before any `:U#` it
+  answers `00:00.0#` beside high-precision reads, so the precision of a reply belongs to the field, not the port. The same batch answers `:GH#` and `:Gh#` with `0:00.0#`,
   one hour digit, and `:HDG#` with `+239*21:18.4#`, three signed degree
   digits. A parser takes one or two hour digits and the whole-seconds
   form.
@@ -437,10 +437,11 @@ directly is published. The sources:
   in the short format FindMounts compares against, on a port whose other
   reads answer long, `:GD#` `+90*00:00#`, `:GH#` `0:00.0#`, and `:GC#`
   `1/1/0#` where VCP4-P02-22 reads `0/0/0#`. Its `:GOS#` reads
-  `P00000000O0000#`: parked, the tracking and rate fields `0`. So on this
-  firmware a second short `:GR#` after `:U#` is the uninitialized right
-  ascension, not a short port; `ap-mount`'s open tells the two apart by
-  the declination it reads next ([its design, § Start](../services/ap-mount.md#start)).
+  `P00000000O0000#`: parked, the tracking and rate fields `0`. No `:U#`
+  was sent, so whether its `:GR#` stays short after one is not on
+  record; a short `:GR#` beside a long `:GD#` is the controller's, not a
+  short port's, and `ap-mount`'s open tells the two apart by the
+  declination it reads next ([its design, § Start](../services/ap-mount.md#start)).
 - **The AP1100's VCP4-P02-22, powered up and not initialized**
   ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md),
   2026-12-11): the same `00:00.0#` beside a long `+90*00:00#` until the

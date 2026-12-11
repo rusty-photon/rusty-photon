@@ -342,7 +342,8 @@ releases a session on it.
      driver sends it only when a reply shows the port short, and never
      twice on one connection. A second short reply fails the open only
      when the `:GD#` read next is short too: VCP4-P02-08 answers its
-     uninitialized right ascension short whatever its port's format
+     uninitialized right ascension short beside a long `:GD#`, and
+     whether it stays short after `:U#` is not on record
      ([the command set § GTOCP4, VCP4-P02-08](../references/astro-physics-gto-command-set.md#gtocp4-vcp4-p02-08-the-ap1100-uninitialized)),
      so a long `:GD#` shows the short reply to be the controller's, not
      the port's, and the open goes on. On that firmware the first short
@@ -648,8 +649,10 @@ date half at every handshake and at each slow read, which reads `:GC#`.
 
 The signature is narrowed, to right ascension 0 as well, to an
 hour-angle read, or to a `:GOS#` field, only on a further capture: A6's
-power cut of a tracking mount, the AP1100's first power-up at A7. Until
-then the simulator's uninitialized state answers with the power-up
+power cut of a tracking mount. The AP1100's first power-up on
+VCP4-P02-22 at A7 reads parked, as rig2's does
+([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md)),
+so it narrows nothing. Until then the simulator's uninitialized state answers with the power-up
 capture's replies, its right ascension once tracking stops is modelled
 both ways, and no unattended night depends on that.
 
@@ -1858,8 +1861,8 @@ measures the rate it gets, and a rate the driver set would be one more
 thing a connect could change. [CMD] gives 0.5× as the power-up default;
 [CP3REV] (Rev T) and the APCC Help File give 1.0×, and rig2's VCP4-P02-22
 reads 1.0× at its power-up (its status's seventh character `2`, the
-capture of [§ The signature](#the-signature)); A7 records another
-controller's.
+capture of [§ The signature](#the-signature)), and so does the AP1100's
+([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md)).
 
 ## PEM
 
@@ -2949,7 +2952,6 @@ Facts the design states a behaviour for without having them on record:
 | The reply of `:Sh` (provisionally `1`) | Park | A6 |
 | That `:PO#` starts tracking; that a quit ends a park and keeps the pointing; what a quit does to tracking after an aborted slew; what `:RT9#` and `:pP#` do to a parked mount | Unpark, the resume, the abort, the parked gate | A6 |
 | Pulses longer than 999 ms; the length a chain delivers; pulses on both axes at once | Pulses | A6 |
-| The guide rate after a power-up of another controller than rig2's (rig2's VCP4-P02-22 powers up at 1.0×) | Guide rates | A7 |
 
 ## Open items
 

@@ -122,14 +122,15 @@ pub fn power_up_date() -> Vec<u8> {
     read_reply(POWER_UP, Read::Date, 0)
 }
 
-/// The AP1100's uninitialized `:GR#`: `00:00.0#`, short whatever its
-/// port's format.
+/// The uninitialized `:GR#` of VCP4-P02-08, the AP1100's firmware before
+/// its upgrade: `00:00.0#`, short beside a long `:GD#`, and short after
+/// `:U#` here since no reply after one is on record.
 #[must_use]
 pub fn ap1100_right_ascension() -> Vec<u8> {
     read_reply(AP1100, Read::RightAscension, 0)
 }
 
-/// The AP1100's `:GC#` before a date is written: `1/1/0#`.
+/// VCP4-P02-08's `:GC#` before a date is written: `1/1/0#`.
 #[must_use]
 pub fn ap1100_date() -> Vec<u8> {
     read_reply(AP1100, Read::Date, 0)
