@@ -279,6 +279,13 @@ its own camera.
   answer its `guide_focus_degraded`.
 - `deep_sky.json`'s guide refocus records nothing: its walk moves no
   imaging focuser.
+- `rp`'s Guide Focus Watch does not re-arm on the imaging train's focus
+  of the shared focuser: it keeps its baseline and judges only the
+  guide frames measured after that focus. The focus moves the guide
+  path by what the imaging camera needs — a filter's offset, a sag
+  behind the pick-off, a drift the guide focuser had already taken up
+  — and a re-arm would take the guide path it left soft as the new
+  reference. Settled by the owner on 2026-12-10, after D7.
 
 ## Slices
 

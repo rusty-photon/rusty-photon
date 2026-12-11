@@ -209,8 +209,11 @@ asks for focus without knowing it:
   and nothing else: the shared focuser is the imaging train's, and
   only the imaging train's runs move it. The sweep focuses the guide
   path for wherever the imaging train's last run left the shared
-  focuser; when the imaging train refocuses, the guide focus moves
-  with it, and `rp`'s Guide Focus Watch re-arms on that run
+  focuser. When the imaging train refocuses, the guide focus moves
+  with it, by what the imaging camera needs; `rp`'s Guide Focus Watch
+  keeps its baseline across that run and judges the guide frames
+  measured after it, so a guide path the run left soft is answered by
+  another sweep of the guide focuser
   ([rp.md § Guide Focus Watch](rp.md#guide-focus-watch)).
 - **A guiding train with no focuser of its own**, behind a focuser the
   imaging train holds, has no plan: `rp` refuses it, naming the
