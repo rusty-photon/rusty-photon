@@ -66,7 +66,8 @@ a slew makes it longer than an exposure, as a real slew is.
 | `Gain`, `Offset` | Kept and reported, 0 to 1,000; they change nothing in the frame |
 | `CanAbortExposure` | `camera.can_abort_exposure` |
 | `ExposureMin`, `ExposureMax` | 1 ms and one hour |
-| `StartExposure` | Renders the frame and keeps it. Refused for a dark frame (`Light` false), for a duration outside `ExposureMin` to `ExposureMax`, while an exposure is in progress or the last one reads out, and for a region that leaves the binned sensor. A frame scripted never to come holds no start up. A start that fails as scripted drops the last frame |
+| `HasShutter` | False |
+| `StartExposure` | Renders the frame and keeps it, whatever `Light` asks: the camera has no shutter, and ASCOM has a camera whose `HasShutter` is false ignore `Light`. Refused for a duration outside `ExposureMin` to `ExposureMax`, while an exposure is in progress or the last one reads out, and for a region that leaves the binned sensor. A frame scripted never to come holds no start up. A start that fails as scripted drops the last frame |
 | `ImageReady` | True from `camera.readout` after the exposure's end until the next `StartExposure` |
 | `ImageArray` | The frame as 16-bit values, the region cut from the binned sensor |
 | `AbortExposure` | Drops the exposure in progress or reading out, or one whose image never comes, and does nothing when the camera is idle. With `camera.can_abort_exposure` false it is refused with `NOT_IMPLEMENTED` |
@@ -118,9 +119,9 @@ what they were asked:
   driver with another sensor does.
 - **A covered camera.** `set_covered` covers or uncovers the simulated
   sensor ([guide-simulator.md § The image](guide-simulator.md#the-image)):
-  a frame started while it is covered is a dark. The camera still takes
-  only exposures with `Light` true, as a camera with no shutter takes
-  its darks.
+  a frame started while it is covered is a dark, and one started while
+  it is uncovered is lit, whatever `Light` asked for: a camera with no
+  shutter takes its darks covered.
 - **The mount.** `slew` moves the pointing over a duration and ends on a
   pier side; `park`, `set_tracking` and `set_can_pulse_guide` change
   what the mount check reads; `set_rate_factors` makes pulses move the
@@ -130,8 +131,8 @@ what they were asked:
 - **What was asked.** `pulses` lists every pulse the mount accepted, with
   its direction, its duration and the simulated time it started.
   `exposures` lists every exposure the camera started, with its
-  duration, binning, region, gain and offset, and the truth of its
-  frame, in the simulated sensor's pixels: unbinned and over the full
+  duration, binning, region, gain and offset, the `Light` it was
+  started with, and the truth of its frame, in the simulated sensor's pixels: unbinned and over the full
   sensor, whatever the binning and the region the frame was served at.
   A scenario pairs the frames the guider measured with their truths by
   the records' order: a camera that loops starts its next exposure as

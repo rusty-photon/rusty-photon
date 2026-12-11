@@ -412,16 +412,25 @@ async fn a_covered_camera_exposes_darks_with_light_true_until_it_is_uncovered() 
 }
 
 #[tokio::test]
-async fn a_dark_frame_and_an_exposure_out_of_range_are_refused() {
+async fn the_camera_has_no_shutter_so_an_uncovered_exposure_with_light_false_is_lit() {
+    let (devices, camera, _mount) = connected().await;
+    assert!(!camera.has_shutter().await.unwrap());
+    camera
+        .start_exposure(Duration::from_millis(200), false)
+        .await
+        .unwrap();
+    wait_ready(&*camera).await;
+    let image = camera.image_array().await.unwrap();
+    let brightest = image.iter().copied().max().unwrap();
+    assert!(brightest > 1_000, "the frame holds {brightest} ADU");
+    frame(&*camera, Duration::from_millis(200)).await;
+    let lights: Vec<bool> = devices.exposures().iter().map(|e| e.light).collect();
+    assert_eq!(lights, [false, true]);
+}
+
+#[tokio::test]
+async fn an_exposure_out_of_range_is_refused() {
     let (_devices, camera, _mount) = connected().await;
-    assert_eq!(
-        code(
-            camera
-                .start_exposure(Duration::from_millis(20), false)
-                .await
-        ),
-        ASCOMErrorCode::INVALID_VALUE
-    );
     assert_eq!(
         code(
             camera

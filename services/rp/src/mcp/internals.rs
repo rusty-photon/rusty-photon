@@ -1244,6 +1244,14 @@ pub(crate) struct CaptureRequest<'a> {
     pub(crate) lease_id: Option<&'a str>,
 }
 
+/// The `Light` a capture starts its exposure with: false for a `Dark` or
+/// a `Bias`, so a camera with a mechanical shutter keeps it closed, and
+/// true for a `Light`, a `Flat` and an untyped capture (rp.md § Capture
+/// Tool Details, "Shutter").
+const fn exposure_light(frame_type: Option<FrameType>) -> bool {
+    !matches!(frame_type, Some(FrameType::Dark | FrameType::Bias))
+}
+
 /// Write the frame geometry every exposure runs with, and return the
 /// binning the camera reports afterwards (rp.md § Capture Tool
 /// Details, "Binning").
@@ -2156,7 +2164,7 @@ impl McpHandler {
         // `exposure_started` above, under a shared `operation_id`. `?`
         // and early `return Err` inside resolve to this block's Result.
         let capture_result: std::result::Result<(), String> = async {
-            cam.start_exposure(duration, true)
+            cam.start_exposure(duration, exposure_light(req.frame_type))
                 .await
                 .map_err(|e| format!("failed to start exposure: {e}"))?;
             // rp's own reading of the exposure start — what bounds, and
@@ -4626,6 +4634,19 @@ mod tests {
         DateTime::parse_from_rfc3339(rfc3339)
             .unwrap()
             .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn a_dark_and_a_bias_start_with_light_false_and_every_other_capture_with_light_true() {
+        for (frame_type, light) in [
+            (Some(FrameType::Dark), false),
+            (Some(FrameType::Bias), false),
+            (Some(FrameType::Light), true),
+            (Some(FrameType::Flat), true),
+            (None, true),
+        ] {
+            assert_eq!(exposure_light(frame_type), light, "{frame_type:?}");
+        }
     }
 
     const REQUESTED: &str = "2026-03-02T01:15:00.000Z";

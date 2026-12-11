@@ -147,6 +147,9 @@ pub struct ExposureRecord {
     pub gain: i32,
     /// `Offset` when it started.
     pub offset: i32,
+    /// The `Light` it was started with. The camera has no shutter and
+    /// renders the frame the same either way.
+    pub light: bool,
     /// What its frame shows, in the simulated sensor's pixels: unbinned
     /// and over the full sensor, whatever the binning and the region the
     /// frame was served at.

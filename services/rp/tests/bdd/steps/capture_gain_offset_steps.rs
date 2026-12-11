@@ -32,7 +32,9 @@ fn devices_config() -> DevicesConfig {
     }
 }
 
-const fn sim_devices(world: &RpWorld) -> &SimDevices {
+/// The simulated devices the scenario started; panics in a scenario
+/// that started none.
+pub const fn sim_devices(world: &RpWorld) -> &SimDevices {
     world
         .sim_devices
         .as_ref()
@@ -45,6 +47,13 @@ const fn sim_devices(world: &RpWorld) -> &SimDevices {
 
 #[given("rp is running with the simulated camera")]
 async fn rp_with_the_simulated_camera(world: &mut RpWorld) {
+    add_the_simulated_camera(world).await;
+    start_rp(world).await;
+}
+
+/// Start the simulated devices and put their camera in rp's roster as
+/// `sim-cam`. rp is not started.
+pub async fn add_the_simulated_camera(world: &mut RpWorld) {
     let sim = SimDevices::start(devices_config())
         .await
         .expect("start the simulated devices");
@@ -55,7 +64,6 @@ async fn rp_with_the_simulated_camera(world: &mut RpWorld) {
         cooler_targets_c: Vec::new(),
     });
     world.sim_devices = Some(sim);
-    start_rp(world).await;
 }
 
 #[given(

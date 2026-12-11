@@ -7,6 +7,7 @@ pub mod capture_concurrency_steps;
 pub mod capture_fits_header_steps;
 pub mod capture_gain_offset_steps;
 pub mod capture_rig_state_steps;
+pub mod capture_shutter_steps;
 pub mod capture_target_linkage_steps;
 pub mod catalog_steps;
 pub mod center_on_target_steps;
