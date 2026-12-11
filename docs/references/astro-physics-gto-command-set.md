@@ -440,6 +440,11 @@ directly is published. The sources:
   firmware a second short `:GR#` after `:U#` is the uninitialized right
   ascension, not a short port; `ap-mount`'s open tells the two apart by
   the declination it reads next ([its design, § Start](../services/ap-mount.md#start)).
+- **The AP1100's VCP4-P02-22, powered up and not initialized**
+  ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md),
+  2026-12-11): the same `00:00.0#` beside a long `+90*00:00#` until the
+  controller receives a `:U#`, and `00:00:00#` after it, on every
+  network path; `:GC#` `0/0/0#`.
 
 How near the pole
 an initialized mount reads as the signature depends on the declination's
@@ -486,10 +491,13 @@ seconds up to `60`, or truncates:
    so its decoders see the same bytes over TCP and serial.
 7. **The reply precision depends on the port's history.** `:U#` acts
    once per port and cannot be undone. rig2's HTTP interface answers in
-   long format before anything in the G7a record sends `:U#`; whether
-   the HTTP interface is a port of its own, and whether a new TCP
-   connection starts a new port in short format, are not recorded.
-   Parse every precision, and compare positions as values, not strings.
+   long format before anything in the G7a record sends `:U#`, and a
+   fresh TCP connection to rig2's or the AP1100's VCP4-P02-22 answers
+   long too. On the AP1100's, one `:U#` on a TCP connection turns the
+   uninitialized `:GR#` long on new TCP connections and over HTTP
+   ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md)),
+   so the controller's network paths share one port. Parse every
+   precision, and compare positions as values, not strings.
 8. **`:GC#`'s separator.** [CMD] and INDIGO's table give `MM:DD:YY#`;
    rig2 answers `MM/DD/YY#`. Month and day may have one digit.
 9. **Two-digit years** wrap at 97.
@@ -641,12 +649,14 @@ Auto-Park, with no other client:
   VCP4-P02-22 at its power-up: parked, the RA tracking field `2` beside
   the parked state, guide rate 1.0×, centering rate 400–600×, slew rate
   1200×, PEM off.
-- `:GR#` `00:00.0#` in short format on a new connection, and
-  `00:00:00#` after `:U#` on it: on this firmware the uninitialized
-  right ascension follows the port's format, which rig2's `00:00:00#`
-  after APCC's `:U#` agrees with, where VCP4-P02-08 answers short
-  whatever the format. `:GD#` `+90*00:00#` either way; `:GH#` and `:Gh#`
-  `0:00.0#`; `:pS#` `West#`.
+- `:GR#` `00:00.0#`, short, on a connection whose other reads answer
+  long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#` and `:GL#` in high
+  precision), until the controller receives a `:U#`; after one `:U#`,
+  `00:00:00#` on that connection, on new TCP connections and over HTTP,
+  until the power is cycled. rig2's `00:00:00#` in APCC's log follows
+  APCC's `:U#`. Whether VCP4-P02-08's short `:GR#` turns long after
+  `:U#` is not on record. `:GD#` `+90*00:00#` either way; `:GH#` and
+  `:Gh#` `0:00.0#`; `:pS#` `West#`.
 - `:GC#` `0/0/0#`, the date not set, as on rig2's VCP4-P02-22; `:GL#`
   the controller's own running clock; `:Gt#` `+00*00:00.0#`, `:Gg#`
   `+89*25:00.1#` and `:GG#` `08:00:00.00#`: the latitude reads 0 where
@@ -656,7 +666,7 @@ Auto-Park, with no other client:
   and `:L^D#` `2#`; `:AI#` `14.0#`; `:ITP#` and `:IUP#` `23#`.
 - Over TCP and UDP every reply is followed by a line feed; over HTTP
   every body ends `#\x0a\x0d\x0a`. The three paths answer the same but
-  for the clocks.
+  for the clocks and the reads computed from them.
 
 ### The AP1100's controller
 

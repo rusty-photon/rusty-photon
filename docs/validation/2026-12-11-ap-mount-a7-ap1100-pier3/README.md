@@ -2,9 +2,8 @@
 
 > **Reads only, and one format switch.** The probes sent reads, `#`
 > (which clears the controller's input buffer) and, at the owner's word,
-> one `:U#`, which makes the port it arrives on answer in long format
-> until the controller's power is cycled and changes nothing about the
-> mount. Nothing set, stopped, moved, parked or synced the mount, and no
+> one `:U#`, which selects long format for the port it arrives on until
+> the controller's power is cycled and changes nothing about the mount. Nothing set, stopped, moved, parked or synced the mount, and no
 > other client was connected to it.
 
 Stage A7 of [the plan](../../plans/astro-physics-mount.md#staging)
@@ -34,7 +33,7 @@ their output.
 | Mount | Astro-Physics 1100GTO, GTOCP4 controller `CP4-1284` (`:G^N#` reads `1284`), firmware `VCP4-P02-22` (`:V#` over each path), powered up after the upgrade and not initialized, parked by Auto-Park. No APCC, AP V2 driver or `rusty-photon` service is connected to it |
 | Links | TCP port 23, UDP port 23 and HTTP port 80 on the controller's wired Ethernet. The controller's USB port is not cabled |
 | Tools | rig2's A0 probe, [ap-gto-probe.ps1](../2026-12-01-ap-mount-a0-mach1-gto-rig2/ap-gto-probe.ps1) (SHA-256 `03b5a4fe…8a56fa`, which each `run.log` names), with its [test-fakes.ps1](../2026-12-01-ap-mount-a0-mach1-gto-rig2/test-fakes.ps1) (`8c6400a5…d0281`); and the 2026-12-08 record's [probe-tcp.py](../2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/probe-tcp.py) (`9994f3bd…b1327d7a`), which adds the reads the 2022 command language gives beyond the probe's list. Each runs as committed; no driver |
-| Time | 2026-12-11, rig time (UTC−8): the snapshot at 14:38:07–14:38:40, `probe-tcp.py` at 14:39:30, the long-format run at 14:45:00–14:45:21 |
+| Time | 2026-12-11, rig time (UTC−8): the snapshot at 14:38:07–14:38:40, `probe-tcp.py` at 14:39:30, the long-format run at 14:45:00–14:45:21, `after-u.py` at 15:05:22 |
 
 ## Procedure
 
@@ -60,6 +59,13 @@ their output.
    powershell -NoProfile -ExecutionPolicy Bypass -File .\ap-gto-probe.ps1 -TcpHost <mount> -AllowLongFormatSwitch -ControllerNote "the AP1100 GTO" -Note "uninitialized after the firmware upgrade, no APCC, with the long-format switch" -RecordPath docs/validation/2026-12-11-ap-mount-a7-ap1100-pier3 -OutDir .\a7-uswitch
    ```
 
+7. From the Linux host, [after-u.py](after-u.py): `:GR#`, `:GD#` and
+   `:GS#` each on a new TCP connection, the same three and `:V#` on one
+   connection, and `:GR#` over HTTP, which shows whether step 6's `:U#`
+   holds beyond its connection. Its output is [after-u.txt](after-u.txt).
+   The script is kept as run but for the controller's address, which it
+   now takes as its argument.
+
 ## Outputs
 
 | Folder or file | What it is |
@@ -67,6 +73,7 @@ their output.
 | [snapshot/](snapshot/) | Step 4: `run.log`, `exchanges.tsv` and a `.replies` file per path, in the formats [the A0 record § Outputs](../2026-12-01-ap-mount-a0-mach1-gto-rig2/README.md#outputs) gives |
 | [tcp.txt](tcp.txt) | Step 5's output |
 | [long-format-switch/](long-format-switch/) | Step 6: the same three files for one path, two snapshots |
+| [after-u.txt](after-u.txt) | Step 7's output |
 
 The probe names its `.replies` files `<date>-rig2-<state>-<path>`, and
 their `source:` lines name the record's folder without the subfolder they
@@ -77,7 +84,8 @@ state `uninitialized`, which the replies show.
 ## What the replies show
 
 The three paths answer the same but for the clocks, which run between
-the reads, and one tenth of an arcsecond of the computed altitude.
+the reads, and one tenth of an arcsecond of the altitude computed from
+them.
 
 | Read | Reply | What it shows |
 |---|---|---|
@@ -85,7 +93,7 @@ the reads, and one tenth of an arcsecond of the computed altitude.
 | `:G^N#` | `1284#` | The controller's serial number |
 | `:GOS#` | `P29000232O000039#` | Sixteen characters, as rig2's VCP4-P02-22 reads at its power-up (`P29000272O000039#`): parked by Auto-Park, the RA tracking field `2` (sidereal) beside the parked state, as rig2's, no Dec motion, **guide rate 1.0×**, the GTOCP4's power-up default by the 2022 command language, centering rate 400–600× (rig2's read 1.0×), slew rate 1200×, PEM off, no fault. VCP4-P02-08 read fourteen (`P00000000O0000#`) |
 | `:GR#`, `:GD#` | `00:00.0#`, `+90*00:00#` | The uninitialized signature; the right ascension in the short form on a new connection |
-| `:GR#` after `:U#` | `00:00:00#` | **Long, whole seconds**: on VCP4-P02-22 the uninitialized right ascension follows the port's format, as rig2's `00:00:00#` after APCC's `:U#` reads. VCP4-P02-08 answers short whatever the port's format. `:GD#` reads `+90*00:00#` either way, and `:U#` answers nothing |
+| `:GR#` after `:U#` | `00:00:00#` | **Long, whole seconds**, on that connection and, 20 minutes later, on new TCP connections and over HTTP (step 7): one `:U#` holds for the controller's network paths until its power is cycled, as rig2's `00:00:00#` after APCC's `:U#` reads. Before it, the connection's other reads already answer long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#` in high precision): only the uninitialized `:GR#` is short. Whether VCP4-P02-08's turns long after `:U#` is not on record. `:GD#` reads `+90*00:00#` either way, and `:U#` answers nothing |
 | `:GH#`, `:Gh#` | `0:00.0#` | The hour angle, short |
 | `:GA#`, `:GZ#` | `-39*53:38.3#`, `+270*00:00.0#` | Computed from the uninitialized position and the latitude below |
 | `:pS#` | `West#` | |
@@ -119,7 +127,8 @@ the repository; nothing else is changed.
 
 A7's probe on current firmware is done: every read answered on each
 network path, and the uninitialized controller's replies are on record,
-the guide rate after power-up (1.0×) among them in `:GOS#`. TCP port 23 answers
-in long format until the controller's power is next cycled. Left of A7:
+the guide rate after power-up (1.0×) among them in `:GOS#`. The
+controller's network paths answer the uninitialized `:GR#` in long
+format until its power is next cycled. Left of A7:
 A5 over the controller's USB port, with its USB identity read from the
 host's bus, and A6 on sky.

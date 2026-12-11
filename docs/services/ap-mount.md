@@ -347,9 +347,10 @@ releases a session on it.
      so a long `:GD#` shows the short reply to be the controller's, not
      the port's, and the open goes on. On that firmware the first short
      `:GR#` draws its `:U#` on a port that already answers long, which
-     changes nothing. VCP4-P02-22 answers its uninitialized right
-     ascension in the port's format, short on a new connection and
-     `00:00:00` after `:U#`
+     changes nothing. VCP4-P02-22 reads the same pair, a short `:GR#`
+     beside a long `:GD#`, until the controller receives a `:U#`, after
+     which its uninitialized right ascension reads `00:00:00` on every
+     network connection until the power is cycled
      ([the command set § GTOCP4, VCP4-P02-22, the AP1100](../references/astro-physics-gto-command-set.md#gtocp4-vcp4-p02-22-the-ap1100-uninitialized)),
      so there the second `:GR#` reads long;
    - `:GD#`, `:GOS#`, `:G_E#`, `:GS#`, `:pS#`, `:GA#`, `:GZ#`, `:Gt#`,
@@ -597,8 +598,8 @@ date half at every handshake and at each slow read, which reads `:GC#`.
   in short format, `:GD#` with `+90*00:00` and `:GC#` with `1/1/0`
   ([the pier3 record](../validation/2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/README.md);
   `captured/vcp4-p02-08/`), and after its upgrade to VCP4-P02-22 `:GR#`
-  with `00:00.0` on a new connection and `00:00:00` after `:U#`, `:GD#`
-  with `+90*00:00` and `:GC#` with `0/0/0`
+  with `00:00.0` until the controller received a `:U#` and `00:00:00`
+  after it, `:GD#` with `+90*00:00` and `:GC#` with `0/0/0`
   ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md);
   `captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-tcp.replies`).
 - **The sources agree.** Astro-Physics' V2 driver "recognizes the mount

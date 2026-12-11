@@ -888,8 +888,9 @@ replies, whose bodies end in HTTP's own `\r\n`. They read the date not
 set as `0/0/0`, the right ascension `00:00.0` in short format beside a
 long `+90*00:00`, and a sixteen-character `:GOS#` that reads parked;
 the test checks each of these in both files. The record also shows the
-same controller's `:GR#` turn long, `00:00:00#`, after `:U#` on the
-connection, as rig2's reads in APCC's log.
+same controller's `:GR#` turn long, `00:00:00#`, after a `:U#`, on that
+connection, on new TCP connections and over HTTP, as rig2's reads after
+APCC's `:U#` in its log.
 
 **What A0, A6 and A7 add.** A0 lands one file per state and path it
 captures on rig2 after the firmware upgrade, under

@@ -32,7 +32,7 @@
 use ap_gto_protocol::fixtures::{self, Fixture, Path, Replies, State};
 use ap_gto_protocol::{
     is_power_up_signature, CalendarDate, Command, DateReading, DecodeErrorKind, ParkState,
-    PierSide, Precision, Read, Reply, SetReply, SlewReply, SyncReply,
+    PierSide, Precision, Read, Received, Reply, SetReply, SlewReply, SyncReply,
 };
 
 fn a_date() -> DateReading {
@@ -307,7 +307,7 @@ fn rig2_still_after_park_off_is_initialized() {
 }
 
 #[test]
-fn ap1100_p02_22_reads_the_signature_short_on_a_new_connection() {
+fn ap1100_p02_22_reads_the_signature_short_before_any_u() {
     for fixture in [
         fixtures::AP1100_P02_22_UNINITIALIZED_TCP,
         fixtures::AP1100_P02_22_UNINITIALIZED_UDP,
@@ -325,6 +325,7 @@ fn ap1100_p02_22_reads_the_signature_short_on_a_new_connection() {
             fixture.name
         );
         let mut dates = 0;
+        let mut positions = 0;
         for (_, reply) in &decoded {
             match reply {
                 Reply::Date(date) => {
@@ -332,10 +333,12 @@ fn ap1100_p02_22_reads_the_signature_short_on_a_new_connection() {
                     assert_eq!(*date, DateReading::NotSet, "{}", fixture.name);
                 }
                 Reply::RightAscension(ra) => {
+                    positions += 1;
                     assert_eq!(ra.value.centiseconds(), 0, "{}", fixture.name);
                     assert_eq!(ra.precision, Precision::Short, "{}", fixture.name);
                 }
                 Reply::Declination(dec) => {
+                    positions += 1;
                     assert_eq!(dec.value.deciarcseconds(), 3_240_000, "{}", fixture.name);
                     assert_eq!(dec.precision, Precision::Long, "{}", fixture.name);
                 }
@@ -346,5 +349,17 @@ fn ap1100_p02_22_reads_the_signature_short_on_a_new_connection() {
             }
         }
         assert_eq!(dates, 1, "{}", fixture.name);
+        assert_eq!(positions, 2, "{}", fixture.name);
+        let replies = parse(fixture);
+        let status = replies
+            .exchanges()
+            .find(|e| e.command == b":GOS#")
+            .unwrap_or_else(|| panic!("{}: no :GOS#", fixture.name));
+        assert_eq!(
+            status.received(),
+            Received::Bytes(b"P29000232O000039#"),
+            "{}",
+            fixture.name
+        );
     }
 }
