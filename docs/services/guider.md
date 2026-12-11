@@ -677,8 +677,9 @@ The guider takes a dark from every frame it measures, and leaves the
 guide camera's defects out of detection and measurement, when its dark
 library holds a master dark that serves the frame. It takes no darks
 itself. The guider never covers its camera, and the guide cameras on the
-rigs have no shutter: `qhy-camera` refuses an exposure with `Light`
-false, since its SDK cannot close one. The
+rigs have no shutter: `qhy-camera` takes an exposure with `Light` false
+on them as it takes a light frame, so only a covered camera yields a
+dark. The
 [`guide-darks`](guide-darks.md) provider closes the guiding train's
 cover through `rp`, takes the darks with `rp`'s `capture`, and sends
 each master here
@@ -826,7 +827,7 @@ single hot pixel.
 **The library on disk.** In `darks/` in the
 [state directory](#state-directory), a file for each master, which
 holds its record, its pixels and its map. Each is written whole, to a
-temporary file beside it that then takes its name, as
+temporary file beside it that is synced and then takes its name, as
 `calibration.json` is. A file the guider cannot read when it starts is
 set aside as `<file>.unreadable-<UTC time>`, as an unreadable
 `calibration.json` is, and the library goes on without that master.
@@ -976,9 +977,10 @@ answers with it, and the slot keeps what it held.
   name is `calibration.json.unreadable-<UTC time>`, with the time as
   `YYYYMMDDTHHMMSSZ`, so that a later start sets aside a file of its own
   and the operator can still read what was there.
-- The file is written whole, to a temporary file beside it that then
-  takes its name, so that a write the service does not finish leaves the
-  old file as it was.
+- The file is written whole, to a temporary file beside it that is
+  synced and then takes its name, so that a write the service does not
+  finish leaves the old file as it was, and a power cut leaves the old
+  file or the new one, never a partial one.
 
 ### Control
 

@@ -25,7 +25,8 @@
 
 use crate::quantize;
 use crate::{
-    BayerPattern, CCDChipArea, CCDChipInfo, CfwStatus, ControlType, QHYError, Result, StreamMode,
+    BayerPattern, CCDChipArea, CCDChipInfo, CfwStatus, ControlType, MechanicalShutter, QHYError,
+    Result, StreamMode,
 };
 use rand::{Rng, RngExt};
 use std::collections::HashMap;
@@ -411,6 +412,22 @@ impl SimulatedCameraConfig {
         self.temperature_file = Some(path.into());
         self
     }
+
+    /// Gives the camera a mechanical shutter: it lists
+    /// [`CamMechanicalShutter`](ControlType::CamMechanicalShutter), as a real
+    /// camera with one does, and takes
+    /// [`set_shutter`](crate::Camera::set_shutter). While the shutter's last
+    /// command is [`Close`](MechanicalShutter::Close) an exposure reads out
+    /// the sensor's bias level and read noise only — 1000 ADU, the base level
+    /// of every simulated frame — in place of the scene. Without this, both
+    /// shutter calls fail as on a camera that has none.
+    #[must_use]
+    pub fn with_mechanical_shutter(mut self) -> Self {
+        // A capability flag, written as the other presence-only controls are.
+        self.supported_controls
+            .insert(ControlType::CamMechanicalShutter, (1.0, 1.0, 1.0));
+        self
+    }
 }
 
 // ===== Runtime state for a simulated camera =====
@@ -480,6 +497,10 @@ pub(crate) struct SimulatedCameraState {
     /// The last restore of the filter wheel's 12 V a wheel call read (see
     /// [`with_cfw_power_file`](SimulatedCameraConfig::with_cfw_power_file)).
     pub cfw_restore_seen: Option<String>,
+    /// The mechanical shutter's last command (see
+    /// [`with_mechanical_shutter`](SimulatedCameraConfig::with_mechanical_shutter)):
+    /// `Free` until one is sent. Neither a close nor an `init` resets it.
+    pub shutter: MechanicalShutter,
 }
 
 /// Ambient (cooler-off) sensor temperature the simulated camera settles at, °C.
@@ -493,6 +514,10 @@ const SIM_COOLER_PWM_PER_DEGREE: f64 = 12.0;
 /// Reads the simulated filter wheel takes to reach a newly commanded slot
 /// (advance-on-poll, so a consumer's poll-to-arrival loop runs a few iterations).
 const SIM_CFW_SETTLE_POLLS: u32 = 3;
+/// Read noise of a frame behind the closed simulated shutter, as a fraction of
+/// the sample range (±66 ADU at 16 bits): small beside the 1000 ADU bias level,
+/// where the scene's 5% would swamp it.
+const SIM_DARK_NOISE_LEVEL: f64 = 0.001;
 
 impl SimulatedCameraState {
     /// Creates a new state from a configuration
@@ -554,7 +579,16 @@ impl SimulatedCameraState {
             filter_wheel_settle_polls: 0,
             cfw_plug_asks: 0,
             cfw_restore_seen: None,
+            shutter: MechanicalShutter::Free,
         }
+    }
+
+    /// Whether the camera has a mechanical shutter (see
+    /// [`with_mechanical_shutter`](SimulatedCameraConfig::with_mechanical_shutter)).
+    pub fn has_mechanical_shutter(&self) -> bool {
+        self.config
+            .supported_controls
+            .contains_key(&ControlType::CamMechanicalShutter)
     }
 
     /// Whether the filter wheel has its 12 V: always, unless its configured
@@ -705,7 +739,13 @@ impl SimulatedCameraState {
         let bits_per_pixel = self.bit_depth;
         let channels = self.get_channels();
 
-        let generator = ImageGenerator::default();
+        // A closed shutter keeps the scene off the sensor, which then reads
+        // out its bias level and read noise alone.
+        let generator = if self.shutter == MechanicalShutter::Close {
+            ImageGenerator::new(ImagePattern::Flat).with_noise_level(SIM_DARK_NOISE_LEVEL)
+        } else {
+            ImageGenerator::default()
+        };
         let mut data = if bits_per_pixel <= 8 {
             generator.generate_8bit(width, height, channels)
         } else {

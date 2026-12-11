@@ -537,8 +537,9 @@ fn file_name(exposure: Duration) -> String {
     format!("{}.{EXTENSION}", exposure_text(exposure).replace(' ', ""))
 }
 
-/// Write the master `record` describes, `dark`, to `file` whole: to a
-/// temporary file beside it that then takes its name.
+/// Write the master `record` describes, `dark`, to `file` whole: staged
+/// and synced beside it, then renamed into place, so a crash or power cut
+/// leaves no partial master under the file's name.
 fn write_file(dir: &Path, file: &Path, record: &Record, dark: &Dark) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("creating {} failed: {e}", dir.display()))?;
     let header = FileHeader {
@@ -566,9 +567,7 @@ fn write_file(dir: &Path, file: &Path, record: &Record, dark: &Dark) -> Result<(
     for value in &pixels {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    let temporary = file.with_extension(format!("{EXTENSION}.writing"));
-    std::fs::write(&temporary, &bytes)
-        .and_then(|()| std::fs::rename(&temporary, file))
+    rusty_photon_config::save_bytes(file, &bytes)
         .map_err(|e| format!("writing {} failed: {e}", file.display()))?;
     debug!(file = %file.display(), "master dark written");
     Ok(())

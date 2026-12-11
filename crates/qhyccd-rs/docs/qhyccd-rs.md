@@ -318,6 +318,7 @@ The `Camera` struct provides methods for:
 - Imaging: `start_single_frame_exposure()`, `get_single_frame()`, `begin_live()`, `get_live_frame()`, `end_live()`, `get_remaining_exposure_us()`, `stop_exposure()`, `abort_exposure_and_readout()`
 - Readout modes: `get_number_of_readout_modes()`, `get_readout_mode_name()`, `get_readout_mode_resolution()`, `set_readout_mode()`, `get_readout_mode()`
 - Filter wheel: `is_cfw_plugged_in()`
+- Mechanical shutter: `set_shutter()` (`ControlQHYCCDShutter`, taking a [`MechanicalShutter`](#type-system)), `get_shutter_status()` (`GetQHYCCDShutterStatus`, the raw status). A camera has a shutter when `is_control_available(ControlType::CamMechanicalShutter)` answers `Some`; both fail with `QHYError::Sdk` when the SDK refuses, which is what a host meets on a camera without one
 
 #### 3. FilterWheel - Filter Control
 
@@ -426,6 +427,13 @@ classDiagram
         BGGR
         RGGB
     }
+
+    class MechanicalShutter {
+        <<enumeration>>
+        Open
+        Close
+        Free
+    }
 ```
 
 **CCDChipInfo:**
@@ -458,6 +466,14 @@ Two imaging modes:
 
 **BayerPattern:**
 Color filter array patterns for color cameras. Implements `TryFrom<u32>` for conversion from SDK values.
+
+**MechanicalShutter:**
+What `set_shutter()` asks of a camera's mechanical shutter, as the status byte `ControlQHYCCDShutter` takes. The variants are `qhyccdstruct.h`'s `MACHANICALSHUTTER_*` constants, and `u8::from` gives their values:
+- `Open` (0): hold the shutter open
+- `Close` (1): hold the shutter closed, for a dark or a bias frame
+- `Free` (2): leave the shutter to the camera, for a light frame
+
+`qhyccd.h` documents the same byte as shutter positions instead (0x00 "shutter turn to right", 0x01 "from right turn to middle", 0x02 "from left turn to middle", 0x03 "turn to left", 0xff idle). The crate follows `qhyccdstruct.h`, as INDI's `indi-qhy` does (it sends `MACHANICALSHUTTER_CLOSE` for a dark or bias frame and `MACHANICALSHUTTER_FREE` otherwise); which reading a shuttered camera follows is unverified on hardware. `get_shutter_status()` therefore returns the status `GetQHYCCDShutterStatus` reports as a raw `u32`, not as a `MechanicalShutter`.
 
 #### Error Handling
 
@@ -514,7 +530,7 @@ graph LR
 **Implementation:**
 
 `libqhyccd-sys/lib.rs` declares:
-- Constants: `QHYCCD_SUCCESS`, `QHYCCD_ERROR`, camera type flags
+- Constants: `QHYCCD_SUCCESS`, `QHYCCD_ERROR`, camera type flags, and the `MACHANICALSHUTTER_OPEN` / `_CLOSE` / `_FREE` status bytes of `qhyccdstruct.h` (the SDK's spelling)
 - Type alias: `QhyccdHandle` as opaque pointer type
 - `extern "C"` block with function declarations
 - Links the QHYCCD SDK statically via `#[link(name = "qhyccd", kind = "static")]`, which a build with `QHYCCD_SKIP_NATIVE_LINK` set drops (see *System Dependencies*)
@@ -578,6 +594,10 @@ Filter Wheel:
 - `IsQHYCCDCFWPlugged()` - Check filter wheel presence
 - `GetQHYCCDCFWStatus()` - Get filter wheel status
 - `SendOrder2QHYCCDCFW()` - Send command to filter wheel
+
+Mechanical Shutter:
+- `ControlQHYCCDShutter()` - Command the shutter with a status byte
+- `GetQHYCCDShutterStatus()` - Read the shutter's status
 
 ### Simulation System
 
@@ -715,6 +735,7 @@ Mimics a QHY178M monochrome camera:
 - `with_close_failure_file()`: Make `close` fail while a file exists
 - `with_cfw_plug_misses()`: Make the first plug queries after each open miss the wheel
 - `with_temperature_file()`: Script the `CurTemp` reading from a file
+- `with_mechanical_shutter()`: Give the camera a mechanical shutter (see *Mechanical Shutter Simulation*)
 
 #### SimulatedCameraState
 
@@ -743,6 +764,7 @@ Located in `src/simulation.rs`. Maintains runtime state for simulated cameras.
 - `filter_wheel_target`: Commanded filter slot
 - `filter_wheel_settle_polls`: Reads left before the wheel reaches its target
 - `cfw_plug_asks`: CFW-plugged queries since the last open
+- `shutter`: The `MechanicalShutter` command last sent (`Free` until one is)
 
 **Key Methods:**
 - `new()`: Initialize from config with default parameter values
@@ -771,6 +793,13 @@ poll-step (advance-on-poll, no wall clock, like the sibling `svbony-rs` /
 - With no setpoint written the target stays at its 20 °C start, so the reading holds
 - Temperature stored in `parameters[CurTemp]`
 - While a temperature file is configured and exists, its number is the reading instead
+
+**Mechanical Shutter Simulation:**
+A camera built `with_mechanical_shutter()` lists `ControlType::CamMechanicalShutter`, as a real one with a shutter does, and takes `set_shutter()`:
+- `set_shutter()` records the command, and `get_shutter_status()` reports the last one's `u8` value (`Free`, 2, until one is sent), on a handle that answers
+- While the last command is `Close`, `start_exposure()` reads out a frame of the sensor's bias level and read noise only — 1000 ADU, the base of every simulated frame, with noise of ±0.1 % of the sample range — in place of the scene, as a dark behind a real shutter holds no light. `Open` and `Free` both let the scene through
+- On a camera without one, both calls fail with `QHYError::Sdk` (`"set_shutter"` / `"get_shutter_status"`), the refusal a host has to be ready for, since the SDK hands the call to the camera model's own code
+- The shutter state outlives a close and an `init()`; a host commands it before each exposure, as it does the bin and the exposure time
 
 **ROI and Binning Coordinate System:**
 
@@ -1301,7 +1330,7 @@ In-source `#[cfg(test)]` modules, run against the **simulated** backend (there i
 `zwo-rs` / `svbony-rs`):
 - `src/error.rs`: `QHYError` construction (incl. `BufferTooSmall`), the `check` helper, `Display`, and the `#[from]` conversions
 - `src/camera.rs`: `ControlType` ⇄ raw `CONTROL_ID` round-trip, the CFW hex-ASCII encoding, and the `HandleCell` ownership rule (`handle_cell_tests`, built into the simulated test build without hardware)
-- `src/types.rs`: the `BayerPattern` conversions and the `StreamMode` wire values
+- `src/types.rs`: the `BayerPattern` conversions and the `StreamMode` and `MechanicalShutter` wire values
 - `src/sdk_gate.rs`: the one-`Sdk`-at-a-time gate
 - `src/simulation.rs`: `SimulatedCameraState`, `ImageGenerator` and the filter-wheel slot cap (state management, timing, parameter handling)
 

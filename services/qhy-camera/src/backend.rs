@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use qhyccd_rs::{CCDChipArea, CCDChipInfo, CfwStatus, ControlType, StreamMode};
+use qhyccd_rs::{CCDChipArea, CCDChipInfo, CfwStatus, ControlType, MechanicalShutter, StreamMode};
 use tracing::{debug, warn};
 
 /// A QHYCCD SDK call failed. Carries the underlying error message; the ASCOM
@@ -390,6 +390,22 @@ pub trait CameraHandle: std::fmt::Debug + Send + Sync {
     /// Returns a [`BackendError`] if the camera is not open or the SDK cannot
     /// abort.
     fn abort_exposure_and_readout(&self) -> BackendResult<()>;
+
+    /// Command the mechanical shutter (`ControlQHYCCDShutter`), on a camera
+    /// that has one (`CamMechanicalShutter`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BackendError`] if the camera is not open or the SDK refuses
+    /// the command.
+    fn set_shutter(&self, shutter: MechanicalShutter) -> BackendResult<()>;
+    /// The status `GetQHYCCDShutterStatus` reports, raw.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BackendError`] if the camera is not open or the SDK read
+    /// fails.
+    fn shutter_status(&self) -> BackendResult<u32>;
 }
 
 /// The CFW operations the ASCOM `FilterWheel` device drives.
@@ -897,6 +913,18 @@ impl CameraHandle for QhyCameraHandle {
             .abort_exposure_and_readout()
             .map_err(BackendError::from_err)
     }
+    fn set_shutter(&self, shutter: MechanicalShutter) -> BackendResult<()> {
+        self.conn
+            .camera()
+            .set_shutter(shutter)
+            .map_err(BackendError::from_err)
+    }
+    fn shutter_status(&self) -> BackendResult<u32> {
+        self.conn
+            .camera()
+            .get_shutter_status()
+            .map_err(BackendError::from_err)
+    }
 }
 
 /// Production [`FilterWheelHandle`] over a [`SharedCameraConnection`] (a QHY CFW
@@ -1087,6 +1115,13 @@ pub(crate) mod mock {
         /// so a test can assert the sequence a readout-mode change runs, and
         /// that a request that should not have reached the camera did not.
         calls: Mutex<Vec<String>>,
+        /// The mechanical shutter's last command, `None` until one is sent.
+        /// A camera given `CamMechanicalShutter` takes `set_shutter`; one
+        /// without refuses it, as `qhyccd-rs`'s simulated camera does.
+        shutter: Mutex<Option<MechanicalShutter>>,
+        /// Make `set_shutter` fail on a camera with a shutter, as an SDK that
+        /// refuses the command would.
+        pub fail_shutter: AtomicBool,
         roi: Mutex<CCDChipArea>,
         bin: Mutex<(u32, u32)>,
         /// E9 injection: make the next single-frame exposure fail.
@@ -1324,6 +1359,8 @@ pub(crate) mod mock {
                 fail_reads: Mutex::new(HashSet::new()),
                 fail_writes: Mutex::new(HashSet::new()),
                 calls: Mutex::new(Vec::new()),
+                shutter: Mutex::new(None),
+                fail_shutter: AtomicBool::new(false),
                 roi: Mutex::new(area),
                 bin: Mutex::new((1, 1)),
                 fail_single_frame: AtomicBool::new(false),
@@ -1534,6 +1571,16 @@ pub(crate) mod mock {
         /// Forget the calls so far, so a test can look at what one request made.
         pub fn clear_calls(&self) {
             self.calls.lock().clear();
+        }
+        /// The mechanical shutter's last command, `None` until one is sent.
+        pub fn shutter(&self) -> Option<MechanicalShutter> {
+            *self.shutter.lock()
+        }
+        /// Whether the camera reports a mechanical shutter.
+        fn has_shutter(&self) -> bool {
+            self.controls
+                .lock()
+                .contains_key(&ControlType::CamMechanicalShutter)
         }
         /// The presence verdict itself, without the hook: lost if already so,
         /// no verdict under the lifecycle lock or on a handle that is not open,
@@ -2063,6 +2110,30 @@ pub(crate) mod mock {
                 return Err(BackendError("simulated abort failure".to_string()));
             }
             Ok(())
+        }
+        fn set_shutter(&self, shutter: MechanicalShutter) -> BackendResult<()> {
+            self.on_bus()?;
+            self.record(format!("set_shutter({shutter:?})"));
+            if !self.has_shutter() {
+                return Err(BackendError(
+                    "simulated SDK error: no mechanical shutter".to_string(),
+                ));
+            }
+            if self.fail_shutter.load(Ordering::SeqCst) {
+                return Err(BackendError("simulated shutter refusal".to_string()));
+            }
+            *self.shutter.lock() = Some(shutter);
+            Ok(())
+        }
+        fn shutter_status(&self) -> BackendResult<u32> {
+            self.on_bus()?;
+            if !self.has_shutter() {
+                return Err(BackendError(
+                    "simulated SDK error: no mechanical shutter".to_string(),
+                ));
+            }
+            let shutter = self.shutter().unwrap_or(MechanicalShutter::Free);
+            Ok(u32::from(u8::from(shutter)))
         }
     }
 

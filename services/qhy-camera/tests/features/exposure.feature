@@ -3,10 +3,8 @@ Feature: Exposure lifecycle
   StartExposure requires a connected device (E1, NOT_CONNECTED) and rejects
   a second exposure while one is in flight (E2, INVALID_OPERATION). A
   Duration outside [ExposureMin, ExposureMax] is rejected with INVALID_VALUE
-  (E3). Dark frames (Light = false) return NOT_IMPLEMENTED on all models —
-  qhyccd-rs exposes mechanical-shutter presence but no open/close actuation,
-  so no model can capture a true dark (E4); the simulated
-  QHY178M-Simulated is shutterless. A successful
+  (E3). A dark frame (Light = false) is taken on every model, as
+  dark_frames.feature specifies (E4). A successful
   light exposure produces an ImageArray of the binned sub-frame with
   ImageReady true and the last-exposure timestamps set (E5); a full frame is
   CameraXSize by CameraYSize — the sensor's effective area rather than the
@@ -46,12 +44,6 @@ Feature: Exposure lifecycle
       | duration |
       | -1.0     |
       | 100000.0 |
-
-  Scenario: A shutterless camera rejects a dark frame
-    Given camera device 0 is connected
-    And camera device 0 reports HasShutter as false
-    When I try to StartExposure on camera device 0 with BinX 1 BinY 1 NumX 64 NumY 64 StartX 0 StartY 0 Duration 0.01 Light false
-    Then the exposure is rejected with ASCOM NOT_IMPLEMENTED
 
   Scenario: A successful light exposure produces an image of the requested sub-frame
     Given camera device 0 is connected

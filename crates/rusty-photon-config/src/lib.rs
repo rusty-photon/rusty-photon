@@ -330,9 +330,16 @@ impl<'de> serde::de::Visitor<'de> for UniqueKeys {
     }
 }
 
-/// Stage `value` as pretty JSON in a synced temp file next to `path` (same
-/// directory, so the final rename/link stays on one filesystem).
-fn stage_pretty_json<'p>(path: &'p Path, value: &Value) -> std::io::Result<(StagedFile, &'p Path)> {
+/// `value` as pretty JSON, ending in a newline.
+fn pretty_json(value: &Value) -> std::io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Stage `body` in a synced temp file next to `path` (same directory, so the
+/// final rename/link stays on one filesystem).
+fn stage_bytes<'p>(path: &'p Path, body: &[u8]) -> std::io::Result<(StagedFile, &'p Path)> {
     use std::io::Write as _;
 
     let parent = match path.parent() {
@@ -341,11 +348,8 @@ fn stage_pretty_json<'p>(path: &'p Path, value: &Value) -> std::io::Result<(Stag
     };
     std::fs::create_dir_all(parent)?;
 
-    let mut bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-
     let mut tmp = StagedFile::new_in(parent)?;
-    tmp.write_all(&bytes)?;
+    tmp.write_all(body)?;
     tmp.as_file().sync_all()?;
     Ok((tmp, parent))
 }
@@ -420,21 +424,31 @@ const fn preserve_owner_and_mode(_path: &Path, _tmp: &StagedFile) -> std::io::Re
     Ok(())
 }
 
-/// Atomically persist `value` as pretty JSON.
-///
-/// Creates parent dirs, stages to a uniquely-named temp file in the same directory, fsyncs,
-/// renames into place, then fsyncs the directory (Unix) so the rename itself is durable. When a
-/// file is being replaced, its mode and owner survive onto the new inode (Unix), so a
-/// privileged caller never leaves a config the owning service can no longer read. A save that
-/// cannot keep the original owner — an unprivileged caller replacing a file owned by another
-/// user — fails with `PermissionDenied` rather than changing who owns it.
+/// Atomically persist `value` as pretty JSON, as [`save_bytes`] does.
 ///
 /// # Errors
 ///
-/// Returns the I/O error from any staging, ownership, rename, or sync
-/// step.
+/// Returns the I/O error from serializing `value` or from any staging, ownership, rename, or
+/// sync step.
 pub fn save(path: &Path, value: &Value) -> std::io::Result<()> {
-    let (tmp, parent) = stage_pretty_json(path, value)?;
+    save_bytes(path, &pretty_json(value)?)
+}
+
+/// Atomically replace the file at `path` with `body`, or create it.
+///
+/// Creates parent dirs, stages a [`StagedFile`] in the same directory, fsyncs it, renames it
+/// into place with [`persist_replacing`], then fsyncs the directory (Unix) so the rename itself
+/// is durable. A crash or power cut leaves the old file or the new one, whole. When a file is
+/// being replaced, its mode and owner survive onto the new inode (Unix), so a privileged caller
+/// never leaves a file the owning service can no longer read. A save that cannot keep the
+/// original owner — an unprivileged caller replacing a file owned by another user — fails with
+/// `PermissionDenied` rather than changing who owns it.
+///
+/// # Errors
+///
+/// Returns the I/O error from any staging, ownership, rename, or sync step.
+pub fn save_bytes(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let (tmp, parent) = stage_bytes(path, body)?;
     preserve_owner_and_mode(path, &tmp)?;
     persist_replacing(tmp, path)?;
     sync_dir(parent)
@@ -584,7 +598,9 @@ pub fn init_file_if_absent(path: &Path, default: &Value) -> Result<bool, ConfigE
         path: path.to_path_buf(),
         source,
     };
-    let (tmp, parent) = stage_pretty_json(path, default).map_err(wrap)?;
+    let (tmp, parent) = pretty_json(default)
+        .and_then(|bytes| stage_bytes(path, &bytes))
+        .map_err(wrap)?;
     match tmp.0.persist_noclobber(path) {
         Ok(_) => {
             sync_dir(parent).map_err(wrap)?;
@@ -1350,6 +1366,21 @@ mod tests {
             .filter(|e| e.file_name() != "s.json")
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files present");
+    }
+
+    #[test]
+    fn save_bytes_replaces_the_file_with_the_bytes_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.bin");
+        std::fs::write(&path, b"old and longer").unwrap();
+
+        save_bytes(&path, b"\x00new\n").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"\x00new\n");
+        assert_eq!(
+            entry_names(dir.path()),
+            vec![std::ffi::OsString::from("state.bin")]
+        );
     }
 
     /// A staged file in `dir` holding `body`.

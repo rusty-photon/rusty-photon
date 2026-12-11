@@ -350,8 +350,7 @@ ASI C API exposes and what `zwo-rs` wraps.
 - **Dark/bias frames** — ASI sensors have **no mechanical shutter**; `Light =
   false` is **accepted** and captures normally (there is no shutter to actuate —
   the frame differs only in metadata). So `HasShutter = false` and darks/bias
-  work on every model (a divergence from `qhy-camera`, which rejects darks on
-  shutterless models).
+  work on every model, as they do on a shutterless camera on `qhy-camera`.
 - Setup pages (`/setup` with the Cameras section, a page per camera —
   *Setup pages*); hardware-derived `UniqueID` (camera SDK serial);
   in-process reload.

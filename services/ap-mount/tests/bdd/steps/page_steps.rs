@@ -1,7 +1,7 @@
 //! The controller page, the state record and the service's log.
 
 use cucumber::gherkin::Step;
-use cucumber::{then, when};
+use cucumber::{given, then, when};
 use serde_json::Value;
 
 use crate::world::{json_value, ApMountWorld};
@@ -89,6 +89,7 @@ fn page_shows(world: &mut ApMountWorld, text: String) {
 
 /// The dotted `path` in the state record holds `value`, read once the file
 /// holds what the driver's memory holds.
+#[given(expr = "the state record holds {string} as {string}")]
 #[then(expr = "the state record holds {string} as {string}")]
 async fn state_record_holds_as(world: &mut ApMountWorld, path: String, value: String) {
     let record = world.read_state_record().await;
@@ -96,6 +97,15 @@ async fn state_record_holds_as(world: &mut ApMountWorld, path: String, value: St
         .split('.')
         .fold(&record, |node, part| node.get(part).unwrap_or(&Value::Null));
     assert_eq!(*found, json_value(&value), "{path} in {record:#}");
+}
+
+/// For a value the poll writes, which no earlier record of the scenario
+/// holds.
+#[then(expr = "the state record comes to hold {string} as {string}")]
+async fn state_record_comes_to_hold(world: &mut ApMountWorld, path: String, value: String) {
+    world
+        .wait_for_state_record(&path, &json_value(&value))
+        .await;
 }
 
 /// A line the service logged at `level` naming `text`, from the stderr

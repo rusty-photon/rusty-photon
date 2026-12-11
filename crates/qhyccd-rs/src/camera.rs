@@ -19,22 +19,22 @@ use parking_lot::RwLock;
 
 use crate::quantize;
 use crate::Result;
-use crate::{CCDChipArea, CCDChipInfo, FrameInfo, QHYError, StreamMode};
+use crate::{CCDChipArea, CCDChipInfo, FrameInfo, MechanicalShutter, QHYError, StreamMode};
 
 #[cfg(not(feature = "simulation"))]
 use crate::check;
 #[cfg(not(feature = "simulation"))]
 use crate::sys::{
     BeginQHYCCDLive, CancelQHYCCDExposing, CancelQHYCCDExposingAndReadout, CloseQHYCCD,
-    ExpQHYCCDSingleFrame, GetQHYCCDChipInfo, GetQHYCCDCurrentROI, GetQHYCCDEffectiveArea,
-    GetQHYCCDExposureRemaining, GetQHYCCDFWVersion, GetQHYCCDLiveFrame, GetQHYCCDMemLength,
-    GetQHYCCDModel, GetQHYCCDNumberOfReadModes, GetQHYCCDOverScanArea, GetQHYCCDParam,
-    GetQHYCCDParamMinMaxStep, GetQHYCCDReadMode, GetQHYCCDReadModeName,
-    GetQHYCCDReadModeResolution, GetQHYCCDSingleFrame, GetQHYCCDType, InitQHYCCD,
-    IsQHYCCDCFWPlugged, IsQHYCCDControlAvailable, OpenQHYCCD, SetQHYCCDBinMode, SetQHYCCDBitsMode,
-    SetQHYCCDDebayerOnOff, SetQHYCCDParam, SetQHYCCDReadMode, SetQHYCCDResolution,
-    SetQHYCCDStreamMode, StopQHYCCDLive, QHYCCD_ERROR, QHYCCD_ERROR_F64, QHYCCD_READ_DIRECTLY,
-    QHYCCD_SUCCESS,
+    ControlQHYCCDShutter, ExpQHYCCDSingleFrame, GetQHYCCDChipInfo, GetQHYCCDCurrentROI,
+    GetQHYCCDEffectiveArea, GetQHYCCDExposureRemaining, GetQHYCCDFWVersion, GetQHYCCDLiveFrame,
+    GetQHYCCDMemLength, GetQHYCCDModel, GetQHYCCDNumberOfReadModes, GetQHYCCDOverScanArea,
+    GetQHYCCDParam, GetQHYCCDParamMinMaxStep, GetQHYCCDReadMode, GetQHYCCDReadModeName,
+    GetQHYCCDReadModeResolution, GetQHYCCDShutterStatus, GetQHYCCDSingleFrame, GetQHYCCDType,
+    InitQHYCCD, IsQHYCCDCFWPlugged, IsQHYCCDControlAvailable, OpenQHYCCD, SetQHYCCDBinMode,
+    SetQHYCCDBitsMode, SetQHYCCDDebayerOnOff, SetQHYCCDParam, SetQHYCCDReadMode,
+    SetQHYCCDResolution, SetQHYCCDStreamMode, StopQHYCCDLive, QHYCCD_ERROR, QHYCCD_ERROR_F64,
+    QHYCCD_READ_DIRECTLY, QHYCCD_SUCCESS,
 };
 
 #[cfg(feature = "simulation")]
@@ -2569,6 +2569,109 @@ impl Camera {
             return Err(error);
         };
         self.set_parameter(ControlType::CfwPort, f64::from(ascii))
+    }
+}
+
+// --- mechanical shutter: command / status ----------------------------------
+impl Camera {
+    /// Commands the camera's mechanical shutter (`ControlQHYCCDShutter`): close
+    /// it for a dark or a bias frame, leave it to the camera for a light
+    /// frame. A camera has a shutter when
+    /// [`is_control_available`](Self::is_control_available) answers `Some` for
+    /// [`ControlType::CamMechanicalShutter`]; the SDK hands the command to the
+    /// camera model's own code, so on one without a shutter expect a refusal.
+    ///
+    /// Actuates hardware — see [`Camera::set_target_temperature_celsius`]'s
+    /// tenet note.
+    /// # Errors
+    /// Returns [`QHYError::CameraNotOpen`] if the camera is not open, or
+    /// [`QHYError::Sdk`] if the SDK refuses the command.
+    /// # Example
+    /// ```no_run
+    /// use qhyccd_rs::{Sdk,Camera,ControlType,MechanicalShutter};
+    /// let sdk = Sdk::new().expect("SDK::new failed");
+    /// let camera = sdk.cameras().last().expect("no camera found");
+    /// camera.open().expect("open failed");
+    /// if camera.is_control_available(ControlType::CamMechanicalShutter).is_some() {
+    ///     camera.set_shutter(MechanicalShutter::Close).expect("set_shutter failed");
+    /// }
+    /// ```
+    pub fn set_shutter(&self, shutter: MechanicalShutter) -> Result<()> {
+        #[cfg(not(feature = "simulation"))]
+        {
+            let status = u8::from(shutter);
+            check(
+                self.handle
+                    .with_handle(|handle| unsafe { ControlQHYCCDShutter(handle, status) })?,
+                "set_shutter",
+            )
+        }
+        #[cfg(feature = "simulation")]
+        {
+            let mut state = self.state.write();
+            if !state.answers() {
+                return Err(QHYError::CameraNotOpen);
+            }
+            if !state.has_mechanical_shutter() {
+                let error = QHYError::Sdk { op: "set_shutter" };
+                tracing::error!(error = ?error);
+                return Err(error);
+            }
+            state.shutter = shutter;
+            drop(state);
+            Ok(())
+        }
+    }
+
+    /// The status `GetQHYCCDShutterStatus` reports for the camera's mechanical
+    /// shutter, raw. `qhyccd.h` documents it as shutter positions (0x00
+    /// "shutter turn to right" … 0x03 "turn to left", 0xff idle) while
+    /// `qhyccdstruct.h` names the command byte it answers to as
+    /// [`MechanicalShutter`]'s values, so the number is passed through for the
+    /// caller to read rather than decoded.
+    /// # Errors
+    /// Returns [`QHYError::CameraNotOpen`] if the camera is not open, or
+    /// [`QHYError::Sdk`] if the SDK answers `QHYCCD_ERROR`.
+    /// # Example
+    /// ```no_run
+    /// use qhyccd_rs::{Sdk,Camera};
+    /// let sdk = Sdk::new().expect("SDK::new failed");
+    /// let camera = sdk.cameras().last().expect("no camera found");
+    /// camera.open().expect("open failed");
+    /// let status = camera.get_shutter_status().expect("get_shutter_status failed");
+    /// println!("Shutter status: {status:#04x}");
+    /// ```
+    pub fn get_shutter_status(&self) -> Result<u32> {
+        #[cfg(not(feature = "simulation"))]
+        {
+            let status = self
+                .handle
+                .with_handle(|handle| unsafe { GetQHYCCDShutterStatus(handle) })?;
+            if status == QHYCCD_ERROR {
+                let error = QHYError::Sdk {
+                    op: "get_shutter_status",
+                };
+                tracing::error!(error = ?error);
+                Err(error)
+            } else {
+                Ok(status)
+            }
+        }
+        #[cfg(feature = "simulation")]
+        {
+            let state = self.state.read();
+            if !state.answers() {
+                return Err(QHYError::CameraNotOpen);
+            }
+            if !state.has_mechanical_shutter() {
+                let error = QHYError::Sdk {
+                    op: "get_shutter_status",
+                };
+                tracing::error!(error = ?error);
+                return Err(error);
+            }
+            Ok(u32::from(u8::from(state.shutter)))
+        }
     }
 }
 

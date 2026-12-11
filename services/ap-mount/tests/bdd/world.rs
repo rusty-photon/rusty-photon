@@ -493,6 +493,35 @@ impl ApMountWorld {
         .await;
     }
 
+    /// Waits until the log, past its first `from` frames, holds a `:GOS#`
+    /// that the next command on its connection, past the buffer clear the
+    /// codec sends before each, follows with `then`, and a later `:GOS#`
+    /// on that connection. No tick reads anything but the
+    /// right ascension straight after its status, so the pair is a fresh
+    /// read of the safety work's, and the later status read is the tick
+    /// after it, begun once whatever that read decided is in the driver's
+    /// memory.
+    pub async fn wait_for_fresh_read_then_tick(&self, from: usize, then: &str) {
+        let what =
+            format!("no {then} straight after a status read, then a tick, after frame {from}");
+        self.wait_on_log(TICKS_DEADLINE, &what, |log| {
+            let frames: Vec<&Value> = log.iter().skip(from).collect();
+            frames.iter().enumerate().any(|(i, frame)| {
+                if frame["command"].as_str() != Some(":GOS#") {
+                    return false;
+                }
+                let mut after = frames.iter().skip(i + 1).filter(|f| {
+                    f["connection"] == frame["connection"] && f["command"].as_str() != Some("#")
+                });
+                after
+                    .next()
+                    .is_some_and(|f| f["command"].as_str() == Some(then))
+                    && after.any(|f| f["command"].as_str() == Some(":GOS#"))
+            })
+        })
+        .await;
+    }
+
     /// The number of frames logged so far.
     pub async fn log_len(&self) -> usize {
         self.commands().await.len()
@@ -699,6 +728,28 @@ impl ApMountWorld {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&text).expect("the state record parses")
+    }
+
+    /// Reads the state record until the dotted `path` holds `value`, within
+    /// the time the poll's ticks take: for a value the poll writes, which
+    /// no earlier record of the scenario holds, so that the first read
+    /// cannot pass on the record as it was (docs/skills/testing.md §5.16).
+    pub async fn wait_for_state_record(&mut self, path: &str, value: &Value) {
+        let until = tokio::time::Instant::now() + TICKS_DEADLINE;
+        loop {
+            let record = self.read_state_record().await;
+            let found = path
+                .split('.')
+                .fold(&record, |node, part| node.get(part).unwrap_or(&Value::Null));
+            if found == value {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < until,
+                "{path} did not come to hold {value} within {TICKS_DEADLINE:?}: {record:#}"
+            );
+            sleep(DEBUG_POLL_INTERVAL).await;
+        }
     }
 }
 

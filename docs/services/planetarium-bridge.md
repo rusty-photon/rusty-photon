@@ -353,7 +353,10 @@ on-disk FIFO spool**:
   service's other state), one request per line, `fsync`ed per append —
   a Ctrl-C or crash loses nothing, and the spool **replays across
   bridge restarts** and the in-process reload a
-  [setup-page](#setup-pages) save fires.
+  [setup-page](#setup-pages) save fires. Removing an entry rewrites the
+  file whole, to a temporary file beside it that is synced and then
+  takes its name, so a crash or power cut mid-rewrite leaves the old
+  spool or the new one.
 - Replay runs in order (FIFO) whenever rp is reachable again, paced by
   exponential backoff between reconnect attempts (1 s doubling to
   `spool.replay_backoff_max`, default `5m`). Replayed entries carry

@@ -5,8 +5,8 @@
 
 use qhyccd_rs::simulation::{ImageGenerator, ImagePattern, SimulatedCameraConfig};
 use qhyccd_rs::{
-    BayerPattern, CCDChipArea, Camera, CfwStatus, ControlType, FilterWheel, FrameInfo, QHYError,
-    SDKVersion, Sdk, StreamMode,
+    BayerPattern, CCDChipArea, Camera, CfwStatus, ControlType, FilterWheel, FrameInfo,
+    MechanicalShutter, QHYError, SDKVersion, Sdk, StreamMode,
 };
 
 /// Bytes in a frame with the given [`FrameInfo`] — mirrors the simulated
@@ -2295,4 +2295,134 @@ fn a_wheel_whose_power_was_cut_unseen_has_homed() {
     );
     camera.close().unwrap();
     let _ = std::fs::remove_file(&power);
+}
+
+/// The brightest and dimmest 16-bit samples of a 64x48 frame taken at the
+/// shutter's current command.
+fn frame_extremes(camera: &Camera) -> (u16, u16) {
+    camera
+        .set_roi(CCDChipArea {
+            start_x: 24,
+            start_y: 0,
+            width: 64,
+            height: 48,
+        })
+        .unwrap();
+    let mut buf = vec![0u8; camera.get_image_size().unwrap()];
+    camera.start_single_frame_exposure().unwrap();
+    let image = camera.get_single_frame(&mut buf).unwrap();
+    let samples: Vec<u16> = buf
+        .get(..frame_bytes(&image))
+        .expect("the frame fits the buffer get_image_size sized")
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .collect();
+    (
+        *samples.iter().min().unwrap(),
+        *samples.iter().max().unwrap(),
+    )
+}
+
+fn camera_with_a_shutter() -> Camera {
+    let camera = Camera::new_simulated(SimulatedCameraConfig::default().with_mechanical_shutter());
+    camera.open().unwrap();
+    camera.set_stream_mode(StreamMode::SingleFrameMode).unwrap();
+    camera.init().unwrap();
+    camera.set_parameter(ControlType::Exposure, 1000.0).unwrap();
+    camera
+}
+
+#[test]
+fn a_camera_with_a_mechanical_shutter_lists_the_control() {
+    let camera = camera_with_a_shutter();
+    assert_eq!(
+        camera.is_control_available(ControlType::CamMechanicalShutter),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_camera_without_a_mechanical_shutter_refuses_both_shutter_calls() {
+    let camera = Camera::new_simulated(SimulatedCameraConfig::default());
+    camera.open().unwrap();
+    assert_eq!(
+        camera.is_control_available(ControlType::CamMechanicalShutter),
+        None
+    );
+    assert_eq!(
+        camera.set_shutter(MechanicalShutter::Close).unwrap_err(),
+        QHYError::Sdk { op: "set_shutter" }
+    );
+    assert_eq!(
+        camera.get_shutter_status().unwrap_err(),
+        QHYError::Sdk {
+            op: "get_shutter_status"
+        }
+    );
+}
+
+#[test]
+fn the_shutter_calls_need_an_open_camera() {
+    let camera = Camera::new_simulated(SimulatedCameraConfig::default().with_mechanical_shutter());
+    assert_eq!(
+        camera.set_shutter(MechanicalShutter::Close).unwrap_err(),
+        QHYError::CameraNotOpen
+    );
+    assert_eq!(
+        camera.get_shutter_status().unwrap_err(),
+        QHYError::CameraNotOpen
+    );
+}
+
+#[test]
+fn the_shutter_status_reports_the_last_command() {
+    let camera = camera_with_a_shutter();
+    assert_eq!(
+        camera.get_shutter_status().unwrap(),
+        2,
+        "free until commanded"
+    );
+    camera.set_shutter(MechanicalShutter::Close).unwrap();
+    assert_eq!(camera.get_shutter_status().unwrap(), 1);
+    camera.set_shutter(MechanicalShutter::Open).unwrap();
+    assert_eq!(camera.get_shutter_status().unwrap(), 0);
+}
+
+/// Behind the closed shutter the sensor reads its 1000 ADU bias level and
+/// ±66 ADU of read noise, nothing of the scene.
+#[test]
+fn a_frame_behind_the_closed_shutter_holds_the_bias_level_only() {
+    let camera = camera_with_a_shutter();
+    camera.set_shutter(MechanicalShutter::Close).unwrap();
+    let (dimmest, brightest) = frame_extremes(&camera);
+    assert!(
+        (934..=1066).contains(&dimmest) && (934..=1066).contains(&brightest),
+        "a dark frame spans {dimmest}..={brightest} ADU"
+    );
+}
+
+#[test]
+fn a_freed_or_open_shutter_lets_the_scene_through() {
+    let camera = camera_with_a_shutter();
+    for shutter in [MechanicalShutter::Free, MechanicalShutter::Open] {
+        camera.set_shutter(MechanicalShutter::Close).unwrap();
+        camera.set_shutter(shutter).unwrap();
+        let (_, brightest) = frame_extremes(&camera);
+        assert!(
+            brightest > 2000,
+            "a frame with the shutter {shutter:?} peaks at {brightest} ADU"
+        );
+    }
+}
+
+#[test]
+fn the_shutter_command_outlives_a_close_and_an_init() {
+    let camera = camera_with_a_shutter();
+    camera.set_shutter(MechanicalShutter::Close).unwrap();
+    camera.close().unwrap();
+    camera.open().unwrap();
+    camera.init().unwrap();
+    assert_eq!(camera.get_shutter_status().unwrap(), 1);
 }

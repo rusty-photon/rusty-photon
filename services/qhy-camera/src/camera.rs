@@ -13,8 +13,10 @@
 //! - **ROI validation** rejects a zero or out-of-bounds sub-frame via
 //!   `StartX + NumX > CameraXSize / BinX` (contract R2), not the reference's
 //!   `StartX > NumX`.
-//! - **Dark frames** return `NOT_IMPLEMENTED` (`qhyccd-rs` has no shutter
-//!   actuation; E4).
+//! - **Dark frames** are taken on every model, where the reference refuses
+//!   them (E4): a camera with no mechanical shutter ignores `Light`, as ASCOM
+//!   requires, and one with a shutter has it closed for the dark through
+//!   `ControlQHYCCDShutter`.
 //! - A real **`Error` `CameraState`** (E9) when a mid-exposure SDK call fails.
 //! - **`PercentCompleted`** is percent *done*, clamped, 100 when idle and 0 in
 //!   the `Error` state (E6).
@@ -34,7 +36,7 @@ use ascom_alpaca::api::camera::{CameraState, ImageArray, SensorType};
 use ascom_alpaca::api::{Camera, Device};
 use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult, SetupRequest, SetupResponse};
 use parking_lot::Mutex;
-use qhyccd_rs::{BayerPattern, CCDChipArea, ControlType};
+use qhyccd_rs::{BayerPattern, CCDChipArea, ControlType, MechanicalShutter};
 use rusty_photon_camera_core::{
     self as camera_core, unbinned, Alignment, PixelDepth, Roi, UnbinnedRoi,
 };
@@ -963,9 +965,9 @@ impl QhyCameraDevice {
             .map_err(|e| ASCOMError::invalid_operation(format!("device task failed: {e}")))?
     }
 
-    /// Validate the geometry, push the bin, ROI, gain, offset and exposure
-    /// time, record the exposure, and launch the capture task. Runs only with
-    /// the device already claimed.
+    /// Validate the geometry, push the bin, ROI, gain, offset, shutter and
+    /// exposure time, record the exposure, and launch the capture task. Runs
+    /// only with the device already claimed.
     async fn arm_and_launch(
         &self,
         claim: Arc<CaptureCancel>,
@@ -973,6 +975,7 @@ impl QhyCameraDevice {
         session: u64,
         exposure_us: f64,
         duration: Duration,
+        light: bool,
     ) -> ASCOMResult<()> {
         // The settings ride one hop off the executor: they are the same act of
         // arming the exposure, and this capture owns the device across all of
@@ -1044,6 +1047,38 @@ impl QhyCameraDevice {
                 })?;
             }
             debug!(gain = ?controls.gain, offset = ?controls.offset, "gain and offset armed");
+            // The shutter, between the offset and the exposure time, where
+            // INDI's indi-qhy commands it (E4). Whether there is one is asked
+            // through the probe `HasShutter` answers from, so `Light` is acted
+            // on exactly when `HasShutter` says the camera can; with no shutter
+            // it is ignored, and a dark is armed as a light frame is. Commanded
+            // on every exposure, as the bin and the gain are, so a light frame
+            // is never taken behind the shutter the last dark closed.
+            if h.is_control_available(ControlType::CamMechanicalShutter)
+                .is_some()
+            {
+                let (shutter, act) = if light {
+                    (MechanicalShutter::Free, "free")
+                } else {
+                    (MechanicalShutter::Close, "close")
+                };
+                h.set_shutter(shutter).map_err(|e| {
+                    ASCOMError::invalid_operation(format!("failed to {act} the shutter: {e}"))
+                })?;
+                // The status read exists for this line alone: which values a
+                // shuttered camera answers is unverified (E4), and the log is
+                // where a run on one reads them from.
+                if tracing::enabled!(tracing::Level::DEBUG) {
+                    match h.shutter_status() {
+                        Ok(status) => debug!(?shutter, status, "shutter commanded"),
+                        Err(e) => {
+                            debug!(?shutter, error = %e, "shutter commanded; status read failed");
+                        }
+                    }
+                }
+            } else if !light {
+                debug!("no mechanical shutter: the dark is taken as a light frame");
+            }
             h.set_exposure_us(exposure_us).map_err(|e| {
                 ASCOMError::invalid_operation(format!("failed to set exposure time: {e}"))
             })
@@ -3507,13 +3542,6 @@ impl Camera for QhyCameraDevice {
                  changing readout mode or disconnecting",
             ));
         }
-        if !light {
-            // Dark/bias frames need the mechanical shutter closed. qhyccd-rs
-            // exposes shutter *presence* (CamMechanicalShutter) but no open/close
-            // actuation, so the driver cannot capture a true dark on any model,
-            // and darks are rejected (E4).
-            return Err(ASCOMError::NOT_IMPLEMENTED);
-        }
 
         let exposure_us = (duration.as_secs_f64() * 1_000_000.0).round();
 
@@ -3572,7 +3600,7 @@ impl Camera for QhyCameraDevice {
         let device = self.clone();
         Self::detached(tokio::spawn(async move {
             device
-                .arm_and_launch(claim, generation, session, exposure_us, duration)
+                .arm_and_launch(claim, generation, session, exposure_us, duration, light)
                 .await
         }))
         .await
@@ -8090,14 +8118,140 @@ mod tests {
         assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
     }
 
+    /// A mock camera with a mechanical shutter (E4).
+    fn shuttered_mock() -> MockCameraHandle {
+        MockCameraHandle::default().with_control(ControlType::CamMechanicalShutter, 0)
+    }
+
+    async fn take_a_dark(device: &QhyCameraDevice) {
+        device
+            .start_exposure(Duration::from_millis(10), false)
+            .await
+            .unwrap();
+        assert!(
+            device.wait_until_drained(Duration::from_secs(30)).await,
+            "capture task did not drain in time"
+        );
+    }
+
+    /// E4: with no shutter, `Light` is ignored — the dark is taken as a light
+    /// frame, and nothing is sent to a shutter.
     #[tokio::test]
-    async fn dark_frame_is_not_implemented() {
-        let device = connected_device(MockCameraHandle::default()).await;
+    async fn a_dark_on_a_shutterless_camera_is_taken_as_a_light_frame() {
+        let (device, mock) = connected_with_small_frame(MockCameraHandle::default()).await;
+        assert!(!device.has_shutter().await.unwrap());
+        mock.clear_calls();
+
+        take_a_dark(&device).await;
+
+        assert!(device.image_ready().await.unwrap());
+        let image = device.image_array().await.unwrap();
+        assert_eq!((image.dim().0, image.dim().1), (64, 64));
+        let calls = mock.calls();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("set_shutter")),
+            "a shutterless camera was sent a shutter command: {calls:?}"
+        );
+    }
+
+    /// E4/R2: a dark closes the shutter after the offset and before the
+    /// exposure time.
+    #[tokio::test]
+    async fn a_dark_closes_the_shutter_after_the_offset_and_before_the_exposure_time() {
+        let (device, mock) = connected_with_small_frame(shuttered_mock()).await;
+        mock.clear_calls();
+
+        take_a_dark(&device).await;
+
+        assert!(device.image_ready().await.unwrap());
+        let calls = mock.calls();
+        let at = |call: &str| {
+            calls
+                .iter()
+                .position(|c| c == call)
+                .unwrap_or_else(|| panic!("the exposure did not send {call}: {calls:?}"))
+        };
+        let (offset, shutter, exposure) = (
+            at("set_parameter(Offset)"),
+            at("set_shutter(Close)"),
+            at("set_parameter(Exposure)"),
+        );
+        assert!(
+            offset < shutter && shutter < exposure,
+            "the shutter was commanded out of order: {calls:?}"
+        );
+        assert_eq!(mock.shutter(), Some(MechanicalShutter::Close));
+    }
+
+    /// E4: a light frame leaves the shutter to the camera, on every exposure,
+    /// so the one after a dark is not taken behind the shutter the dark closed.
+    #[tokio::test]
+    async fn a_light_frame_after_a_dark_frees_the_shutter() {
+        let (device, mock) = connected_with_small_frame(shuttered_mock()).await;
+        take_a_dark(&device).await;
+        mock.clear_calls();
+
+        take_a_frame(&device).await;
+
+        let calls = mock.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with("set_shutter"))
+                .count(),
+            1,
+            "one shutter command per exposure: {calls:?}"
+        );
+        assert!(calls.iter().any(|c| c == "set_shutter(Free)"), "{calls:?}");
+        assert_eq!(mock.shutter(), Some(MechanicalShutter::Free));
+    }
+
+    /// E4: a shutter command the SDK refuses fails the dark as
+    /// `INVALID_OPERATION` with the SDK's own words, before any exposure time
+    /// is armed, and the device is handed back.
+    #[tokio::test]
+    async fn a_refused_close_fails_the_dark_and_hands_the_device_back() {
+        let (device, mock) = connected_with_small_frame(shuttered_mock()).await;
+        mock.fail_shutter.store(true, Ordering::SeqCst);
+        mock.clear_calls();
+
         let err = device
             .start_exposure(Duration::from_millis(10), false)
             .await
             .unwrap_err();
-        assert_eq!(err.code, ASCOMErrorCode::NOT_IMPLEMENTED);
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(
+            err.message,
+            "failed to close the shutter: simulated shutter refusal"
+        );
+        assert!(
+            !mock.calls().iter().any(|c| c == "set_parameter(Exposure)"),
+            "an exposure time was armed beside a shutter the camera refused"
+        );
+        assert_eq!(device.camera_state().await.unwrap(), CameraState::Idle);
+
+        mock.fail_shutter.store(false, Ordering::SeqCst);
+        take_a_dark(&device).await;
+        assert_eq!(mock.shutter(), Some(MechanicalShutter::Close));
+    }
+
+    /// E4: a light frame is held to the same rule — a refused free fails it,
+    /// rather than taking it behind a shutter in an unknown state.
+    #[tokio::test]
+    async fn a_refused_free_fails_the_light_frame() {
+        let (device, mock) = connected_with_small_frame(shuttered_mock()).await;
+        mock.fail_shutter.store(true, Ordering::SeqCst);
+
+        let err = device
+            .start_exposure(Duration::from_millis(10), true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(
+            err.message,
+            "failed to free the shutter: simulated shutter refusal"
+        );
+        assert_eq!(device.camera_state().await.unwrap(), CameraState::Idle);
     }
 
     #[tokio::test]

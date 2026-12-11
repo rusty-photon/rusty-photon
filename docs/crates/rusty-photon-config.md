@@ -22,7 +22,9 @@ and this document does not.
   `UniqueID` into the file, and materialize the default file on first start.
 - Load the file as the service's configuration type (`load_file`), with errors
   that say what is actually wrong.
-- Save atomically, keeping the replaced file's owner and mode (`save`).
+- Save atomically, keeping the replaced file's owner and mode: a JSON
+  value (`save`) or bytes (`save_bytes`), staged, synced and renamed into
+  place, so a crash or power cut leaves the old file or the new one.
 - Stage a file next to the one it is to replace (`StagedFile`). On Windows
   the staged file shares delete access only, so no other process can open
   it while it is staged: a process that walks the directory on its own

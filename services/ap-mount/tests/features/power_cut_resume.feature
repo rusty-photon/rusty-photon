@@ -13,9 +13,12 @@ Feature: The resume after a power cut
   The park record holds when a park of the driver's ended at the
   configured pose. It is voided before anything that ends a park, by any
   motion a tick shows, by a reading of an initialized controller away
-  from the recorded pose, and by the operator's disarm of the watchdog. It
-  does not hold when the configured pose, site or endpoint differs from
-  the record's. ParkMatchesPowerUpPose reads it.
+  from the recorded pose, and by the operator's disarm of the watchdog.
+  A void for motion, which the status alone decides, does not wait on a
+  position read that does not decode, and a parked mount's position is
+  judged only on a reading taken whole and afresh. It does not hold when the
+  configured pose, site or endpoint differs from the record's.
+  ParkMatchesPowerUpPose reads it.
 
   The power-up replies are rig2's captured VCP4-P02-22 power-up, and
   the replies after :PO# its capture after APCC's park-off. How a
@@ -91,6 +94,32 @@ Feature: The resume after a power cut
     When a client calls Unpark
     Then the request fails with INVALID_OPERATION
     And the error names "initialize"
+
+  Scenario: Motion voids the record while the declination read does not decode
+    Given a client calls Park
+    And the park ends
+    And the state record holds "park_record.state" as "holds"
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GD#"] |
+    When the controller changes with:
+      | field       | value |
+      | keypad_move | east  |
+    Then the state record comes to hold "park_record.state" as "void"
+
+  Scenario: A parked mount keeps its record while its right ascension read does not decode
+    Given the configuration sets "mount.park.pose_tolerance.hour_angle_minutes" to "0.02"
+    And the service restarts
+    And a client is connected
+    And a client calls Park
+    And the park ends
+    And the state record holds "park_record.state" as "holds"
+    And the command log is noted
+    And the controller changes with:
+      | field         | value    |
+      | garbled_reads | [":GR#"] |
+    When the poll reads ":GS#" straight after a status read, then ticks again
+    Then the state record holds "park_record.state" as "holds"
 
   Scenario: A record does not hold once the configured pose changes
     Given a client calls Park
