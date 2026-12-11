@@ -35,7 +35,9 @@ use crate::steps::infrastructure::{
 };
 use crate::world::SessionRunnerWorld;
 
-use crate::steps::observation::{await_blackboard_counter, frame_budget, timeout_report};
+use crate::steps::observation::{
+    await_blackboard, await_blackboard_counter, frame_budget, timeout_report,
+};
 
 // ---------------------------------------------------------------------------
 // Given steps: the computed night sky
@@ -444,6 +446,17 @@ async fn simulator_cover_starts(world: &mut SessionRunnerWorld, state: String) {
 #[when(expr = "the deep-sky session has captured at least {int} frames")]
 async fn deep_sky_captured_frames(world: &mut SessionRunnerWorld, frames: u64) {
     await_blackboard_counter(world, "total_frames", frames).await;
+}
+
+/// The trigger's action has completed at least once: the engine records
+/// `session._triggers.<id>.last_fired` when it does (design §
+/// Triggers). The budget allows for two frames.
+#[when(expr = "the blackboard records a firing of the {string} trigger")]
+async fn blackboard_records_trigger_firing(world: &mut SessionRunnerWorld, trigger: String) {
+    await_blackboard(world, &format!("a firing of `{trigger}`"), 2, |session| {
+        session["_triggers"][trigger.as_str()]["last_fired"].is_string()
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------------------

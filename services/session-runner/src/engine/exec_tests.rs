@@ -3720,8 +3720,8 @@ async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_l
     // A probe reading taken during the in-plan sweep, judged against
     // Red's focus, would wake the temperature rule: it is 5 °C from Red's
     // focus. The sweep's own frame is untyped, which the frame rules pass
-    // over. The Blue frame after the sweep is judged against Blue's
-    // focus, by the rules awake again.
+    // over. The Blue frame after the sweep is measured as Blue's HFR
+    // baseline, by the rules awake again.
     let script = PlanTurnScript {
         events_during: vec![
             (
@@ -3740,7 +3740,7 @@ async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_l
         ],
         ..PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())])
     };
-    let (tools, outcome, _) = run_plan_turn(script, json!({ "refocus_every": 1 })).await;
+    let (tools, outcome, session) = run_plan_turn(script, json!({ "refocus_every": 1 })).await;
 
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
@@ -3751,13 +3751,18 @@ async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_l
     assert_eq!(
         measured,
         [json!("blue-1")],
-        "the HFR rule measures the Blue frame and never the sweep's: {names:?}"
+        "the HFR rules measure the Blue frame and never the sweep's: {names:?}"
+    );
+    assert_eq!(session["baseline_hfr"], json!(5.0), "{session}");
+    assert_eq!(
+        session["baseline_frame"]["filter"],
+        json!("Blue"),
+        "{session}"
     );
     assert_eq!(
         calls_to(&tools, "focus_train").len(),
-        3,
-        "the acquisition's focus, the in-plan one, and the HFR rule's after the Blue frame: \
-         {names:?}"
+        2,
+        "the acquisition's focus and the in-plan one: {names:?}"
     );
 }
 
@@ -4349,25 +4354,26 @@ async fn test_golden_deep_sky_a_guide_refocus_passes_center_when_centering_is_on
 
 #[tokio::test]
 async fn test_golden_deep_sky_every_imaging_focus_passes_center_when_centering_is_on() {
-    // The acquisition's focus; the temperature rule during frame 1; the
-    // frame-count and HFR rules on frame 2's exposure_complete.
-    let script = GuideFocusScript {
-        during_capture: vec![
-            (
-                1,
-                "temperature_changed",
-                json!({ "sensor": "main-focuser", "value": 20.0 }),
-            ),
-            (2, "exposure_complete", light_frame("doc-1")),
-        ],
-        ..GuideFocusScript::degraded_during_the_first_frame(Ok(main_walk()))
+    // The acquisition's focus; the HFR rule's on light-2, held against
+    // light-1; the temperature rule's on the probe reading drained with
+    // light-3; the frame-count rule's on light-5, the second frame after
+    // it.
+    let script = HfrScript {
+        during_capture: vec![(
+            3,
+            "temperature_changed",
+            json!({ "sensor": "main-focuser", "value": 20.0 }),
+        )],
+        ..HfrScript::frames(vec![
+            json!(1.0),
+            json!(2.0),
+            json!(1.0),
+            json!(1.0),
+            json!(1.0),
+        ])
     };
-    let (tools, outcome, _) = run_guide_focus(
-        script,
-        2,
-        json!({ "centering": true, "focus": true, "refocus_every": 1 }),
-    )
-    .await;
+    let (tools, outcome, _) =
+        run_hfr(script, json!({ "centering": true, "refocus_every": 2 })).await;
 
     assert_eq!(outcome, RunOutcome::Completed);
     let focus = calls_to(&tools, "focus_train");
@@ -4827,8 +4833,8 @@ async fn test_golden_deep_sky_the_sweep_after_a_flip_wakes_no_refocus_rule() {
     // which the frame rules pass over, and a probe reading taken during
     // it, 9.0 °C, is judged against the flip's focus (9.5 °C), not the
     // acquisition's (10.0 °C), from which it is a full delta away. The
-    // frame after the flip is judged by the HFR rule.
-    let (tools, outcome, _) = run_guide_focus(
+    // frame after the flip is measured as the flip's HFR baseline.
+    let (tools, outcome, session) = run_guide_focus(
         GuideFocusScript {
             during_capture: vec![
                 (1, "meridian_flip_due", flip_due()),
@@ -4859,21 +4865,22 @@ async fn test_golden_deep_sky_the_sweep_after_a_flip_wakes_no_refocus_rule() {
     assert_eq!(
         measured,
         [json!("light-2")],
-        "the HFR rule measures the frame after the flip and never the sweep's: {names:?}"
+        "the HFR rules measure the frame after the flip and never the sweep's: {names:?}"
     );
+    assert_eq!(session["baseline_hfr"], json!(5.0), "{session}");
     assert_eq!(
         count_calls(&tools, "focus_train"),
-        3,
-        "the acquisition's focus, the flip's, and the HFR rule's after the next frame: {names:?}"
+        2,
+        "the acquisition's focus and the flip's: {names:?}"
     );
 }
 
 #[tokio::test]
 async fn test_golden_deep_sky_a_refocus_rules_sweep_does_not_wake_the_hfr_rule() {
     // The temperature rule refocuses during frame 1. Its sweep's frame,
-    // drained once the rule has ended, finds the HFR rule out of its
-    // cooldown; it is untyped, so the rule passes it over rather than
-    // measuring a frame taken far from focus and sweeping again.
+    // drained once the rule has ended, finds the HFR rules awake and the
+    // baseline cleared; it is untyped, so they pass it over rather than
+    // measuring a frame taken far from focus as the new baseline.
     let (tools, outcome, _) = run_guide_focus(
         GuideFocusScript {
             during_capture: vec![(
@@ -4942,7 +4949,7 @@ async fn test_golden_deep_sky_the_hfr_rule_measures_only_the_imaging_trains_ligh
 #[tokio::test]
 async fn test_golden_deep_sky_the_frame_count_rule_passes_over_a_frame_that_is_not_a_light_frame() {
     // refocus_every 1: frame 1's count is due by frame 2, whose capture
-    // sees only a sweep's untyped frame. The HFR rule is off.
+    // sees only a sweep's untyped frame. The HFR rules are off.
     let (tools, outcome, _) = run_guide_focus(
         GuideFocusScript {
             during_capture: vec![(2, "exposure_complete", untyped_frame("sweep-1", "main"))],
@@ -5858,7 +5865,7 @@ async fn test_golden_deep_sky_the_frame_count_refocus_records_its_temperature_to
     // while frames_since_focus still counts the previous frames — so
     // the rule fires on the second frame's event.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
-    // refocus_hfr_factor 0 keeps the HFR rule — the other consumer of
+    // refocus_hfr_factor 0 keeps the HFR rules — the other consumers of
     // exposure_complete — out of the picture.
     let params = temperature_params(
         &doc,
@@ -5904,4 +5911,429 @@ async fn test_golden_deep_sky_temperature_rule_is_off_when_the_train_cannot_be_d
         1,
         "a cover that could not be read is opened once, and its failure ends nothing"
     );
+}
+
+// --- the HFR rules --------------------------------------------------------
+
+/// A night for the golden document's HFR rules. The n-th `capture`,
+/// counted from 1, takes the light frame `light-<n>`, raises its
+/// `exposure_complete` while in flight, and moves the clock
+/// `minutes_per_frame`; `measure_basic` reads `hfr[n - 1]` off it.
+struct HfrScript {
+    /// What the n-th `get_next_target` answers; `end_of_session` past the
+    /// end.
+    planner: Vec<Value>,
+    /// The HFR `measure_basic` reads off `light-<n>`, from 1.
+    hfr: Vec<Value>,
+    /// What the n-th `focus_train` answers; [`main_walk`] past the end.
+    focus: Vec<Result<Value, ToolCallError>>,
+    /// Events raised while the n-th `capture` (from 1) is in flight,
+    /// after its own frame's.
+    during_capture: Vec<(usize, &'static str, Value)>,
+    /// The minutes each `capture` moves the clock.
+    minutes_per_frame: u64,
+}
+
+impl HfrScript {
+    /// One 300-second Hα frame of M31 per HFR, each 20 minutes after the
+    /// last, so every frame the baseline rule leaves falls outside the
+    /// degradation rule's 15-minute cooldown.
+    fn frames(hfr: Vec<Value>) -> Self {
+        Self {
+            planner: hfr
+                .iter()
+                .map(|_| planned_recommendation(json!("Ha"), json!(300)))
+                .collect(),
+            hfr,
+            focus: Vec::new(),
+            during_capture: Vec::new(),
+            minutes_per_frame: 20,
+        }
+    }
+}
+
+fn hfr_tools(script: HfrScript, clock: std::sync::Arc<MockClock>) -> (MockTools, EventIntake) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let planner = Mutex::new(VecDeque::from(script.planner));
+    let focus = Mutex::new(VecDeque::from(script.focus));
+    let captures = std::sync::atomic::AtomicUsize::new(0);
+    let tools = MockTools::new(move |_, tool, args| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "set_filter"
+        | "center_on_target" | "record_exposure" => Ok(json!({})),
+        "get_train_info" => Ok(main_train_info()),
+        "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
+        "measure_basic" => {
+            let document_id = args["document_id"].as_str().unwrap_or_default();
+            let n: usize = document_id
+                .strip_prefix("light-")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("measure_basic on a frame no capture took: {args:?}"));
+            Ok(json!({ "hfr": script.hfr[n - 1] }))
+        }
+        "capture" => {
+            let n = captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let document_id = format!("light-{n}");
+            let own = (n, "exposure_complete", light_frame(&document_id));
+            for (at, event, payload) in std::iter::once(&own).chain(&script.during_capture) {
+                if *at == n {
+                    tx.try_send(EngineEvent {
+                        event: (*event).to_owned(),
+                        payload: payload.clone(),
+                    })
+                    .expect("the intake must accept the event");
+                }
+            }
+            clock.advance(Duration::from_secs(script.minutes_per_frame * 60));
+            Ok(json!({ "image_path": "/tmp/light.fits", "document_id": document_id }))
+        }
+        "focus_train" => focus
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(main_walk())),
+        "get_next_target" => Ok(planner.lock().unwrap().pop_front().unwrap_or_else(
+            || json!({ "target": null, "reason": "end_of_session", "exposure": null }),
+        )),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    (tools, EventIntake::new(rx))
+}
+
+/// Run the golden document against [`hfr_tools`] with focus on, centering
+/// off and no frame budget, `overrides` on top.
+async fn run_hfr(script: HfrScript, overrides: Value) -> (MockTools, RunOutcome, Value) {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut supplied = json!({
+        "focus": true,
+        "centering": false,
+        "max_frames": 0,
+        "park_on_finish": false
+    });
+    if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
+        for (k, v) in extra {
+            base.insert(k.clone(), v.clone());
+        }
+    }
+    let params = deep_sky_params(&doc, supplied);
+    let clock = std::sync::Arc::new(MockClock::new());
+    let (tools, events) = hfr_tools(script, clock.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+        .await
+        .unwrap();
+    let outcome = run(
+        &doc,
+        &params,
+        &mut blackboard,
+        &tools,
+        &SharedClock(clock),
+        events,
+    )
+    .await;
+    let session = blackboard.value().clone();
+    (tools, outcome, session)
+}
+
+/// The frames `measure_basic` was called on, in order.
+fn measured_documents(tools: &MockTools) -> Vec<Value> {
+    calls_to(tools, "measure_basic")
+        .into_iter()
+        .map(|args| args["document_id"].clone())
+        .collect()
+}
+
+/// A walk of the imaging train's own focuser whose best HFR is `hfr`.
+fn main_walk_at(hfr: f64) -> Value {
+    let mut walk = main_walk();
+    walk["hfr"] = json!(hfr);
+    walk["best_hfr"] = json!(hfr);
+    walk
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_light_frames_at_a_steady_hfr_do_not_refocus() {
+    // rig2's 5-minute Hα frames of Andromeda: their HFR holds between
+    // 1.04 and 1.24 px with no trend, while the focus run's best is
+    // 0.76 px. The first frame is the baseline; the cooldown lets every
+    // third frame be held against it, even at the shipped factor of 1.2,
+    // tighter than the 1.5 rig2 runs. Against the focus run's 0.76 px
+    // every one of them would refocus.
+    let mut hfr = vec![json!(1.15); 16];
+    for (frame, measured) in [
+        (1, 1.099),
+        (2, 1.239),
+        (5, 1.224),
+        (8, 1.036),
+        (11, 1.149),
+        (14, 1.201),
+    ] {
+        hfr[frame - 1] = json!(measured);
+    }
+    let script = HfrScript {
+        focus: vec![Ok(main_walk_at(0.76))],
+        minutes_per_frame: 5,
+        ..HfrScript::frames(hfr)
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        measured_documents(&tools),
+        ["light-1", "light-2", "light-5", "light-8", "light-11", "light-14"],
+        "the baseline, then one frame per cooldown: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the acquisition's focus alone: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["baseline_hfr"], json!(1.099));
+    assert_eq!(
+        session["last_focus_hfr"],
+        json!(0.76),
+        "the focus run's HFR is still recorded"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_light_frame_past_the_factor_refocuses_and_the_next_is_the_baseline()
+{
+    let script = HfrScript {
+        focus: vec![Ok(main_walk()), Ok(second_main_walk())],
+        ..HfrScript::frames(vec![json!(1.0), json!(1.3), json!(1.25)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        measured_documents(&tools),
+        ["light-1", "light-2", "light-3"],
+        "{names:?}"
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        2,
+        "the acquisition's focus and the HFR rule's after light-2: {names:?}"
+    );
+    assert_eq!(
+        session["baseline_hfr"],
+        json!(1.25),
+        "the frame after the refocus is the new baseline"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_light_frame_at_exactly_the_factor_does_not_refocus() {
+    // 0.6 × 1.5 computes as 0.8999999999999999: compared bare, a frame at
+    // 0.9 px would exceed it. In milli-pixels the two are equal, and the
+    // first frame past them, 0.901 px, refocuses.
+    let script = HfrScript::frames(vec![json!(0.6), json!(0.9), json!(0.901)]);
+    let (tools, outcome, _) = run_hfr(script, json!({ "refocus_hfr_factor": 1.5 })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let third_capture = names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| *name == "capture")
+        .nth(2)
+        .map(|(at, _)| at)
+        .expect("three captures");
+    assert_eq!(
+        names[..third_capture]
+            .iter()
+            .filter(|name| *name == "focus_train")
+            .count(),
+        1,
+        "light-2, at exactly the factor, does not refocus: {names:?}"
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        2,
+        "light-3, past it, does: {names:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_light_frame_with_no_measured_star_leaves_the_baseline_to_the_next()
+{
+    let script = HfrScript::frames(vec![Value::Null, json!(1.0), json!(1.1)]);
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        measured_documents(&tools),
+        ["light-1", "light-2", "light-3"]
+    );
+    assert_eq!(session["baseline_hfr"], json!(1.0));
+    assert_eq!(count_calls(&tools, "focus_train"), 1);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_filter_change_whose_focus_failed_measures_a_new_baseline() {
+    // Blue's frames measure larger than Red's at the same focus. The
+    // focus after the change fails, so nothing clears Red's baseline but
+    // the pass's frame: Blue's first frame is measured as Blue's.
+    let script = HfrScript {
+        planner: vec![
+            planned_recommendation(json!("Red"), json!(300)),
+            planned_recommendation(json!("Red"), json!(300)),
+            planned_recommendation(json!("Blue"), json!(300)),
+            planned_recommendation(json!("Blue"), json!(300)),
+        ],
+        focus: vec![
+            Ok(main_walk()),
+            Err(ToolCallError::Failed("not_enough_stars".to_owned())),
+        ],
+        ..HfrScript::frames(vec![json!(1.0), json!(1.0), json!(2.0), json!(2.1)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        2,
+        "the acquisition's focus and the failed one after the change, and no HFR refocus: \
+         {names:?}"
+    );
+    assert_eq!(session["baseline_hfr"], json!(2.0), "{session}");
+    assert_eq!(
+        session["baseline_frame"]["filter"],
+        json!("Blue"),
+        "{session}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_goal_of_another_duration_measures_a_new_baseline() {
+    let script = HfrScript {
+        planner: vec![
+            planned_recommendation(json!("Ha"), json!(60)),
+            planned_recommendation(json!("Ha"), json!(60)),
+            planned_recommendation(json!("Ha"), json!(300)),
+            planned_recommendation(json!("Ha"), json!(300)),
+        ],
+        ..HfrScript::frames(vec![json!(1.0), json!(1.0), json!(1.5), json!(1.5)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the 300-second frames are held against the first of them: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["baseline_hfr"], json!(1.5), "{session}");
+    assert_eq!(
+        session["baseline_frame"]["duration"], session["pass_duration"],
+        "{session}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_refocus_keeps_the_baseline() {
+    // focus-model puts the focuser back where a failed call found it, so
+    // the degraded frames are held against the same baseline, and the
+    // next one past the cooldown tries again.
+    let failed = || Err(ToolCallError::Failed("not_enough_stars".to_owned()));
+    let script = HfrScript {
+        focus: vec![Ok(main_walk()), failed(), failed()],
+        ..HfrScript::frames(vec![json!(1.0), json!(1.5), json!(1.5)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        measured_documents(&tools),
+        ["light-1", "light-2", "light-3"]
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        3,
+        "the acquisition's focus and one failed refocus after each degraded frame: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["baseline_hfr"], json!(1.0));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_frame_the_frame_count_rule_refocuses_on_is_not_held_against_a_cleared_baseline(
+) {
+    // refocus_every 1: light-2's count is due, and so is the HFR rule,
+    // light-1 being the baseline. The frame-count rule runs first and
+    // its focus clears the baseline, so the HFR rule leaves light-2,
+    // taken before that focus. light-3 is measured as the next baseline,
+    // before the frame-count rule's focus on it clears that one too.
+    let script = HfrScript::frames(vec![json!(1.0), json!(1.5), json!(1.0)]);
+    let (tools, outcome, session) = run_hfr(script, json!({ "refocus_every": 1 })).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        measured_documents(&tools),
+        ["light-1", "light-3"],
+        "{:?}",
+        tools.call_names()
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        3,
+        "the acquisition's focus and the frame-count rule's on light-2 and light-3"
+    );
+    assert!(
+        session.get("baseline_hfr").is_none_or(Value::is_null),
+        "the last focus cleared the baseline: {session}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_frame_taken_before_a_refocus_is_not_its_baseline() {
+    // The temperature rule refocuses on the probe reading drained with
+    // light-1, a frame taken at the old focus. The baseline rule measures
+    // light-1 first and the focus clears it, so light-2 is the new
+    // focus's baseline and light-3 is held against it.
+    let script = HfrScript {
+        during_capture: vec![(
+            1,
+            "temperature_changed",
+            json!({ "sensor": "main-focuser", "value": 20.0 }),
+        )],
+        ..HfrScript::frames(vec![json!(2.0), json!(1.0), json!(1.15)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        measured_documents(&tools),
+        ["light-1", "light-2", "light-3"]
+    );
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        2,
+        "the acquisition's focus and the temperature rule's: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["baseline_hfr"], json!(1.0), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_hfr_rules_are_off_without_focus_or_a_factor() {
+    for overrides in [
+        json!({ "focus": false }),
+        json!({ "refocus_hfr_factor": 0 }),
+    ] {
+        let script = HfrScript::frames(vec![json!(1.0), json!(5.0)]);
+        let (tools, outcome, session) = run_hfr(script, overrides.clone()).await;
+
+        assert_eq!(outcome, RunOutcome::Completed, "{overrides}");
+        assert_eq!(count_calls(&tools, "measure_basic"), 0, "{overrides}");
+        assert!(
+            session.get("baseline_hfr").is_none_or(Value::is_null),
+            "{overrides}: {session}"
+        );
+    }
 }

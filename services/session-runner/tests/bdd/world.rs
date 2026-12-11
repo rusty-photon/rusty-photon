@@ -338,11 +338,16 @@ impl SessionRunnerWorld {
         self.blackboard_counter("frames").await
     }
 
+    /// The persisted blackboard, when the file exists and parses.
+    pub async fn blackboard(&self) -> Option<Value> {
+        let bytes = tokio::fs::read(self.blackboard_path()).await.ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
     /// A whole-number counter from the persisted blackboard, when the
     /// file exists and carries the key.
     pub async fn blackboard_counter(&self, key: &str) -> Option<u64> {
-        let bytes = tokio::fs::read(self.blackboard_path()).await.ok()?;
-        let session: Value = serde_json::from_slice(&bytes).ok()?;
+        let session = self.blackboard().await?;
         // The engine's expression layer stores numbers as f64 (`2.0`,
         // not `2`), so `as_u64()` would reject every real counter;
         // accept exactly-integral values and fail loud on anything else.
