@@ -2,9 +2,10 @@
 
 > **Reads only, and one format switch.** The probes sent reads, `#`
 > (which clears the controller's input buffer) and, at the owner's word,
-> one `:U#`, which selects long format for the port it arrives on until
-> the controller's power is cycled and changes nothing about the mount. Nothing set, stopped, moved, parked or synced the mount, and no
-> other client was connected to it.
+> one `:U#`, which selects long format for the port it arrives on, until
+> the controller's power is cycled as Astro-Physics' command language has it, and changes nothing about
+> the mount. Nothing set, stopped, moved, parked or synced the mount, and
+> no other client was connected to it.
 
 Stage A7 of [the plan](../../plans/astro-physics-mount.md#staging)
 upgrades the AP1100's controller to current firmware and runs A0's probe
@@ -32,13 +33,14 @@ their output.
 | Rig | pier3: Proxmox VE 9 on an Intel NUC7i5BNB. `ap-gto-probe.ps1` runs in its Windows 11 Pro 25H2 guest (Windows PowerShell 5.1), `probe-tcp.py` on a Fedora Linux 44 host on the same network (Python 3) |
 | Mount | Astro-Physics 1100GTO, GTOCP4 controller `CP4-1284` (`:G^N#` reads `1284`), firmware `VCP4-P02-22` (`:V#` over each path), powered up after the upgrade and not initialized, parked by Auto-Park. No APCC, AP V2 driver or `rusty-photon` service is connected to it |
 | Links | TCP port 23, UDP port 23 and HTTP port 80 on the controller's wired Ethernet. The controller's USB port is not cabled |
-| Tools | rig2's A0 probe, [ap-gto-probe.ps1](../2026-12-01-ap-mount-a0-mach1-gto-rig2/ap-gto-probe.ps1) (SHA-256 `03b5a4fe…8a56fa`, which each `run.log` names), with its [test-fakes.ps1](../2026-12-01-ap-mount-a0-mach1-gto-rig2/test-fakes.ps1) (`8c6400a5…d0281`); and the 2026-12-08 record's [probe-tcp.py](../2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/probe-tcp.py) (`9994f3bd…b1327d7a`), which adds the reads the 2022 command language gives beyond the probe's list. Each runs as committed; no driver |
+| Tools | In the guest: rig2's A0 probe, [ap-gto-probe.ps1](../2026-12-01-ap-mount-a0-mach1-gto-rig2/ap-gto-probe.ps1) (SHA-256 `03b5a4fe…8a56fa`, which each `run.log` names), with its [test-fakes.ps1](../2026-12-01-ap-mount-a0-mach1-gto-rig2/test-fakes.ps1) (`8c6400a5…d0281`), each run as committed. On the Linux host: the 2026-12-08 record's [probe-tcp.py](../2026-12-08-ap-mount-ap1100-gto-p02-08-pier3/probe-tcp.py) (`9994f3bd…b1327d7a`), run as committed from the repository's checkout, which adds the reads the 2022 command language gives beyond the probe's list; and this record's [after-u.py](after-u.py) (`ff758570…1df963af` as committed, `ee2dffc7…88b6e95cd1766` as run, the two differing only in the controller's address, written into the script as run and taken as its argument as committed). No driver |
 | Time | 2026-12-11, rig time (UTC−8): the snapshot at 14:38:07–14:38:40, `probe-tcp.py` at 14:39:30, the long-format run at 14:45:00–14:45:21, `after-u.py` at 15:05:22 |
 
 ## Procedure
 
-1. The three scripts are copied to the guest and their SHA-256 checked
-   against the commits above.
+1. `ap-gto-probe.ps1` and `test-fakes.ps1` are copied to the guest, with
+   the A0 record's `apcc-log-extract.ps1` that `test-fakes.ps1` runs, and
+   their SHA-256 checked against the commits above.
 2. `test-fakes.ps1` runs against its loopback fakes: 93 of its 94 checks
    pass. The one that fails reads the host's APCC log, and this guest
    has no APCC.
@@ -83,19 +85,22 @@ state `uninitialized`, which the replies show.
 
 ## What the replies show
 
-The three paths answer the same but for the clocks, which run between
-the reads, and one tenth of an arcsecond of the altitude computed from
-them.
+The probe's 24 reads answer on each of the three paths, the same but
+for the clocks, which run between the reads, and `:GA#` over HTTP,
+`-39*53:38.4#`, one tenth of an arcsecond from the `-39*53:38.3#` the TCP
+and UDP reads give before it and the long-format run gives seven minutes
+after it. The further reads of `probe-tcp.py` and `after-u.py` went over
+TCP, and `after-u.py`'s `:GR#` over HTTP too.
 
 | Read | Reply | What it shows |
 |---|---|---|
 | `:V#` | `VCP4-P02-22#` | The current firmware, as rig2's |
 | `:G^N#` | `1284#` | The controller's serial number |
 | `:GOS#` | `P29000232O000039#` | Sixteen characters, as rig2's VCP4-P02-22 reads at its power-up (`P29000272O000039#`): parked by Auto-Park, the RA tracking field `2` (sidereal) beside the parked state, as rig2's, no Dec motion, **guide rate 1.0×**, the GTOCP4's power-up default by the 2022 command language, centering rate 400–600× (rig2's read 1.0×), slew rate 1200×, PEM off, no fault. VCP4-P02-08 read fourteen (`P00000000O0000#`) |
-| `:GR#`, `:GD#` | `00:00.0#`, `+90*00:00#` | The uninitialized signature; the right ascension in the short form on a new connection |
-| `:GR#` after `:U#` | `00:00:00#` | **Long, whole seconds**, on that connection and, 20 minutes later, on new TCP connections and over HTTP (step 7): one `:U#` holds for its TCP connections and its HTTP interface until its power is cycled (UDP is not read after it), as rig2's `00:00:00#` after APCC's `:U#` reads. Before it, the connection's other reads already answer long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#` in high precision): only the uninitialized `:GR#` is short. Whether VCP4-P02-08's turns long after `:U#` is not on record. `:GD#` reads `+90*00:00#` either way, and `:U#` answers nothing |
+| `:GR#`, `:GD#` | `00:00.0#`, `+90*00:00#` | The uninitialized signature; the right ascension in the short form before any `:U#` |
+| `:GR#` after `:U#` | `00:00:00#` | **Long, whole seconds**, on that connection and, 20 minutes later, on new TCP connections and over HTTP (step 7): one `:U#` holds for its TCP connections and its HTTP interface, for 20 minutes on record with the power not cycled, and until the power is cycled as Astro-Physics' command language has it (UDP is not read after it), as rig2's `00:00:00#` after APCC's `:U#` reads. Before it, the connection's other reads already answer long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#`, `:GL#` in high precision): only the uninitialized `:GR#` is short. Whether VCP4-P02-08's turns long after `:U#` is not on record. `:GD#` reads `+90*00:00#` either way, and `:U#` answers nothing |
 | `:GH#`, `:Gh#` | `0:00.0#` | The hour angle, short |
-| `:GA#`, `:GZ#` | `-39*53:38.3#`, `+270*00:00.0#` | Computed from the uninitialized position and the latitude below |
+| `:GA#`, `:GZ#` | `-39*53:38.3#`, `+270*00:00.0#` | Not the pole's altitude and azimuth at the latitude below, which are 0° and 0°: how the uninitialized controller derives these is not on record. VCP4-P02-08 read `+03*50:45.4#` and `+266*27:06.3#` |
 | `:pS#` | `West#` | |
 | `:GC#` | `0/0/0#` | The date not set, as rig2's VCP4-P02-22 reads it; VCP4-P02-08 read `1/1/0#` |
 | `:GL#`, `:GS#` | `00:36:04.07#`, `09:15:43.89#` | The local time not set; the clock runs |
@@ -125,10 +130,11 @@ the repository; nothing else is changed.
 
 ## What this leaves
 
-A7's probe on current firmware is done: every read answered on each
-network path, and the uninitialized controller's replies are on record,
-the guide rate after power-up (1.0×) among them in `:GOS#`. The
-controller's TCP connections and HTTP interface answer the uninitialized
-`:GR#` in long format until its power is next cycled. Left of A7:
+A7's probe on current firmware is done: the probe's 24 reads answered on
+each network path, every further read but `:G^E#` over TCP, and the
+uninitialized controller's replies are on record, the guide rate after
+power-up (1.0×) among them in `:GOS#`. The controller's TCP connections
+and HTTP interface answer the uninitialized `:GR#` in long format until
+its power is next cycled, as Astro-Physics' command language has it. Left of A7:
 A5 over the controller's USB port, with its USB identity read from the
 host's bus, and A6 on sky.

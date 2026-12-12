@@ -350,8 +350,8 @@ releases a session on it.
      `:GR#` draws its `:U#` on a port that already answers long, which
      changes nothing. VCP4-P02-22 reads the same pair, a short `:GR#`
      beside a long `:GD#`, until the controller receives a `:U#`, after
-     which its uninitialized right ascension reads `00:00:00` on new TCP connections and over HTTP
-     until the power is cycled
+     which its uninitialized right ascension reads `00:00:00` on new TCP connections
+     and over HTTP, until the power is cycled by [CMD]
      ([the command set § GTOCP4, VCP4-P02-22, the AP1100](../references/astro-physics-gto-command-set.md#gtocp4-vcp4-p02-22-the-ap1100-uninitialized)),
      so there the second `:GR#` reads long;
    - `:GD#`, `:GOS#`, `:G_E#`, `:GS#`, `:pS#`, `:GA#`, `:GZ#`, `:Gt#`,

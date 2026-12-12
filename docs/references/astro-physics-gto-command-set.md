@@ -495,7 +495,8 @@ seconds up to `60`, or truncates:
    once per port and cannot be undone. rig2's HTTP interface answers in
    long format before anything in the G7a record sends `:U#`, and a
    fresh TCP connection to rig2's or the AP1100's VCP4-P02-22 answers
-   long too. On the AP1100's, one `:U#` on a TCP connection turns the
+   long too, but for an uninitialized controller's `:GR#` before any
+   `:U#`, which reads short. On the AP1100's, one `:U#` on a TCP connection turns the
    uninitialized `:GR#` long on new TCP connections and over HTTP
    ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md)),
    so its TCP connections and its HTTP interface share one port; UDP is
@@ -640,7 +641,9 @@ Auto-Park, with no other client:
 ### GTOCP4, VCP4-P02-22 (the AP1100, uninitialized)
 
 The same controller, `CP4-1284`, after its upgrade to `VCP4-P02-22`,
-read directly over TCP port 23, UDP port 23 and HTTP
+read directly: the probe's 24 reads over TCP port 23, UDP port 23 and
+HTTP, and the further reads below (`:G^N#`, `:G^E#`, `:GPH#`, `:GPD#`,
+`:pG#`, `:L^R#`, `:L^D#`, `:AI#`) over TCP
 ([the A7 record](../validation/2026-12-11-ap-mount-a7-ap1100-pier3/README.md);
 the crate's fixtures `captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-tcp.replies`
 and `…-udp.replies`). Powered up, not initialized and parked by
@@ -656,7 +659,8 @@ Auto-Park, with no other client:
   long (`:GD#` `+90*00:00#`, `:GA#`, `:GZ#`, `:GS#` and `:GL#` in high
   precision), until the controller receives a `:U#`; after one `:U#`,
   `00:00:00#` on that connection, on new TCP connections and over HTTP,
-  until the power is cycled. rig2's `00:00:00#` in APCC's log follows
+  20 minutes later with the power not cycled ([CMD] has it hold until
+  the power is cycled). rig2's `00:00:00#` in APCC's log follows
   APCC's `:U#`. Whether VCP4-P02-08's short `:GR#` turns long after
   `:U#` is not on record. `:GD#` `+90*00:00#` either way; `:GH#` and
   `:Gh#` `0:00.0#`; `:pS#` `West#`.
@@ -669,7 +673,7 @@ Auto-Park, with no other client:
   and `:L^D#` `2#`; `:AI#` `14.0#`; `:ITP#` and `:IUP#` `23#`.
 - Over TCP and UDP every reply is followed by a line feed; over HTTP
   every body ends `#\x0a\x0d\x0a`. The three paths answer the same but
-  for the clocks and the reads computed from them.
+  for the clocks and one tenth of an arcsecond in `:GA#` over HTTP.
 
 ### The AP1100's controller
 
