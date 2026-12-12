@@ -15,6 +15,11 @@ use cucumber::World;
 use qhy_focuser::Config;
 use tempfile::TempDir;
 
+/// The variable naming the mock binary's power file (`qhy_focuser::mock`'s
+/// `POWER_FILE_ENV`). The suite links the library without its `mock`
+/// feature, so the name is spelled here.
+const POWER_FILE_ENV: &str = "QHY_FOCUSER_MOCK_POWER_FILE";
+
 #[derive(Debug, Default, World)]
 pub struct QhyFocuserWorld {
     pub focuser_handle: Option<ServiceHandle>,
@@ -42,6 +47,11 @@ pub struct QhyFocuserWorld {
 
     /// Doctor-subcommand smoke state (staged config file + run output).
     pub doctor_smoke: bdd_infra::doctor_smoke::DoctorSmokeState,
+
+    /// Scratch directory holding the mock Q-Focuser's power file.
+    pub power_dir: Option<TempDir>,
+    /// The mock Q-Focuser's power file: powered while it exists.
+    pub power_file: Option<std::path::PathBuf>,
 }
 
 impl bdd_infra::doctor_smoke::DoctorSmokeWorld for QhyFocuserWorld {
@@ -140,6 +150,32 @@ impl QhyFocuserWorld {
         let config_path = self.write_config();
         let handle = ServiceHandle::start(env!("CARGO_PKG_NAME"), &config_path).await;
         self.adopt(handle, config_path).await;
+    }
+
+    /// Start the focuser service binary with its mock Q-Focuser unpowered:
+    /// the power file the binary watches does not exist yet.
+    pub async fn start_focuser_unpowered(&mut self) {
+        let power_dir = TempDir::new().expect("failed to create the power directory");
+        let power_file = power_dir.path().join("power");
+        let config_path = self.write_config();
+        let handle = ServiceHandle::start_with_env(
+            env!("CARGO_PKG_NAME"),
+            &["--config", &config_path],
+            &[(POWER_FILE_ENV, power_file.to_str().unwrap())],
+        )
+        .await;
+        self.power_dir = Some(power_dir);
+        self.power_file = Some(power_file);
+        self.adopt(handle, config_path).await;
+    }
+
+    /// Power the mock Q-Focuser a service was started unpowered with.
+    pub fn power_focuser(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started with its Q-Focuser unpowered");
+        std::fs::write(power_file, "").expect("failed to write the power file");
     }
 
     /// Spawn the binary with `serial.port` pinned by a `--port` override,

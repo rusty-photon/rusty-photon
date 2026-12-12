@@ -226,13 +226,11 @@ impl Device for PpbaSwitchDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the PPBA absent then), and refuses while the supervisor
+            // recovers a lost PPBA, so a connect that succeeds is one that
+            // reads back as connected.
+            self.manager.ensure_serving().await?;
         }
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
@@ -789,13 +787,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_connected_acquire_failure_maps_to_invalid_operation() {
-        // The factory's open() returns TransportError::Open, which
-        // propagates as PpbaError::ConnectionFailed and falls to
-        // PpbaError::to_ascom_error's catch-all -> INVALID_OPERATION.
+    async fn set_connected_start_failure_maps_to_not_connected() {
+        // The connect runs the start, whose open() returns
+        // TransportError::Open; the manager wraps it in
+        // PpbaError::Unavailable -> NOT_CONNECTED.
         let device = make_device_with_failing_factory();
         let err = device.set_connected(true).await.unwrap_err();
-        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
         assert!(
             err.message.contains("mock factory error"),
             "expected message to carry the underlying io error, got: {}",
@@ -835,6 +833,35 @@ mod tests {
         let device = make_device();
         let response = device.setup_request(get_request()).await;
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    /// A PPBA absent when the service started is served not connected: a
+    /// connect is refused as not connected naming the port, and a connect
+    /// once it is present connects.
+    #[tokio::test]
+    async fn a_ppba_absent_at_start_connects_at_a_connect_once_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let config = Config::default();
+        let factory = MockPpbaTransportFactory::default().with_power_file(&power);
+        let manager = PpbaManager::new(&config, Arc::new(factory));
+        manager.start().await;
+        let device = PpbaSwitchDevice::new(config.switch, Arc::clone(&manager));
+        assert!(!device.connected().await.unwrap());
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+        assert!(
+            err.message.contains(&config.serial.port),
+            "the refusal names the port: {err}"
+        );
+        assert!(!device.connected().await.unwrap());
+
+        std::fs::write(&power, "").unwrap();
+        device.set_connected(true).await.unwrap();
+        assert!(device.connected().await.unwrap());
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
     }
 
     /// A connect while the transport reconnects is refused, so it never

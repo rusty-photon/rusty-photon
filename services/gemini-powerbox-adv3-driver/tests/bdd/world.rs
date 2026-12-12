@@ -31,6 +31,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// stalled call lands in the wait's last-error slot rather than consuming it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The variable naming the mock binary's power file
+/// (`gemini_powerbox_adv3_driver::mock`'s `ENV_POWER_FILE`). The suite links
+/// the library without its `mock` feature, so the name is spelled here.
+const POWER_FILE_ENV: &str = "GEMINI_POWERBOX_ADV3_DRIVER_MOCK_POWER_FILE";
+
 #[derive(Debug, Default, World)]
 pub struct GeminiWorld {
     /// Handle to the running gemini-powerbox-adv3-driver process
@@ -68,6 +73,10 @@ pub struct GeminiWorld {
     pub tls_auth: TlsAuthState,
     /// How the last start a scenario expected to be refused ended.
     pub start_outcome: Option<crate::steps::infrastructure::StartOutcome>,
+    /// Scratch directory holding the mock hub's power file.
+    pub power_dir: Option<tempfile::TempDir>,
+    /// The mock hub's power file: powered while it exists.
+    pub power_file: Option<std::path::PathBuf>,
 }
 
 impl bdd_infra::doctor_smoke::DoctorSmokeWorld for GeminiWorld {
@@ -123,6 +132,27 @@ impl GeminiWorld {
     /// through `std::env::set_var`.
     pub async fn start_gemini_with_env(&mut self, envs: &[(&str, &str)]) {
         self.start_gemini_with(&[], envs).await;
+    }
+
+    /// Start the gemini-powerbox-adv3-driver binary with the current config
+    /// and its mock hub unpowered: the power file the binary watches does
+    /// not exist yet.
+    pub async fn start_gemini_unpowered(&mut self) {
+        let power_dir = tempfile::tempdir().expect("failed to create the power directory");
+        let power_file = power_dir.path().join("power");
+        self.start_gemini_with_env(&[(POWER_FILE_ENV, power_file.to_str().unwrap())])
+            .await;
+        self.power_dir = Some(power_dir);
+        self.power_file = Some(power_file);
+    }
+
+    /// Power the mock hub a service was started unpowered with.
+    pub fn power_hub(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started with its hub unpowered");
+        std::fs::write(power_file, "").expect("failed to write the power file");
     }
 
     /// Start the gemini-powerbox-adv3-driver binary with the current config and `extra`

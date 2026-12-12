@@ -21,6 +21,12 @@ async fn a_running_ppba_server(world: &mut PpbaWorld) {
     world.start_ppba().await;
 }
 
+#[given("a running PPBA server whose PPBA is unpowered")]
+async fn a_running_ppba_server_whose_ppba_is_unpowered(world: &mut PpbaWorld) {
+    world.config = default_test_config();
+    world.start_ppba_unpowered().await;
+}
+
 // ============================================================================
 // When steps
 // ============================================================================
@@ -55,6 +61,11 @@ async fn disconnect_oc_device(world: &mut PpbaWorld) {
 async fn try_connect_oc_device(world: &mut PpbaWorld) {
     let result = world.oc_ref().set_connected(true).await;
     world.capture_result(result);
+}
+
+#[when("the PPBA is powered")]
+fn the_ppba_is_powered(world: &mut PpbaWorld) {
+    world.power_ppba();
 }
 
 #[when(expr = "I cycle the switch device connection {int} times")]

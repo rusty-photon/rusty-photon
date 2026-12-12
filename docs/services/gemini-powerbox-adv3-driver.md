@@ -555,10 +555,29 @@ change. Therefore:
 - The DTR edge on open was measured harmless on the dev box's unit
   ([What the wire actually does](#what-the-wire-actually-does)).
 
-While the transport reconnects to a hub that has gone, `Connected = true`
-is refused with `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
-so a connect that succeeds reads back as connected. A device that holds a
-session keeps it, and reads connected again once the hub answers.
+The service runs that handshake once at startup, before it binds. A start
+that fails — the port absent or held, a device the handshake refuses (a
+flat panel, another Gemini power box, firmware below 308, no identity
+reply), a malformed first frame — is logged as a warning naming the port
+and the cause, and the service binds and serves both devices as not
+connected: `Connected` reads `false`, every read and write answers
+`NOT_CONNECTED`, and nothing retries in the background. A client's
+`Connected = true` on either device runs the start again, through the
+shared crate's `start_at_connect`, which serialises the starts: once the
+hub is present and passes the handshake the transport serves as though the
+boot start had succeeded, reconnect supervisor included, and while the
+start still fails the connect answers `NOT_CONNECTED` naming the port and
+the cause ([The device side](../crates/rusty-photon-shared-transport.md#the-device-side)).
+The start a connect runs is the same read-only handshake, so a connect
+switches nothing. The hub may be off whenever its rig is idle, and a
+service that exited instead would be restarted every few seconds until it
+answered.
+
+A transport that has started is never started again by a connect: while it
+reconnects to a hub that has gone, `Connected = true` is refused with
+`NOT_CONNECTED` naming the port (the same `start_at_connect`), so a connect
+that succeeds reads back as connected. A device that holds a session keeps
+it, and reads connected again once the hub answers.
 
 A hub that is powered with every output off is a normal, connectable
 state; the driver reports it and changes nothing.
@@ -572,7 +591,7 @@ state; the driver reports it and changes nothing.
    flat panel, any other `*H` text quoted as it came. A device that
    answers without a `*H` prefix — another CH340 device on a shared by-id
    link, say — is not named: its frames are `Unrelated`, the request skips
-   them, and the connect fails as "no Gemini identity reply on `<port>`",
+   them, and the start fails as "no Gemini identity reply on `<port>`",
    with the skipped frames in the `wire recv` trace log. The guard matters
    because every Gemini CH340 device enumerates identically
    ([Device identity](#device-identity)).
@@ -590,7 +609,7 @@ state; the driver reports it and changes nothing.
    and sends `>H#` once more before failing — the vendor driver's flat 2 s
    post-open sleep, spent only when needed. The dev box's unit answers at
    once; the retry covers a unit that does reset on the DTR edge.
-2. `>V#`. Below 308 the connect is refused, naming the version read and
+2. `>V#`. Below 308 the start is refused, naming the version read and
    the vendor's upgrade tool; the frame layout is only known for 3.0.8 and
    later and both open-source drivers refuse likewise. 308 connects with a
    `debug!` noting that 309 fixes DS18B20 detection — not a warning,
@@ -598,7 +617,12 @@ state; the driver reports it and changes nothing.
    ([Hardware](#hardware)), so there is nothing for the operator to act
    on. The value is kept for `DriverInfo`.
 3. `>G#`. The first frame seeds the cache. A reply that is not a parseable
-   `*G` frame fails the connect.
+   `*G` frame fails the start.
+
+A refusal here fails the start as an absent hub does: at boot it is the
+warning, and at a client's connect it is the `NOT_CONNECTED` answer, naming
+the port with the refusal as its cause
+([above](#connect-handshake-and-polling)).
 
 ### The poll loop lives with the stream
 
@@ -865,14 +889,17 @@ its first start.
 
 | Condition | Result |
 |-----------|--------|
-| Serial port absent at startup | Startup handshake fails; the service restart-loops until the device answers — the behaviour of every serial driver but `dsd-fp2`, which is why the services start with every device powered (packaging guides ([Linux](../packaging.md#start-the-services-with-every-device-powered), [Windows](../packaging-windows.md#start-the-services-with-every-device-powered))). |
+| Serial port absent at startup | A warning names the port and the cause; the service binds and serves both devices as not connected, and nothing retries in the background ([Connect, handshake and polling](#connect-handshake-and-polling)). |
+| Startup handshake fails (any refusal below, no answer, or a malformed first frame) | The same: a warning naming the port and the cause, both devices served as not connected. |
+| `Connected = true` while the start has not succeeded | The connect runs the start again. Once the hub answers and passes the handshake, the device connects; otherwise `NOT_CONNECTED`, naming the port and the cause (the refusal below, or the port's error), and the next connect tries again. |
+| `Connected = true` while the transport reconnects to a lost hub | `NOT_CONNECTED`, naming the port; the supervisor keeps reconnecting, and a device that holds a session reads connected again once the hub answers. |
 | The DS18B20's jack pulled or inserted while the hub is powered | The hub's whole USB side — the VIA Labs hub that carries USB A–F, and the CH340 with it — drops off the bus and re-enumerates about three seconds later, so anything on the hub's USB ports disconnects too (measured with no port open, not with the driver holding one). The request in flight fails as a transport error and the shared supervisor retries every 5 s with the read-only handshake; the default `by-id` link, or a `by-path` one, is found again when it returns. A raw `/dev/ttyUSBn` in `serial.port` can come back under the next number while the driver still holds the old one, and then neither the retries nor a restart finds it: point `serial.port` at a link, or re-enumerate the hub with nothing holding the port. Plug the lens probe before powering the hub. |
-| `>H#` answers another `*HGeminiPowerBox…#` | Connect fails: "a Gemini power box, but not the Advanced 3". |
-| `>H#` answers `*HGeminiFlatPanel…#` or another `*H` text | Connect fails naming the identity that answered: the port holds another Gemini device. |
-| `>H#` draws no `*H` reply — silence, or frames without the prefix | One retry after 2 s, then connect fails as "no Gemini identity reply on `<port>`"; whatever did arrive is in the trace log. |
+| `>H#` answers another `*HGeminiPowerBox…#` | The start fails: "a Gemini power box, but not the Advanced 3". |
+| `>H#` answers `*HGeminiFlatPanel…#` or another `*H` text | The start fails naming the identity that answered: the port holds another Gemini device. |
+| `>H#` draws no `*H` reply — silence, or frames without the prefix | One retry after 2 s, then the start fails as "no Gemini identity reply on `<port>`"; whatever did arrive is in the trace log. |
 | A frame that does not decode while `>H#` waits — a byte after its `*` that is not text, or a `*G` frame that does not parse | Skipped under the skip budget (2), its bytes and the decode error in a `debug!` event; the request reads on to its `*H` reply, or times out into the retry above. |
 | A reply with a byte after its `*` that is not text while `>V#`, `>G#` or a set waits | `InvalidResponse`; the request fails at once, as a `*G` frame that does not parse does. |
-| `>V#` below 308 | Connect refused, naming the version and the vendor's `FirmwareUpgradeTool`. |
+| `>V#` below 308 | The start is refused, naming the version and the vendor's `FirmwareUpgradeTool`. |
 | `>V#` is 308 | Connects; a `debug!` notes that 309 fixes DS18B20 detection. |
 | `*G` frame with a tag out of sequence, a wrong digit count, or an unparseable number | `ParseError` naming the field; cache untouched; the request fails and the poll goes on. |
 | Frame not starting with `*` (a discarded frame's tail, or noise as the port opens), whatever its bytes, or a `*G` frame when another reply was asked for | Skipped under the skip budget (2); the request waits for the next frame. |
@@ -933,7 +960,7 @@ binary spawned with `--features mock`, unit tests inline in `src/`.
 
 | Design section | Feature file | Covers |
 |----------------|--------------|--------|
-| Handshake | `connection_lifecycle.feature` | connect/disconnect over HTTP; identity mismatch (flat panel, other power box, a device with no `*H` at all), each refusing the start by name; firmware 307 refused, 308 and 309 connect; `>H#` retry; line noise during `>H#` — bytes that are not text glued to the reply or framed on their own, a streamed frame that is not text or does not parse — leaves the start unharmed |
+| Handshake | `connection_lifecycle.feature` | connect/disconnect over HTTP; a hub unpowered at start served not connected, a connect refused naming the port, and a connect once it is powered connecting; identity mismatch (flat panel, other power box, a device with no `*H` at all), the devices served not connected and a connect refused by name; firmware 307 refused at a connect, 308 and 309 connect; `>H#` retry; line noise during `>H#` — bytes that are not text glued to the reply or framed on their own, a streamed frame that is not text or does not parse — leaves the start unharmed |
 | Switch mapping | `switch_metadata.feature` | 26 names, descriptions, ranges, steps, `CanWrite` per dew mode, DC1 read-only |
 | Writes | `switch_control.feature` | each writable switch round-trips through the readback frame; dew mode gates; Auto refused without sensors; a readback that predates the set, rescued by the second look |
 | Error behaviour | `switch_errors.feature` | the table above, row by row |
@@ -963,8 +990,8 @@ that a write's readback is the post-write frame with those frames queued
 ahead of it. Set commands change the mock's state and produce no reply;
 the mock applies `>X`/`>Y` to fields 8/9 at once, as the hub does in
 Manual, and runs no Auto loop. Each refusal the handshake can give has a
-knob too, since the service then exits before it binds and the scenario
-reads the refusal off its stderr.
+knob too: the service then serves both devices not connected, and the
+scenario reads the refusal off a connect's `NOT_CONNECTED` answer.
 
 Knobs reaching state the driver cannot set:
 
@@ -982,6 +1009,7 @@ Knobs reaching state the driver cannot set:
 | `GEMINI_MOCK_CUT_FRAMES` | `1`: once armed, every reply arrives glued to a periodic frame cut short after 63 bytes, as measured |
 | `GEMINI_MOCK_PRE_WRITE_FRAME` | `1`: every set is answered first by the frame the hub started before acting on it, then by the post-set frame — the second look's rescue |
 | `GEMINI_MOCK_LINE_NOISE` | bytes on the line ahead of the hub's first reply, `%XX` for a byte given in hex — noise as the port opens, or a streamed frame the open garbled. They are framed at each `#` as the serial transport frames them, so bytes after the last `#` arrive glued to the front of the reply |
+| `GEMINI_POWERBOX_ADV3_DRIVER_MOCK_POWER_FILE` | a file the hub is powered by: while it is absent every open fails as an absent port's does, and every frame sent on an open port fails as a port that has gone does — a hub off at startup, powered by writing the file |
 
 Each is read once at mock construction; the in-process `with_…` builders
 are the unit-test equivalents. The knobs fix the sensor flags for the run,

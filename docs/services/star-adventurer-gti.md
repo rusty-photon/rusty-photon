@@ -144,9 +144,12 @@ The service plugs into it via:
 #### Safety stop at startup
 
 The driver halts the mount as part of starting, after the handshake and
-before the HTTP listener binds. `:L1`, `:L2`, `:K1` — the same sequence
-a last-client disconnect issues, run by the same `on_last_disconnect`
-hook, because a start is a no-client state too.
+before the transport is published: at service startup, before the HTTP
+listener binds, or at the client's connect that runs the start because
+the mount was not there at startup
+([§Connection Lifecycle](#connection-lifecycle)). `:L1`, `:L2`, `:K1` —
+the same sequence a last-client disconnect issues, run by the same
+`on_last_disconnect` hook, because a start is a no-client state too.
 
 It is unconditional rather than a replay of something this process
 recorded, because a start is precisely where nothing was recorded. A
@@ -217,14 +220,16 @@ What it means for the hardware:
   confirmed by eye to be sitting on its physical park-3 index mark, so
   the abrupt `:L` cost no steps.
 
-A halt that does not reach the device fails the start, so `build()`
-errors and the process exits non-zero, the same way a wrong-device
-handshake does. So does a halt the mount *answers* without the state
-ending up asserted — it refused, or replied with something that would
-not decode, or is not a Sky-Watcher controller at all. The handshake has
-just had twelve commands answered at that point, so a mount that then
-cannot be stopped is broken or is not the device the driver thinks it
-is, and neither is something to serve clients against.
+A halt that does not reach the device fails the start, the same way a
+wrong-device handshake does: at service startup the service serves the
+mount as not connected, and at a connect the connect answers
+`NOT_CONNECTED`, naming the transport endpoint and the cause. So does a
+halt the mount *answers* without the state ending up asserted — it
+refused, or replied with something that would not decode, or is not a
+Sky-Watcher controller at all. The handshake has just had twelve commands
+answered at that point, so a mount that then cannot be stopped is broken
+or is not the device the driver thinks it is, and neither is something to
+serve clients against.
 
 The two are distinguished in the error — "did not land on" versus "was
 not asserted … and no request failed on the wire" — because they mean
@@ -234,15 +239,19 @@ the mount is there and answering. That second message says no more than
 that. It does not name a cause, because the verdict does
 not carry one: `safety_stop` logs the specific error per command as it
 sees it (`warn!` with the command and the error), and the summary line
-would only be guessing which of them it was. Advertising a mount whose
-safety state is unknown is the outcome to avoid; failing to start is
-visible, and the log above it says why.
+would only be guessing which of them it was. Connecting a client to a
+mount whose safety state is unknown is the outcome to avoid; a start that
+fails is visible — the mount reads not connected, and a connect's answer
+names the cause — and the log above it says why.
 
 Stop-class and nothing more, which is what
 [tenet 3](../workspace.md#project-tenets) permits on a connect path: no
-park, no slew, nothing touching power, covers or dew. The `start()` that
-promotes a transport a client already opened lazily does *not* do it —
-there something is attached and may be driving it.
+park, no slew, nothing touching power, covers or dew. The start a
+client's connect runs is this same start, with the same handshake and
+the same halt, so a connect to a mount that was absent at startup sends
+nothing a boot does not. The `start()` that promotes a transport a client
+already opened lazily does *not* do it — there something is attached and
+may be driving it.
 
 #### Safety stop across a reconnect
 
@@ -715,7 +724,7 @@ Every property/method on `ITelescopeV3`, what the driver returns, and why.
 
 | Method | Implementation |
 |---|---|
-| `Connected = true` | acquire a session on the already-open transport (opened eagerly at service start — see [§Connection Lifecycle](#connection-lifecycle)); refcount bump, then the post-acquire hooks `seed_after_connect` (fresh-power-up AP-pose encoder seed) and `load_park_target_after_connect` run |
+| `Connected = true` | acquire a session on the open transport (opened eagerly at service start, or by this connect when that start failed — see [§Connection Lifecycle](#connection-lifecycle)); refcount bump, then the post-acquire hooks `seed_after_connect` (fresh-power-up AP-pose encoder seed) and `load_park_target_after_connect` run. `NOT_CONNECTED`, naming the transport endpoint and the cause, when the start this connect runs fails or while the transport reconnects |
 | `Connected = false` | release the session. On the last client disconnect, issue the `:L1`/`:L2`/`:K1` safety stop; the transport stays open and background polling continues until service shutdown. A reconnect that completes while no client is attached re-issues the same stop on the fresh link — see [Safety stop across a reconnect](#safety-stop-across-a-reconnect) |
 | `SlewToCoordinatesAsync(ra, dec)` | validate (not parked, valid coords), plan from the latest snapshot (unless an axis may still be in a goto), stop both axes, re-read them, plan again from where they came to rest with `LST(now)`, then issue `:G` `:I` `:H` `:M` `:J` per axis and set `Slewing=true` — see [§Slew lifecycle](#slew-lifecycle). Returns once the gotos have started, which takes over a second when an axis is still coasting from goto speed; caller polls `Slewing` |
 | `SlewToCoordinates(ra, dec)` | wraps the async variant and waits for `Slewing` to clear (bounded by a generous timeout) before returning. Mandatory per ASCOM when `CanSlew=true` |
@@ -1360,10 +1369,10 @@ rests. Concretely:
    by up to one `polling_interval`. Reading live means `SetPark`
    persists the true current encoder even if the operator moved the
    mount out-of-band immediately before the call. Nor does it depend on
-   a poll having run since the client connected: the eager
-   service-start handshake seeds the snapshot, and a client's connect
-   is a refcount bump rather than a fresh handshake, so the snapshot
-   can be older than the connection. (The write itself is
+   a poll having run since the client connected: the handshake of the
+   start seeds the snapshot, and a connect to a transport already
+   started is a refcount bump rather than a fresh handshake, so the
+   snapshot can be older than the connection. (The write itself is
    fully `fsync`'d and atomically renamed before the call returns — see
    step 5 — so the persisted file is durable, not fire-and-forget.)
 4. **Read-as-`Value`, write only park keys.** The driver reads the
@@ -3079,14 +3088,21 @@ attempt that fails after its `:F` (a lost datagram, a USB node that
 bounces again) has already set the flags, and the retry still handles
 the restart.
 
-**Restore.** A restart while the driver serves the mount (the snapshot
-holds samples from an earlier conduit) makes the handshake write the
-mount's last known position back with `:E1` / `:E2`, if the outage was
-short. It does so before the transport serves again, so no client ever
-reads the reset encoders. The outage runs from the first request that
-failed, whoever sent it (the poll, a client, a watcher), to the
-handshake. For each axis the position is the last polled sample. A
-tracking sample is carried forward at its rate
+Flags that read clear before any start has published a conduit are no
+cut while serving: the controller powered up after the service started,
+or after a start that failed past its handshake. The driver has served
+nothing, so nothing is written back, and the power-up seed and the
+[mount state record](#the-mount-state-record) decide, as at any power-up
+connect.
+
+**Restore.** A restart while the driver serves the mount (a start has
+published a conduit, and the snapshot holds samples from one) makes the
+handshake write the mount's last known position back with `:E1` / `:E2`,
+if the outage was short. It does so before the transport serves again,
+so no client ever reads the reset encoders. The outage runs from the
+first request that failed, whoever sent it (the poll, a client, a
+watcher), to the handshake. For each axis the position is the last
+polled sample. A tracking sample is carried forward at its rate
 ([§Encoder samples and the read instant](#encoder-samples-and-the-read-instant))
 to that first failure. How exact that is depends on what the axis was
 doing:
@@ -3524,7 +3540,8 @@ src/
     udp.rs               — UdpTransportFactory: tokio UdpSocket → UdpFrameTransport
                            (with bind-IP enforcement for AP-mode reachability)
     mock.rs              — feature("mock") MockTransportFactory +
-                           CapturingMockFactory wrapping an in-memory state machine
+                           CapturingMockFactory wrapping an in-memory state machine,
+                           and the mock binary's power file
   codec.rs               — SkywatcherCodec: implements the shared crate's `Codec`
                            trait; `Response = Vec<u8>` (raw frame), typed decode
                            lives in `MountManager::send` so it has the originating
@@ -3727,6 +3744,16 @@ describes.
 BDD tests use the mock by default; ConformU and `test_lib.rs` use the
 feature-gated mock so the binary itself runs against a fake mount.
 
+The mock binary reads `STAR_ADVENTURER_GTI_MOCK_POWER_FILE`. When it names
+a file, the mock controller has power only while that file exists: while
+it is absent every open fails as an absent port's does, and every frame
+sent on an open transport fails as a port that has gone does. That is how
+`connection_lifecycle.feature` starts the service with the mount off and
+powers it later. The file gates the link alone: a controller first powered
+once the file appears is a fresh one, and a cut that restarts the
+controller mid-session is `/debug/v1/mock-power`, which
+`power_cut.feature` drives.
+
 ### Running ConformU manually
 
 This service is in the nightly `conformu` workflow rotation: its
@@ -3877,15 +3904,41 @@ traversal under [§Hardware validation](#hardware-validation) in
 
 The transport's lifetime is tied to the **service** lifetime, not to ASCOM
 `Connected`. The driver runs `rusty-photon-shared-transport` in its
-`ServiceLifetime` mode: the port opens eagerly at startup (so a wrong-device
-or unreachable mount fails the process *before* it advertises on the
-network) and stays open — kept alive across transient drops by the reconnect
-supervisor — until the service shuts down. ASCOM `Connected = true` / `false`
-only acquires / releases a session on the already-open transport.
+`ServiceLifetime` mode: the port opens eagerly at startup and stays open —
+kept alive across transient drops by the reconnect supervisor — until the
+service shuts down. ASCOM `Connected = true` / `false` only acquires /
+releases a session on the open transport.
+
+A start that fails at startup — the port absent or held, the UDP host
+not answering, a device that is not a Sky-Watcher motor controller, a
+malformed reply or none, a halt that does not land — does not end the
+service. It is logged at `warn!` with the transport endpoint (the serial
+port, or the UDP `address:port`) and the cause, and the service binds and
+serves the mount as **not connected**: `Connected` reads `false`, every
+member that needs the mount answers `NOT_CONNECTED`, and nothing retries
+in the background. A client's `Connected = true` runs the start again,
+through the shared crate's `start_at_connect`, which serialises the starts
+([The device side](../crates/rusty-photon-shared-transport.md#the-device-side)):
+once the mount answers, the transport serves as though the startup's start
+had succeeded, reconnect supervisor included; while it does not, the
+connect answers `NOT_CONNECTED` naming the endpoint and the cause, and the
+next connect tries again. The mount may be off whenever its rig is idle
+([daily-power-cycle.md](../plans/daily-power-cycle.md)), and a service
+that exited instead would be restarted every few seconds until it
+answered. A transport that has started is never started again by a
+connect: its supervisor owns the recovery of a lost mount.
+
+The start a connect runs is the startup's own, below: the handshake's
+inquiries and axis initialisation, the safety stop, and the `:E1` / `:E2`
+write-back only on a controller that restarted after a start had served
+it — never at a first start
+([§Power cut while serving](#power-cut-while-serving)). Nothing in it
+starts motion ([tenet 3](../workspace.md#project-tenets)).
 
 ```
 Service start (`ServerBuilder::build()` → `SharedTransport::start()`,
-               before the HTTP listener binds)
+               before the HTTP listener binds), or the Connected = true
+               that finds no start published (`start_at_connect`)
    ↓
 open transport (serial: shared open_serial_port + raw mode;
                 UDP: bind to config.bind_address, set timeout)
@@ -3894,10 +3947,9 @@ init handshake:
   :e1               (motor board version)  → identity gate +
                                               mount-type whitelist;
                                               wrong-device handshake
-                                              stops here → build() errors
-                                              and the process exits
-                                              non-zero before binding
-                                              the listener.
+                                              stops here → the start
+                                              fails and the mount is
+                                              served not connected.
   :f1, :f2          (axis status)          → init flags: has the
                                               controller restarted?
   :F1, :F2          (initialize axes)
@@ -3905,9 +3957,9 @@ init handshake:
   :b1               (TMR_Freq)             → cache
   :g1, :g2          (high-speed ratio)     → cache
   :j1, :j2          (initial positions)    → cache + snapshot
-  :E1, :E2          (restarted while serving only: the last
-                     known position written back; after a long cut
-                     or a move, the mount state record too)
+  :E1, :E2          (restarted after a start served it only: the
+                     last known position written back; after a long
+                     cut or a move, the mount state record too)
    ↓
 safety stop:
   :L1, :L2, :K1     (halt both axes, stop tracking) — the same
@@ -3915,24 +3967,26 @@ safety stop:
                     issues, asserted here before the transport is
                     published. A failure on the wire — or an answer
                     that leaves the state unasserted, a refusal or a
-                    bad frame alike — fails the start: build() errors
-                    and the process exits non-zero rather than
-                    advertise a mount whose state is unknown.
+                    bad frame alike — fails the start rather than
+                    connect a client to a mount whose state is
+                    unknown.
    ↓
 start background polling task (interval = config.polling_interval)
 ```
 
 ```
-Connected = true   → refused with NOT_CONNECTED while the transport
-                     reconnects (rusty_photon_driver::
-                     refuse_connect_while_reconnecting), so a connect that
-                     succeeds reads back as connected and its hooks run
-                     on a link that answers; a device that holds a session
-                     keeps it and reads connected again once the mount
-                     answers. Otherwise acquire a session (refcount bump;
-                     the transport is already open and polling — no wire
-                     handshake here), then the post-acquire hooks run in
-                     order:
+Connected = true   → MountManager::ensure_serving first: on a transport
+                     no start has published, run the start above (a
+                     failure answers NOT_CONNECTED naming the endpoint and
+                     the cause, and the transport stays unstarted); while
+                     the transport reconnects, refuse with NOT_CONNECTED,
+                     so a connect that succeeds reads back as connected
+                     and its hooks run on a link that answers; a device
+                     that holds a session keeps it and reads connected
+                     again once the mount answers. Then acquire a session
+                     (refcount bump; the transport is open and polling —
+                     no wire handshake here), then the post-acquire hooks
+                     run in order:
   1. seed_after_connect — if unpark_from_ap_position ∈ ap_park_1..ap_park_5
        AND the firmware encoder is within FRESH_POWER_UP_TICK_TOLERANCE of
        (0, 0), or a power-up check is pending (in memory, or as the mount

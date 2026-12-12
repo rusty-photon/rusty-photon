@@ -114,18 +114,18 @@ sc.exe start rusty-photon-<svc>
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`,
 `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-`pa-scops-oag`, `star-adventurer-gti`, and the config-gated `ap-mount`)
-validate their hardware eagerly at startup and exit if the device is
-missing — by design, so a broken device is never advertised on the
-network. Until the device is attached (and its COM port matches the
-config — the Windows default is `COM3`), the service sits in a
-restart-every-5s loop driven by the failure actions; it comes up by
-itself once the hardware appears. `dsd-fp2` validates its flat panel at
-startup too, but serves the panel as not connected when that fails, and
-opens it at a client's connect. The cameras and the network-only
-services serve with no hardware attached. `ap-mount` is gated first: without its config it starts nothing;
-once the config exists, a controller that does not answer, over TCP or
-serial, fails its start the same way.
+`pa-scops-oag`, `star-adventurer-gti` and `dsd-fp2`) validate their
+hardware eagerly at startup. A device that is missing, held by another
+process or not the device configured is logged with the cause and served
+as not connected: the service stays up, a client's connect answers
+`NOT_CONNECTED` naming the port and the cause, and the first connect after
+the device is attached (and its COM port matches the config — the Windows
+default is `COM3`) opens it. Nothing retries in the background before that
+connect. The cameras and the network-only services serve with no hardware
+attached too. `ap-mount` is gated first: without its config it starts
+nothing; once the config exists, a controller that does not answer, over
+TCP or serial, fails its start, and the service sits in a restart-every-5s
+loop driven by the failure actions until the controller answers.
 
 ## First wiring: rusty-photon-doctor
 
@@ -251,10 +251,11 @@ service's devices then. A camera that is off at that moment is not served
 until the service is restarted with the camera powered (a listed camera is
 a placeholder meanwhile): QHY's SDK on Windows reliably lists only the
 cameras that were present when the process first initialised it, so a
-reload does not find one. A serial device that is off fails its service's
+reload does not find one. A serial device that is off is served as not
+connected, and the first client's connect after it is powered opens it.
+`ap-mount` is the exception: a controller that is off fails its service's
 start, or ends its process on a reload, and the service restarts every 5 s
-until the device answers. The FP2 flat panel is the exception: `dsd-fp2`
-serves it as not connected and opens it at a client's connect.
+until the controller answers.
 
 ## Camera specifics
 

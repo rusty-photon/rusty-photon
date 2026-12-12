@@ -12,6 +12,11 @@ async fn running_focuser_service(world: &mut QhyFocuserWorld) {
     world.start_focuser().await;
 }
 
+#[given("a running focuser service whose Q-Focuser is unpowered")]
+async fn running_focuser_service_whose_q_focuser_is_unpowered(world: &mut QhyFocuserWorld) {
+    world.start_focuser_unpowered().await;
+}
+
 // ============================================================================
 // When steps
 // ============================================================================
@@ -24,6 +29,25 @@ async fn connect_device(world: &mut QhyFocuserWorld) {
 #[when("I disconnect the device")]
 async fn disconnect_device(world: &mut QhyFocuserWorld) {
     world.focuser().set_connected(false).await.unwrap();
+}
+
+#[when("I try to connect the device")]
+async fn try_connect_device(world: &mut QhyFocuserWorld) {
+    match world.focuser().set_connected(true).await {
+        Ok(()) => {
+            world.last_error = None;
+            world.last_error_code = None;
+        }
+        Err(e) => {
+            world.last_error = Some(e.to_string());
+            world.last_error_code = Some(e.code.raw());
+        }
+    }
+}
+
+#[when("the Q-Focuser is powered")]
+fn the_q_focuser_is_powered(world: &mut QhyFocuserWorld) {
+    world.power_focuser();
 }
 
 // ============================================================================

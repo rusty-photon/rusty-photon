@@ -342,10 +342,28 @@ explicitly. Therefore:
   a config-driven output state could leak onto the hardware. Their exclusion
   removes that path entirely.
 
-While the transport reconnects to a unit that has gone, `Connected = true`
-is refused with `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
-so a connect that succeeds reads back as connected. A device that holds a
-session keeps it, and reads connected again once the unit answers.
+The service runs that handshake once at startup, before it binds. A start
+that fails — the port absent or held, a box that does not answer `UPB2_OK`
+(a PPBA on the port included), a malformed answer or none — is logged as a
+warning naming the port and the cause, and the service binds and serves both
+devices as not connected: `Connected` reads `false`, every read and write
+answers `NOT_CONNECTED`, and nothing retries in the background. A client's
+`Connected = true` on either device runs the start again, through the shared
+crate's `start_at_connect`, which serialises the starts: once the unit is
+present the transport serves as though the boot start had succeeded,
+reconnect supervisor included, and while it stays away the connect answers
+`NOT_CONNECTED` naming the port and the cause
+([The device side](../crates/rusty-photon-shared-transport.md#the-device-side)).
+The start a connect runs is the same read-only handshake, so a connect
+energises nothing. The UPBv2 may be off whenever its rig is idle, and a
+service that exited instead would be restarted every few seconds until it
+answered.
+
+A transport that has started is never started again by a connect: while it
+reconnects to a unit that has gone, `Connected = true` is refused with
+`NOT_CONNECTED` naming the port (the same `start_at_connect`), so a connect
+that succeeds reads back as connected. A device that holds a session keeps
+it, and reads connected again once the unit answers.
 
 A UPBv2 that is powered but has all outputs off is a normal, connectable
 state — the driver reports it and changes nothing.
@@ -528,8 +546,11 @@ its first start.
 
 | Condition | Result |
 |-----------|--------|
-| Serial port absent at startup | Startup handshake fails; the service restart-loops until the device answers. Same behavior as the other serial drivers except `dsd-fp2`, which is why the services start with every device powered (packaging guides ([Linux](../packaging.md#start-the-services-with-every-device-powered), [Windows](../packaging-windows.md#start-the-services-with-every-device-powered))). |
-| `P#` answers `PPBA_OK` | Connect fails with a message naming `ppba-driver` as the right service. The prefix check is the model guard. |
+| Serial port absent at startup | A warning names the port and the cause; the service binds and serves both devices as not connected, and nothing retries in the background ([Connect, handshake and polling](#connect-handshake-and-polling)). |
+| Startup handshake fails (no answer, a malformed one, or a box that is not a UPBv2) | The same: a warning naming the port and the cause, both devices served as not connected. |
+| `Connected = true` while the start has not succeeded | The connect runs the start again. Once the box answers, the device connects; otherwise `NOT_CONNECTED`, naming the port and the cause, and the next connect tries again. |
+| `Connected = true` while the transport reconnects to a lost box | `NOT_CONNECTED`, naming the port; the supervisor keeps reconnecting, and a device that holds a session reads connected again once the box answers. |
+| `P#` answers `PPBA_OK` | The start fails, at boot or at a connect, with a message naming `ppba-driver` as the right service, which a connect's `NOT_CONNECTED` carries. The prefix check is the model guard. |
 | `PA` token count != 21 | `InvalidResponse` naming the count; cache untouched. |
 | Any field unparseable | `ParseError` naming the wire field; cache untouched. |
 | Write to an auto-dew-controlled channel | `NOT_IMPLEMENTED` naming the channel and the Pegasus software — the classification ASCOM requires of a switch whose `CanWrite` is false. |
@@ -679,6 +700,13 @@ Both are read once at mock construction and fall back to the default frame
 on an unparseable value. `MockUpbv2TransportFactory::with_auto_dew` /
 `with_overcurrent` are the in-process equivalents for unit tests, which must
 not mutate process-global environment.
+
+A third variable, `UPBV2_DRIVER_MOCK_POWER_FILE`, names a file the simulated
+box is powered by: while the file is absent every open fails as an absent
+port's does, and every frame sent on an open port fails as a port that has
+gone does. `connection_lifecycle.feature` starts the binary with the file
+absent, to cover a box off at startup, and writes it to power the box
+before a connect. `with_power_file` is its in-process twin.
 
 ConformU runs against both devices on the mock, the Switch twice: once
 with auto-dew off, so every dew channel is writable, and once with auto-dew

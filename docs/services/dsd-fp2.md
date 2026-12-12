@@ -337,8 +337,10 @@ client's connect; this section says what the FP2 does at each step.
    system cannot find the file specified.`), and the service goes on
    serving for the next try. The start runs before the device takes its
    session slot's lock, so `Connected` reads answer while it opens the
-   port and handshakes, and the manager serialises starts, so a connect
-   that waited on another's start finds the transport that start left.
+   port and handshakes, and the transport serialises starts
+   ([`start_at_connect`](../crates/rusty-photon-shared-transport.md#the-device-side)),
+   so a connect that waited on another's start finds the transport that
+   start left.
    On a transport that has started,
    `Connected = true` calls `acquire()`, which increments the refcount
    and hands back a session on the port already open, with no handshake.

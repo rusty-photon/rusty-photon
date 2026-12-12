@@ -27,10 +27,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_photon_shared_transport::{
-    Hooks, SessionError, SharedTransport, Stamped, StateAssertion, TransportError,
-    TransportFactory, WireTiming,
+    Hooks, SessionError, SharedTransport, Stamped, StateAssertion, TransportFactory, WireTiming,
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
@@ -118,10 +117,6 @@ pub struct FlatPanelManager {
     cached_state: Arc<RwLock<CachedState>>,
     /// The configured serial port, which a start that fails names.
     port: String,
-    /// Held across [`ensure_serving`](Self::ensure_serving)'s check and
-    /// start, so two connects cannot both find the transport unstarted.
-    #[debug(skip)]
-    start_lock: Mutex<()>,
 }
 
 impl FlatPanelManager {
@@ -179,7 +174,6 @@ impl FlatPanelManager {
             transport: SharedTransport::new(factory, Fp2Codec, hooks),
             cached_state,
             port: config.serial.port.clone(),
-            start_lock: Mutex::new(()),
         })
     }
 
@@ -209,14 +203,10 @@ impl FlatPanelManager {
     /// takes a session.
     ///
     /// The start at startup fails while the panel is unpowered, so a
-    /// connect runs it again. Starts are serialised here, so a connect that
-    /// waited on another's start reads the mode that start left. A
-    /// transport that has started is never started again: its supervisor
-    /// owns the recovery of a lost panel, and a fresh start would take the
-    /// supervisor away and, failing, leave nothing to retry. While that
-    /// recovery runs the connect is refused, as the request gate refuses a
-    /// session's requests, so a `Connected = true` that succeeds is one
-    /// that `Connected` reads back as true.
+    /// connect runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose
+    /// supervisor owns the recovery of a lost panel.
     ///
     /// # Errors
     ///
@@ -225,19 +215,11 @@ impl FlatPanelManager {
     /// next connect), or with `transport is reconnecting` while the
     /// supervisor recovers the panel.
     pub async fn ensure_serving(&self) -> Result<()> {
-        let _start = self.start_lock.lock().await;
-        if !self.transport.is_service_lifetime() {
-            return self.transport.start().await.map_err(|e| {
-                let source = DsdFp2Error::from(e);
-                debug!(port = %self.port, error = %source, "the panel did not start at a connect");
-                self.unavailable(source)
-            });
-        }
-        if self.transport.is_reconnecting() {
-            debug!(port = %self.port, "refusing a connect while the panel's link reconnects");
-            return Err(self.unavailable(DsdFp2Error::from(TransportError::Reconnecting)));
-        }
-        Ok(())
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = DsdFp2Error::from(e);
+            debug!(port = %self.port, error = %source, "refusing a connect to the panel");
+            self.unavailable(source)
+        })
     }
 
     /// The panel on the configured port is unavailable, for `source`.

@@ -31,6 +31,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// stalled call lands in the wait's last-error slot rather than consuming it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The variable naming the mock binary's power file (`upbv2_driver::mock`'s
+/// `ENV_POWER_FILE`). The suite links the library without its `mock`
+/// feature, so the name is spelled here.
+const POWER_FILE_ENV: &str = "UPBV2_DRIVER_MOCK_POWER_FILE";
+
 #[derive(Debug, Default, World)]
 pub struct Upbv2World {
     /// Handle to the running upbv2-driver process
@@ -66,6 +71,10 @@ pub struct Upbv2World {
     /// The TLS + auth fixture the setup-page credential scenario starts
     /// the service through.
     pub tls_auth: TlsAuthState,
+    /// Scratch directory holding the mock UPBv2's power file.
+    pub power_dir: Option<tempfile::TempDir>,
+    /// The mock UPBv2's power file: powered while it exists.
+    pub power_file: Option<std::path::PathBuf>,
 }
 
 impl bdd_infra::doctor_smoke::DoctorSmokeWorld for Upbv2World {
@@ -122,6 +131,26 @@ impl Upbv2World {
     /// spawned child rather than through `std::env::set_var`.
     pub async fn start_upbv2_with_env(&mut self, envs: &[(&str, &str)]) {
         self.start_upbv2_with(&[], envs).await;
+    }
+
+    /// Start the upbv2-driver binary with the current config and its mock
+    /// UPBv2 unpowered: the power file the binary watches does not exist yet.
+    pub async fn start_upbv2_unpowered(&mut self) {
+        let power_dir = tempfile::tempdir().expect("failed to create the power directory");
+        let power_file = power_dir.path().join("power");
+        self.start_upbv2_with_env(&[(POWER_FILE_ENV, power_file.to_str().unwrap())])
+            .await;
+        self.power_dir = Some(power_dir);
+        self.power_file = Some(power_file);
+    }
+
+    /// Power the mock UPBv2 a service was started unpowered with.
+    pub fn power_upbv2(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started with its UPBv2 unpowered");
+        std::fs::write(power_file, "").expect("failed to write the power file");
     }
 
     /// Start the upbv2-driver binary with the current config and `extra`

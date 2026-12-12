@@ -183,10 +183,11 @@ fn main() -> ServiceResult {
             //
             // CapturingMockFactory shares its `MockMountState` Arc with
             // every transport it opens; the same Arc backs the debug
-            // endpoint.
+            // endpoint. Its power file, when the environment names one,
+            // lets a test start the service with the mount off.
             #[cfg(feature = "mock")]
             let mock = {
-                let factory = CapturingMockFactory::new();
+                let factory = CapturingMockFactory::from_env();
                 let state = Arc::clone(&factory.state);
                 let factory: Arc<dyn TransportFactory> = Arc::new(factory);
                 (factory, state)

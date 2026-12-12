@@ -223,7 +223,7 @@ fn main() -> ServiceResult {
                     .with_reload_signal(reload.clone())
                     .with_restart(restart.clone());
                 #[cfg(feature = "mock")]
-                let builder = builder.with_factory(Arc::new(MockUpbv2TransportFactory::default()));
+                let builder = builder.with_factory(Arc::new(MockUpbv2TransportFactory::from_env()));
                 let bound = builder.build().await?;
 
                 let reloaded = Arc::new(AtomicBool::new(false));

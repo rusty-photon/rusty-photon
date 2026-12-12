@@ -50,9 +50,15 @@ lifetime; this service contributes the protocol-specific pieces:
 - **Mock mode**: `MockQhyTransportFactory` implements `TransportFactory`
   directly and runs an in-memory Q-Focuser state machine. Feature-gated
   on `mock` for binaries, and `#[cfg(any(feature = "mock", test))]` so
-  unit and BDD tests can both drive the canonical mock. See `src/mock.rs`.
-- **Server builder**: Configures the factory, builds the manager, and
-  starts the ASCOM Alpaca server (`src/lib.rs`).
+  unit and BDD tests can both drive the canonical mock. With
+  `QHY_FOCUSER_MOCK_POWER_FILE` set, the mock binary's Q-Focuser is
+  powered only while the file it names exists: every open fails as an
+  absent port's does while it is missing, which is how the BDD suite
+  starts the service with the device off. See `src/mock.rs`.
+- **Server builder**: Configures the factory, builds the manager, runs
+  the eager startup handshake (`FocuserManager::start()`, which serves
+  the focuser as not connected when it fails), and starts the ASCOM
+  Alpaca server (`src/lib.rs`).
 
 ## Hardware Constraints
 
@@ -266,9 +272,10 @@ freshly-persisted file, rebinding the same port.
   Race / refcount / rollback / while-open lifecycle invariants are tested
   once for everyone in `rusty-photon-shared-transport`'s own integration
   test suite — they are not duplicated here.
-- **BDD tests** (cucumber-rs): Device connection lifecycle, metadata,
-  readings, movement control, background polling, setup pages, auth, and
-  TLS — all driving the spawned `--features mock` binary
+- **BDD tests** (cucumber-rs): Device connection lifecycle (a Q-Focuser
+  unpowered at start included), metadata, readings, movement control,
+  background polling, setup pages, auth, and TLS — all driving the
+  spawned `--features mock` binary
 - **Server tests**: Server startup with mock feature (`test_lib.rs`,
   feature-gated)
 - **ConformU**: ASCOM Alpaca compliance testing (requires ConformU
@@ -293,17 +300,29 @@ cargo run -p qhy-focuser --features mock
 
 ## Connection Lifecycle
 
-1. ASCOM client calls `set_connected(true)`. While the transport
-   reconnects to a focuser that has gone, the connect is refused with
-   `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
-   so a connect that succeeds reads back as connected; a device that holds
-   a session keeps it, and reads connected again once the focuser answers.
+1. ASCOM client calls `set_connected(true)`. The device first calls
+   `FocuserManager::ensure_serving()`, the shared crate's
+   `start_at_connect`
+   ([The device side](../crates/rusty-photon-shared-transport.md#the-device-side)):
+   on a transport no start has published (the start at service start
+   failed) it runs the start again, serialised with any other connect's.
+   Once the Q-Focuser is present the transport serves as though the boot
+   start had succeeded, reconnect supervisor included; while it stays
+   away the connect answers `NOT_CONNECTED` naming the port and the
+   cause, and the next connect tries again. A transport that has started
+   is never started again by a connect: while it reconnects to a focuser
+   that has gone, the connect is refused with `NOT_CONNECTED` naming the
+   port, so a connect that succeeds reads back as connected; a device
+   that holds a session keeps it, and reads connected again once the
+   focuser answers.
 2. The device acquires a `Session<QhyCodec>` from `SharedTransport`,
    which is a refcount bump. The serial port was opened via
    `QhyTransportFactory`, handshaken and given its `while_open` poll
-   task at service start — `ServerBuilder::build()` calls `start()`
-   before binding — and stays open until shutdown.
-3. Handshake, at service start and on every reconnect: GetVersion →
+   task at service start — `ServerBuilder::build()` calls
+   `FocuserManager::start()` before binding — or by the connect of
+   step 1, and stays open until shutdown.
+3. Handshake, at service start, at a connect that runs the start, and
+   on every reconnect: GetVersion →
    SetSpeed → GetPosition → ReadTemperature, all issued through the
    handshake's `Connection` (`request_timed` for the two readings it
    dates) so they take the same
@@ -333,13 +352,20 @@ cargo run -p qhy-focuser --features mock
    of a reload, cancels the poll task and closes the port.
 
 **Failure recovery.** If `factory.open()` or the handshake hook errors
-during `start()`, the service fails to come up rather than binding with
-a dead transport. Once running, a transport error puts the
+during the start at service start (the port absent or held, a device
+that does not answer as a Q-Focuser, a malformed answer or none), the
+failure is logged as a warning naming the port and the cause, and the
+service binds and serves the focuser as not connected: `Connected`
+reads `false`, `Position`, `IsMoving`, `Temperature`, `Move` and `Halt`
+answer `NOT_CONNECTED`, and nothing retries in the background until a
+client's connect runs the start (step 1). The Q-Focuser may be off
+whenever its rig is idle, and a service that exited instead would be
+restarted every few seconds until it answered. Once the transport has
+started, a transport error puts the
 [reconnect supervisor](../crates/rusty-photon-shared-transport.md#reconnect)
 into recovery, and it re-attempts open + handshake at the shared
 crate's reconnect cadence — the device does not wedge on a transient
-failure (unplugged USB during handshake, slow-to-boot firmware, bad
-serial path, etc.).
+failure (unplugged USB during handshake, slow-to-boot firmware, etc.).
 
 **Restart on request.** The service serves `POST /service/v1/restart`
 and `GET /service/v1/instance` beside the Alpaca API, behind the same

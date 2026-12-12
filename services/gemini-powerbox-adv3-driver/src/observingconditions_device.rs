@@ -96,13 +96,11 @@ impl Device for GeminiObservingConditionsDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the hub absent then), and refuses while the supervisor
+            // recovers a lost hub, so a connect that succeeds is one that
+            // reads back as connected.
+            self.manager.ensure_serving().await?;
         }
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
@@ -544,10 +542,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_connected_acquire_failure_maps_to_invalid_operation() {
+    async fn set_connected_start_failure_maps_to_not_connected() {
         let (device, _) = make_device_on(Arc::new(FailingFactory));
         let err = device.set_connected(true).await.unwrap_err();
-        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
         assert!(
             err.message.contains("mock factory error"),
             "{}",

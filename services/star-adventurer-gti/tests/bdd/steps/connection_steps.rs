@@ -9,6 +9,16 @@ async fn running_service(world: &mut StarAdventurerWorld) {
     world.start_service().await;
 }
 
+#[given("a running star-adventurer service whose mount is unpowered")]
+async fn running_service_whose_mount_is_unpowered(world: &mut StarAdventurerWorld) {
+    world.start_service_unpowered().await;
+}
+
+#[when("the mount is powered")]
+fn the_mount_is_powered(world: &mut StarAdventurerWorld) {
+    world.power_mount();
+}
+
 #[given(expr = "a mount that reports CPR {int} on the RA axis and {int} on the Dec axis")]
 async fn mount_reports_cpr(_world: &mut StarAdventurerWorld, cpr_ra: u32, cpr_dec: u32) {
     // Assert the feature-file values match the GTi per-axis defaults
@@ -67,6 +77,14 @@ async fn mount_is_slewing(world: &mut StarAdventurerWorld) {
 #[when("I connect the device")]
 async fn connect_device(world: &mut StarAdventurerWorld) {
     world.mount().set_connected(true).await.unwrap();
+}
+
+#[when("I try to connect the device")]
+async fn try_connect_device(world: &mut StarAdventurerWorld) {
+    match world.mount().set_connected(true).await {
+        Ok(()) => world.clear_error(),
+        Err(e) => world.record_error(e),
+    }
 }
 
 #[when("I disconnect the device")]
@@ -149,6 +167,32 @@ async fn commands_received_in_order(world: &mut StarAdventurerWorld, step: &Step
             "expected wire frame {want:?} in command log; saw {log:?}"
         );
     }
+}
+
+#[then("every command the mount has received should be one of:")]
+async fn every_command_is_one_of(world: &mut StarAdventurerWorld, step: &Step) {
+    let table = step.table.as_ref().expect("expected a data table");
+    let allowed: Vec<String> = table
+        .rows
+        .iter()
+        .skip(1)
+        .map(|row| row[0].trim().to_string())
+        .collect();
+    // The whole log, startup included: the subject is everything the
+    // mount has been sent.
+    let log = world.command_log_including_startup().await;
+    let others: Vec<&String> = log
+        .iter()
+        .filter(|frame| {
+            !allowed
+                .iter()
+                .any(|prefix| frame.starts_with(prefix.as_str()))
+        })
+        .collect();
+    assert!(
+        others.is_empty(),
+        "frames outside {allowed:?}: {others:?}; whole log: {log:?}"
+    );
 }
 
 #[then(expr = "the parameter cache should report CPR {int} on the RA axis")]

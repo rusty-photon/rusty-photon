@@ -89,17 +89,20 @@ use tracing::{debug, info};
 use crate::config::CliOverrides;
 use crate::setup::FalconRotatorDriver;
 
-/// The manager for `factory`, keeping the sync offset in the record beside
-/// the config file when there is one.
+/// The manager for `factory`, which opens the serial port `config` names,
+/// keeping the sync offset in the record beside the config file when there
+/// is one.
 async fn manager_for(
     factory: Arc<dyn TransportFactory>,
+    config: &Config,
     config_source: Option<&(PathBuf, CliOverrides)>,
 ) -> Arc<FalconManager> {
+    let port = config.serial.port.as_str();
     match config_source {
         Some((path, _)) => {
-            FalconManager::with_sync_record(factory, sync_record::record_path(path)).await
+            FalconManager::with_sync_record(factory, port, sync_record::record_path(path)).await
         }
-        None => FalconManager::new(factory),
+        None => FalconManager::new(factory, port),
     }
 }
 
@@ -187,28 +190,29 @@ impl ServerBuilder {
     }
 
     /// Validate the hardware with the eager startup handshake, register the
-    /// enabled devices, and bind the listener.
+    /// enabled devices, and bind the listener. A Falcon that does not open
+    /// and answer is served as not connected, and a client's connect runs
+    /// the start again ([`FalconManager::start`]).
     ///
     /// # Errors
     ///
-    /// Returns the transport's
-    /// [`SessionError`](rusty_photon_shared_transport::SessionError) if the
-    /// transport cannot be opened (the configured serial port, unless a
-    /// factory was injected) or the handshake fails, and the I/O error
-    /// if the listener or the opted-in discovery responder cannot be bound (or
-    /// the bound address read) — the already-started transport is shut down
-    /// again before that error is returned.
+    /// Returns the I/O error if the listener or the opted-in discovery
+    /// responder cannot be bound (or the bound address read). The transport
+    /// is shut down again before that error is returned.
     pub async fn build(
         self,
     ) -> std::result::Result<BoundServer, Box<dyn std::error::Error + Send + Sync>> {
-        let manager = manager_for(self.factory, self.config_source.as_ref()).await;
+        let manager = manager_for(self.factory, &self.config, self.config_source.as_ref()).await;
 
-        // Eager hardware validation at startup: opens the port,
-        // runs the handshake, and spawns the reconnect supervisor
-        // before binding the HTTP listener. Handshake failures
-        // bubble up to `main` for a non-zero exit.
+        // Eager hardware validation at startup: opens the port, runs the
+        // handshake, and spawns the reconnect supervisor before binding the
+        // HTTP listener. A failure is logged and the service serves on, both
+        // devices not connected until a client's connect starts the
+        // transport: the Falcon may be off or unplugged whenever its rig is
+        // idle, and exiting would only have the service manager restart the
+        // service until it answered.
         info!("validating hardware via eager startup handshake");
-        manager.transport().start().await?;
+        manager.start().await;
 
         // All post-start work is fallible (bind / local_addr in
         // particular). Wrap it so a failure runs `transport.shutdown()`

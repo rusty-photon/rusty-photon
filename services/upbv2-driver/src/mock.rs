@@ -16,6 +16,10 @@
 //! rail. Both are therefore preset from the environment
 //! ([`ENV_AUTO_DEW`], [`ENV_OVERCURRENT`]), which is the only channel a BDD
 //! harness has into a binary it launches as a subprocess.
+//!
+//! The box's power is a third such fact: [`ENV_POWER_FILE`] names a file the
+//! simulated `UPBv2` is powered by, so a harness can start the binary with
+//! the box off and power it later.
 
 // `#[cfg(any(feature = "mock", test))]`-gated test-helper infrastructure
 // that never ships in production builds. Excluded from coverage so the
@@ -25,6 +29,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,6 +53,14 @@ pub const ENV_AUTO_DEW: &str = "UPBV2_MOCK_AUTO_DEW";
 /// Takes the seven-character `PA` field verbatim — outputs 1-4 then dew
 /// A-C, `1` meaning tripped. `0100000` trips 12 V output 2.
 pub const ENV_OVERCURRENT: &str = "UPBV2_MOCK_OVERCURRENT";
+
+/// Environment variable naming the mock binary's power file
+/// ([`MockUpbv2TransportFactory::from_env`]).
+///
+/// The simulated `UPBv2` is powered only while that file exists, which is
+/// how a test of the spawned binary starts it with the box off and powers
+/// it later.
+pub const ENV_POWER_FILE: &str = "UPBV2_DRIVER_MOCK_POWER_FILE";
 
 /// The `PA` prefix this mock emits. Written out rather than taken from
 /// `protocol::STATUS_PREFIXES` because the parser accepts either spelling
@@ -390,11 +403,16 @@ impl MockState {
 /// device settings survive a reconnect cycle.
 struct MockFrameTransport {
     state: Arc<Mutex<MockState>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 #[async_trait]
 impl FrameTransport for MockFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         self.state.lock().await.process_command(bytes);
         Ok(())
     }
@@ -421,12 +439,38 @@ impl FrameTransport for MockFrameTransport {
 ///
 /// [`Default`] reads the two presets from the environment; the constructors
 /// below set them in-process for tests that don't launch a binary.
+///
+/// With a power file, the simulated `UPBv2` is powered only while that file
+/// exists. While it is absent every `open` fails as an absent port's does,
+/// and every frame sent on a transport already open fails as a port that
+/// has gone does, which is how a test cuts the box's power before or during
+/// a session. Without one the box is always powered.
 #[derive(Clone, Default)]
 pub struct MockUpbv2TransportFactory {
     state: Arc<Mutex<MockState>>,
+    power_file: Option<PathBuf>,
 }
 
 impl MockUpbv2TransportFactory {
+    /// The mock binary's factory: the presets [`Default`] reads, powered by
+    /// the file [`ENV_POWER_FILE`] names, or always powered when that
+    /// variable is unset.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            power_file: std::env::var_os(ENV_POWER_FILE).map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Power the simulated `UPBv2` by `file`: opens fail until it exists.
+    /// The in-process twin of [`ENV_POWER_FILE`].
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
+    }
+
     /// A factory whose simulated device reports `mask` as its auto-dew
     /// channel mask, the in-process twin of [`ENV_AUTO_DEW`].
     ///
@@ -463,16 +507,35 @@ impl MockUpbv2TransportFactory {
                 response_queue: VecDeque::new(),
                 device_state,
             })),
+            power_file: None,
         }
     }
+}
+
+/// The error an unpowered `UPBv2`'s port gives, or `None` while the box is
+/// powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated UPBv2 is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 #[async_trait]
 impl TransportFactory for MockUpbv2TransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
         debug!("mock UPBv2 transport opened");
         Ok(Box::new(MockFrameTransport {
             state: Arc::clone(&self.state),
+            power_file: self.power_file.clone(),
         }))
     }
 }
@@ -508,6 +571,33 @@ mod tests {
         transport.recv_frame(&mut buf).await.unwrap();
         assert!(buf.ends_with(b"\n"), "reply must be newline-terminated");
         std::str::from_utf8(&buf).unwrap().trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn an_unpowered_upbv2_fails_its_open_as_an_absent_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = MockUpbv2TransportFactory::default().with_power_file(&power);
+        let Err(TransportError::Open(e)) = factory.open().await else {
+            panic!("an open of an unpowered UPBv2 must fail as an absent port");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+        std::fs::write(&power, "").unwrap();
+        open(&factory).await;
+    }
+
+    #[tokio::test]
+    async fn a_upbv2_that_loses_its_power_fails_the_next_frame_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        std::fs::write(&power, "").unwrap();
+        let factory = MockUpbv2TransportFactory::default().with_power_file(&power);
+        let mut t = open(&factory).await;
+
+        std::fs::remove_file(&power).unwrap();
+        let err = t.send_frame(b"P#\n").await.unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)), "got {err:?}");
     }
 
     #[tokio::test]

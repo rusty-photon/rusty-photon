@@ -330,18 +330,16 @@ impl Device for GeminiSwitchDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the hub absent then), and refuses while the supervisor
+            // recovers a lost hub, so a connect that succeeds is one that
+            // reads back as connected.
+            self.manager.ensure_serving().await?;
         }
-        // Connecting actuates nothing (tenet 3): `acquire()` joins the
-        // conduit `start()` opened and handshook, or, as the first session on
-        // a transport nothing started, opens the conduit and runs that
-        // read-only handshake (`>H#` / `>V#` / `>G#`).
+        // Connecting actuates nothing (tenet 3): the start `ensure_serving`
+        // runs, if any, sends only the read-only handshake (`>H#` / `>V#` /
+        // `>G#`), and `acquire()` joins the conduit that start opened and
+        // handshook.
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
             (true, false) => {
@@ -568,7 +566,7 @@ mod tests {
     const PROBE_ATTACHED: usize = 25;
 
     /// Factory whose `open()` always fails, to exercise the
-    /// `set_connected(true)` acquire-failure mapping into ASCOM errors.
+    /// `set_connected(true)` start-failure mapping into ASCOM errors.
     struct FailingFactory;
 
     #[async_trait]
@@ -675,10 +673,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_connected_acquire_failure_maps_to_invalid_operation() {
+    async fn set_connected_start_failure_maps_to_not_connected() {
+        // The connect runs the start, whose open() returns
+        // TransportError::Open; the manager wraps it in
+        // GeminiError::Unavailable -> NOT_CONNECTED.
         let device = make_device_with(Arc::new(FailingFactory));
         let err = device.set_connected(true).await.unwrap_err();
-        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
         assert!(
             err.message.contains("mock factory error"),
             "{}",
@@ -693,13 +694,43 @@ mod tests {
             MockGeminiTransportFactory::default().with_firmware("307"),
         ));
         let err = device.set_connected(true).await.unwrap_err();
-        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
         assert!(err.message.contains("3.0.7"), "{}", err.message);
         assert!(
             err.message.contains("FirmwareUpgradeTool"),
             "{}",
             err.message
         );
+        assert!(!device.connected().await.unwrap());
+    }
+
+    /// A hub absent when the service started is served not connected: a
+    /// connect is refused as not connected naming the port, and a connect
+    /// once it is present connects.
+    #[tokio::test]
+    async fn a_hub_absent_at_start_connects_at_a_connect_once_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let config = Config::default();
+        let factory = MockGeminiTransportFactory::default().with_power_file(&power);
+        let manager = GeminiManager::new(&config, Arc::new(factory));
+        manager.start().await;
+        let device = GeminiSwitchDevice::new(config.switch, Arc::clone(&manager));
+        assert!(!device.connected().await.unwrap());
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+        assert!(
+            err.message.contains(&config.serial.port),
+            "the refusal names the port: {err}"
+        );
+        assert!(!device.connected().await.unwrap());
+
+        std::fs::write(&power, "").unwrap();
+        device.set_connected(true).await.unwrap();
+        assert!(device.connected().await.unwrap());
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
     }
 
     // ------------------------------------------------------------------

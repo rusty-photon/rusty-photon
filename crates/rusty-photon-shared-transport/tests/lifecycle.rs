@@ -51,7 +51,7 @@ use common::{
     ExclusiveFactory, FactoryConfig, ParkingHandshake, ProgrammableFactory, SafetyStopHooks,
     WhileOpenHooks,
 };
-use rusty_photon_shared_transport::TransportFactory;
+use rusty_photon_shared_transport::{SessionError, TransportError, TransportFactory};
 
 // ---------------------------------------------------------------------------
 // start()
@@ -107,6 +107,102 @@ async fn the_mode_reads_service_lifetime_only_once_a_start_has_published() {
         st.is_service_lifetime(),
         "a shutdown keeps the mode, so a later acquire refuses"
     );
+}
+
+// ---------------------------------------------------------------------------
+// start_at_connect()
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_connect_starts_a_transport_whose_start_at_boot_failed() {
+    let cfg = FactoryConfig::failing();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let counting = CountingHooks::default();
+    let st = build_with_factory_and_hooks(factory, counting.hooks());
+    st.start().await.unwrap_err();
+
+    cfg.set_fail(false);
+    st.start_at_connect().await.unwrap();
+
+    assert!(st.is_service_lifetime(), "the connect's start published");
+    assert!(st.is_available());
+    assert_eq!(counting.handshake_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_connect_that_finds_the_device_absent_leaves_the_transport_for_the_next_connect() {
+    let cfg = FactoryConfig::failing();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+
+    let err = st.start_at_connect().await.unwrap_err();
+    assert!(
+        matches!(err, SessionError::Transport(TransportError::Eof)),
+        "the start's own error, got {err:?}"
+    );
+    assert!(!st.is_service_lifetime());
+    assert!(!st.is_available());
+
+    cfg.set_fail(false);
+    st.start_at_connect().await.unwrap();
+    assert!(st.is_service_lifetime());
+}
+
+#[tokio::test]
+async fn a_connect_to_a_started_transport_opens_nothing() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let counting = CountingHooks::default();
+    let st = build_with_factory_and_hooks(factory, counting.hooks());
+    st.start().await.unwrap();
+
+    st.start_at_connect().await.unwrap();
+
+    assert_eq!(cfg.opens(), 1);
+    assert_eq!(counting.handshake_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_connect_while_the_supervisor_reconnects_is_refused_and_starts_nothing() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+    st.start().await.unwrap();
+    cfg.set_fail(true);
+    st.reconnect_now().await.unwrap_err();
+    assert!(st.is_reconnecting());
+    let opens = cfg.opens();
+
+    let err = st.start_at_connect().await.unwrap_err();
+
+    assert!(
+        matches!(err, SessionError::Transport(TransportError::Reconnecting)),
+        "got {err:?}"
+    );
+    assert_eq!(cfg.opens(), opens, "the supervisor owns the recovery");
+    assert!(st.is_reconnecting());
+}
+
+#[tokio::test]
+async fn two_connects_to_a_transport_no_start_has_published_start_it_once() {
+    let cfg = FactoryConfig::failing();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let counting = CountingHooks::default();
+    let st = build_with_factory_and_hooks(factory, counting.hooks());
+    st.start().await.unwrap_err();
+    cfg.set_fail(false);
+
+    let (first, second) = tokio::join!(st.start_at_connect(), st.start_at_connect());
+
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(cfg.opens(), 2, "the failed boot start and one connect's");
+    assert_eq!(counting.handshake_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

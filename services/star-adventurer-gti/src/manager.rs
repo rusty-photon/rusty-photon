@@ -463,6 +463,9 @@ pub struct MountManager {
     power: Arc<PowerWatch>,
     polling_interval: Duration,
     command_timeout: Duration,
+    /// The transport endpoint the config names (the serial port, or the
+    /// UDP `address:port`), which a start that fails names.
+    port_label: Arc<str>,
 }
 
 impl MountManager {
@@ -514,6 +517,7 @@ impl MountManager {
             power,
             polling_interval,
             command_timeout,
+            port_label,
         })
     }
 
@@ -521,6 +525,56 @@ impl MountManager {
     #[must_use]
     pub const fn transport(&self) -> &Arc<SharedTransport<SkywatcherCodec>> {
         &self.transport
+    }
+
+    /// Start the transport at service startup: open it, run the handshake
+    /// and the safety stop, and spawn the poll and the reconnect
+    /// supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves the mount as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The mount may be off whenever its rig is idle, and a service that
+    /// exited here would be restarted every few seconds until it answered.
+    pub async fn start(&self) {
+        if let Err(e) = self.transport.start().await {
+            let error = StarAdvError::from(e);
+            warn!(
+                port = %self.port_label,
+                %error,
+                "the mount did not start; serving it as not connected until a client connects"
+            );
+        }
+    }
+
+    /// Make the transport ready for the device's `Connected = true`: run
+    /// the start on a transport no start has published, and refuse while
+    /// the supervisor recovers a lost mount. The device calls it before it
+    /// takes a session.
+    ///
+    /// The start at startup fails while the mount is absent, so a connect
+    /// runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose supervisor
+    /// owns the recovery of a lost mount. The start a connect runs is the
+    /// one service startup runs: the handshake and the safety stop, before
+    /// the transport is published.
+    ///
+    /// # Errors
+    ///
+    /// [`StarAdvError::Unavailable`], naming the transport endpoint, with
+    /// the start's own error when the start fails (the transport stays
+    /// unstarted for the next connect), or with `transport is
+    /// reconnecting` while the supervisor recovers the mount.
+    pub async fn ensure_serving(&self) -> Result<()> {
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = StarAdvError::from(e);
+            debug!(port = %self.port_label, error = %source, "refusing a connect to the mount");
+            StarAdvError::Unavailable {
+                port: self.port_label.to_string(),
+                source: Box::new(source),
+            }
+        })
     }
 
     /// The controller's power state: restarts found while serving, and
@@ -917,7 +971,7 @@ fn build_hooks(
         }),
         // Safety stop only — do NOT clear the parameter cache. In
         // `ServiceLifetime` mode the transport stays open and the next
-        // `acquire()` reuses the cache populated by the startup
+        // `acquire()` reuses the cache populated by the start's
         // handshake; clearing here would make the next post-acquire
         // hook (`seed_after_connect`, `load_park_target_after_connect`,
         // any motion command) see `parameters() == None` and fail with
@@ -952,11 +1006,16 @@ fn build_hooks(
             let parameters = Arc::clone(&p_sd);
             Box::pin(shutdown_teardown(conn, parameters))
         }),
+        // Built for each conduit after its handshake, just before the
+        // conduit is published: from here on the driver serves the mount,
+        // which is what lets a later handshake take a restart for a cut
+        // while serving.
         while_open: Some(Box::new(move |ctx| {
             let snapshot = Arc::clone(&s_poll);
             let step_periods = Arc::clone(&periods_poll);
             let depth = Arc::clone(&depth_poll);
             let power = Arc::clone(&power_poll);
+            power.note_served();
             Box::pin(poll_loop(
                 ctx,
                 snapshot,
@@ -988,8 +1047,9 @@ fn build_hooks(
 /// On success, the rest of the handshake follows the documented order:
 /// read both axes' init flags, initialise both axes, query parameters,
 /// seed the snapshot with the initial encoder positions. When the flags
-/// say the controller restarted while the driver was serving it, the
-/// mount's last known position is written back first; see
+/// say the controller restarted while the driver was serving it (a start
+/// has published a conduit, [`PowerWatch::has_served`]), the mount's last
+/// known position is written back first; see
 /// [`position_to_restore`] and the design doc's §Power cut while serving.
 async fn handshake(
     conn: &Connection<SkywatcherCodec>,
@@ -1099,8 +1159,12 @@ async fn handshake(
 
     // Step 11: a controller that restarted while the driver served it
     // reads power-up encoders; write the mount's last known position back.
+    // Before any start has published a conduit the driver has served
+    // nothing: a clear flag is the controller's own power-up, and the
+    // snapshot holds at most what a start that failed read, which says
+    // nothing about where a later restart left the mount.
     let read = ((pos_ra, ra_timing.sent_at), (pos_dec, dec_timing.sent_at));
-    let ((ra_ticks, ra_at), (dec_ticks, dec_at)) = if restarted {
+    let ((ra_ticks, ra_at), (dec_ticks, dec_at)) = if restarted && power.has_served() {
         let previous = *snapshot.read().await;
         restore_after_restart(conn, &previous, &params, &power, max_age, read).await?
     } else {
@@ -1806,6 +1870,172 @@ mod tests {
         assert_eq!(params.tmr_freq, 0x00F4_2400);
         assert_eq!(params.motor_board_version, 0x000C_3003);
         session.close().await.unwrap();
+    }
+
+    /// A manager configured with `config` over a mock mount powered by a
+    /// file in `dir`, which does not exist yet: the mount starts
+    /// unpowered. Answers the power file and the mock's state.
+    fn manager_unpowered_in(
+        dir: &tempfile::TempDir,
+        config: &Config,
+    ) -> (
+        Arc<MountManager>,
+        std::path::PathBuf,
+        Arc<Mutex<MockMountState>>,
+    ) {
+        let power = dir.path().join("power");
+        let factory = CapturingMockFactory::new().with_power_file(&power);
+        let mock = Arc::clone(&factory.state);
+        (MountManager::new(config, Arc::new(factory)), power, mock)
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_transport_unstarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, _power, _mock) = manager_unpowered_in(&dir, &Config::default());
+
+        m.start().await;
+
+        assert!(!m.transport().is_service_lifetime());
+        assert!(!m.is_available());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_mount_is_unavailable_naming_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let (m, _power, _mock) = manager_unpowered_in(&dir, &config);
+        m.start().await;
+
+        let err = m.ensure_serving().await.unwrap_err();
+
+        let StarAdvError::Unavailable { port, source } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, &config.transport.port_label());
+        assert!(
+            matches!(**source, StarAdvError::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!m.transport().is_service_lifetime());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_udp_mount_names_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            transport: TransportConfig::Udp(crate::config::UdpConfig::default()),
+            ..Config::default()
+        };
+        let (m, _power, _mock) = manager_unpowered_in(&dir, &config);
+
+        let err = m.ensure_serving().await.unwrap_err();
+
+        let StarAdvError::Unavailable { port, .. } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, "192.168.4.1:11880");
+    }
+
+    /// The start a connect runs is the one service startup runs: the
+    /// handshake, then the safety stop, before the transport is published.
+    /// Nothing in it starts motion.
+    #[tokio::test]
+    async fn a_connect_once_the_mount_is_present_starts_the_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, power, mock) = manager_unpowered_in(&dir, &Config::default());
+        m.start().await;
+        std::fs::write(&power, "").unwrap();
+
+        m.ensure_serving().await.unwrap();
+
+        assert!(m.transport().is_service_lifetime());
+        assert!(m.is_available());
+        assert!(m.parameters().await.is_some());
+        let log: Vec<Vec<u8>> = mock.lock().await.command_log.clone();
+        let start: Vec<&[u8]> = log.iter().take(15).map(Vec::as_slice).collect();
+        assert_eq!(
+            start,
+            [
+                &b":e1\r"[..],
+                b":f1\r",
+                b":f2\r",
+                b":F1\r",
+                b":F2\r",
+                b":a1\r",
+                b":a2\r",
+                b":b1\r",
+                b":g1\r",
+                b":g2\r",
+                b":j1\r",
+                b":j2\r",
+                b":L1\r",
+                b":L2\r",
+                b":K1\r",
+            ],
+            "the connect's start sends the handshake and the halt, in order"
+        );
+        m.transport().shutdown().await.unwrap();
+    }
+
+    /// A start whose handshake completed and whose halt then failed served
+    /// no client, so a controller restart before the next start is the
+    /// mount's own power-up: the next start writes nothing back and leaves
+    /// the mount state record as it was.
+    #[tokio::test]
+    async fn a_restart_before_any_start_has_served_writes_nothing_back() {
+        use crate::mount_state::{MountStateRecord, ReadRecord};
+
+        let factory = CapturingMockFactory::new();
+        let mock = Arc::clone(&factory.state);
+        let dir = tempfile::tempdir().unwrap();
+        let m = MountManager::with_config_file_path(
+            &Config::default(),
+            Arc::new(factory),
+            Some(&dir.path().join("config.json")),
+        );
+        let record = m.power().record().unwrap();
+        let at_rest = MountStateRecord::AtRest {
+            ra_ticks: 0,
+            dec_ticks: 0,
+        };
+        record.lock().await.write(at_rest).await.unwrap();
+        {
+            let mut s = mock.lock().await;
+            s.ra.position_ticks = 5_000;
+            s.dec.position_ticks = -3_000;
+            // The whole handshake is answered; the halt is refused.
+            s.fail_command = Some(b'L');
+        }
+        m.start().await;
+        assert!(
+            !m.transport().is_service_lifetime(),
+            "precondition: the start failed after its handshake"
+        );
+        let mark = {
+            let mut s = mock.lock().await;
+            s.fail_command = None;
+            s.power_off();
+            s.power_on();
+            s.command_log.len()
+        };
+
+        m.ensure_serving().await.unwrap();
+
+        let s = mock.lock().await;
+        let after: Vec<Vec<u8>> = s.command_log[mark..].to_vec();
+        assert!(
+            !after.iter().any(|c| c.starts_with(b":E")),
+            "nothing is written back to the restarted controller: {after:?}"
+        );
+        assert_eq!((s.ra.position_ticks, s.dec.position_ticks), (0, 0));
+        drop(s);
+        assert!(m.power().position_known());
+        assert_eq!(
+            record.lock().await.read().await,
+            ReadRecord::Record(at_rest)
+        );
+        m.transport().shutdown().await.unwrap();
     }
 
     fn gti_parameters() -> MountParameters {

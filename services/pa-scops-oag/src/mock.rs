@@ -12,6 +12,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -135,11 +136,16 @@ fn parse_pos(s: &str) -> Option<i64> {
 /// settings survive a reconnect cycle.
 struct MockFrameTransport {
     state: Arc<Mutex<MockState>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 #[async_trait]
 impl FrameTransport for MockFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         self.state.lock().await.process_command(bytes);
         Ok(())
     }
@@ -158,22 +164,72 @@ impl FrameTransport for MockFrameTransport {
     }
 }
 
+/// The environment variable naming the mock binary's power file
+/// ([`MockScopsTransportFactory::from_env`]).
+pub const POWER_FILE_ENV: &str = "PA_SCOPS_OAG_MOCK_POWER_FILE";
+
 /// Mock factory for the Scops OAG transport.
 ///
 /// Maintains persistent device state across multiple open/close cycles so tests
 /// can power-cycle the connection without losing the simulated device's
 /// position — matching the behaviour of real hardware.
+///
+/// With a power file, the simulated Scops OAG is powered only while that file
+/// exists. While it is absent every `open` fails as an absent port's does,
+/// and every frame sent on a transport already open fails as a port that has
+/// gone does, which is how a test cuts the Scops OAG's power before or during
+/// a session. Without one the Scops OAG is always powered.
 #[derive(Clone, Default)]
 pub struct MockScopsTransportFactory {
     state: Arc<Mutex<MockState>>,
+    power_file: Option<PathBuf>,
+}
+
+impl MockScopsTransportFactory {
+    /// The mock binary's factory: powered by the file [`POWER_FILE_ENV`]
+    /// names, or always powered when the variable is unset. A test of the
+    /// spawned binary has no in-process handle, so the variable is how it
+    /// reaches the Scops OAG's power.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            power_file: std::env::var_os(POWER_FILE_ENV).map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Power the simulated Scops OAG by `file`: opens fail until it exists.
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
+    }
+}
+
+/// The error an unpowered Scops OAG's port gives, or `None` while the Scops
+/// OAG is powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated Scops OAG is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 #[async_trait]
 impl TransportFactory for MockScopsTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
         debug!("mock Scops transport opened");
         Ok(Box::new(MockFrameTransport {
             state: Arc::clone(&self.state),
+            power_file: self.power_file.clone(),
         }))
     }
 }
@@ -191,6 +247,34 @@ mod tests {
         let mut buf = Vec::new();
         t.recv_frame(&mut buf).await.unwrap();
         String::from_utf8(buf).unwrap().trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn an_unpowered_scops_oag_fails_its_open_as_an_absent_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = MockScopsTransportFactory::default().with_power_file(&power);
+        let Err(TransportError::Open(e)) = factory.open().await else {
+            panic!("an open of an unpowered Scops OAG must fail as an absent port");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+        std::fs::write(&power, "").unwrap();
+        let mut t = open(&factory).await;
+        assert_eq!(round_trip(&mut t, b"#\n").await, "OK_SCOPS");
+    }
+
+    #[tokio::test]
+    async fn a_scops_oag_that_loses_its_power_fails_the_next_frame_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        std::fs::write(&power, "").unwrap();
+        let factory = MockScopsTransportFactory::default().with_power_file(&power);
+        let mut t = open(&factory).await;
+
+        std::fs::remove_file(&power).unwrap();
+        let err = t.send_frame(b"A\n").await.unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)), "got {err:?}");
     }
 
     #[tokio::test]

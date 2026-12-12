@@ -973,9 +973,9 @@ impl Telescope for MountDevice {
         // one `polling_interval` — reading it could persist a stale
         // position when the operator moved the mount out-of-band just
         // before SetPark. Nor should the captured position depend on a
-        // poll having run since the client connected: the eager
-        // service-start handshake seeds the snapshot, and a client's
-        // connect is a refcount bump rather than a fresh handshake, so
+        // poll having run since the client connected: the handshake of
+        // the start seeds the snapshot, and a connect to a transport
+        // already started is a refcount bump rather than a fresh handshake, so
         // the snapshot can be older than the connection. A synchronous
         // `poll_axes_now` removes the timing dependency (and refreshes
         // the cache as a side effect). Same session-read idiom as

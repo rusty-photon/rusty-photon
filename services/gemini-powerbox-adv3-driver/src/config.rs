@@ -180,7 +180,9 @@ const fn default_averaging_period() -> Duration {
 /// `ttyUSBn` (a raw node would not be found again). A rig with a second
 /// CH340 device sets a `/dev/serial/by-path/…` link instead, since the
 /// by-id name is shared. On Windows (`COM3`) and macOS the value is a
-/// placeholder the operator replaces; the driver restart-loops until then.
+/// placeholder the operator replaces; until then the driver serves both
+/// devices as not connected, and a connect answers `NOT_CONNECTED` naming
+/// the port.
 #[cfg(windows)]
 const DEFAULT_SERIAL_PORT: &str = "COM3";
 #[cfg(not(windows))]

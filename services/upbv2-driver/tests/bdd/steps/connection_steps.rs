@@ -21,6 +21,12 @@ async fn a_running_upbv2_server(world: &mut Upbv2World) {
     world.start_upbv2().await;
 }
 
+#[given("a running UPBv2 server whose UPBv2 is unpowered")]
+async fn a_running_upbv2_server_whose_upbv2_is_unpowered(world: &mut Upbv2World) {
+    world.config = default_test_config();
+    world.start_upbv2_unpowered().await;
+}
+
 // ============================================================================
 // When steps
 // ============================================================================
@@ -55,6 +61,11 @@ async fn disconnect_oc_device(world: &mut Upbv2World) {
 async fn try_connect_oc_device(world: &mut Upbv2World) {
     let result = world.oc_ref().set_connected(true).await;
     world.capture_result(result);
+}
+
+#[when("the UPBv2 is powered")]
+fn the_upbv2_is_powered(world: &mut Upbv2World) {
+    world.power_upbv2();
 }
 
 #[when(expr = "I cycle the switch device connection {int} times")]

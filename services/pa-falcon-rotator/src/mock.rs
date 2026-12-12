@@ -16,6 +16,10 @@
 //! State persists across `open()` cycles to mirror real hardware: the
 //! Falcon's EEPROM keeps its `motor_reverse` setting and the mechanical
 //! position survives a power-cycle.
+//!
+//! A power file, when the factory has one, powers the simulated Falcon:
+//! while it is absent the port is absent too ([`POWER_FILE_ENV`] names it
+//! for the mock binary).
 
 // `#[cfg(feature = "mock")]`-gated test-helper infrastructure that never
 // ships in production builds. Excluded from coverage so the workspace
@@ -24,6 +28,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -258,11 +263,16 @@ impl MockState {
 /// reconnect cycles.
 struct MockFalconFrameTransport {
     state: Arc<Mutex<MockState>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 #[async_trait]
 impl FrameTransport for MockFalconFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         self.state.lock().await.process_command(bytes);
         Ok(())
     }
@@ -281,6 +291,10 @@ impl FrameTransport for MockFalconFrameTransport {
     }
 }
 
+/// The environment variable naming the mock binary's power file
+/// ([`MockFalconTransportFactory::from_env`]).
+pub const POWER_FILE_ENV: &str = "PA_FALCON_ROTATOR_MOCK_POWER_FILE";
+
 /// Mock factory for the Falcon serial transport.
 ///
 /// Maintains persistent device state across multiple open/close cycles so
@@ -288,22 +302,66 @@ impl FrameTransport for MockFalconFrameTransport {
 /// matching real hardware where the Falcon's EEPROM keeps its
 /// `motor_reverse` setting and the mechanical position survives a power
 /// cycle.
+///
+/// With a power file, the simulated Falcon is powered only while that file
+/// exists. While it is absent every `open` fails as an absent port's does,
+/// and every frame sent on a transport already open fails as a port that
+/// has gone does, which is how a test takes the Falcon away before or
+/// during a session. Without one the Falcon is always powered.
 #[derive(Clone, Debug, Default)]
 pub struct MockFalconTransportFactory {
     state: Arc<Mutex<MockState>>,
+    power_file: Option<PathBuf>,
+}
+
+/// The error an unpowered Falcon's port gives, or `None` while the Falcon
+/// is powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated Falcon is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 #[async_trait]
 impl TransportFactory for MockFalconTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
         debug!("mock Falcon transport opened");
         Ok(Box::new(MockFalconFrameTransport {
             state: Arc::clone(&self.state),
+            power_file: self.power_file.clone(),
         }))
     }
 }
 
 impl MockFalconTransportFactory {
+    /// The mock binary's factory: powered by the file [`POWER_FILE_ENV`]
+    /// names, or always powered when the variable is unset. A test of the
+    /// spawned binary has no in-process handle, so the variable is how it
+    /// reaches the Falcon's power.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            power_file: std::env::var_os(POWER_FILE_ENV).map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Power the simulated Falcon by `file`: opens fail until it exists.
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
+    }
+
     /// Seed the mock's mechanical position before opening a connection.
     pub async fn set_mech_position_deg(&self, value: f64) {
         self.state.lock().await.device_state.mech = MechanicalDegrees::new(value);
@@ -356,6 +414,36 @@ mod tests {
         let mut buf = Vec::new();
         transport.recv_frame(&mut buf).await.unwrap();
         buf
+    }
+
+    // ---- Power file ------------------------------------------------------
+
+    #[tokio::test]
+    async fn an_unpowered_falcon_fails_its_open_as_an_absent_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = MockFalconTransportFactory::default().with_power_file(&power);
+        let Err(TransportError::Open(e)) = factory.open().await else {
+            panic!("an open of an unpowered Falcon must fail as an absent port");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+        std::fs::write(&power, "").unwrap();
+        let mut t = open(&factory).await;
+        assert_eq!(&round_trip(&mut t, b"F#\n").await, b"FR_OK\n");
+    }
+
+    #[tokio::test]
+    async fn a_falcon_that_loses_its_power_fails_the_next_frame_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        std::fs::write(&power, "").unwrap();
+        let factory = MockFalconTransportFactory::default().with_power_file(&power);
+        let mut t = open(&factory).await;
+
+        std::fs::remove_file(&power).unwrap();
+        let err = t.send_frame(b"F#\n").await.unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)), "got {err:?}");
     }
 
     // ---- Helpers ---------------------------------------------------------

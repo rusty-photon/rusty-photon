@@ -146,17 +146,15 @@ impl ServerBuilder {
 
     /// Validate the hardware with the eager startup handshake (on the
     /// injected factory, else the serial one the config describes), register
-    /// the focuser device, and bind the listener.
+    /// the focuser device, and bind the listener. A Scops OAG that does not
+    /// open and answer is served as not connected, and a client's connect
+    /// runs the start again ([`FocuserManager::start`]).
     ///
     /// # Errors
     ///
-    /// Returns the transport's
-    /// [`SessionError`](rusty_photon_shared_transport::SessionError) if the
-    /// transport cannot be opened (the configured serial port, unless a
-    /// factory was injected) or the handshake fails, and the I/O error
-    /// if the listener or the opted-in discovery responder cannot be bound (or
-    /// the bound address read) — the already-started transport is shut down
-    /// again before that error is returned.
+    /// Returns the I/O error if the listener or the opted-in discovery
+    /// responder cannot be bound (or the bound address read). The transport
+    /// is shut down again before that error is returned.
     pub async fn build(
         self,
     ) -> std::result::Result<BoundServer, Box<dyn std::error::Error + Send + Sync>> {
@@ -173,9 +171,13 @@ impl ServerBuilder {
 
         // Eager hardware validation at startup: open the port, run the
         // handshake, and spawn the reconnect supervisor before binding the HTTP
-        // listener. Handshake failures bubble up to `main` for a non-zero exit.
+        // listener. A failure is logged and the service serves on, the
+        // focuser not connected until a client's connect starts the
+        // transport: the Scops OAG may be off whenever its rig is idle, and
+        // exiting would only have the service manager restart the service
+        // until it answered.
         info!("validating hardware via eager startup handshake");
-        manager.transport().start().await?;
+        manager.start().await;
 
         // All post-start work is fallible (bind / local_addr in particular).
         // Wrap it so a failure runs `transport.shutdown()` before propagating;

@@ -15,6 +15,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -203,11 +204,16 @@ impl MockState {
 /// device settings survive a reconnect cycle.
 struct MockFrameTransport {
     state: Arc<Mutex<MockState>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 #[async_trait]
 impl FrameTransport for MockFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         self.state.lock().await.process_command(bytes);
         Ok(())
     }
@@ -226,22 +232,72 @@ impl FrameTransport for MockFrameTransport {
     }
 }
 
+/// The environment variable naming the mock binary's power file
+/// ([`MockQhyTransportFactory::from_env`]).
+pub const POWER_FILE_ENV: &str = "QHY_FOCUSER_MOCK_POWER_FILE";
+
 /// Mock factory for the Q-Focuser transport.
 ///
 /// Maintains persistent device state across multiple open/close cycles
 /// so tests can power-cycle the connection without losing the simulated
 /// device's settings — matching the behaviour of real hardware.
+///
+/// With a power file, the simulated Q-Focuser is powered only while that
+/// file exists. While it is absent every `open` fails as an absent port's
+/// does, and every frame sent on a transport already open fails as a port
+/// that has gone does, which is how a test cuts the Q-Focuser's power
+/// before or during a session. Without one the Q-Focuser is always powered.
 #[derive(Clone, Default)]
 pub struct MockQhyTransportFactory {
     state: Arc<Mutex<MockState>>,
+    power_file: Option<PathBuf>,
+}
+
+impl MockQhyTransportFactory {
+    /// The mock binary's factory: powered by the file [`POWER_FILE_ENV`]
+    /// names, or always powered when the variable is unset. A test of the
+    /// spawned binary has no in-process handle, so the variable is how it
+    /// reaches the Q-Focuser's power.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            power_file: std::env::var_os(POWER_FILE_ENV).map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Power the simulated Q-Focuser by `file`: opens fail until it exists.
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
+    }
+}
+
+/// The error an unpowered Q-Focuser's port gives, or `None` while the
+/// Q-Focuser is powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated Q-Focuser is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 #[async_trait]
 impl TransportFactory for MockQhyTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
         debug!("mock Q-Focuser transport opened");
         Ok(Box::new(MockFrameTransport {
             state: Arc::clone(&self.state),
+            power_file: self.power_file.clone(),
         }))
     }
 }
@@ -252,6 +308,34 @@ mod tests {
 
     async fn open(factory: &MockQhyTransportFactory) -> Box<dyn FrameTransport> {
         factory.open().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unpowered_q_focuser_fails_its_open_as_an_absent_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = MockQhyTransportFactory::default().with_power_file(&power);
+        let Err(TransportError::Open(e)) = factory.open().await else {
+            panic!("an open of an unpowered Q-Focuser must fail as an absent port");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+        std::fs::write(&power, "").unwrap();
+        let mut t = open(&factory).await;
+        t.send_frame(br#"{"cmd_id": 1}"#).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_q_focuser_that_loses_its_power_fails_the_next_frame_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        std::fs::write(&power, "").unwrap();
+        let factory = MockQhyTransportFactory::default().with_power_file(&power);
+        let mut t = open(&factory).await;
+
+        std::fs::remove_file(&power).unwrap();
+        let err = t.send_frame(br#"{"cmd_id": 5}"#).await.unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)), "got {err:?}");
     }
 
     #[tokio::test]
