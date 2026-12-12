@@ -1,0 +1,32 @@
+2026-12-12T01:44:06.359166Z DEBUG ap_mount: starting ap-mount config="/tmp/claude-a5/ap-mount.json"
+2026-12-12T01:44:06.362353Z DEBUG ap_mount: materialized the mount's identity wrote=true filled=["/mount/unique_id"]
+2026-12-12T01:44:06.362559Z DEBUG mio_serial: opening serial port in synchronous blocking mode
+2026-12-12T01:44:06.377098Z DEBUG mio_serial: setting O_NONBLOCK for /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4L8G-if00-port0
+2026-12-12T01:44:06.760431Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:06.760455Z  WARN ap_mount::controller: the controller reads uninitialized (a declination of exactly ±90° or no date since a power-up): it is refused motion until it is initialized from the controller page or the InitializeController Action, or, where it is initialized, the operator declares it so on the controller page
+2026-12-12T01:44:06.760461Z DEBUG ap_mount::manager: handshake read the controller version=VCP4-P02-22 verdict=Uninitialized
+2026-12-12T01:44:06.760473Z DEBUG rusty_photon_shared_transport::shared: asserting the last-disconnect state on the fresh conduit context="on a cold start"
+2026-12-12T01:44:06.760489Z DEBUG rusty_photon_shared_transport::shared: asserting the cold-start state on the fresh conduit
+2026-12-12T01:44:06.760521Z  INFO ap_mount: serving an Astro-Physics Gtocp4 on firmware VCP4-P02-22 over serial /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4L8G-if00-port0 at 9600 baud
+2026-12-12T01:44:06.760528Z  WARN ap_mount: the controller's site (0.00000°, -89.41669°) differs from the configured site (40.00000°, -105.00000°) by more than 0.01°; nothing is written to the controller: correct the configuration, or initialize the controller after a power cycle
+2026-12-12T01:44:06.760619Z DEBUG ap_mount: registered Telescope 0 name=AstroPhysics GTO Mount
+2026-12-12T01:44:06.760625Z DEBUG ap_mount::state_record: state record written path=/tmp/claude-a5/ap-mount.state.json record=Record { verdict: Some(Uninitialized), park_record: None, watchdog_disarmed: None, other: {} }
+2026-12-12T01:44:06.760860Z DEBUG rusty_photon_driver::discovery: Alpaca discovery disabled (no discovery_port in config)
+Bound Alpaca server bound_addr=127.0.0.1:11133
+2026-12-12T01:44:06.760964Z  INFO ap_mount: ap-mount serves on 127.0.0.1:11133
+2026-12-12T01:44:06.760974Z DEBUG rusty_photon_tls::server: Starting plain HTTP server on 127.0.0.1:11133
+2026-12-12T01:44:06.951260Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:08.143622Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:09.335884Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:10.528122Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:11.720454Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:12.912738Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:14.105299Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:15.297296Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:16.489517Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:17.681854Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:18.874289Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:18.960598Z DEBUG rusty_photon_service_lifecycle::runner: ap-mount: received Ctrl+C, shutting down
+2026-12-12T01:44:18.960619Z  INFO rusty_photon_service_lifecycle::runner: ap-mount: shutdown signal received, terminating
+2026-12-12T01:44:18.960643Z DEBUG ap_mount: retiring the device's motion
+2026-12-12T01:44:18.962450Z DEBUG ap_mount: ap-mount shut down

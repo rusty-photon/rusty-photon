@@ -1,0 +1,478 @@
+2026-12-12T01:44:35.836696Z DEBUG ap_mount: starting ap-mount config="/tmp/claude-a5/ap-mount.json"
+2026-12-12T01:44:35.836889Z TRACE mio::poll: registering event source with poller: token=Token(1), interests=READABLE
+2026-12-12T01:44:35.839606Z DEBUG ap_mount: materialized the mount's identity wrote=false filled=[]
+2026-12-12T01:44:35.839927Z DEBUG mio_serial: opening serial port in synchronous blocking mode
+2026-12-12T01:44:35.854603Z DEBUG mio_serial: setting O_NONBLOCK for /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4L8G-if00-port0
+2026-12-12T01:44:35.854617Z TRACE mio::poll: registering event source with poller: token=Token(94069975332736), interests=READABLE | WRITABLE
+2026-12-12T01:44:35.854764Z TRACE rusty_photon_shared_transport::connection: wire send len=1 bytes=#
+2026-12-12T01:44:35.854812Z TRACE rusty_photon_shared_transport::connection: wire recv: the command has no reply
+2026-12-12T01:44:35.854871Z TRACE rusty_photon_shared_transport::connection: wire send len=4 bytes=#:V#
+2026-12-12T01:44:35.876243Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=21.357447ms bytes=VCP4-P02-22#
+2026-12-12T01:44:35.876347Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:35.892104Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.747775ms bytes=00:00:00#
+2026-12-12T01:44:35.892197Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:35.923860Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.657176ms bytes=+90*00:00#
+2026-12-12T01:44:35.923937Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:35.955720Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=31.767402ms bytes=P29000232O000039#
+2026-12-12T01:44:35.955843Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:G_E#
+2026-12-12T01:44:35.971632Z TRACE rusty_photon_shared_transport::connection: wire recv len=2 skipped=0 rtt=15.78369ms bytes=0#
+2026-12-12T01:44:35.971723Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:36.003436Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.697066ms bytes=12:22:36.43#
+2026-12-12T01:44:36.003615Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:36.019301Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.663997ms bytes=West#
+2026-12-12T01:44:36.019431Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:36.051087Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.641943ms bytes=-39*53:37.7#
+2026-12-12T01:44:36.051228Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:36.082863Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.627641ms bytes=+270*00:00.0#
+2026-12-12T01:44:36.083016Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:Gt#
+2026-12-12T01:44:36.114646Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.62089ms bytes=+00*00:00.0#
+2026-12-12T01:44:36.114765Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:Gg#
+2026-12-12T01:44:36.146429Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.657145ms bytes=+89*25:00.1#
+2026-12-12T01:44:36.146515Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GC#
+2026-12-12T01:44:36.164758Z TRACE rusty_photon_shared_transport::connection: wire recv len=6 skipped=0 rtt=18.231354ms bytes=0/0/0#
+2026-12-12T01:44:36.164894Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GL#
+2026-12-12T01:44:36.194117Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=29.217393ms bytes=03:42:25.53#
+2026-12-12T01:44:36.194165Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GG#
+2026-12-12T01:44:36.225957Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.774804ms bytes=08:00:00.00#
+2026-12-12T01:44:36.226027Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:36.226051Z DEBUG ap_mount::manager: handshake read the controller version=VCP4-P02-22 verdict=Uninitialized
+2026-12-12T01:44:36.226059Z DEBUG rusty_photon_shared_transport::shared: asserting the last-disconnect state on the fresh conduit context="on a cold start"
+2026-12-12T01:44:36.226072Z DEBUG rusty_photon_shared_transport::shared: asserting the cold-start state on the fresh conduit
+2026-12-12T01:44:36.226117Z  INFO ap_mount: serving an Astro-Physics Gtocp4 on firmware VCP4-P02-22 over serial /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4L8G-if00-port0 at 9600 baud
+2026-12-12T01:44:36.226127Z  WARN ap_mount: the controller's site (0.00000°, -89.41669°) differs from the configured site (40.00000°, -105.00000°) by more than 0.01°; nothing is written to the controller: correct the configuration, or initialize the controller after a power cycle
+2026-12-12T01:44:36.226141Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:36.226220Z DEBUG ap_mount: registered Telescope 0 name=AstroPhysics GTO Mount
+2026-12-12T01:44:36.226338Z TRACE mio::poll: registering event source with poller: token=Token(94069975371392), interests=READABLE | WRITABLE
+2026-12-12T01:44:36.226348Z DEBUG rusty_photon_driver::discovery: Alpaca discovery disabled (no discovery_port in config)
+Bound Alpaca server bound_addr=127.0.0.1:11133
+2026-12-12T01:44:36.226396Z  INFO ap_mount: ap-mount serves on 127.0.0.1:11133
+2026-12-12T01:44:36.226400Z DEBUG rusty_photon_tls::server: Starting plain HTTP server on 127.0.0.1:11133
+2026-12-12T01:44:36.258003Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=31.85167ms bytes=P29000232O000039#
+2026-12-12T01:44:36.258123Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:36.273634Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.500981ms bytes=00:00:00#
+2026-12-12T01:44:36.273672Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:36.305400Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.723416ms bytes=+90*00:00#
+2026-12-12T01:44:36.305424Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:36.337224Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.796046ms bytes=12:22:36.77#
+2026-12-12T01:44:36.337256Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:36.353108Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.847206ms bytes=West#
+2026-12-12T01:44:36.353131Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:36.384874Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.737778ms bytes=-39*53:37.7#
+2026-12-12T01:44:36.384917Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:36.416682Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.75885ms bytes=+270*00:00.0#
+2026-12-12T01:44:36.416708Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:37.417370Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:37.450095Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.695591ms bytes=P29000232O000039#
+2026-12-12T01:44:37.450182Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:37.465993Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.800775ms bytes=00:00:00#
+2026-12-12T01:44:37.466057Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:37.497761Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.692149ms bytes=+90*00:00#
+2026-12-12T01:44:37.497805Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:37.529585Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.773682ms bytes=12:22:37.97#
+2026-12-12T01:44:37.529623Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:37.545465Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.837332ms bytes=West#
+2026-12-12T01:44:37.545490Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:37.577264Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.769065ms bytes=-39*53:37.7#
+2026-12-12T01:44:37.577294Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:37.609060Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.761544ms bytes=+270*00:00.0#
+2026-12-12T01:44:37.609080Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:38.610067Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:38.642884Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.787351ms bytes=P29000232O000039#
+2026-12-12T01:44:38.642980Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:38.658420Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.425065ms bytes=00:00:00#
+2026-12-12T01:44:38.658510Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:38.690181Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.658828ms bytes=+90*00:00#
+2026-12-12T01:44:38.690271Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:38.721971Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.681012ms bytes=12:22:39.16#
+2026-12-12T01:44:38.722080Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:38.737845Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.756178ms bytes=West#
+2026-12-12T01:44:38.737885Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:38.769682Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.791439ms bytes=-39*53:37.7#
+2026-12-12T01:44:38.769729Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:38.801450Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.716135ms bytes=+270*00:00.0#
+2026-12-12T01:44:38.801477Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:39.665567Z TRACE mio::poll: registering event source with poller: token=Token(94069975377152), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.665599Z TRACE axum::serve: connection 127.0.0.1:35156 accepted
+2026-12-12T01:44:39.665822Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/connected" client_id=1 client_transaction_id=1 server_transaction_id=1}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.666012Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.682137Z TRACE mio::poll: registering event source with poller: token=Token(94069975377536), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.682154Z TRACE axum::serve: connection 127.0.0.1:35158 accepted
+2026-12-12T01:44:39.682291Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/name" client_id=1 client_transaction_id=1 server_transaction_id=2}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.682425Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.698817Z TRACE mio::poll: registering event source with poller: token=Token(94069975378176), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.698837Z TRACE axum::serve: connection 127.0.0.1:35160 accepted
+2026-12-12T01:44:39.699041Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/driverversion" client_id=1 client_transaction_id=1 server_transaction_id=3}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.699253Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.715156Z TRACE mio::poll: registering event source with poller: token=Token(94069975378944), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.715175Z TRACE axum::serve: connection 127.0.0.1:35164 accepted
+2026-12-12T01:44:39.715359Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/interfaceversion" client_id=1 client_transaction_id=1 server_transaction_id=4}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.715534Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.742475Z TRACE mio::poll: registering event source with poller: token=Token(94069975379584), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.742506Z TRACE axum::serve: connection 127.0.0.1:35170 accepted
+2026-12-12T01:44:39.742680Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/atpark" client_id=1 client_transaction_id=1 server_transaction_id=5}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.742725Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.742959Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.759672Z TRACE mio::poll: registering event source with poller: token=Token(94069975380224), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.759697Z TRACE axum::serve: connection 127.0.0.1:35186 accepted
+2026-12-12T01:44:39.759842Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/tracking" client_id=1 client_transaction_id=1 server_transaction_id=6}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.759875Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.760024Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.775363Z TRACE mio::poll: registering event source with poller: token=Token(94069975380864), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.775380Z TRACE axum::serve: connection 127.0.0.1:35194 accepted
+2026-12-12T01:44:39.775547Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/slewing" client_id=1 client_transaction_id=1 server_transaction_id=7}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.775594Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.775744Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.792284Z TRACE mio::poll: registering event source with poller: token=Token(94069975381632), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.792313Z TRACE axum::serve: connection 127.0.0.1:35200 accepted
+2026-12-12T01:44:39.792428Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/rightascension" client_id=1 client_transaction_id=1 server_transaction_id=8}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.792453Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.792578Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.802718Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:39.807104Z TRACE mio::poll: registering event source with poller: token=Token(94069975382144), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.807128Z TRACE axum::serve: connection 127.0.0.1:35214 accepted
+2026-12-12T01:44:39.807278Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/declination" client_id=1 client_transaction_id=1 server_transaction_id=9}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.807320Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.807458Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.821448Z TRACE mio::poll: registering event source with poller: token=Token(94069975382912), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.821469Z TRACE axum::serve: connection 127.0.0.1:35230 accepted
+2026-12-12T01:44:39.821588Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/altitude" client_id=1 client_transaction_id=1 server_transaction_id=10}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.821615Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.821745Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.834817Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.089332ms bytes=P29000232O000039#
+2026-12-12T01:44:39.834880Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:39.838606Z TRACE mio::poll: registering event source with poller: token=Token(94069975383552), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.838622Z TRACE axum::serve: connection 127.0.0.1:35246 accepted
+2026-12-12T01:44:39.838714Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/azimuth" client_id=1 client_transaction_id=1 server_transaction_id=11}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.838736Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.838858Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.850754Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.859555ms bytes=00:00:00#
+2026-12-12T01:44:39.850854Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:39.855937Z TRACE mio::poll: registering event source with poller: token=Token(94069975384320), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.855954Z TRACE axum::serve: connection 127.0.0.1:35252 accepted
+2026-12-12T01:44:39.856128Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/sideofpier" client_id=1 client_transaction_id=1 server_transaction_id=12}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.856171Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.856313Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.870391Z TRACE mio::poll: registering event source with poller: token=Token(94069975385088), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.870413Z TRACE axum::serve: connection 127.0.0.1:35262 accepted
+2026-12-12T01:44:39.870557Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/siderealtime" client_id=1 client_transaction_id=1 server_transaction_id=13}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.870590Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.870747Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.882484Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.619979ms bytes=+90*00:00#
+2026-12-12T01:44:39.882564Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:39.892473Z TRACE mio::poll: registering event source with poller: token=Token(94069975385600), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.892501Z TRACE axum::serve: connection 127.0.0.1:35274 accepted
+2026-12-12T01:44:39.892697Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/sitelatitude" client_id=1 client_transaction_id=1 server_transaction_id=14}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.892746Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.893713Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.910777Z TRACE mio::poll: registering event source with poller: token=Token(94069975386112), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.910802Z TRACE axum::serve: connection 127.0.0.1:35278 accepted
+2026-12-12T01:44:39.910971Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/sitelongitude" client_id=1 client_transaction_id=1 server_transaction_id=15}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.911012Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.911216Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.914303Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.73285ms bytes=12:22:40.36#
+2026-12-12T01:44:39.914379Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:39.928320Z TRACE mio::poll: registering event source with poller: token=Token(94069975387136), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.928332Z TRACE axum::serve: connection 127.0.0.1:35284 accepted
+2026-12-12T01:44:39.928492Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/utcdate" client_id=1 client_transaction_id=1 server_transaction_id=16}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.928532Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:39.928691Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.930203Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.818683ms bytes=West#
+2026-12-12T01:44:39.930248Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:39.942619Z TRACE mio::poll: registering event source with poller: token=Token(94069975387648), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.942626Z TRACE axum::serve: connection 127.0.0.1:35296 accepted
+2026-12-12T01:44:39.942742Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/canpark" client_id=1 client_transaction_id=1 server_transaction_id=17}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.942927Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.958584Z TRACE mio::poll: registering event source with poller: token=Token(94069975388544), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.958592Z TRACE axum::serve: connection 127.0.0.1:35312 accepted
+2026-12-12T01:44:39.958668Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/canunpark" client_id=1 client_transaction_id=1 server_transaction_id=18}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.958797Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.962015Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.762745ms bytes=-39*53:37.9#
+2026-12-12T01:44:39.962081Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:39.974830Z TRACE mio::poll: registering event source with poller: token=Token(94069975388928), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.974837Z TRACE axum::serve: connection 127.0.0.1:35322 accepted
+2026-12-12T01:44:39.975022Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/canslewasync" client_id=1 client_transaction_id=1 server_transaction_id=19}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.975202Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.991550Z TRACE mio::poll: registering event source with poller: token=Token(94069975389696), interests=READABLE | WRITABLE
+2026-12-12T01:44:39.991563Z TRACE axum::serve: connection 127.0.0.1:35328 accepted
+2026-12-12T01:44:39.991646Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/cansync" client_id=1 client_transaction_id=1 server_transaction_id=20}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:39.991824Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:39.993818Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.730618ms bytes=+270*00:00.0#
+2026-12-12T01:44:39.993870Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:40.009060Z TRACE mio::poll: registering event source with poller: token=Token(94069975390336), interests=READABLE | WRITABLE
+2026-12-12T01:44:40.009074Z TRACE axum::serve: connection 127.0.0.1:35338 accepted
+2026-12-12T01:44:40.009238Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/canpulseguide" client_id=1 client_transaction_id=1 server_transaction_id=21}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:40.009400Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:40.024765Z TRACE mio::poll: registering event source with poller: token=Token(94069975391616), interests=READABLE | WRITABLE
+2026-12-12T01:44:40.024774Z TRACE axum::serve: connection 127.0.0.1:35342 accepted
+2026-12-12T01:44:40.024891Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/guideraterightascension" client_id=1 client_transaction_id=1 server_transaction_id=22}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:40.024941Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:40.025077Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:40.040728Z TRACE mio::poll: registering event source with poller: token=Token(94069975392000), interests=READABLE | WRITABLE
+2026-12-12T01:44:40.040735Z TRACE axum::serve: connection 127.0.0.1:35350 accepted
+2026-12-12T01:44:40.040836Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/guideratedeclination" client_id=1 client_transaction_id=1 server_transaction_id=23}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:40.040866Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error NOT_CONNECTED: not connected
+2026-12-12T01:44:40.041068Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:40.055976Z TRACE mio::poll: registering event source with poller: token=Token(94069975392384), interests=READABLE | WRITABLE
+2026-12-12T01:44:40.055989Z TRACE axum::serve: connection 127.0.0.1:35366 accepted
+2026-12-12T01:44:40.056098Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/supportedactions" client_id=1 client_transaction_id=1 server_transaction_id=24}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:40.056246Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:40.994805Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:41.027087Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.260091ms bytes=P29000232O000039#
+2026-12-12T01:44:41.027135Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:41.043013Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.872684ms bytes=00:00:00#
+2026-12-12T01:44:41.043047Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:41.074764Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.710977ms bytes=+90*00:00#
+2026-12-12T01:44:41.074802Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:41.106595Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.786703ms bytes=12:22:41.55#
+2026-12-12T01:44:41.106626Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:41.122485Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.847506ms bytes=West#
+2026-12-12T01:44:41.122514Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:41.154271Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.75189ms bytes=-39*53:37.7#
+2026-12-12T01:44:41.154301Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:41.186098Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.790858ms bytes=+270*00:00.0#
+2026-12-12T01:44:41.186121Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:42.187063Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:42.219448Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.361575ms bytes=P29000232O000039#
+2026-12-12T01:44:42.219497Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:42.235341Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.839013ms bytes=00:00:00#
+2026-12-12T01:44:42.235369Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:42.267115Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.741454ms bytes=+90*00:00#
+2026-12-12T01:44:42.267142Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:42.298919Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.773241ms bytes=12:22:42.75#
+2026-12-12T01:44:42.298946Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:42.314802Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.850031ms bytes=West#
+2026-12-12T01:44:42.314827Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:42.346613Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.781465ms bytes=-39*53:37.7#
+2026-12-12T01:44:42.346645Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:42.378386Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.734793ms bytes=+270*00:00.0#
+2026-12-12T01:44:42.378411Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:43.379637Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:43.411867Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.206078ms bytes=P29000232O000039#
+2026-12-12T01:44:43.411939Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:43.427800Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.853415ms bytes=00:00:00#
+2026-12-12T01:44:43.427835Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:43.459561Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.720482ms bytes=+90*00:00#
+2026-12-12T01:44:43.459592Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:43.491350Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.752329ms bytes=12:22:43.94#
+2026-12-12T01:44:43.491380Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:43.507252Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.866566ms bytes=West#
+2026-12-12T01:44:43.507275Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:43.539037Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.756937ms bytes=-39*53:37.7#
+2026-12-12T01:44:43.539067Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:43.570867Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.779411ms bytes=+270*00:00.0#
+2026-12-12T01:44:43.570955Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:44.572070Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:44.604274Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.172146ms bytes=P29000232O000039#
+2026-12-12T01:44:44.604356Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:44.620161Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.798181ms bytes=00:00:00#
+2026-12-12T01:44:44.620202Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:44.651948Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.735695ms bytes=+90*00:00#
+2026-12-12T01:44:44.652017Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:44.683807Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.776557ms bytes=12:22:45.14#
+2026-12-12T01:44:44.683896Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:44.699648Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.741466ms bytes=West#
+2026-12-12T01:44:44.699710Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:44.731425Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.705789ms bytes=-39*53:37.7#
+2026-12-12T01:44:44.731488Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:44.763251Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.754423ms bytes=+270*00:00.0#
+2026-12-12T01:44:44.763298Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:45.370707Z TRACE mio::poll: registering event source with poller: token=Token(94069975393920), interests=READABLE | WRITABLE
+2026-12-12T01:44:45.370739Z TRACE axum::serve: connection 127.0.0.1:35380 accepted
+2026-12-12T01:44:45.370918Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/connected" client_id=1 client_transaction_id=2 server_transaction_id=25}: ascom_alpaca::server: Received request params=Put({"Connected": "true"})
+2026-12-12T01:44:45.370995Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/connected" client_id=1 client_transaction_id=2 server_transaction_id=25}: ap_mount::device: set_connected connected=true
+2026-12-12T01:44:45.371343Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:45.764973Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:45.796612Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=31.574239ms bytes=P29000232O000039#
+2026-12-12T01:44:45.796694Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:45.812489Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.789219ms bytes=00:00:00#
+2026-12-12T01:44:45.812529Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:45.844274Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.738278ms bytes=+90*00:00#
+2026-12-12T01:44:45.844319Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:45.876077Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.747162ms bytes=12:22:46.33#
+2026-12-12T01:44:45.876155Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:45.891954Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.792453ms bytes=West#
+2026-12-12T01:44:45.892000Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:45.923830Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.818ms bytes=-39*53:37.7#
+2026-12-12T01:44:45.923917Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:45.955541Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.616544ms bytes=+270*00:00.0#
+2026-12-12T01:44:45.955579Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:46.956848Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:46.988851Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=31.977332ms bytes=P29000232O000039#
+2026-12-12T01:44:46.988941Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:47.004751Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.800415ms bytes=00:00:00#
+2026-12-12T01:44:47.004801Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:47.036521Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.715404ms bytes=+90*00:00#
+2026-12-12T01:44:47.036552Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:47.068335Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.776517ms bytes=12:22:47.53#
+2026-12-12T01:44:47.068374Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:47.084218Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.838583ms bytes=West#
+2026-12-12T01:44:47.084244Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:47.116088Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.830057ms bytes=-39*53:37.9#
+2026-12-12T01:44:47.116186Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:47.147843Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.650135ms bytes=+270*00:00.0#
+2026-12-12T01:44:47.147874Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:47.378837Z TRACE mio::poll: registering event source with poller: token=Token(94069975394304), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.378868Z TRACE axum::serve: connection 127.0.0.1:35388 accepted
+2026-12-12T01:44:47.379071Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/connected" client_id=1 client_transaction_id=3 server_transaction_id=26}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.379287Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.393486Z TRACE mio::poll: registering event source with poller: token=Token(94069975395072), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.393498Z TRACE axum::serve: connection 127.0.0.1:35392 accepted
+2026-12-12T01:44:47.393652Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/atpark" client_id=1 client_transaction_id=3 server_transaction_id=27}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.393862Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.408689Z TRACE mio::poll: registering event source with poller: token=Token(94069975395712), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.408697Z TRACE axum::serve: connection 127.0.0.1:35394 accepted
+2026-12-12T01:44:47.408856Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/tracking" client_id=1 client_transaction_id=3 server_transaction_id=28}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.409076Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.428627Z TRACE mio::poll: registering event source with poller: token=Token(94069975396224), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.428648Z TRACE axum::serve: connection 127.0.0.1:35402 accepted
+2026-12-12T01:44:47.428783Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/slewing" client_id=1 client_transaction_id=3 server_transaction_id=29}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.428963Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.443269Z TRACE mio::poll: registering event source with poller: token=Token(94069975396992), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.443279Z TRACE axum::serve: connection 127.0.0.1:35418 accepted
+2026-12-12T01:44:47.443421Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/rightascension" client_id=1 client_transaction_id=3 server_transaction_id=30}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.443678Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.459569Z TRACE mio::poll: registering event source with poller: token=Token(94069975397632), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.459578Z TRACE axum::serve: connection 127.0.0.1:35430 accepted
+2026-12-12T01:44:47.459698Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/declination" client_id=1 client_transaction_id=3 server_transaction_id=31}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.459893Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.473341Z TRACE mio::poll: registering event source with poller: token=Token(94069975398272), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.473354Z TRACE axum::serve: connection 127.0.0.1:35436 accepted
+2026-12-12T01:44:47.473449Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/altitude" client_id=1 client_transaction_id=3 server_transaction_id=32}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.473589Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.490498Z TRACE mio::poll: registering event source with poller: token=Token(94069975398656), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.490505Z TRACE axum::serve: connection 127.0.0.1:35452 accepted
+2026-12-12T01:44:47.490664Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/azimuth" client_id=1 client_transaction_id=3 server_transaction_id=33}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.490858Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.506564Z TRACE mio::poll: registering event source with poller: token=Token(94069975398656), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.506577Z TRACE axum::serve: connection 127.0.0.1:35462 accepted
+2026-12-12T01:44:47.506711Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/sideofpier" client_id=1 client_transaction_id=3 server_transaction_id=34}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.506935Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.522456Z TRACE mio::poll: registering event source with poller: token=Token(94069975398656), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.522465Z TRACE axum::serve: connection 127.0.0.1:35472 accepted
+2026-12-12T01:44:47.522576Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/siderealtime" client_id=1 client_transaction_id=3 server_transaction_id=35}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.522745Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.539250Z TRACE mio::poll: registering event source with poller: token=Token(94069975398656), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.539260Z TRACE axum::serve: connection 127.0.0.1:35474 accepted
+2026-12-12T01:44:47.539391Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/sitelatitude" client_id=1 client_transaction_id=3 server_transaction_id=36}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.539566Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.564494Z TRACE mio::poll: registering event source with poller: token=Token(94069975402240), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.564540Z TRACE axum::serve: connection 127.0.0.1:35476 accepted
+2026-12-12T01:44:47.565440Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/sitelongitude" client_id=1 client_transaction_id=3 server_transaction_id=37}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.566359Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.584082Z TRACE mio::poll: registering event source with poller: token=Token(94069975400576), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.584113Z TRACE axum::serve: connection 127.0.0.1:35480 accepted
+2026-12-12T01:44:47.584265Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/siteelevation" client_id=1 client_transaction_id=3 server_transaction_id=38}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.584442Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.599079Z TRACE mio::poll: registering event source with poller: token=Token(94069975398656), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.599101Z TRACE axum::serve: connection 127.0.0.1:35492 accepted
+2026-12-12T01:44:47.599223Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/utcdate" client_id=1 client_transaction_id=3 server_transaction_id=39}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.599262Z ERROR ascom_alpaca::server::response: Alpaca method returned an error error=ASCOM error INVALID_OPERATION: the controller's date is not set: it has not been initialized since a power-up
+2026-12-12T01:44:47.599400Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.613096Z TRACE mio::poll: registering event source with poller: token=Token(94069975403520), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.613109Z TRACE axum::serve: connection 127.0.0.1:35496 accepted
+2026-12-12T01:44:47.613186Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/trackingrate" client_id=1 client_transaction_id=3 server_transaction_id=40}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.613348Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.626894Z TRACE mio::poll: registering event source with poller: token=Token(94069975402240), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.626923Z TRACE axum::serve: connection 127.0.0.1:35504 accepted
+2026-12-12T01:44:47.626995Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/guideraterightascension" client_id=1 client_transaction_id=3 server_transaction_id=41}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.627156Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.642930Z TRACE mio::poll: registering event source with poller: token=Token(94069975400576), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.642940Z TRACE axum::serve: connection 127.0.0.1:35512 accepted
+2026-12-12T01:44:47.642996Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/guideratedeclination" client_id=1 client_transaction_id=3 server_transaction_id=42}: ascom_alpaca::server: Received request params=Get({})
+2026-12-12T01:44:47.643136Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.660032Z TRACE mio::poll: registering event source with poller: token=Token(94069975398656), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.660040Z TRACE axum::serve: connection 127.0.0.1:35524 accepted
+2026-12-12T01:44:47.660101Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/action" client_id=1 client_transaction_id=4 server_transaction_id=43}: ascom_alpaca::server: Received request params=Put({"Action": "ParkMatchesPowerUpPose", "Parameters": ""})
+2026-12-12T01:44:47.660135Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/action" client_id=1 client_transaction_id=4 server_transaction_id=43}: ap_mount::device::actions: custom action action="ParkMatchesPowerUpPose"
+2026-12-12T01:44:47.660147Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/action" client_id=1 client_transaction_id=4 server_transaction_id=43}: ap_mount::device::actions: ParkMatchesPowerUpPose matches=false reconnecting=false stalled=false record="none"
+2026-12-12T01:44:47.660288Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:47.665928Z TRACE mio::poll: registering event source with poller: token=Token(94069975399424), interests=READABLE | WRITABLE
+2026-12-12T01:44:47.665940Z TRACE axum::serve: connection 127.0.0.1:35526 accepted
+2026-12-12T01:44:47.666122Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/connected" client_id=1 client_transaction_id=5 server_transaction_id=44}: ascom_alpaca::server: Received request params=Put({"Connected": "false"})
+2026-12-12T01:44:47.666175Z DEBUG handle_alpaca_request{path="/api/v1/telescope/0/connected" client_id=1 client_transaction_id=5 server_transaction_id=44}: ap_mount::device: set_connected connected=false
+2026-12-12T01:44:47.666328Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:48.149001Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:48.181127Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.103313ms bytes=P29000232O000039#
+2026-12-12T01:44:48.181176Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:48.197016Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.835408ms bytes=00:00:00#
+2026-12-12T01:44:48.197044Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:48.228866Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.816657ms bytes=+90*00:00#
+2026-12-12T01:44:48.228897Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:48.260620Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.717518ms bytes=12:22:48.73#
+2026-12-12T01:44:48.260651Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:48.276508Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.852033ms bytes=West#
+2026-12-12T01:44:48.276537Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:48.308311Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.768874ms bytes=-39*53:37.7#
+2026-12-12T01:44:48.308342Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:48.340098Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.750858ms bytes=+270*00:00.0#
+2026-12-12T01:44:48.340122Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:49.341223Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:49.373601Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.342806ms bytes=P29000232O000039#
+2026-12-12T01:44:49.373699Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:49.389366Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.654163ms bytes=00:00:00#
+2026-12-12T01:44:49.389455Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:49.421166Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.694372ms bytes=+90*00:00#
+2026-12-12T01:44:49.421264Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:49.452988Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.709925ms bytes=12:22:49.92#
+2026-12-12T01:44:49.453083Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:49.468883Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.792042ms bytes=West#
+2026-12-12T01:44:49.468942Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:49.500665Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.701383ms bytes=-39*53:37.9#
+2026-12-12T01:44:49.500777Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:49.532455Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.659499ms bytes=+270*00:00.0#
+2026-12-12T01:44:49.532536Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:50.533439Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:50.565740Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.266991ms bytes=P29000232O000039#
+2026-12-12T01:44:50.565837Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:50.581678Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.826494ms bytes=00:00:00#
+2026-12-12T01:44:50.581787Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:50.613436Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.631206ms bytes=+90*00:00#
+2026-12-12T01:44:50.613530Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:50.645222Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.677036ms bytes=12:22:51.11#
+2026-12-12T01:44:50.645314Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:50.661126Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.800956ms bytes=West#
+2026-12-12T01:44:50.661199Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:50.692978Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.764399ms bytes=-39*53:37.7#
+2026-12-12T01:44:50.693089Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:50.724742Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.636934ms bytes=+270*00:00.0#
+2026-12-12T01:44:50.724815Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:51.725787Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:51.757989Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.175752ms bytes=P29000232O000039#
+2026-12-12T01:44:51.758047Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:51.773897Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=15.844422ms bytes=00:00:00#
+2026-12-12T01:44:51.773939Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:51.805653Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.710477ms bytes=+90*00:00#
+2026-12-12T01:44:51.805675Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:51.837479Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.79852ms bytes=12:22:52.31#
+2026-12-12T01:44:51.837511Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:51.853391Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=15.874067ms bytes=West#
+2026-12-12T01:44:51.853419Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:51.885186Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.761083ms bytes=-39*53:37.7#
+2026-12-12T01:44:51.885219Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:51.917851Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=32.625324ms bytes=+270*00:00.0#
+2026-12-12T01:44:51.917873Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:52.918467Z TRACE rusty_photon_shared_transport::connection: wire send len=6 bytes=#:GOS#
+2026-12-12T01:44:52.951495Z TRACE rusty_photon_shared_transport::connection: wire recv len=17 skipped=0 rtt=32.995607ms bytes=P29000232O000039#
+2026-12-12T01:44:52.951591Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GR#
+2026-12-12T01:44:52.982076Z TRACE rusty_photon_shared_transport::connection: wire recv len=9 skipped=0 rtt=30.469294ms bytes=00:00:00#
+2026-12-12T01:44:52.982167Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GD#
+2026-12-12T01:44:53.013973Z TRACE rusty_photon_shared_transport::connection: wire recv len=10 skipped=0 rtt=31.79191ms bytes=+90*00:00#
+2026-12-12T01:44:53.014055Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GS#
+2026-12-12T01:44:53.045644Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=31.581311ms bytes=12:22:53.52#
+2026-12-12T01:44:53.045700Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:pS#
+2026-12-12T01:44:53.062391Z TRACE rusty_photon_shared_transport::connection: wire recv len=5 skipped=0 rtt=16.680841ms bytes=West#
+2026-12-12T01:44:53.062525Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GA#
+2026-12-12T01:44:53.093372Z TRACE rusty_photon_shared_transport::connection: wire recv len=12 skipped=0 rtt=30.833846ms bytes=-39*53:37.7#
+2026-12-12T01:44:53.093458Z TRACE rusty_photon_shared_transport::connection: wire send len=5 bytes=#:GZ#
+2026-12-12T01:44:53.125128Z TRACE rusty_photon_shared_transport::connection: wire recv len=13 skipped=0 rtt=31.657487ms bytes=+270*00:00.0#
+2026-12-12T01:44:53.125189Z DEBUG ap_mount::controller: judged the controller signature=true verdict=Uninitialized
+2026-12-12T01:44:54.068450Z DEBUG rusty_photon_service_lifecycle::runner: ap-mount: received Ctrl+C, shutting down
+2026-12-12T01:44:54.068472Z  INFO rusty_photon_service_lifecycle::runner: ap-mount: shutdown signal received, terminating
+2026-12-12T01:44:54.068495Z DEBUG ap_mount: retiring the device's motion
+2026-12-12T01:44:54.068511Z TRACE axum::serve: received graceful shutdown signal. Telling tasks to shutdown
+2026-12-12T01:44:54.068551Z TRACE axum::serve: signal received, not accepting new connections
+2026-12-12T01:44:54.068564Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:54.068588Z TRACE axum::serve: waiting for 0 task(s) to finish
+2026-12-12T01:44:54.068690Z TRACE mio::poll: deregistering event source from poller
+2026-12-12T01:44:54.070052Z TRACE rusty_photon_shared_transport::connection: transport closed
+2026-12-12T01:44:54.070060Z DEBUG ap_mount: ap-mount shut down

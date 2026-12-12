@@ -189,9 +189,10 @@ paths embed the unit's own serial number; the Gemini's CH340 has no serial
 number, so its `by-id` name is shared with every other such CH340 and the
 driver's own `>H#` handshake is what tells the hub from them
 ([gemini-powerbox-adv3-driver.md](gemini-powerbox-adv3-driver.md#device-identity)).
-`ap-mount` does not yet declare a USB identity: its controller's USB side
-has not been read from a bus, and stage A7 reads it on the AP1100's rig
-and records it ([the plan](../plans/astro-physics-mount.md#staging)). Until then it
+`ap-mount` declares no USB identity: its controller's USB port is FTDI's
+generic FT232R (`0403:6001`) with FTDI's own descriptors, so an identity
+would take any FT232R cable for the controller and fail a controller
+served through its RS-232 port by an adapter on another chip. It
 declares only the serial pointer, gated on `kind: "serial"`
 ([ap-mount.md § Command line](ap-mount.md#command-line)).
 

@@ -32,7 +32,8 @@ Used by:
 A command starts with `:` and ends with `#`. The commands are case
 sensitive, and "nothing is sent to any ports unless you send a request"
 ([CMD]). The same commands run over RS-232 at 9600 8N1 with no flow
-control, over USB through an FTDI serial chip, and over Ethernet or
+control, over USB through an FTDI serial chip (the AP1100's GTOCP4 has an
+FT232R, `0403:6001`, below), and over Ethernet or
 Wi-Fi ([CMD]; [CP4M] p. 12). The controller's ports are independent for
 the reply format (`:U#`, below), and several clients can talk to it at
 once; how it arbitrates between them is not published.
@@ -674,6 +675,13 @@ Auto-Park, with no other client:
 - Over TCP and UDP every reply is followed by a line feed; over HTTP
   every body ends `#\x0a\x0d\x0a`. The three paths answer the same but
   for the clocks and one tenth of an arcsecond in `:GA#` over HTTP.
+- Over the controller's own USB port
+  ([the A7 USB record](../validation/2026-12-11-ap-mount-a7-a5-ap1100-usb/README.md)):
+  an FTDI FT232R, `0403:6001`, with FTDI's default descriptors
+  (`FTDI`, `FT232R USB UART`) and nothing naming Astro-Physics, at 9600
+  8N1. `:V#` `VCP4-P02-22#`; `:G^N#` unanswered within 5 s; `:GR#`
+  `00:00:00#` beside `:GD#` `+90*00:00#`, after the `:U#` over TCP;
+  no line feed after a reply.
 
 ### The AP1100's controller
 

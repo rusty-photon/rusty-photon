@@ -1,0 +1,25 @@
+{
+  "mount": {
+    "park": {
+      "resume_after_power_cut": false
+    },
+    "site": {
+      "elevation_metres": 1600.0,
+      "latitude_degrees": 40.0,
+      "longitude_degrees": -105.0
+    },
+    "unique_id": "bddc906d-22a9-4d70-bc04-1b489e22f92b",
+    "watchdog": {
+      "enabled": false
+    }
+  },
+  "server": {
+    "bind_address": "127.0.0.1",
+    "port": 11133
+  },
+  "transport": {
+    "baud_rate": 9600,
+    "kind": "serial",
+    "port": "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A10K4L8G-if00-port0"
+  }
+}

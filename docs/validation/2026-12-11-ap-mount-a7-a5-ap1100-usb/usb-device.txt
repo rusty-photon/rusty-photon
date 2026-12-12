@@ -1,0 +1,31 @@
+$ lsusb -d 0403:6001
+Bus 003 Device 003: ID 0403:6001 Future Technology Devices International, Ltd FT232 Serial (UART) IC
+
+$ ls -l /dev/serial/by-id/ | grep FTDI
+usb-FTDI_FT232R_USB_UART_A10K4L8G-if00-port0 -> ../../ttyUSB1
+
+$ udevadm info -q property -n /dev/ttyUSB1 | grep ID_
+ID_MODEL=FT232R_USB_UART
+ID_MODEL_ENC=FT232R\x20USB\x20UART
+ID_MODEL_ID=6001
+ID_SERIAL=FTDI_FT232R_USB_UART_A10K4L8G
+ID_SERIAL_SHORT=A10K4L8G
+ID_VENDOR=FTDI
+ID_VENDOR_ENC=FTDI
+ID_VENDOR_ID=0403
+ID_REVISION=0600
+ID_USB_INTERFACES=:ffffff:
+ID_USB_DRIVER=ftdi_sio
+ID_VENDOR_FROM_DATABASE=Future Technology Devices International, Ltd
+ID_MODEL_FROM_DATABASE=FT232 Serial (UART) IC
+
+$ journalctl -k (the plug-in, 2026-12-11 PST)
+Dec 11 17:36:52 kernel: usb 3-1: new full-speed USB device number 3 using xhci_hcd
+Dec 11 17:36:52 kernel: usb 3-1: New USB device found, idVendor=0403, idProduct=6001, bcdDevice= 6.00
+Dec 11 17:36:52 kernel: usb 3-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+Dec 11 17:36:52 kernel: usb 3-1: Product: FT232R USB UART
+Dec 11 17:36:52 kernel: usb 3-1: Manufacturer: FTDI
+Dec 11 17:36:52 kernel: usb 3-1: SerialNumber: A10K4L8G
+Dec 11 17:36:52 kernel: ftdi_sio 3-1:1.0: FTDI USB Serial Device converter detected
+Dec 11 17:36:52 kernel: usb 3-1: Detected FT232R
+Dec 11 17:36:52 kernel: usb 3-1: FTDI USB Serial Device converter now attached to ttyUSB1
