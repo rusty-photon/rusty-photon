@@ -2045,7 +2045,11 @@ whichever its capture's `answer_at`, and `rp` keeps it in view:
   ends a run of captures at the second capture after the first frame
   lost, rather than exposing frames all night that are never written.
 - **Shutdown waits for it.** `rp`'s shutdown ends no frame's write: it
-  exits once every frame being written is on disk, or has failed.
+  exits once every frame being written is on disk, or has failed. A
+  frame still being written when `rp` stops without a shutdown — a
+  crash, a power cut — is lost, as one in a capture that answers once
+  persisted is, and nothing reports it: its caller has counted it, and
+  the progress scan after the restart, which reads the disk, does not.
 
 `exposure_complete` keeps its meaning under either answer: it follows
 the write (§ [Events](#events)), so a subscriber that opens the file

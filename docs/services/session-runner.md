@@ -2056,8 +2056,10 @@ when the offset exceeds `recenter_arcsec`.
 
 The re-centre comes at the next pass that keeps its target, after its
 filter change and the focus that follows one, before its frame. It
-centres the way an acquisition does, without the slew:
-`session.imaging` false, `stop_guiding` when guiding is on,
+centres the way an acquisition does, without the slew: it clears
+`session.recenter_due` and `session.drift_frame`, so one drift makes
+one re-centre, then `session.imaging` false, `stop_guiding` when
+guiding is on,
 `center_on_target` on the committed target with the centering
 parameters, and `start_guiding` when `guide` is on. The start makes 3
 attempts 30 s apart, and a guided session that cannot guide fails, as
@@ -2068,9 +2070,9 @@ re-centre.
 
 The re-centre stands for the next dither: the pass that finds it due
 skips its dither, and the re-centre puts `session.frames_since_dither`
-back to zero. A refocus the same frame calls for runs at the same safe
-point, ahead of the re-centre, so the two share one gap between
-frames. A meridian flip due there re-centres after itself
+back to zero. A refocus the same frame calls for runs at the safe
+point where the drift rule reads the solve, ahead of the re-centre at
+the next pass, so the two share one gap between frames. A meridian flip due there re-centres after itself
 (`flip-when-due`, below), which clears the due re-centre. A
 `center_on_target` that fails is logged, guiding starts again where
 the mount points, and the run goes on: the next frame that solves past
@@ -2188,7 +2190,8 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            session.target_* and session.imaging = true, then a
            put-off guide refocus when session.guide_refocus_due is
            set; a pass that keeps its target re-centres when
-           session.recenter_due is set (stop_guiding if active,
+           session.recenter_due is set (clearing it and
+           session.drift_frame, stop_guiding if active,
            center_on_target, start_guiding when params.guide,
            session.frames_since_dither back to zero) and sets
            session.imaging = true (a target-less pass and the focus

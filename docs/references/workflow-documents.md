@@ -282,7 +282,7 @@ procedure runs:
 {
   "id": "refocus-on-hfr-degradation",
   "on": { "event": "frame_measured" },
-  "when": "has(session.baseline_hfr) && event.hfr > session.baseline_hfr * 1.2",
+  "when": "event.hfr != null && has(session.baseline_hfr) && session.baseline_frame == event.frame && event.hfr > session.baseline_hfr * 1.2",
   "while": "session.imaging == true",
   "cooldown": "15m",
   "do": [ /* instructions, same vocabulary as the tree */ ]
