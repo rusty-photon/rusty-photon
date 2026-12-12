@@ -781,7 +781,11 @@ with the reason, a `422` form or `409` banner from the page.
   controller parked: a park-off "received when the mount is not
   actually parked ... calibration error will be introduced" ([CMD]).
 - `at_pose` is not `true`, from either source.
-- The safety work has stopped, or the transport is not serving.
+- The safety work has stopped, or the transport is not serving. A
+  transport whose start at startup failed is started first, as a
+  client's connect starts it ([§ Connect and disconnect](#connect-and-disconnect)),
+  and the initialization is refused, naming the link and the cause, when
+  that start fails.
 - A slew, park or initialization of the driver's is in flight.
 
 ### Sequence
@@ -2593,7 +2597,12 @@ and answers `303 See Other` to `?controller&ran=<n>`, whose page shows
 the outcome once in a banner, as `star-adventurer-gti`'s recovery page
 does
 ([star-adventurer-gti.md § Recovery on the mount's setup page](star-adventurer-gti.md#recovery-on-the-mounts-setup-page)),
-so a refresh never sends a command again:
+so a refresh never sends a command again. A command that sends the
+controller anything runs on a session of the driver's own, and on a
+transport whose start at startup failed it starts the transport first,
+as a client's connect does, so the page reaches a controller that was
+unreachable then; when that start fails, the command is refused, naming
+the link and the cause, and nothing else is sent:
 
 | Command | Form | Effect |
 |---|---|---|

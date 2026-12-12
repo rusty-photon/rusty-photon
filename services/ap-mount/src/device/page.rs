@@ -475,10 +475,14 @@ impl MountDevice {
         Ok(self.manager.controller().lock().readings.show_signature())
     }
 
-    /// A session of the driver's own, once the transport serves.
+    /// A session of the driver's own, once the transport serves. A
+    /// transport whose start at startup failed is started first, as a
+    /// client's connect starts it, so the page reaches a controller that
+    /// was unreachable then.
     async fn own_session(
         &self,
     ) -> Result<rusty_photon_shared_transport::Session<crate::codec::GtoCodec>, ApMountError> {
+        self.manager.ensure_serving().await?;
         let transport = self.manager.transport();
         if !transport.is_serving() {
             return Err(ApMountError::Refused(

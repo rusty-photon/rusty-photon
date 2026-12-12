@@ -839,6 +839,9 @@ impl MountDevice {
                  last park left it",
             ));
         }
+        // A transport whose start at startup failed is started first, as
+        // a client's connect starts it.
+        self.manager.ensure_serving().await?;
         let transport = self.manager.transport();
         if !transport.is_serving() {
             return Err(refused(

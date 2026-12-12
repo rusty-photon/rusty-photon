@@ -124,13 +124,16 @@ Feature: Firmware gate, handshake, start and shutdown
     Then the request fails with NOT_CONNECTED
     And the error names "short format (00:00.0) after :U#"
 
-  Scenario: A controller unreachable at start is served not connected
+  Scenario: A controller unreachable at start is served not connected, and nothing opens its link before a connect
     Given the controller is seeded with:
       | field | value   |
       | link  | dropped |
     When the service starts
     Then Connected reads "false"
-    And the controller did not receive "#" since the note
+    When the controller becomes reachable
+    And 7 seconds pass
+    Then the controller did not receive "#" since the note
+    And Connected reads "false"
 
   Scenario: A connect to an unreachable controller is refused naming the link
     Given the controller is seeded with:
@@ -141,6 +144,19 @@ Feature: Firmware gate, handshake, start and shutdown
     Then the request fails with NOT_CONNECTED
     And the error names "tcp://simulator.invalid:23"
     And Connected reads "false"
+
+  Scenario: The controller page's stop starts a controller unreachable at start and halts it
+    Given the controller is seeded with:
+      | field | value   |
+      | link  | dropped |
+      | mount | slewing |
+    When the service starts
+    And the controller becomes reachable
+    And the operator runs "stop" on the controller page
+    Then the controller page answers 303
+    And the controller received ":V#" since the note
+    And the controller received ":Q#" since the note
+    And the controller received ":RT9#" since the note
 
   Scenario: A controller that answers after the start is connected at a client's connect
     Given the controller is seeded with:
