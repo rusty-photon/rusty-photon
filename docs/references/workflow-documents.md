@@ -281,8 +281,8 @@ procedure runs:
 ```jsonc
 {
   "id": "refocus-on-hfr-degradation",
-  "on": { "event": "exposure_complete" },
-  "when": "has(session.baseline_hfr)",
+  "on": { "event": "frame_measured" },
+  "when": "has(session.baseline_hfr) && event.hfr > session.baseline_hfr * 1.2",
   "while": "session.imaging == true",
   "cooldown": "15m",
   "do": [ /* instructions, same vocabulary as the tree */ ]
@@ -592,7 +592,10 @@ the timing per train and filter
 
 The classic night: unpark → `start_cooldown` → dispatch loop
 (`get_next_target` → filter change on plan rotation → acquire on target
-change: slew, center, focus → one capture per pass → `record_exposure`)
+change: slew, center, focus → one capture per pass, answered at
+download so the next exposure starts while `rp` writes, measures and
+solves the frame → `record_exposure` → a re-centre at the next pass
+once a frame has drifted)
 → park, with `start_warmup` in a `finally`. Demonstrates:
 
 - delegating *choice* to the planner and re-asking after every frame —
@@ -600,7 +603,9 @@ change: slew, center, focus → one capture per pass → `record_exposure`)
   `rp`, not document logic;
 - phase-scoping triggers with a `while session.imaging == true` gate;
 - the trigger shapes that ship: event-sourced refocus rules (by frame
-  count, by HFR with a `cooldown`, by focuser temperature), event-sourced
+  count, by HFR with a `cooldown`, by focuser temperature), an
+  event-sourced drift rule that makes a re-centre due when a frame's
+  solve puts it too far off its target, event-sourced
   guiding rules, an event-sourced meridian-flip rule that acknowledges
   the flip `rp` reports due and then, inside its `do` block, reads
   `get_meridian_status` in a bounded `repeat` until `last_flip` names
