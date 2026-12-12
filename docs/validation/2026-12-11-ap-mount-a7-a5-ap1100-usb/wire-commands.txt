@@ -1,0 +1,16 @@
+Every frame service-trace.log sent, with its count:
+     16 #:pS#
+     16 #:GZ#
+     16 #:GS#
+     16 #:GR#
+     16 #:GOS#
+     16 #:GD#
+     16 #:GA#
+      1 #:V#
+      1 #:Gt#
+      1 #:GL#
+      1 #:GG#
+      1 #:Gg#
+      1 #:G_E#
+      1 #:GC#
+      1 #

@@ -2377,7 +2377,7 @@ The serial variant of `transport`:
 ```json
 "transport": {
   "kind": "serial",
-  "port": "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_XXXXXXXX-if00-port0",
+  "port": "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_XXXXXXXX-if00-port0",
   "baud_rate": 9600,
   "command_timeout": "2s",
   "polling_interval": "1s",
@@ -2500,10 +2500,16 @@ device and makes no connection to one
 ([doctor.md § Architecture](doctor.md#architecture)), and the
 controller's command port is the link a running service holds. Whether
 the controller answers is the running service's to report: its
-transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared yet:
-the controller's USB side has not been read from a bus, and stage A7
-reads it on the AP1100's rig over the controller's USB port (rig2's
-controller has no cable to its host), read-only, and records it in `pkg/doctor.toml`.
+transport logs an outage once at `warn!` ([§ Logging](#logging)). No USB identity is declared:
+the AP1100's GTOCP4 has FTDI's generic FT232R, `0403:6001`, on its USB port, with FTDI's
+own descriptors and nothing naming Astro-Physics
+([the A7 USB record](../validation/2026-12-11-ap-mount-a7-a5-ap1100-usb/README.md)),
+so `hardware.usb-device` would take any FT232R cable for the controller
+and fail one served through its RS-232 port by an adapter on another
+chip. `hardware.serial-node` checks the configured port: a Linux
+`by-id` path names the chip's serial, a `COMn` or `/dev/ttyUSB0` only a
+port that is present, and the start's `:V#` refuses a device that is
+not a P02 controller.
 
 ### Setup pages
 

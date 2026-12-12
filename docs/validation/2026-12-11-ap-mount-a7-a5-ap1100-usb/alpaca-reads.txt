@@ -1,0 +1,42 @@
+connected: False 0 
+name: AstroPhysics GTO Mount 0 
+driverversion: 0.1.0 0 
+interfaceversion: 4 0 
+atpark: None 1031 not connected
+tracking: None 1031 not connected
+slewing: None 1031 not connected
+rightascension: None 1031 not connected
+declination: None 1031 not connected
+altitude: None 1031 not connected
+azimuth: None 1031 not connected
+sideofpier: None 1031 not connected
+siderealtime: None 1031 not connected
+sitelatitude: None 1031 not connected
+sitelongitude: None 1031 not connected
+utcdate: None 1031 not connected
+canpark: True 0 
+canunpark: True 0 
+canslewasync: True 0 
+cansync: True 0 
+canpulseguide: True 0 
+guideraterightascension: None 1031 not connected
+guideratedeclination: None 1031 not connected
+supportedactions: ['ParkMatchesPowerUpPose', 'PemState', 'InitializeController', 'WatchdogState', 'DisarmWatchdog', 'ArmWatchdog'] 0 
+connected: True 0 
+atpark: True 0 
+tracking: True 0 
+slewing: False 0 
+rightascension: 0.0 0 
+declination: 90.0 0 
+altitude: -39.893861111111114 0 
+azimuth: 270.0 0 
+sideofpier: 1 0 
+siderealtime: 12.379869444444445 0 
+sitelatitude: 0.0 0 
+sitelongitude: -89.41669444444445 0 
+siteelevation: 1600.0 0 
+utcdate: None 1035 the controller's date is not set: it has not been initialized since a power-up
+trackingrate: 0 0 
+guideraterightascension: 0.004178074611111111 0 
+guideratedeclination: 0.004178074611111111 0 
+{"ClientTransactionID":4,"ServerTransactionID":43,"ErrorNumber":0,"ErrorMessage":"","Value":"{\"confirmed_at\":null,\"matches\":false,\"park_pose\":\"park_3\",\"record\":\"none\",\"recorded_pose\":null,\"resume_after_power_cut\":false}"}

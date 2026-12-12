@@ -20,9 +20,11 @@ state_file = "ap-mount.state.json"
 # The serial port has no default: the defaults below are the platforms'
 # first USB-serial adapter and COM port, as the other serial drivers
 # declare, and stand only for a file that names none, which the service
-# refuses to load. No usb_vendor: the controller's USB side has not been
-# read from a bus yet; stage A7 reads it on the AP1100's rig, over the
-# controller's USB port, and records it here.
+# refuses to load. No usb_vendor: the controller's USB port is FTDI's
+# generic FT232R (0403:6001) with FTDI's own descriptors, so a declared
+# identity would take any FT232R cable for the controller, and would fail
+# a controller served through its RS-232 port by an adapter built on
+# another chip (docs/services/ap-mount.md §Command line).
 serial_pointer = "/transport/port"
 serial_default_unix = "/dev/ttyUSB0"
 serial_default_windows = "COM3"
