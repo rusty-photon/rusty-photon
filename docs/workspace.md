@@ -1096,7 +1096,12 @@ green-PR/red-nightly gap at no cost: `display` adds only
 
   The branch also carries a documentation correction to the crate's ConformU
   `settings_file` docs, offered upstream as
-  [ascom-alpaca-rs pull request 26](https://github.com/RReverser/ascom-alpaca-rs/pull/26).
+  [ascom-alpaca-rs pull request 26](https://github.com/RReverser/ascom-alpaca-rs/pull/26),
+  and requires `if-addrs` 0.16, the workspace's version, where upstream
+  requires 0.15, so the workspace builds one copy of it (branch
+  `chore/if-addrs-0.16`, not offered upstream yet). That bump does not hold
+  the pin back: on upstream `main` the second copy returns, which costs build
+  time only.
 
   **When every change merges upstream, point the pin back at upstream
   `main`.** Once upstream publishes a crates.io release containing them,

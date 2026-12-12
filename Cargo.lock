@@ -195,7 +195,7 @@ checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 [[package]]
 name = "ascom-alpaca"
 version = "1.0.0-beta.10"
-source = "git+https://github.com/rusty-photon/ascom-alpaca-rs.git?branch=integration#6653aae40dc3be150393605c15e6fda2351b0b2a"
+source = "git+https://github.com/rusty-photon/ascom-alpaca-rs.git?branch=integration#5b0cb3dc344b62d83df68891e2b6b2aa08589533"
 dependencies = [
  "async-fn-stream",
  "async-trait",
@@ -209,7 +209,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "if-addrs 0.15.0",
+ "if-addrs",
  "impl_serialize",
  "indexmap",
  "macro_rules_attribute",
@@ -683,7 +683,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs 0.16.0",
+ "if-addrs",
  "libc",
  "mockall",
  "redb",
@@ -1668,7 +1668,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs 0.16.0",
+ "if-addrs",
  "libc",
  "mockall",
  "redb",
@@ -1991,7 +1991,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs 0.16.0",
+ "if-addrs",
  "ndarray",
  "reqwest",
  "rmcp",
@@ -2500,16 +2500,6 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
-]
-
-[[package]]
-name = "if-addrs"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4549,7 +4539,7 @@ dependencies = [
  "hostname",
  "humantime",
  "humantime-serde",
- "if-addrs 0.16.0",
+ "if-addrs",
  "libc",
  "maud",
  "mockall",
@@ -6017,7 +6007,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
