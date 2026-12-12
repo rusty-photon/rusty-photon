@@ -156,7 +156,7 @@ fn main() -> ServiceResult {
 
                 #[cfg(feature = "mock")]
                 let bound = {
-                    let factory = Arc::new(MockScopsTransportFactory::default());
+                    let factory = Arc::new(MockScopsTransportFactory::from_env());
                     ServerBuilder::new()
                         .with_config(config)
                         .with_factory(factory)

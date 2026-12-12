@@ -8,9 +8,31 @@ async fn running_service(world: &mut FalconRotatorWorld) {
     world.start_service().await;
 }
 
+#[given("a running pa-falcon-rotator process whose Falcon is unpowered")]
+async fn running_process_whose_falcon_is_unpowered(world: &mut FalconRotatorWorld) {
+    world.start_process_unpowered().await;
+}
+
+#[when("the Falcon is powered")]
+fn the_falcon_is_powered(world: &mut FalconRotatorWorld) {
+    world.power_falcon();
+}
+
 #[when("I connect the rotator")]
 async fn connect_rotator(world: &mut FalconRotatorWorld) {
     world.rotator().set_connected(true).await.unwrap();
+}
+
+#[when("I try to connect the rotator")]
+async fn try_connect_rotator(world: &mut FalconRotatorWorld) {
+    let result = world.rotator().set_connected(true).await;
+    world.capture_result(result);
+}
+
+#[when("I try to connect the status switch")]
+async fn try_connect_status_switch(world: &mut FalconRotatorWorld) {
+    let result = world.status_switch().set_connected(true).await;
+    world.capture_result(result);
 }
 
 #[when("I disconnect the rotator")]
@@ -75,6 +97,18 @@ async fn operation_should_fail_with(world: &mut FalconRotatorWorld, code: u16) {
     assert_eq!(
         actual, code,
         "expected ASCOM error code {code}, got {actual}"
+    );
+}
+
+#[then(expr = "the last error message should contain {string}")]
+async fn last_error_message_should_contain(world: &mut FalconRotatorWorld, expected: String) {
+    let message = world
+        .last_error_message
+        .as_deref()
+        .expect("no error message captured — the operation succeeded unexpectedly");
+    assert!(
+        message.contains(&expected),
+        "expected the error message to contain {expected:?}, got {message:?}"
     );
 }
 

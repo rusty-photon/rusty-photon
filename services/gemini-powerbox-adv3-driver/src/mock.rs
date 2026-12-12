@@ -25,6 +25,10 @@
 //! cut short to answer, a frame that predates a set, and noise on the line
 //! ahead of the first reply. Each is read once at construction; the
 //! `with_…` builders are the in-process equivalents.
+//!
+//! The hub's power is one more such fact: [`ENV_POWER_FILE`] names a file
+//! the simulated hub is powered by, so a harness can start the binary with
+//! the hub off and power it later.
 
 // `#[cfg(any(feature = "mock", test))]`-gated test-helper infrastructure
 // that never ships in production builds. Excluded from coverage so the
@@ -32,6 +36,7 @@
 #![cfg_attr(coverage_nightly, coverage(off))]
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +88,10 @@ pub const ENV_PRE_WRITE_FRAME: &str = "GEMINI_MOCK_PRE_WRITE_FRAME";
 /// bytes are framed at each `#`, as the serial transport frames them, so
 /// bytes after the last `#` arrive glued to the front of the reply.
 pub const ENV_LINE_NOISE: &str = "GEMINI_MOCK_LINE_NOISE";
+/// The file the mock binary's hub is powered by
+/// ([`MockGeminiTransportFactory::from_env`]): the hub is powered only
+/// while it exists. Unset, the hub is always powered.
+pub const ENV_POWER_FILE: &str = "GEMINI_POWERBOX_ADV3_DRIVER_MOCK_POWER_FILE";
 
 /// How often the armed hub streams a frame: measured 3.000 s.
 pub const STREAM_PERIOD: Duration = Duration::from_secs(3);
@@ -575,11 +584,16 @@ impl MockState {
 /// device settings survive a reconnect cycle.
 struct MockFrameTransport {
     state: Arc<Mutex<MockState>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 #[async_trait]
 impl FrameTransport for MockFrameTransport {
     async fn send_frame(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
+        }
         self.state.lock().await.process_buffer(bytes);
         Ok(())
     }
@@ -634,9 +648,16 @@ impl FrameTransport for MockFrameTransport {
 ///
 /// [`Default`] reads the presets from the environment; the builders below
 /// set them in-process for tests that don't launch a binary.
+///
+/// With a power file, the simulated hub is powered only while that file
+/// exists. While it is absent every `open` fails as an absent port's does,
+/// and every frame sent on a transport already open fails as a port that
+/// has gone does, which is how a test cuts the hub's power before or during
+/// a session. Without one the hub is always powered.
 #[derive(Clone)]
 pub struct MockGeminiTransportFactory {
     state: Arc<Mutex<MockState>>,
+    power_file: Option<PathBuf>,
 }
 
 impl Default for MockGeminiTransportFactory {
@@ -649,7 +670,27 @@ impl MockGeminiTransportFactory {
     fn with_device(device: MockDeviceState) -> Self {
         Self {
             state: Arc::new(Mutex::new(MockState::new(device))),
+            power_file: None,
         }
+    }
+
+    /// The mock binary's factory: the presets [`Default`] reads, powered by
+    /// the file [`ENV_POWER_FILE`] names, or always powered when that
+    /// variable is unset.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            power_file: std::env::var_os(ENV_POWER_FILE).map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Power the simulated hub by `file`: opens fail until it exists. The
+    /// in-process twin of [`ENV_POWER_FILE`].
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
     }
 
     /// Change the device before any transport is opened. The builders run
@@ -811,12 +852,30 @@ impl MockGeminiTransportFactory {
     }
 }
 
+/// The error an unpowered hub's port gives, or `None` while the hub is
+/// powered: always, without a power file.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated hub is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
+}
+
 #[async_trait]
 impl TransportFactory for MockGeminiTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
         debug!("mock Gemini hub transport opened");
         Ok(Box::new(MockFrameTransport {
             state: Arc::clone(&self.state),
+            power_file: self.power_file.clone(),
         }))
     }
 }
@@ -854,6 +913,33 @@ mod tests {
     async fn exchange(transport: &mut Box<dyn FrameTransport>, command: &str) -> String {
         send(transport, command).await;
         recv(transport).await
+    }
+
+    #[tokio::test]
+    async fn an_unpowered_hub_fails_its_open_as_an_absent_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = MockGeminiTransportFactory::default().with_power_file(&power);
+        let Err(TransportError::Open(e)) = factory.open().await else {
+            panic!("an open of an unpowered hub must fail as an absent port");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+        std::fs::write(&power, "").unwrap();
+        open(&factory).await;
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_loses_its_power_fails_the_next_frame_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        std::fs::write(&power, "").unwrap();
+        let factory = MockGeminiTransportFactory::default().with_power_file(&power);
+        let mut t = open(&factory).await;
+
+        std::fs::remove_file(&power).unwrap();
+        let err = t.send_frame(b">H#\n").await.unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)), "got {err:?}");
     }
 
     #[tokio::test]

@@ -1,11 +1,19 @@
 Feature: Connection lifecycle
   The driver opens its transport at service startup and runs the
-  initialisation handshake there, before the HTTP listener binds — a
-  wrong device or an unreachable mount fails the process rather than
-  advertising a broken one. `Connected = true` then acquires a session on
-  the already-open transport, a refcount bump that puts no handshake on
-  the wire; concurrent clients share the one transport. The port stays
-  open across every disconnect and closes at service shutdown.
+  initialisation handshake there, before the HTTP listener binds.
+  `Connected = true` then acquires a session on the already-open
+  transport, a refcount bump that puts no handshake on the wire;
+  concurrent clients share the one transport. The port stays open across
+  every disconnect and closes at service shutdown.
+
+  A start that fails, as against a mount whose power is off, a device
+  that is not a Sky-Watcher motor controller, or a mount that will not
+  take the startup halt, does not end the service. It serves the mount as
+  not connected, and each `Connected = true` runs the start again: while
+  the mount stays away the connect answers `NOT_CONNECTED` naming the
+  transport endpoint, and once the mount is powered it connects. The
+  start a connect runs is the startup's own, the handshake and the halt;
+  nothing in it moves the mount.
 
   Disconnect still aborts motion in progress and stops tracking, because
   that is the state the mount should be left in with nobody attached.
@@ -22,6 +30,72 @@ Feature: Connection lifecycle
   Scenario: Device starts disconnected
     Given a running star-adventurer service
     Then the device should be disconnected
+
+  Scenario: A service started with the mount unpowered serves it as not connected
+    Given a running star-adventurer service whose mount is unpowered
+    Then the device should be disconnected
+
+  Scenario Outline: A mount unpowered at start answers a request to <request> as not connected
+    Given a running star-adventurer service whose mount is unpowered
+    When I try to <request>
+    Then the operation should fail with not-connected
+
+    Examples:
+      | request             |
+      | read RightAscension |
+      | abort the slew      |
+      | park the mount      |
+      | enable tracking     |
+
+  Scenario: Connecting to an unpowered mount fails as not connected naming the port
+    Given a running star-adventurer service whose mount is unpowered
+    When I try to connect the device
+    Then the operation should fail with not-connected
+    And the error message should mention "/dev/mock"
+    And the device should be disconnected
+
+  Scenario: A mount powered after the service started connects on a client's connect
+    Given a running star-adventurer service whose mount is unpowered
+    When the mount is powered
+    And I connect the device
+    Then the device should be connected
+
+  Scenario: The connect that starts a mount powered late sends only the handshake and the halt
+    The connect runs the start the service could not: the handshake, then
+    the :L1, :L2, :K1 halt before the transport is published. Every frame
+    the mount receives is an inquiry, an axis initialisation or a stop;
+    none of them starts motion.
+    Given a running star-adventurer service whose mount is unpowered
+    When the mount is powered
+    And I connect the device
+    Then the mount should have received startup commands in order:
+      | command |
+      | :e1     |
+      | :f1     |
+      | :f2     |
+      | :F1     |
+      | :F2     |
+      | :a1     |
+      | :a2     |
+      | :b1     |
+      | :g1     |
+      | :g2     |
+      | :j1     |
+      | :j2     |
+      | :L1     |
+      | :L2     |
+      | :K1     |
+    And every command the mount has received should be one of:
+      | prefix | meaning                          |
+      | :e     | motor-board version inquiry      |
+      | :f     | axis status inquiry              |
+      | :F     | axis initialisation              |
+      | :a     | counts-per-revolution inquiry    |
+      | :b     | timer-frequency inquiry          |
+      | :g     | high-speed-ratio inquiry         |
+      | :j     | axis position inquiry            |
+      | :L     | instant stop                     |
+      | :K     | decelerating stop                |
 
   Scenario: Device connects successfully after handshake
     Given a running star-adventurer service

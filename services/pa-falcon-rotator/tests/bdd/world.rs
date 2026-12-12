@@ -19,7 +19,9 @@
 //! scenarios probe exist only where the binary's `main` wires them, so
 //! these scenarios spawn the mock-feature binary through
 //! [`ServiceHandle`] (`start_process`) like the other serial drivers'
-//! suites.
+//! suites. So do the scenarios that start the service with its Falcon
+//! unpowered (`start_process_unpowered`): the binary's `main` builds the
+//! mock from the power file [`POWER_FILE_ENV`] names.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -31,6 +33,7 @@ use bdd_infra::setup_pages::{self, SetupPagesState, SetupPagesWorld};
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
 use cucumber::World;
+use pa_falcon_rotator::mock::POWER_FILE_ENV;
 use pa_falcon_rotator::{Config, MockFalconTransportFactory, ServerBuilder};
 use rusty_photon_shared_transport::TransportFactory;
 use tempfile::TempDir;
@@ -77,6 +80,8 @@ pub struct FalconRotatorWorld {
 
     /// Last failure surfaced over Alpaca, if any.
     pub last_error_code: Option<u16>,
+    /// The message of the last failure a step captured with its code.
+    pub last_error_message: Option<String>,
 
     /// Result of the last `supported_actions` query.
     pub last_supported_actions: Option<Vec<String>>,
@@ -88,6 +93,10 @@ pub struct FalconRotatorWorld {
     pub process: Option<ServiceHandle>,
     /// The spawned process's config directory, alive for the scenario.
     pub process_dir: Option<TempDir>,
+    /// Scratch directory holding the mock Falcon's power file.
+    pub power_dir: Option<TempDir>,
+    /// The mock Falcon's power file: powered while it exists.
+    pub power_file: Option<std::path::PathBuf>,
     /// State for the shared setup-page steps (`setup_pages.feature`).
     pub setup_pages: SetupPagesState,
     pub service_restart: bdd_infra::service_restart::ServiceRestartState,
@@ -168,6 +177,21 @@ impl FalconRotatorWorld {
 
     pub const fn mock(&self) -> &Arc<MockFalconTransportFactory> {
         self.mock.as_ref().expect("mock not initialised")
+    }
+
+    /// Record the outcome of an operation that may fail: its ASCOM code and
+    /// message, or neither when it succeeded.
+    pub fn capture_result<T>(&mut self, result: ascom_alpaca::ASCOMResult<T>) {
+        match result {
+            Ok(_) => {
+                self.last_error_code = None;
+                self.last_error_message = None;
+            }
+            Err(e) => {
+                self.last_error_code = Some(e.code.raw());
+                self.last_error_message = Some(e.message.to_string());
+            }
+        }
     }
 
     /// Build a config, start the in-process Alpaca server with the mock
@@ -268,6 +292,32 @@ impl FalconRotatorWorld {
         let config_path = self.write_process_config();
         let handle = ServiceHandle::start(env!("CARGO_PKG_NAME"), &config_path).await;
         self.adopt_process(handle, config_path).await;
+    }
+
+    /// Spawn the mock-feature binary on its config file with its mock Falcon
+    /// unpowered: the power file the binary watches does not exist yet.
+    pub async fn start_process_unpowered(&mut self) {
+        let power_dir = TempDir::new().expect("failed to create the power directory");
+        let power_file = power_dir.path().join("power");
+        let config_path = self.write_process_config();
+        let handle = ServiceHandle::start_with_env(
+            env!("CARGO_PKG_NAME"),
+            &["--config", config_path.as_str()],
+            &[(POWER_FILE_ENV, power_file.to_str().unwrap())],
+        )
+        .await;
+        self.power_dir = Some(power_dir);
+        self.power_file = Some(power_file);
+        self.adopt_process(handle, config_path).await;
+    }
+
+    /// Power the mock Falcon a process was started unpowered with.
+    pub fn power_falcon(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the process was started with its Falcon unpowered");
+        std::fs::write(power_file, "").expect("failed to write the power file");
     }
 
     /// Stop the spawned process and start it again on the same config file

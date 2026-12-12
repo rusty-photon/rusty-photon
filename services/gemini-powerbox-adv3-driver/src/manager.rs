@@ -41,7 +41,7 @@ use rusty_photon_shared_transport::{
 };
 use tokio::sync::RwLock;
 use tokio::time::{interval, Instant};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::codec::{GeminiCodec, GeminiCodecError, GeminiResponse};
 use crate::config::Config;
@@ -103,6 +103,8 @@ pub struct GeminiManager {
     /// Kept so [`GeminiManager::set_averaging_period`] can size the
     /// instantaneous window against the poll cadence.
     poll_interval: Duration,
+    /// The configured serial port, which a start that fails names.
+    port: Arc<str>,
 }
 
 impl GeminiManager {
@@ -124,13 +126,62 @@ impl GeminiManager {
         let cached_state = Arc::new(RwLock::new(state));
 
         let port: Arc<str> = Arc::from(config.serial.port.as_str());
-        let hooks = build_hooks(&cached_state, poll_interval, port);
+        let hooks = build_hooks(&cached_state, poll_interval, Arc::clone(&port));
         let transport = SharedTransport::new(factory, GeminiCodec, hooks);
 
         Arc::new(Self {
             transport,
             cached_state,
             poll_interval,
+            port,
+        })
+    }
+
+    /// Start the transport at service startup: open the port, run the
+    /// read-only handshake, and spawn the poll and the reconnect supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves both devices as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The hub may be off whenever its rig is idle, and a service that
+    /// exited here would be restarted every few seconds until it answered,
+    /// which no restart brings.
+    pub async fn start(&self) {
+        if let Err(e) = self.transport.start().await {
+            let error = GeminiError::from(e);
+            warn!(
+                port = %self.port,
+                %error,
+                "the Gemini hub did not start; serving it as not connected until a client connects"
+            );
+        }
+    }
+
+    /// Make the transport ready for a device's `Connected = true`: run the
+    /// start on a transport no start has published, and refuse while the
+    /// supervisor recovers a lost hub. Each device calls it before it takes
+    /// a session.
+    ///
+    /// The start at startup fails while the hub is absent, so a connect
+    /// runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose supervisor
+    /// owns the recovery of a lost hub.
+    ///
+    /// # Errors
+    ///
+    /// [`GeminiError::Unavailable`], naming the port, with the start's own
+    /// error when the start fails (the transport stays unstarted for the
+    /// next connect), or with `transport is reconnecting` while the
+    /// supervisor recovers the hub.
+    pub async fn ensure_serving(&self) -> Result<()> {
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = GeminiError::from(e);
+            debug!(port = %self.port, error = %source, "refusing a connect to the Gemini hub");
+            GeminiError::Unavailable {
+                port: self.port.to_string(),
+                source: Box::new(source),
+            }
         })
     }
 
@@ -325,9 +376,8 @@ async fn request_identity(
 /// Read-only connect sequence: identify the box, gate the firmware, and
 /// seed the cache from one frame.
 ///
-/// Runs on every open — the cold start, every reconnect attempt, and the
-/// first connect where nothing started the transport. Nothing here may
-/// write device state.
+/// Runs on every open — the start at boot or at a client's connect, and
+/// every reconnect attempt. Nothing here may write device state.
 async fn handshake(
     conn: &Connection<GeminiCodec>,
     cached_state: Arc<RwLock<CachedState>>,
@@ -524,6 +574,87 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    // ---- the start at boot and at a connect --------------------------------
+
+    /// A manager over a mock hub powered by a file in `dir`, which does not
+    /// exist yet: the hub starts unpowered.
+    fn manager_unpowered_in(dir: &tempfile::TempDir) -> (Arc<GeminiManager>, std::path::PathBuf) {
+        let power = dir.path().join("power");
+        let factory = MockGeminiTransportFactory::default().with_power_file(&power);
+        (make_manager_with(Arc::new(factory)), power)
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_transport_unstarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+
+        manager.start().await;
+
+        assert!(!manager.transport().is_service_lifetime());
+        assert!(!manager.is_available());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_hub_is_unavailable_naming_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+        manager.start().await;
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        let GeminiError::Unavailable { port, source } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, &Config::default().serial.port);
+        assert!(
+            matches!(**source, GeminiError::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!manager.transport().is_service_lifetime());
+    }
+
+    #[tokio::test]
+    async fn a_connect_once_the_hub_is_present_starts_the_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, power) = manager_unpowered_in(&dir);
+        manager.start().await;
+        std::fs::write(&power, "").unwrap();
+
+        manager.ensure_serving().await.unwrap();
+
+        assert!(manager.transport().is_service_lifetime());
+        assert!(manager.is_available());
+        assert!(manager.get_cached_state().await.status.get().is_some());
+        manager.transport().shutdown().await.unwrap();
+    }
+
+    /// A device on the port that does not identify as the Advanced 3 fails
+    /// the start as an absent hub does: the transport stays unstarted, and
+    /// each connect runs the identity check again and is refused naming
+    /// what answered. Nothing past `>H#` is ever sent.
+    #[tokio::test]
+    async fn a_flat_panel_on_the_port_is_unavailable_at_every_connect_naming_it() {
+        let factory =
+            Arc::new(MockGeminiTransportFactory::default().with_identity("GeminiFlatPanelV3"));
+        let manager = make_manager_with(dyn_factory(&factory));
+        manager.start().await;
+        assert!(!manager.transport().is_service_lifetime());
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        let GeminiError::Unavailable { source, .. } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert!(
+            matches!(**source, GeminiError::WrongModel(_)),
+            "the handshake's own refusal, got {source:?}"
+        );
+        assert!(err.to_string().contains("GeminiFlatPanelV3"), "{err}");
+        assert!(!manager.transport().is_service_lifetime());
+        assert_eq!(factory.sent_commands().await, [">H#", ">H#"]);
     }
 
     // ---- handshake -------------------------------------------------------

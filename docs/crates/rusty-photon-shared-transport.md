@@ -51,15 +51,17 @@ designed onto it: the [reply shapes](#reply-shapes),
   does nothing, asserts trivially and has no cold-start hook.
 - **A manager** wrapping `Arc<SharedTransport<C>>`
   (`SharedTransport::new(factory, codec, hooks)`) and the cache its
-  hooks fill. `ServerBuilder::build()` calls
-  `manager.transport().start()` before the HTTP listener binds, and
-  calls `shutdown()` if anything after the start fails. In most drivers
-  a start that fails fails the process, so a missing or wrong device is
-  never advertised. `dsd-fp2`, whose panel is unpowered whenever its
-  rig is idle, serves its device as not connected instead and runs the
-  start at a client's connect, reading `is_service_lifetime()` to tell
-  a transport no start has published from one whose supervisor owns its
-  recovery.
+  hooks fill. `ServerBuilder::build()` starts the transport (`start()`,
+  through the manager) before the HTTP listener binds, and
+  calls `shutdown()` if anything after the start fails. A start that
+  fails, for whatever reason (the port absent or held, a device that
+  does not identify, a malformed answer or none), is logged at `warn!`
+  naming the port and the cause, and the driver binds and serves its
+  devices as not connected; nothing retries in the background, and a
+  client's connect runs the start again through `start_at_connect()`
+  ([The device side](#the-device-side)). A device that is off whenever
+  its rig is idle would otherwise restart-loop its service all day.
+  `ap-mount` alone fails its process on a start that fails.
   `BoundServer::start()` calls `shutdown()` once the HTTP server has
   stopped, on a shutdown and a reload alike, so the port and the
   supervisor are released before the service rebinds.
@@ -94,16 +96,29 @@ released only by `Drop`'s detached fallback. The slot is the connected
 state: `Connected` answers `slot.is_some() && is_available()`, and the
 device keeps no flag beside it that could disagree.
 
-An `acquire()` during a reconnect hands out a session, so a
-`Connected = true` that stored it would succeed while `Connected` read
-`false` until the link recovered. Every adopter's device refuses that
-connect with `NOT_CONNECTED` instead, reading `is_reconnecting()` first,
-so a connect that succeeds reads back as connected: through
-`rusty_photon_driver::refuse_connect_while_reconnecting`, and in
-`dsd-fp2` through its manager, which also runs the start a failed one at
-boot left undone. A device that already holds a session keeps it; the
-session follows the recovered link, and the device reads connected again
-with no second connect.
+A device's `Connected = true` calls `start_at_connect()` through its
+manager before it takes the slot lock. Under `acquire_lock`, the lock
+every start takes, it cold-starts a transport no start has published
+(`is_service_lifetime()` false), so a device absent at boot is opened by
+the first connect that finds it present, and the transport then serves
+as though the boot start had succeeded, supervisor included. A start
+that fails returns its own error and leaves the transport unstarted for
+the next connect; the manager wraps it in an error naming the port,
+which the device answers as `NOT_CONNECTED`. Two connects that race
+start the transport once: the second waits on the lock and reads the
+mode the first left. A transport that has started is never started
+again here: its supervisor owns the recovery of a lost link, and a
+fresh start would take the supervisor away and, failing, leave nothing
+to retry. So while the supervisor reconnects, `start_at_connect()`
+answers `TransportError::Reconnecting`: an `acquire()` during a
+reconnect hands out a session, and a `Connected = true` that stored it
+would succeed while `Connected` read `false` until the link recovered.
+Refused, a connect that succeeds reads back as connected. A device that
+already holds a session keeps it; the session follows the recovered
+link, and the device reads connected again with no second connect.
+`ap-mount`, whose start at boot either succeeds or ends the process,
+refuses the same connect through
+`rusty_photon_driver::refuse_connect_while_reconnecting`.
 
 Work that must not reach the device until the transport serves asks the
 transport, not its two flags. `is_serving()` is `true` while a session's
@@ -140,9 +155,9 @@ last-disconnect hook waits for the last of them.
 `dsd-fp2`, `gemini-powerbox-adv3-driver`, `pa-falcon-rotator`,
 `pa-scops-oag`, `ppba-driver`, `qhy-focuser`, `star-adventurer-gti`
 and `upbv2-driver`. All eight call `start()` from
-`ServerBuilder::build()`, and `dsd-fp2` calls it again at a client's
-connect when that start failed, so every production transport that has
-opened runs in `ServiceLifetime`. `star-adventurer-gti` is the one with a UDP
+`ServerBuilder::build()`, serve on when it fails, and run
+`start_at_connect()` at every client's connect, so every production
+transport that has opened runs in `ServiceLifetime`. `star-adventurer-gti` is the one with a UDP
 transport, and the one whose last-disconnect hook puts anything on the
 wire. None of the eight declares a reply other than one frame, sets a
 reply filler or a cold-start hook, or sends anything from its poll but
@@ -189,6 +204,10 @@ a lost link is the supervisor's to recover, not the next client's.
   published, and a guard clears the flags so a failed start never reads
   as serving or as being retried. The guard logs at `debug!`: the error
   is the caller's to report.
+- `start_at_connect()` runs that cold start under the same lock when
+  no start has published, does nothing on a transport that has started,
+  and answers `TransportError::Reconnecting` while the supervisor
+  recovers it ([The device side](#the-device-side)).
 - `start()` on a transport a client has already opened lazily promotes
   it in place: it spawns the supervisor, then sets the mode, with no
   I/O and no assertion, since a client may be driving the device. On a
@@ -217,9 +236,9 @@ their sessions first. A request already past its checks would
 otherwise wait on the command lock, which `Hooks::shutdown` releases
 between its commands, and could reach the device after the final stop.
 
-The mode is an `AtomicBool`, set only by `start()`, once it publishes,
+The mode is an `AtomicBool`, set only by a start, once it publishes,
 and never cleared; `is_service_lifetime()` reads it.
-`start`, `shutdown`, `acquire` and the last release read it under
+`start`, `start_at_connect`, `shutdown`, `acquire` and the last release read it under
 `acquire_lock`, which spans the whole 0→1 and the whole 1→0, so one
 transition sees one mode. The reconnect attempt cannot take that lock —
 `shutdown()` holds it while joining the supervisor that runs the

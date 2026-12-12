@@ -3,17 +3,23 @@ Feature: Connection lifecycle
   read-only: an identity request, a firmware request, one status frame.
   Nothing on the connect path switches an output or touches a heater.
 
+  A start that fails does not end the service, whether the hub's power is
+  off or the handshake refuses what answered. The service serves both
+  devices as not connected, and each `Connected = true` runs the start
+  again: while it still fails the connect answers `NOT_CONNECTED` naming
+  the port and the cause, and once the hub is powered it connects.
+
   The identity reply must be the Advanced 3's, compared verbatim: another
   Gemini power box, Gemini's flat panel, or a device that answers without
-  the Gemini prefix at all is refused by name, and the service does not
-  start. A first identity request that draws no reply is asked once more
-  after two seconds. Firmware below 3.0.8 is refused, naming the version
-  read and the vendor's upgrade tool; 3.0.8 and later connect. A hub left
-  streaming by an earlier session cuts a frame short to answer, and the
-  reply arrives glued to that frame; the driver reads the reply all the
-  same. Line noise while the identity request waits, whether bytes that
-  are not text or a streamed frame garbled past parsing, is skipped like
-  any frame that is not the reply, and the start goes on.
+  the Gemini prefix at all is refused by name. A first identity request
+  that draws no reply is asked once more after two seconds. Firmware below
+  3.0.8 is refused, naming the version read and the vendor's upgrade tool;
+  3.0.8 and later connect. A hub left streaming by an earlier session cuts
+  a frame short to answer, and the reply arrives glued to that frame; the
+  driver reads the reply all the same. Line noise while the identity
+  request waits, whether bytes that are not text or a streamed frame
+  garbled past parsing, is skipped like any frame that is not the reply, and
+  the start goes on.
 
   Each ASCOM device starts disconnected, connects and disconnects
   idempotently, and survives repeated cycles.
@@ -97,32 +103,66 @@ Feature: Connection lifecycle
     Given a running Gemini hub server with firmware 308 and the switch connected
     Then the switch device should report connected
 
-  Scenario: Firmware 3.0.7 is refused naming the version read and the upgrade tool
-    When I try to start a Gemini hub server with firmware 307
-    Then the server refuses to start
-    And the refusal names "3.0.7"
-    And the refusal names "FirmwareUpgradeTool"
+  Scenario: A service started with the hub unpowered serves both devices as not connected
+    Given a running Gemini hub server whose hub is unpowered
+    Then the switch device should report disconnected
+    And the OC device should report disconnected
 
-  Scenario: Gemini's flat panel on the port is refused by name
-    When I try to start a Gemini hub server whose identity reply is "GeminiFlatPanelV3"
-    Then the server refuses to start
-    And the refusal names "flat panel"
-    And the refusal names "GeminiFlatPanelV3"
+  Scenario: A read from a hub unpowered at start answers as not connected
+    Given a running Gemini hub server whose hub is unpowered
+    When I try to get switch 1 value
+    Then the last error code should be NOT_CONNECTED
+
+  Scenario: Connecting to an unpowered hub fails as not connected naming the port
+    Given a running Gemini hub server whose hub is unpowered
+    When I try to connect the switch device
+    Then the last error code should be NOT_CONNECTED
+    And the last error message should contain "/dev/mock"
+    And the switch device should report disconnected
+
+  Scenario: A hub powered after the service started connects on a client's connect
+    Given a running Gemini hub server whose hub is unpowered
+    When the hub is powered
+    And I connect the switch device
+    And I connect the OC device
+    Then the switch device should report connected
+    And the OC device should report connected
+
+  Scenario: Firmware 3.0.7 is refused at a connect naming the version read and the upgrade tool
+    Given a running Gemini hub server whose hub has firmware 307
+    When I try to connect the switch device
+    Then the last error code should be NOT_CONNECTED
+    And the last error message should contain "3.0.7"
+    And the last error message should contain "FirmwareUpgradeTool"
+    And the switch device should report disconnected
+
+  Scenario: Gemini's flat panel on the port is served not connected and refused by name
+    Given a running Gemini hub server whose identity reply is "GeminiFlatPanelV3"
+    Then the switch device should report disconnected
+    And the OC device should report disconnected
+    When I try to connect the OC device
+    Then the last error code should be NOT_CONNECTED
+    And the last error message should contain "flat panel"
+    And the last error message should contain "GeminiFlatPanelV3"
+    And the OC device should report disconnected
 
   Scenario: Another Gemini power box is refused as not the Advanced 3
-    When I try to start a Gemini hub server whose identity reply is "GeminiPowerBoxMiniV2"
-    Then the server refuses to start
-    And the refusal names "not the Advanced 3"
+    Given a running Gemini hub server whose identity reply is "GeminiPowerBoxMiniV2"
+    When I try to connect the switch device
+    Then the last error code should be NOT_CONNECTED
+    And the last error message should contain "not the Advanced 3"
 
   Scenario: An unknown identity is quoted as it answered
-    When I try to start a Gemini hub server whose identity reply is "SomethingElse"
-    Then the server refuses to start
-    And the refusal names "*HSomethingElse#"
+    Given a running Gemini hub server whose identity reply is "SomethingElse"
+    When I try to connect the switch device
+    Then the last error code should be NOT_CONNECTED
+    And the last error message should contain "*HSomethingElse#"
 
   Scenario: A device that never sends a Gemini identity is reported as no identity reply on the port
-    When I try to start a Gemini hub server whose identity reply is "raw:HELLO#"
-    Then the server refuses to start
-    And the refusal names "no Gemini identity reply on /dev/mock"
+    Given a running Gemini hub server whose identity reply is "raw:HELLO#"
+    When I try to connect the switch device
+    Then the last error code should be NOT_CONNECTED
+    And the last error message should contain "no Gemini identity reply on /dev/mock"
 
   Scenario: An ignored first identity request is asked once more and the hub connects
     Given a running Gemini hub server with an ignored first identity request and the switch connected

@@ -325,18 +325,16 @@ impl ServerBuilder {
 
     /// Pick the transport from the config (serial or UDP) unless one was
     /// injected, validate the hardware with the eager startup handshake,
-    /// register the telescope device, and bind the listener.
+    /// register the telescope device, and bind the listener. A mount that
+    /// does not open, answer the handshake and take the safety stop is
+    /// served as not connected, and a client's connect runs the start
+    /// again ([`MountManager::start`]).
     ///
     /// # Errors
     ///
-    /// Returns the transport's
-    /// [`SessionError`](rusty_photon_shared_transport::SessionError) if the
-    /// transport cannot be opened (serial or UDP from the config, unless a
-    /// factory was injected) or the handshake fails — the
-    /// wrong-device probe's `WrongDevice` rides inside it — and the I/O
-    /// error if the listener or the opted-in discovery responder cannot be
-    /// bound (or the bound address read); the already-started transport is
-    /// shut down again before that error is returned.
+    /// Returns the I/O error if the listener or the opted-in discovery
+    /// responder cannot be bound (or the bound address read). The
+    /// transport is shut down again before that error is returned.
     pub async fn build(
         self,
     ) -> std::result::Result<BoundServer, Box<dyn std::error::Error + Send + Sync>> {
@@ -362,16 +360,16 @@ impl ServerBuilder {
             self.config_file_path.as_deref(),
         );
 
-        // Eager hardware validation at startup: opens the port and
-        // runs the handshake (which includes the wrong-device
-        // identity probe) BEFORE binding the HTTP
-        // listener. On failure the error bubbles up to `main` and
-        // the binary exits non-zero — systemd / orchestration treats
-        // startup as failed and operators get the diagnostic at the
-        // terminal instead of having the driver advertise a broken
-        // device on the network.
+        // Eager hardware validation at startup: opens the port, runs the
+        // handshake (which includes the wrong-device identity probe) and
+        // the safety stop, and spawns the reconnect supervisor before
+        // binding the HTTP listener. A failure is logged and the service
+        // serves on, the mount not connected until a client's connect
+        // starts the transport: the mount may be off whenever its rig is
+        // idle, and exiting would only have the service manager restart
+        // the service until it answered.
         info!("validating hardware via eager startup handshake");
-        manager.transport().start().await?;
+        manager.start().await;
 
         // All post-start work is fallible (bind / local_addr in
         // particular). Wrap it so a failure runs `transport.shutdown()`

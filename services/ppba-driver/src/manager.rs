@@ -68,6 +68,8 @@ pub struct PpbaManager {
     /// Kept so [`PpbaManager::set_averaging_period`] can size the
     /// instantaneous window against the poll cadence.
     poll_interval: Duration,
+    /// The configured serial port, which a start that fails names.
+    port: String,
 }
 
 impl PpbaManager {
@@ -92,6 +94,55 @@ impl PpbaManager {
             transport,
             cached_state,
             poll_interval,
+            port: config.serial.port.clone(),
+        })
+    }
+
+    /// Start the transport at service startup: open the port, run the
+    /// handshake, and spawn the poll and the reconnect supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves both devices as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The PPBA may be off whenever its rig is idle, and a service that
+    /// exited here would be restarted every few seconds until it answered,
+    /// which no restart brings.
+    pub async fn start(&self) {
+        if let Err(e) = self.transport.start().await {
+            let error = PpbaError::from(e);
+            warn!(
+                port = %self.port,
+                %error,
+                "the PPBA did not start; serving it as not connected until a client connects"
+            );
+        }
+    }
+
+    /// Make the transport ready for a device's `Connected = true`: run the
+    /// start on a transport no start has published, and refuse while the
+    /// supervisor recovers a lost PPBA. Each device calls it before it
+    /// takes a session.
+    ///
+    /// The start at startup fails while the PPBA is absent, so a connect
+    /// runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose supervisor
+    /// owns the recovery of a lost PPBA.
+    ///
+    /// # Errors
+    ///
+    /// [`PpbaError::Unavailable`], naming the port, with the start's own
+    /// error when the start fails (the transport stays unstarted for the
+    /// next connect), or with `transport is reconnecting` while the
+    /// supervisor recovers the PPBA.
+    pub async fn ensure_serving(&self) -> Result<()> {
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = PpbaError::from(e);
+            debug!(port = %self.port, error = %source, "refusing a connect to the PPBA");
+            PpbaError::Unavailable {
+                port: self.port.clone(),
+                source: Box::new(source),
+            }
         })
     }
 
@@ -348,6 +399,62 @@ mod tests {
     fn make_manager() -> Arc<PpbaManager> {
         let factory = Arc::new(MockPpbaTransportFactory::default());
         PpbaManager::new(&Config::default(), factory)
+    }
+
+    /// A manager over a mock PPBA powered by a file in `dir`, which does not
+    /// exist yet: the PPBA starts unpowered.
+    fn manager_unpowered_in(dir: &tempfile::TempDir) -> (Arc<PpbaManager>, std::path::PathBuf) {
+        let power = dir.path().join("power");
+        let factory = MockPpbaTransportFactory::default().with_power_file(&power);
+        (
+            PpbaManager::new(&Config::default(), Arc::new(factory)),
+            power,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_transport_unstarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+
+        manager.start().await;
+
+        assert!(!manager.transport().is_service_lifetime());
+        assert!(!manager.is_available());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_ppba_is_unavailable_naming_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+        manager.start().await;
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        let PpbaError::Unavailable { port, source } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, &Config::default().serial.port);
+        assert!(
+            matches!(**source, PpbaError::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!manager.transport().is_service_lifetime());
+    }
+
+    #[tokio::test]
+    async fn a_connect_once_the_ppba_is_present_starts_the_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, power) = manager_unpowered_in(&dir);
+        manager.start().await;
+        std::fs::write(&power, "").unwrap();
+
+        manager.ensure_serving().await.unwrap();
+
+        assert!(manager.transport().is_service_lifetime());
+        assert!(manager.is_available());
+        assert!(manager.get_cached_state().await.status.get().is_some());
+        manager.transport().shutdown().await.unwrap();
     }
 
     #[tokio::test]

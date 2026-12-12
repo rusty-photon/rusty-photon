@@ -5,9 +5,10 @@
 //! classification, `From<TransportError>`, and the `Result` alias are generated
 //! by [`rusty_photon_driver::driver_error!`]. Only the mount-specific variants
 //! (`Transport`, `Protocol`, `InvalidOperation`, `Parked`, `Config`,
-//! `Timekeeping`, `WrongDevice`) are written inline. The codec-layer
-//! `From<SessionError<SkywatcherCodecError>>` / `From<SkywatcherCodecError>`
-//! impls live in [`crate::codec`] and target this (local) enum.
+//! `Timekeeping`, `WrongDevice`, `Unavailable`) are written inline. The
+//! codec-layer `From<SessionError<SkywatcherCodecError>>` /
+//! `From<SkywatcherCodecError>` impls live in [`crate::codec`] and target
+//! this (local) enum.
 
 rusty_photon_driver::driver_error! {
     /// Errors that can arise inside the driver.
@@ -58,9 +59,20 @@ rusty_photon_driver::driver_error! {
              endpoint."
         )]
         WrongDevice { port: String, reason: String },
+
+        /// A client's connect found the mount unavailable: the start it
+        /// ran failed (the transport did not open, the device on it did
+        /// not answer as a Sky-Watcher motor controller, or the startup
+        /// halt did not land), or the transport is reconnecting to a lost
+        /// mount. `port` is the transport endpoint the config names (the
+        /// serial port, or the UDP `address:port`); `source` is the
+        /// start's own error, or the reconnect.
+        #[error("the mount on {port} is unavailable: {source}")]
+        Unavailable { port: String, source: Box<Self> },
     }
     ascom {
         Self::Parked => INVALID_WHILE_PARKED,
+        Self::Unavailable { .. } => NOT_CONNECTED,
     }
 }
 
@@ -145,6 +157,31 @@ mod tests {
         assert!(msg.contains("192.168.4.1:11880"), "msg: {msg}");
         assert!(msg.contains("wrong UDP host"), "msg: {msg}");
         assert!(msg.contains("transport endpoint"), "msg: {msg}");
+    }
+
+    #[test]
+    fn unavailable_names_the_port_and_the_cause() {
+        let err = StarAdvError::Unavailable {
+            port: "192.168.4.1:11880".to_string(),
+            source: Box::new(StarAdvError::ConnectionFailed("no such file".to_string())),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the mount on 192.168.4.1:11880 is unavailable: connection failed: no such file"
+        );
+    }
+
+    #[test]
+    fn unavailable_is_not_connected() {
+        let err: ASCOMError = StarAdvError::Unavailable {
+            port: "/dev/ttyACM0".to_string(),
+            source: Box::new(StarAdvError::WrongDevice {
+                port: "/dev/ttyACM0".to_string(),
+                reason: "test reason".to_string(),
+            }),
+        }
+        .into();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
     }
 
     #[test]

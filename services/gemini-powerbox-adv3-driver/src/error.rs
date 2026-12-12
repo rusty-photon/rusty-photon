@@ -13,9 +13,12 @@
 //! write has to answer `MethodNotImplemented` for the two to agree. The
 //! message names the mode switch to change first.
 //!
-//! The connect refusals — `WrongModel`, `FirmwareTooOld`, `NoIdentity` —
-//! and an unconfirmed write carry no `ascom` arm: the macro's fallthrough
-//! maps them to `INVALID_OPERATION`, which is what each means to a client.
+//! An unconfirmed write carries no `ascom` arm: the macro's fallthrough
+//! maps it to `INVALID_OPERATION`, which is what it means to a client. The
+//! handshake's refusals — `WrongModel`, `FirmwareTooOld`, `NoIdentity` —
+//! carry none either; they fail the start, and a client's connect reports a
+//! failed start as `Unavailable`, `NOT_CONNECTED`, with the refusal as its
+//! cause.
 
 rusty_photon_driver::driver_error! {
     /// Errors that can occur when interacting with the Advanced 3.
@@ -55,11 +58,19 @@ rusty_photon_driver::driver_error! {
         FirmwareTooOld { got: String, min: String },
         #[error("no Gemini identity reply on {port}")]
         NoIdentity { port: String },
+        /// A client's connect found the hub unavailable: the start it ran
+        /// failed (the port did not open, or the device on it did not pass
+        /// the handshake as an Advanced 3), or the transport is reconnecting
+        /// to a lost hub. `source` is the start's own error, or the
+        /// reconnect.
+        #[error("the Gemini hub on {port} is unavailable: {source}")]
+        Unavailable { port: String, source: Box<Self> },
     }
     ascom {
         Self::InvalidSwitchId(_) => INVALID_VALUE,
         Self::SwitchNotWritable(_) => NOT_IMPLEMENTED,
         Self::DewModeGate { .. } => NOT_IMPLEMENTED,
+        Self::Unavailable { .. } => NOT_CONNECTED,
     }
 }
 
@@ -84,7 +95,34 @@ mod tests {
     }
 
     #[test]
-    fn the_connect_refusals_and_an_unconfirmed_write_are_invalid_operation() {
+    fn unavailable_names_the_port_and_the_cause() {
+        let err = GeminiError::Unavailable {
+            port: "COM3".to_string(),
+            source: Box::new(GeminiError::ConnectionFailed("no such file".to_string())),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the Gemini hub on COM3 is unavailable: connection failed: no such file"
+        );
+    }
+
+    #[test]
+    fn unavailable_is_not_connected_and_carries_a_handshake_refusal() {
+        let err = GeminiError::Unavailable {
+            port: "/dev/ttyUSB0".to_string(),
+            source: Box::new(GeminiError::FirmwareTooOld {
+                got: "3.0.7".to_string(),
+                min: "3.0.8".to_string(),
+            }),
+        }
+        .to_ascom_error();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
+        assert!(err.message.contains("/dev/ttyUSB0"), "{}", err.message);
+        assert!(err.message.contains("3.0.7"), "{}", err.message);
+    }
+
+    #[test]
+    fn the_handshake_refusals_and_an_unconfirmed_write_fall_through_to_invalid_operation() {
         for err in [
             GeminiError::WrongModel("x".to_string()),
             GeminiError::FirmwareTooOld {

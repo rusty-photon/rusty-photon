@@ -29,6 +29,12 @@ use star_adventurer_gti::{
 use tempfile::TempDir;
 use tokio::time::sleep;
 
+/// The variable naming the mock binary's power file
+/// (`star_adventurer_gti::transport::mock`'s `POWER_FILE_ENV`). The suite
+/// links the library without its `mock` feature, so the name is spelled
+/// here.
+const POWER_FILE_ENV: &str = "STAR_ADVENTURER_GTI_MOCK_POWER_FILE";
+
 /// Whole-request budget — connect, headers and response body — for one
 /// call to a `/debug/v1/*` mock-introspection endpoint.
 const DEBUG_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -191,6 +197,10 @@ pub struct StarAdventurerWorld {
     pub reconnect_mark: Option<usize>,
     /// The mock's encoder ticks `(ra, dec)` at the instant its power went.
     pub ticks_at_cut: Option<(i64, i64)>,
+    /// Scratch directory holding the mock mount's power file.
+    pub power_dir: Option<TempDir>,
+    /// The mock mount's power file: powered while it exists.
+    pub power_file: Option<std::path::PathBuf>,
 }
 
 impl bdd_infra::doctor_smoke::DoctorSmokeWorld for StarAdventurerWorld {
@@ -286,6 +296,33 @@ impl StarAdventurerWorld {
     /// As [`Self::start_service`], with extra command-line flags: the
     /// overrides the setup-page scenarios pin fields with.
     pub async fn start_service_with_flags(&mut self, flags: &[&str]) {
+        self.start_service_with(flags, &[]).await;
+    }
+
+    /// As [`Self::start_service`], with the mock mount unpowered: the power
+    /// file the binary watches does not exist yet.
+    pub async fn start_service_unpowered(&mut self) {
+        let power_dir = TempDir::new().expect("failed to create the power directory");
+        let power_file = power_dir.path().join("power");
+        let power = power_file.to_str().expect("UTF-8 power path").to_string();
+        self.power_dir = Some(power_dir);
+        self.power_file = Some(power_file);
+        self.start_service_with(&[], &[(POWER_FILE_ENV, power.as_str())])
+            .await;
+    }
+
+    /// Power the mock mount a service was started unpowered with.
+    pub fn power_mount(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started with its mount unpowered");
+        std::fs::write(power_file, "").expect("failed to write the power file");
+    }
+
+    /// Spawn the binary with `flags` and the environment `envs`, from the
+    /// current config.
+    async fn start_service_with(&mut self, flags: &[&str], envs: &[(&str, &str)]) {
         let mut cfg = self.config.clone().unwrap_or_else(default_test_config);
         if !self.site_longitude_pinned {
             cfg.mount.site_longitude_deg = longitude_for_reference_lst();
@@ -301,7 +338,7 @@ impl StarAdventurerWorld {
 
         let mut args: Vec<&str> = vec!["--config", &path_str];
         args.extend_from_slice(flags);
-        let handle = ServiceHandle::start_with_args(env!("CARGO_PKG_NAME"), &args).await;
+        let handle = ServiceHandle::start_with_env(env!("CARGO_PKG_NAME"), &args, envs).await;
         let mount = acquire_mount(&handle).await;
         setup_pages::adopt_plain(&mut self.setup_pages, handle.bound_port(), config_path);
         self.config = Some(cfg);

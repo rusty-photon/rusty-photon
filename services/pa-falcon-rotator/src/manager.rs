@@ -17,6 +17,10 @@
 //!   `last_limit_detected` edge tracker used to fire a one-shot `warn!`
 //!   on the rising edge of `FA.limit_detect`. The offset is kept in the
 //!   [sync-offset record](crate::sync_record) when the manager has one.
+//! * The start at service startup and at a client's connect,
+//!   [`start`](FalconManager::start) and
+//!   [`ensure_serving`](FalconManager::ensure_serving): a Falcon absent at
+//!   startup is served as not connected until a connect finds it present.
 //! * The count of clients connected across both devices, behind
 //!   [`acquire`](FalconManager::acquire) and
 //!   [`release`](FalconManager::release): the release that leaves none
@@ -71,35 +75,45 @@ pub struct FalconManager {
     /// [`Self::release`] hold it across the session change, so the reset
     /// the last release makes is complete before the next client starts.
     clients: Mutex<usize>,
+    /// The configured serial port, which a start that fails names.
+    port: String,
 }
 
 impl FalconManager {
-    /// Build a manager around `factory`.
+    /// Build a manager around `factory`, which opens `port`.
     ///
     /// The Falcon driver has no cached state to seed and no poll interval
     /// to capture, so unlike `PpbaManager` / `FocuserManager` this
-    /// constructor does **not** take a `Config` — the only per-call
-    /// configuration is the transport factory itself, which already owns
-    /// the port path / baud rate / timeout it was built from.
+    /// constructor does **not** take a `Config` — the transport factory
+    /// already owns the port path / baud rate / timeout it was built from,
+    /// and `port` is only the name a start that fails reports.
     ///
     /// The sync offset starts at zero and lives in memory only; the
     /// binary builds its manager with [`Self::with_sync_record`].
-    pub fn new(factory: Arc<dyn TransportFactory>) -> Arc<Self> {
+    pub fn new(factory: Arc<dyn TransportFactory>, port: impl Into<String>) -> Arc<Self> {
         Self::build(
             factory,
+            port.into(),
             None,
             SyncOffset::ZERO,
             Arc::new(sync_record::write),
         )
     }
 
-    /// Build a manager around `factory` whose sync offset is kept in the
-    /// record at `path`, starting from the offset the record holds.
+    /// Build a manager around `factory`, which opens `port`, whose sync
+    /// offset is kept in the record at `path`, starting from the offset the
+    /// record holds.
     ///
     /// No record means no `Sync` yet, and a record that cannot be read
     /// starts the offset at zero with a `warn!`, the record left for the
-    /// next `Sync` to replace (design doc §The sync-offset record).
-    pub async fn with_sync_record(factory: Arc<dyn TransportFactory>, path: PathBuf) -> Arc<Self> {
+    /// next `Sync` to replace (design doc §The sync-offset record). The
+    /// record is a file beside the config: reading it puts nothing on the
+    /// wire.
+    pub async fn with_sync_record(
+        factory: Arc<dyn TransportFactory>,
+        port: impl Into<String>,
+        path: PathBuf,
+    ) -> Arc<Self> {
         let read_path = path.clone();
         let read = tokio::task::spawn_blocking(move || sync_record::read(&read_path))
             .await
@@ -125,11 +139,18 @@ impl FalconManager {
                 SyncOffset::ZERO
             }
         };
-        Self::build(factory, Some(path), offset, Arc::new(sync_record::write))
+        Self::build(
+            factory,
+            port.into(),
+            Some(path),
+            offset,
+            Arc::new(sync_record::write),
+        )
     }
 
     fn build(
         factory: Arc<dyn TransportFactory>,
+        port: String,
         sync_record: Option<PathBuf>,
         sync_offset: SyncOffset,
         write_record: RecordWriter,
@@ -160,12 +181,62 @@ impl FalconManager {
             target_position: Mutex::new(None),
             last_limit_detected,
             clients: Mutex::new(0),
+            port,
         })
     }
 
-    /// Access the shared transport: the server starts and shuts it down.
+    /// Access the shared transport: the server shuts it down.
     pub const fn transport(&self) -> &Arc<SharedTransport<FalconCodec>> {
         &self.transport
+    }
+
+    /// Start the transport at service startup: open the port and run the
+    /// handshake, and spawn the reconnect supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves both devices as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The Falcon may be off or unplugged whenever its rig is idle, and a
+    /// service that exited here would be restarted every few seconds until
+    /// it answered, which no restart brings.
+    pub async fn start(&self) {
+        if let Err(e) = self.transport.start().await {
+            let error = FalconRotatorError::from(e);
+            warn!(
+                port = %self.port,
+                %error,
+                "the Falcon did not start; serving it as not connected until a client connects"
+            );
+        }
+    }
+
+    /// Make the transport ready for a device's `Connected = true`: run the
+    /// start on a transport no start has published, and refuse while the
+    /// supervisor recovers a lost Falcon. Each device calls it before it
+    /// takes a session.
+    ///
+    /// The start at startup fails while the Falcon is absent, so a connect
+    /// runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose supervisor
+    /// owns the recovery of a lost Falcon. The start is the one the service
+    /// runs at startup: the handshake, which moves nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`FalconRotatorError::Unavailable`], naming the port, with the
+    /// start's own error when the start fails (the transport stays
+    /// unstarted for the next connect), or with `transport is reconnecting`
+    /// while the supervisor recovers the Falcon.
+    pub async fn ensure_serving(&self) -> Result<()> {
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = FalconRotatorError::from(e);
+            debug!(port = %self.port, error = %source, "refusing a connect to the Falcon");
+            FalconRotatorError::Unavailable {
+                port: self.port.clone(),
+                source: Box::new(source),
+            }
+        })
     }
 
     /// Take a session for a device's client, and count the client.
@@ -220,9 +291,9 @@ impl FalconManager {
     ///
     /// Logs `warn!` exactly once on the `None → true` or
     /// `Some(false) → true` transition of `FA.limit_detect`. The handshake
-    /// — at service start and on every reconnect — initialises the state
-    /// to `None`, so a fresh connection whose very first observation
-    /// reports `limit_detect = 1` still surfaces the warning.
+    /// — at every start and on every reconnect — initialises the state to
+    /// `None`, so a fresh connection whose very first observation reports
+    /// `limit_detect = 1` still surfaces the warning.
     ///
     /// # Errors
     ///
@@ -472,8 +543,11 @@ impl std::fmt::Debug for FalconManager {
     }
 }
 
-/// Handshake, run on every open of the port — at service start and on
-/// each reconnect: `F#` → `FV` → `DR:0` → `FA` → `VS`.
+/// Handshake, run on every open of the port — at the start, which runs at
+/// service startup or, when the Falcon was absent then, at a client's
+/// connect, and on each reconnect: `F#` → `FV` → `DR:0` → `FA` → `VS`.
+/// Reads, and `DR:0`, which only stops a de-rotation: nothing here moves
+/// the rotator.
 ///
 /// The `FA` and `VS` reads are smoke tests — we just want to confirm
 /// the wire format is honoured and that the device responds, so the
@@ -582,9 +656,9 @@ mod edge_rule_tests {
 ///
 /// Exercises the handshake + protocol API against the deterministic
 /// [`MockFalconTransportFactory`](crate::mock::MockFalconTransportFactory).
-/// Nothing here calls `start()`, so the transport runs `LazyAcquire`: the
-/// first acquire opens the port and runs the handshake, and the last
-/// release closes it.
+/// Outside the start tests nothing here starts the transport, so it runs
+/// `LazyAcquire`: the first acquire opens the port and runs the handshake,
+/// and the last release closes it.
 /// Race / refcount / rollback invariants are tested once for everyone in
 /// `rusty-photon-shared-transport`'s own test suite — not duplicated here.
 #[cfg(all(test, feature = "mock"))]
@@ -594,9 +668,12 @@ mod mock_tests {
     use super::*;
     use crate::mock::MockFalconTransportFactory;
 
+    /// The port the manager under test names; the mock opens no port.
+    const PORT: &str = "/dev/mock";
+
     fn make_manager() -> (Arc<FalconManager>, Arc<MockFalconTransportFactory>) {
         let factory = Arc::new(MockFalconTransportFactory::default());
-        let manager = FalconManager::new(Arc::<MockFalconTransportFactory>::clone(&factory));
+        let manager = FalconManager::new(Arc::<MockFalconTransportFactory>::clone(&factory), PORT);
         (manager, factory)
     }
 
@@ -697,6 +774,85 @@ mod mock_tests {
         manager.release(second).await.unwrap();
     }
 
+    // ---- the start at startup and at a connect ---------------------------
+
+    /// A manager over a mock Falcon powered by a file in `dir` that is
+    /// never written: the Falcon stays unpowered.
+    fn manager_unpowered_in(
+        dir: &tempfile::TempDir,
+    ) -> (Arc<FalconManager>, Arc<MockFalconTransportFactory>) {
+        let power = dir.path().join("power");
+        let factory = Arc::new(MockFalconTransportFactory::default().with_power_file(power));
+        let manager = FalconManager::new(Arc::<MockFalconTransportFactory>::clone(&factory), PORT);
+        (manager, factory)
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_transport_unstarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, factory) = manager_unpowered_in(&dir);
+
+        manager.start().await;
+
+        assert!(!manager.transport().is_service_lifetime());
+        assert!(!manager.is_available());
+        assert_eq!(factory.command_log().await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_falcon_is_unavailable_naming_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _factory) = manager_unpowered_in(&dir);
+        manager.start().await;
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        let FalconRotatorError::Unavailable { port, source } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, PORT);
+        assert!(
+            matches!(**source, FalconRotatorError::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!manager.transport().is_service_lifetime());
+    }
+
+    /// The start a connect runs is the startup's: the handshake alone, with
+    /// the sync offset read from its record and nothing written for it, and
+    /// a later connect runs no start at all. Nothing on the wire moves the
+    /// rotator (no `MD`/`MS`), syncs its counter (no `SD`) or writes its
+    /// EEPROM (no `FN`).
+    #[tokio::test]
+    async fn a_connect_once_the_falcon_is_present_runs_only_the_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("config.sync-offset.json");
+        crate::sync_record::write(&record, SyncOffset::new(254.2)).unwrap();
+        let power = dir.path().join("power");
+        let factory = Arc::new(MockFalconTransportFactory::default().with_power_file(&power));
+        let manager = FalconManager::with_sync_record(
+            Arc::<MockFalconTransportFactory>::clone(&factory),
+            PORT,
+            record,
+        )
+        .await;
+        manager.start().await;
+        std::fs::write(&power, "").unwrap();
+
+        manager.ensure_serving().await.unwrap();
+        manager.ensure_serving().await.unwrap();
+
+        assert!(manager.transport().is_service_lifetime());
+        assert!(manager.is_available());
+        assert_eq!(
+            factory.command_log().await,
+            vec!["F#", "FV", "DR:0", "FA", "VS"],
+            "the connect's start is the handshake, run once"
+        );
+        assert!((manager.sync_offset().await.value() - 254.2).abs() < 1e-9);
+        manager.transport().shutdown().await.unwrap();
+    }
+
     // ---- the sync-offset record -------------------------------------------
 
     #[tokio::test]
@@ -706,6 +862,7 @@ mod mock_tests {
         let factory = Arc::new(MockFalconTransportFactory::default());
         let manager = FalconManager::with_sync_record(
             Arc::<MockFalconTransportFactory>::clone(&factory),
+            PORT,
             path.clone(),
         )
         .await;
@@ -751,6 +908,7 @@ mod mock_tests {
         let factory = Arc::new(MockFalconTransportFactory::default());
         let manager = FalconManager::build(
             Arc::<MockFalconTransportFactory>::clone(&factory),
+            PORT.to_string(),
             Some(path.clone()),
             SyncOffset::ZERO,
             writer,
@@ -834,6 +992,7 @@ mod mock_tests {
         let factory = Arc::new(MockFalconTransportFactory::default());
         let manager = FalconManager::with_sync_record(
             Arc::<MockFalconTransportFactory>::clone(&factory),
+            PORT,
             path,
         )
         .await;
@@ -856,9 +1015,12 @@ mod mock_tests {
         let path = dir.path().join("config.sync-offset.json");
         crate::sync_record::write(&path, SyncOffset::new(254.2)).unwrap();
 
-        let manager =
-            FalconManager::with_sync_record(Arc::new(MockFalconTransportFactory::default()), path)
-                .await;
+        let manager = FalconManager::with_sync_record(
+            Arc::new(MockFalconTransportFactory::default()),
+            PORT,
+            path,
+        )
+        .await;
 
         assert!((manager.sync_offset().await.value() - 254.2).abs() < 1e-9);
     }
@@ -871,6 +1033,7 @@ mod mock_tests {
 
         let manager = FalconManager::with_sync_record(
             Arc::new(MockFalconTransportFactory::default()),
+            PORT,
             path.clone(),
         )
         .await;
@@ -1131,7 +1294,7 @@ mod mock_tests {
         Arc<FailingFactory<MockFalconTransportFactory>>,
     ) {
         let factory = Arc::new(FailingFactory::new(MockFalconTransportFactory::default()));
-        let manager = FalconManager::new(Arc::<FailingFactory<_>>::clone(&factory));
+        let manager = FalconManager::new(Arc::<FailingFactory<_>>::clone(&factory), PORT);
         (manager, factory)
     }
 

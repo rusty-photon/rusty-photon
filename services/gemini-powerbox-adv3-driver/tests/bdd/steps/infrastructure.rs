@@ -75,8 +75,8 @@ pub struct StartOutcome {
 }
 
 /// A start that has not exited is given this long before it is killed and
-/// reported as not having exited: a refusal takes at most the handshake's
-/// one 2 s identity retry.
+/// reported as not having exited: a refused configuration ends the service
+/// before it opens the port.
 const EXIT_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The service binary: what Bazel hands the test, or what Cargo built next
@@ -111,8 +111,8 @@ pub async fn write_config(prefix: &str, config: &serde_json::Value) -> String {
 }
 
 /// Start the service with `config` and `envs` and wait for it to exit,
-/// collecting its stderr. For the scenarios in which the handshake refuses
-/// the hub: the service then exits before it binds, which
+/// collecting its stderr. For the scenarios in which the configuration is
+/// refused: the service then exits before it binds, which
 /// [`ServiceHandle`] reports as a failure without the words the operator
 /// was given. A service that is still running at the deadline is killed.
 pub async fn run_to_exit(config: &serde_json::Value, envs: &[(&str, &str)]) -> StartOutcome {

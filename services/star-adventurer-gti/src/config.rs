@@ -1280,8 +1280,9 @@ where
 }
 
 /// Platform-dependent default serial port. Both values are placeholders the
-/// operator replaces with the real device path: the driver restart-loops
-/// until then, on Windows (`COM3`) exactly as on Unix (`/dev/ttyACM0`).
+/// operator replaces with the real device path: until then the driver
+/// serves the mount as not connected, and a connect answers `NOT_CONNECTED` naming
+/// the port, on Windows (`COM3`) exactly as on Unix (`/dev/ttyACM0`).
 #[cfg(windows)]
 const DEFAULT_SERIAL_PORT: &str = "COM3";
 #[cfg(not(windows))]

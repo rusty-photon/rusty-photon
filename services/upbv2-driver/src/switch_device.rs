@@ -330,18 +330,16 @@ impl Device for Upbv2SwitchDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the UPBv2 absent then), and refuses while the supervisor
+            // recovers a lost UPBv2, so a connect that succeeds is one that
+            // reads back as connected.
+            self.manager.ensure_serving().await?;
         }
-        // Connecting actuates nothing (tenet 3): `acquire()` joins the
-        // conduit `start()` opened and handshook, or, as the first session on
-        // a transport nothing started, opens the conduit and runs that
-        // read-only handshake (`P#` / `PV` / `PA` / `PC` / `PS`).
+        // Connecting actuates nothing (tenet 3): the start `ensure_serving`
+        // runs, if any, sends only the read-only handshake (`P#` / `PV` /
+        // `PA` / `PC` / `PS`), and `acquire()` joins the conduit that start
+        // opened and handshook.
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
             (true, false) => {
@@ -800,7 +798,7 @@ mod tests {
     }
 
     /// Factory whose `open()` always fails, to exercise the
-    /// `set_connected(true)` acquire-failure mapping into ASCOM errors.
+    /// `set_connected(true)` start-failure mapping into ASCOM errors.
     struct FailingUpbv2Factory;
 
     #[async_trait]
@@ -922,17 +920,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_connected_acquire_failure_maps_to_invalid_operation() {
-        // open() returns TransportError::Open, which propagates as a
-        // connection failure and falls to the error enum's catch-all
-        // classification, INVALID_OPERATION.
+    async fn set_connected_start_failure_maps_to_not_connected() {
+        // The connect runs the start, whose open() returns
+        // TransportError::Open; the manager wraps it in
+        // Upbv2Error::Unavailable -> NOT_CONNECTED.
         let factory = Arc::new(FailingUpbv2Factory);
         let config = Config::default();
         let manager = Upbv2Manager::new(&config, factory);
         let device = Upbv2SwitchDevice::new(config.switch, manager);
 
         let err = device.set_connected(true).await.unwrap_err();
-        assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
         assert!(
             err.message.contains("mock factory error"),
             "expected message to carry the underlying io error, got: {}",
@@ -1463,6 +1461,35 @@ mod tests {
     fn bool_value_maps_to_the_ascom_endpoints() {
         assert_value(bool_value(true), 1.0);
         assert_value(bool_value(false), 0.0);
+    }
+
+    /// A `UPBv2` absent when the service started is served not connected: a
+    /// connect is refused as not connected naming the port, and a connect
+    /// once it is present connects.
+    #[tokio::test]
+    async fn a_upbv2_absent_at_start_connects_at_a_connect_once_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let config = Config::default();
+        let factory = crate::mock::MockUpbv2TransportFactory::default().with_power_file(&power);
+        let manager = Upbv2Manager::new(&config, Arc::new(factory));
+        manager.start().await;
+        let device = Upbv2SwitchDevice::new(config.switch, Arc::clone(&manager));
+        assert!(!device.connected().await.unwrap());
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+        assert!(
+            err.message.contains(&config.serial.port),
+            "the refusal names the port: {err}"
+        );
+        assert!(!device.connected().await.unwrap());
+
+        std::fs::write(&power, "").unwrap();
+        device.set_connected(true).await.unwrap();
+        assert!(device.connected().await.unwrap());
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
     }
 
     /// A connect while the transport reconnects is refused, so it never

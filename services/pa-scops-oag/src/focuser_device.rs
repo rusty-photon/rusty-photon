@@ -105,13 +105,11 @@ impl Device for ScopsFocuserDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the Scops OAG absent then), and refuses while the supervisor
+            // recovers a lost Scops OAG, so a connect that succeeds is one
+            // that reads back as connected.
+            self.manager.ensure_serving().await?;
         }
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
@@ -352,6 +350,72 @@ mod tests {
         let device = make_device();
         let response = device.setup_request(get_request()).await;
         assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    /// A device over a mock Scops OAG that was unpowered when the service
+    /// started, so the boot start failed, and the power file that powers it.
+    async fn device_absent_at_start(
+        dir: &tempfile::TempDir,
+    ) -> (ScopsFocuserDevice, Arc<FocuserManager>, std::path::PathBuf) {
+        let power = dir.path().join("power");
+        let config = Config::default();
+        let factory = MockScopsTransportFactory::default().with_power_file(&power);
+        let manager = FocuserManager::new(&config, Arc::new(factory));
+        manager.start().await;
+        let device = ScopsFocuserDevice::new(config.focuser, Arc::clone(&manager));
+        (device, manager, power)
+    }
+
+    /// A Scops OAG absent when the service started is served not connected:
+    /// a connect is refused as not connected naming the port, and a connect
+    /// once it is present connects.
+    #[tokio::test]
+    async fn a_scops_oag_absent_at_start_connects_at_a_connect_once_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let (device, manager, power) = device_absent_at_start(&dir).await;
+        assert!(!device.connected().await.unwrap());
+
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+        assert!(
+            err.message.contains(&Config::default().serial.port),
+            "the refusal names the port: {err}"
+        );
+        assert!(!device.connected().await.unwrap());
+
+        std::fs::write(&power, "").unwrap();
+        device.set_connected(true).await.unwrap();
+        assert!(device.connected().await.unwrap());
+        assert_eq!(device.position().await.unwrap(), 0);
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
+    }
+
+    /// Every member that needs the Scops OAG answers `NOT_CONNECTED` while a
+    /// boot start that failed leaves the transport unstarted: `Halt` and
+    /// `Move` send nothing, and the reads serve nothing from a cache no
+    /// handshake has filled.
+    #[tokio::test]
+    async fn a_scops_oag_absent_at_start_answers_every_device_member_as_not_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (device, _manager, _power) = device_absent_at_start(&dir).await;
+
+        assert_eq!(
+            device.position().await.unwrap_err().code,
+            ASCOMErrorCode::NOT_CONNECTED
+        );
+        assert_eq!(
+            device.is_moving().await.unwrap_err().code,
+            ASCOMErrorCode::NOT_CONNECTED
+        );
+        assert_eq!(
+            device.halt().await.unwrap_err().code,
+            ASCOMErrorCode::NOT_CONNECTED
+        );
+        assert_eq!(
+            device.move_(100).await.unwrap_err().code,
+            ASCOMErrorCode::NOT_CONNECTED
+        );
     }
 
     /// A connect while the transport reconnects is refused, so it never

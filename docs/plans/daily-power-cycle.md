@@ -104,14 +104,15 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
 - **The serial drivers run an eager startup handshake** before binding
   their listener: `dsd-fp2`, `ppba-driver`, `upbv2-driver`,
   `gemini-powerbox-adv3-driver`, `qhy-focuser`, `pa-falcon-rotator`,
-  `pa-scops-oag` and `star-adventurer-gti`. In all but `dsd-fp2`, a port
-  that is absent, or a device that does not answer, fails the start, and a
-  reload with the device absent ends the process. The units restart on
-  failure every 5 s with no start limit, so a boot or an upgrade while a
-  device is off loops until the device has power (rig2, 2026-09-06: 608
-  starts in 69 minutes). `dsd-fp2` serves its panel as not connected when
-  its start fails, and runs the start again at a client's
-  `Connected = true` ([its design doc](../services/dsd-fp2.md#connection-lifecycle)). Once
+  `pa-scops-oag` and `star-adventurer-gti`. A port that is absent, or a
+  device that does not answer, is logged and the device served as not
+  connected, at a start and at a reload alike, and a client's
+  `Connected = true` runs the start again
+  ([rusty-photon-shared-transport](../crates/rusty-photon-shared-transport.md#the-device-side)).
+  Nothing retries before that connect. A service that failed its start
+  instead would restart every 5 s with no start limit, all day while its
+  device is off (rig2, 2026-09-06: 608 starts in 69 minutes). `ap-mount`
+  still fails its start on a controller that does not answer. Once
   running, the shared transport's supervisor retries a lost link every 5 s
   and never gives up. It warns once when the link is lost, logs each failed
   retry at `debug!`, and logs at `INFO` when the link comes back. The
@@ -194,6 +195,17 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
      instead of failing their start. All of it handled a device that is off
      at start, which the rule removes, and for QHY on Windows the binding
      would still have depended on the SDK's arrival listener.
+   - **Amended 2026-12-11: the serial drivers serve an absent device as not
+     connected.** Every serial driver but `ap-mount` (`dsd-fp2` from
+     2026-12-01) logs a start that fails, serves its device as not
+     connected, and runs the start again at a client's connect; nothing
+     retries before that connect, and a device lost after a good start is
+     still the supervisor's to recover (decision 4). A serial device off at
+     start no longer restart-loops its service, and a wrong or misconfigured
+     port shows as a connect refused `NOT_CONNECTED` naming the port and the
+     cause rather than as decision 4's restart loop. The rule still holds
+     for the cameras and for `ap-mount`
+     ([#2145](https://github.com/rusty-photon/rusty-photon/issues/2145)).
 
 3. **No device's session crosses a power cut** (settled 2026-11-04).
    Before an output is switched off, every device on it is disconnected

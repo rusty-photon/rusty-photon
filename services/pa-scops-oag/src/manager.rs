@@ -86,6 +86,8 @@ impl Drop for MoveInFlight {
 pub struct FocuserManager {
     transport: Arc<SharedTransport<ScopsCodec>>,
     cached_state: Arc<RwLock<CachedState>>,
+    /// The configured serial port, which a start that fails names.
+    port: String,
 }
 
 impl FocuserManager {
@@ -96,6 +98,55 @@ impl FocuserManager {
         Arc::new(Self {
             transport,
             cached_state,
+            port: config.serial.port.clone(),
+        })
+    }
+
+    /// Start the transport at service startup: open the port, run the
+    /// handshake, and spawn the poll and the reconnect supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves the focuser as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The Scops OAG may be off whenever its rig is idle, and a service that
+    /// exited here would be restarted every few seconds until it answered,
+    /// which no restart brings.
+    pub async fn start(&self) {
+        if let Err(e) = self.transport.start().await {
+            let error = ScopsOagError::from(e);
+            warn!(
+                port = %self.port,
+                %error,
+                "the Scops OAG did not start; serving it as not connected until a client connects"
+            );
+        }
+    }
+
+    /// Make the transport ready for the focuser's `Connected = true`: run
+    /// the start on a transport no start has published, and refuse while
+    /// the supervisor recovers a lost Scops OAG. The device calls it before
+    /// it takes a session.
+    ///
+    /// The start at startup fails while the Scops OAG is absent, so a
+    /// connect runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose supervisor
+    /// owns the recovery of a lost Scops OAG.
+    ///
+    /// # Errors
+    ///
+    /// [`ScopsOagError::Unavailable`], naming the port, with the start's own
+    /// error when the start fails (the transport stays unstarted for the
+    /// next connect), or with `transport is reconnecting` while the
+    /// supervisor recovers the Scops OAG.
+    pub async fn ensure_serving(&self) -> Result<()> {
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = ScopsOagError::from(e);
+            debug!(port = %self.port, error = %source, "refusing a connect to the Scops OAG");
+            ScopsOagError::Unavailable {
+                port: self.port.clone(),
+                source: Box::new(source),
+            }
         })
     }
 
@@ -382,6 +433,64 @@ mod tests {
     fn make_manager() -> Arc<FocuserManager> {
         let factory = Arc::new(MockScopsTransportFactory::default());
         FocuserManager::new(&Config::default(), factory)
+    }
+
+    /// A manager over a mock Scops OAG powered by a file in `dir`, which
+    /// does not exist yet: the Scops OAG starts unpowered.
+    fn manager_unpowered_in(dir: &tempfile::TempDir) -> (Arc<FocuserManager>, std::path::PathBuf) {
+        let power = dir.path().join("power");
+        let factory = MockScopsTransportFactory::default().with_power_file(&power);
+        (
+            FocuserManager::new(&Config::default(), Arc::new(factory)),
+            power,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_transport_unstarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+
+        manager.start().await;
+
+        assert!(!manager.transport().is_service_lifetime());
+        assert!(!manager.is_available());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_scops_oag_is_unavailable_naming_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+        manager.start().await;
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        let ScopsOagError::Unavailable { port, source } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, &Config::default().serial.port);
+        assert!(
+            matches!(**source, ScopsOagError::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!manager.transport().is_service_lifetime());
+    }
+
+    #[tokio::test]
+    async fn a_connect_once_the_scops_oag_is_present_starts_the_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, power) = manager_unpowered_in(&dir);
+        manager.start().await;
+        std::fs::write(&power, "").unwrap();
+
+        manager.ensure_serving().await.unwrap();
+
+        assert!(manager.transport().is_service_lifetime());
+        assert!(manager.is_available());
+        let state = manager.get_cached_state().await;
+        assert_eq!(state.firmware_version.as_deref(), Some("1.2"));
+        assert_eq!(state.position, Some(0));
+        manager.transport().shutdown().await.unwrap();
     }
 
     #[tokio::test]

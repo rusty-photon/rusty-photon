@@ -4,7 +4,7 @@
 //! - "Given a running Gemini hub server"
 //! - "Given a running Gemini hub server with <preset> and the switch connected"
 //! - "When I connect/disconnect the switch/OC device"
-//! - "When I try to start a Gemini hub server with <preset>"
+//! - "When I try to start the configured Gemini hub server"
 //! - "Then the server refuses to start" / "the refusal names ..."
 //! - "Then the last operation should have failed"
 //! - "Then the last error code should be {word}"
@@ -27,6 +27,33 @@ const ENV_IDENTITY: &str = "GEMINI_MOCK_IDENTITY";
 async fn a_running_gemini_server(world: &mut GeminiWorld) {
     world.config = default_test_config();
     world.start_gemini().await;
+}
+
+#[given("a running Gemini hub server whose hub is unpowered")]
+async fn a_running_gemini_server_whose_hub_is_unpowered(world: &mut GeminiWorld) {
+    world.config = default_test_config();
+    world.start_gemini_unpowered().await;
+}
+
+/// A server whose simulated hub was preset to something the handshake
+/// refuses, its devices left as the start left them. The phrases are
+/// resolved in `switch_control_steps::preset_env`.
+#[given(regex = r"^a running Gemini hub server whose hub has (.+)$")]
+async fn running_server_whose_hub_has(world: &mut GeminiWorld, preset: String) {
+    let envs = preset_env(&preset);
+    let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    world.config = default_test_config();
+    world.start_gemini_with_env(&envs).await;
+}
+
+/// A server whose hub answers `>H#` with `identity` — `*H<identity>#`, or
+/// the text verbatim when it starts with `raw:`.
+#[given(expr = "a running Gemini hub server whose identity reply is {string}")]
+async fn running_server_whose_identity_reply_is(world: &mut GeminiWorld, identity: String) {
+    world.config = default_test_config();
+    world
+        .start_gemini_with_env(&[(ENV_IDENTITY, identity.as_str())])
+        .await;
 }
 
 /// A server whose simulated hub was preset before it started — a firmware,
@@ -87,6 +114,11 @@ async fn try_connect_oc_device(world: &mut GeminiWorld) {
     world.capture_result(result);
 }
 
+#[when("the hub is powered")]
+fn the_hub_is_powered(world: &mut GeminiWorld) {
+    world.power_hub();
+}
+
 #[when(expr = "I cycle the switch device connection {int} times")]
 async fn cycle_switch_device_connection(world: &mut GeminiWorld, count: i32) {
     let switch = world.switch_ref();
@@ -102,23 +134,6 @@ async fn cycle_switch_device_connection(world: &mut GeminiWorld, count: i32) {
             "switch should be disconnected during cycle"
         );
     }
-}
-
-/// Start a server whose hub was preset to something the handshake refuses,
-/// and keep how the start ended.
-#[when(regex = r"^I try to start a Gemini hub server with (.+)$")]
-async fn try_start_with_preset(world: &mut GeminiWorld, preset: String) {
-    let envs = preset_env(&preset);
-    let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    world.start_outcome = Some(run_to_exit(&default_test_config(), &envs).await);
-}
-
-/// Start a server whose hub answers `>H#` with `identity` — `*H<identity>#`,
-/// or the text verbatim when it starts with `raw:`.
-#[when(expr = "I try to start a Gemini hub server whose identity reply is {string}")]
-async fn try_start_with_identity(world: &mut GeminiWorld, identity: String) {
-    world.start_outcome =
-        Some(run_to_exit(&default_test_config(), &[(ENV_IDENTITY, identity.as_str())]).await);
 }
 
 /// Start a server with the config the Given steps built, expecting the

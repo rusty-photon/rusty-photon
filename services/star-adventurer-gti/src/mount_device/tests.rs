@@ -215,6 +215,159 @@ async fn a_connect_while_the_link_reconnects_is_refused_and_the_held_session_com
     manager.transport().shutdown().await.unwrap();
 }
 
+/// A device configured with `cfg` over a mock mount powered by a file in
+/// `dir`, which does not exist yet, whose manager has run the start at
+/// service startup: the start failed, and the transport is unstarted.
+/// `cfg` is written to the config file the device reads at a connect.
+/// Answers the device, the power file and the mock's state.
+async fn device_absent_at_start(
+    dir: &tempfile::TempDir,
+    mut cfg: Config,
+) -> (
+    MountDevice,
+    PathBuf,
+    Arc<tokio::sync::Mutex<MockMountState>>,
+) {
+    let power = dir.path().join("power");
+    let factory = CapturingMockFactory::new().with_power_file(&power);
+    let mock = Arc::clone(&factory.state);
+    cfg.mount.cw_exclusion_zone = CwExclusionZone::Disabled;
+    cfg.mount.min_altitude_degrees = MinAltitudeDegrees::new(-90.0);
+    let config_path = dir.path().join("config.json");
+    std::fs::write(&config_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    let manager = MountManager::new(&cfg, Arc::new(factory));
+    manager.start().await;
+    let d = MountDevice::with_config_file_path(cfg.mount, manager, Some(config_path));
+    (d, power, mock)
+}
+
+/// A mount absent when the service started is served not connected: a
+/// connect is refused as not connected naming the port, and a connect
+/// once it is present starts the transport and connects.
+#[tokio::test]
+async fn a_mount_absent_at_start_connects_at_a_connect_once_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, power, _mock) = device_absent_at_start(&dir, base_config()).await;
+    assert!(!d.connected().await.unwrap());
+
+    let err = d.set_connected(true).await.unwrap_err();
+    assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+    let port = base_config().transport.port_label();
+    assert!(
+        err.message.contains(&port),
+        "the refusal names {port}: {err}"
+    );
+    assert!(!d.connected().await.unwrap());
+
+    std::fs::write(&power, "").unwrap();
+    d.set_connected(true).await.unwrap();
+    assert!(d.connected().await.unwrap());
+    assert!(d.manager.transport().is_service_lifetime());
+    d.set_connected(false).await.unwrap();
+    d.manager.transport().shutdown().await.unwrap();
+}
+
+/// The post-acquire work runs on the start a connect has just run as it
+/// does on the startup's: a fresh controller first powered after the
+/// service started is seeded at the configured power-up pose.
+#[tokio::test]
+async fn a_mount_absent_at_start_is_seeded_at_its_power_up_pose_by_the_connect_that_starts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = base_config();
+    cfg.mount.unpark_from_ap_position = ApPark::ApPark3;
+    let (d, power, mock) = device_absent_at_start(&dir, cfg).await;
+    std::fs::write(&power, "").unwrap();
+
+    d.set_connected(true).await.unwrap();
+
+    let s = mock.lock().await;
+    assert_eq!(
+        (s.ra.position_ticks, s.dec.position_ticks),
+        (-907_200, 725_760),
+        "the encoders hold ap_park_3's ticks"
+    );
+    let writes = s
+        .command_log
+        .iter()
+        .filter(|c| c.starts_with(b":E"))
+        .count();
+    assert_eq!(writes, 2, "one seed, :E1 and :E2: {:?}", s.command_log);
+    drop(s);
+    assert!(d.manager.power().position_known());
+    d.set_connected(false).await.unwrap();
+    d.manager.transport().shutdown().await.unwrap();
+}
+
+/// On a transport no start has published, every member that needs the
+/// mount answers `NOT_CONNECTED`, promptly and without a frame on the
+/// wire, and the driver-state reads answer as for any disconnected
+/// device.
+#[tokio::test]
+async fn every_member_answers_as_disconnected_on_a_transport_that_never_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _power, mock) = device_absent_at_start(&dir, base_config()).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let refusals: Vec<(&str, ASCOMError)> = vec![
+            ("RightAscension", d.right_ascension().await.unwrap_err()),
+            ("Declination", d.declination().await.unwrap_err()),
+            ("Azimuth", d.azimuth().await.unwrap_err()),
+            ("Altitude", d.altitude().await.unwrap_err()),
+            ("SideOfPier", d.side_of_pier().await.unwrap_err()),
+            (
+                "DestinationSideOfPier",
+                d.destination_side_of_pier(6.0, 30.0).await.unwrap_err(),
+            ),
+            ("Tracking = true", d.set_tracking(true).await.unwrap_err()),
+            ("Tracking = false", d.set_tracking(false).await.unwrap_err()),
+            (
+                "SlewToCoordinatesAsync",
+                d.slew_to_coordinates_async(6.0, 30.0).await.unwrap_err(),
+            ),
+            (
+                "SlewToCoordinates",
+                d.slew_to_coordinates(6.0, 30.0).await.unwrap_err(),
+            ),
+            (
+                "SyncToCoordinates",
+                d.sync_to_coordinates(6.0, 30.0).await.unwrap_err(),
+            ),
+            ("Park", d.park().await.unwrap_err()),
+            ("SetPark", d.set_park().await.unwrap_err()),
+            ("AbortSlew", d.abort_slew().await.unwrap_err()),
+            (
+                "SetSideOfPier",
+                d.set_side_of_pier(PierSide::East).await.unwrap_err(),
+            ),
+            (
+                "PulseGuide",
+                d.pulse_guide(GuideDirection::North, Duration::from_millis(100))
+                    .await
+                    .unwrap_err(),
+            ),
+            (
+                "ParkMatchesPowerUpPose",
+                d.action("ParkMatchesPowerUpPose".to_string(), String::new())
+                    .await
+                    .unwrap_err(),
+            ),
+        ];
+        for (member, err) in refusals {
+            assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{member}: {err}");
+        }
+        assert!(!d.connected().await.unwrap());
+        assert!(!d.slewing().await.unwrap());
+        assert!(!d.tracking().await.unwrap());
+        assert!(!d.at_park().await.unwrap());
+        assert!(!d.is_pulse_guiding().await.unwrap());
+    })
+    .await
+    .expect("every member answers promptly");
+    assert!(
+        mock.lock().await.command_log.is_empty(),
+        "nothing reaches the wire of a mount that never started"
+    );
+}
+
 /// Build a device with the CW exclusion zone enabled and the given
 /// tracking-guard margin, then establish a session **directly** (not via
 /// `set_connected`, so the background guard task isn't spawned — these
@@ -2512,6 +2665,7 @@ fn lifecycle(mock: &Arc<tokio::sync::Mutex<MockMountState>>, config_path: &Path)
     std::fs::write(config_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
     let factory = CapturingMockFactory {
         state: Arc::clone(mock),
+        power_file: None,
     };
     let manager = MountManager::with_config_file_path(&cfg, Arc::new(factory), Some(config_path));
     MountDevice::with_config_file_path(cfg.mount, manager, Some(config_path.to_path_buf()))
@@ -2539,20 +2693,23 @@ async fn wait_for_record(d: &MountDevice, accept: impl Fn(&ReadRecord) -> bool) 
 /// after a cut no failed request dates, so its handshake writes the last
 /// position back and holds the power-up check. The device was connected
 /// before the cut and left the record at rest wherever `rest_at` put the
-/// mount. Answers the record the cut left.
+/// mount. The transport is shut down across the cut, so nothing polls
+/// the mount and no failed request dates it, and started again after it,
+/// which runs the handshake that finds the restart. Answers the record
+/// the cut left.
 async fn restart_with_no_client_connected(
     first: &MountDevice,
     mock: &Arc<tokio::sync::Mutex<MockMountState>>,
 ) -> ReadRecord {
     first.set_connected(false).await.unwrap();
+    first.manager.transport().shutdown().await.unwrap();
     {
         let mut s = mock.lock().await;
         s.power_off();
         s.power_on();
     }
-    let session = first.manager.transport().acquire().await.unwrap();
-    session.close().await.unwrap();
-    first
+    first.manager.transport().start().await.unwrap();
+    let record = first
         .manager
         .power()
         .record()
@@ -2560,7 +2717,9 @@ async fn restart_with_no_client_connected(
         .lock()
         .await
         .read()
-        .await
+        .await;
+    first.manager.transport().shutdown().await.unwrap();
+    record
 }
 
 #[tokio::test]
@@ -2690,6 +2849,7 @@ async fn a_power_up_check_announced_before_the_transport_serves_runs_once_it_ser
     std::fs::write(&config_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
     let factory = CapturingMockFactory {
         state: Arc::clone(&mock),
+        power_file: None,
     };
     let manager =
         MountManager::with_config_file_path(&cfg, Arc::new(factory), Some(config_path.as_path()));
@@ -2896,8 +3056,8 @@ async fn set_connected_rolls_back_transport_when_park_load_fails() {
     // A connect whose transport acquire succeeds but whose
     // connect-time config read fails must close the session it
     // acquired before surfacing the error — otherwise the
-    // transport stays open behind a device that reports itself
-    // disconnected.
+    // transport holds a session behind a device that reports itself
+    // disconnected, and the mount never gets the last-disconnect stop.
     //
     // We trigger the failure path by handing `MountDevice` a
     // `config_file_path` that points to a non-existent file:
@@ -2905,22 +3065,28 @@ async fn set_connected_rolls_back_transport_when_park_load_fails() {
     // `read_connect_fields` will fail with a missing-file error.
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("does_not_exist.json");
-    let d = device_with_path(path);
+    let (d, mock) = device_with_path_and_mock(path);
+    d.manager.transport().start().await.unwrap();
+    let mark = mock.lock().await.command_log.len();
 
     let err = d.set_connected(true).await.unwrap_err();
     assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
 
-    // The transport must have been disconnected on rollback.
-    // `is_available()` is the underlying MountManager flag,
-    // which would be `true` if connect succeeded and no rollback
-    // ran. Asserting it false here proves the rollback closed
-    // the session the connect acquired.
-    assert!(
-        !d.manager.is_available(),
-        "transport should be torn down after rollback"
-    );
+    // The transport stays open (the service holds it), so the proof
+    // that the rollback closed the session is the last-disconnect
+    // safety stop the release of the only session sends.
+    let after: Vec<Vec<u8>> = mock.lock().await.command_log[mark..].to_vec();
+    for want in [&b":L1\r"[..], b":L2\r", b":K1\r"] {
+        assert!(
+            after.iter().any(|c| c.as_slice() == want),
+            "the rollback releases the session, so the last-disconnect stop goes out; \
+             frames since the connect: {after:?}"
+        );
+    }
+    assert!(d.session.read().await.is_none());
     // And the user-visible `connected()` getter agrees.
     assert!(!d.connected().await.unwrap());
+    d.manager.transport().shutdown().await.unwrap();
 }
 
 #[tokio::test]

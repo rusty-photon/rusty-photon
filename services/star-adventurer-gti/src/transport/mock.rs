@@ -18,6 +18,7 @@
 #![allow(clippy::expect_used)]
 #![cfg_attr(coverage_nightly, coverage(off))]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -918,6 +919,8 @@ fn err_reply(code: u8) -> Vec<u8> {
 /// device settings survive a reconnect cycle.
 struct MockFrameTransport {
     state: Arc<Mutex<MockMountState>>,
+    /// The factory's power file, read again at every frame sent.
+    power_file: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -927,6 +930,9 @@ impl FrameTransport for MockFrameTransport {
             return Err(TransportError::Framing(format!(
                 "mock received malformed request frame: {bytes:?}"
             )));
+        }
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Io(unpowered));
         }
         let mut state = self.state.lock().await;
         match state.link {
@@ -983,9 +989,14 @@ impl TransportFactory for MockTransportFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
         Ok(Box::new(MockFrameTransport {
             state: Arc::new(Mutex::new(MockMountState::default())),
+            power_file: None,
         }))
     }
 }
+
+/// The environment variable naming the mock binary's power file
+/// ([`CapturingMockFactory::from_env`]).
+pub const POWER_FILE_ENV: &str = "STAR_ADVENTURER_GTI_MOCK_POWER_FILE";
 
 /// [`TransportFactory`] that returns a fresh [`FrameTransport`] backed
 /// by a shared [`MockMountState`] on every open call.
@@ -997,9 +1008,21 @@ impl TransportFactory for MockTransportFactory {
 /// Used by the unit tests that need to assert on the exact wire frames
 /// the driver emitted (e.g. "tracking issues `:G1` then `:I1` then
 /// `:J1` in that order").
+///
+/// With a power file, the simulated controller has power only while that
+/// file exists: while it is absent every `open` fails as an absent port's
+/// does, and every frame sent on a transport already open fails as a port
+/// that has gone does. That is how a test of the spawned binary starts the
+/// service with the mount off. The file gates the link alone and leaves
+/// the controller's state as it is: a controller first powered once the
+/// file appears is the fresh one [`MockMountState::default`] describes,
+/// and a cut that restarts a controller mid-session is
+/// [`MockMountState::power_off`] and [`MockMountState::power_on`].
 #[derive(Debug, Clone, Default)]
 pub struct CapturingMockFactory {
     pub state: Arc<Mutex<MockMountState>>,
+    /// The power file, or `None` for a controller the file never cuts.
+    pub power_file: Option<PathBuf>,
 }
 
 impl CapturingMockFactory {
@@ -1007,11 +1030,48 @@ impl CapturingMockFactory {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The mock binary's factory: powered by the file [`POWER_FILE_ENV`]
+    /// names, or with no power file when the variable is unset. A test of
+    /// the spawned binary has no in-process handle until the service
+    /// binds, so the variable is how it starts the mount unpowered.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            power_file: std::env::var_os(POWER_FILE_ENV).map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
+    /// Power the simulated controller by `file`: opens fail until it
+    /// exists.
+    #[must_use]
+    pub fn with_power_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.power_file = Some(file.into());
+        self
+    }
+}
+
+/// The error an unpowered controller's port gives, or `None` while the
+/// power file exists: always, without one.
+fn unpowered(power_file: Option<&PathBuf>) -> Option<std::io::Error> {
+    power_file.filter(|file| !file.exists()).map(|file| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the simulated mount is unpowered ({} is absent)",
+                file.display()
+            ),
+        )
+    })
 }
 
 #[async_trait]
 impl TransportFactory for CapturingMockFactory {
     async fn open(&self) -> Result<Box<dyn FrameTransport>, TransportError> {
+        if let Some(unpowered) = unpowered(self.power_file.as_ref()) {
+            return Err(TransportError::Open(unpowered));
+        }
         if self.state.lock().await.link == MockLink::Unpowered {
             return Err(TransportError::Open(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -1020,6 +1080,7 @@ impl TransportFactory for CapturingMockFactory {
         }
         Ok(Box::new(MockFrameTransport {
             state: Arc::clone(&self.state),
+            power_file: self.power_file.clone(),
         }))
     }
 }
@@ -1427,6 +1488,38 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0], b":F1\r");
         assert_eq!(log[1], b":F2\r");
+    }
+
+    #[tokio::test]
+    async fn an_unpowered_mount_fails_its_open_as_an_absent_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = CapturingMockFactory::new().with_power_file(&power);
+        let Err(TransportError::Open(e)) = factory.open().await else {
+            panic!("an open of an unpowered mount must fail as an absent port");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+        std::fs::write(&power, "").unwrap();
+        let mut t = factory.open().await.unwrap();
+        assert_eq!(round_trip(&mut t, b":e1\r").await, b"=03300C\r");
+    }
+
+    #[tokio::test]
+    async fn a_mount_that_loses_its_power_file_fails_the_next_frame_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        std::fs::write(&power, "").unwrap();
+        let factory = CapturingMockFactory::new().with_power_file(&power);
+        let mut t = factory.open().await.unwrap();
+
+        std::fs::remove_file(&power).unwrap();
+        let err = t.send_frame(b":e1\r").await.unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)), "got {err:?}");
+        assert!(
+            factory.state.lock().await.command_log.is_empty(),
+            "a frame sent to an unpowered mount never reaches it"
+        );
     }
 
     #[tokio::test]

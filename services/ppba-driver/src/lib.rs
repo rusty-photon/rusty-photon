@@ -172,28 +172,29 @@ impl ServerBuilder {
     }
 
     /// Validate the hardware with the eager startup handshake, register the
-    /// enabled devices, and bind the listener.
+    /// enabled devices, and bind the listener. A PPBA that does not open and
+    /// answer is served as not connected, and a client's connect runs the
+    /// start again ([`PpbaManager::start`]).
     ///
     /// # Errors
     ///
-    /// Returns the transport's
-    /// [`SessionError`](rusty_photon_shared_transport::SessionError) if the
-    /// transport cannot be opened (the configured serial port, unless a
-    /// factory was injected) or the handshake fails, and the I/O error
-    /// if the listener or the opted-in discovery responder cannot be bound (or
-    /// the bound address read) — the already-started transport is shut down
-    /// again before that error is returned.
+    /// Returns the I/O error if the listener or the opted-in discovery
+    /// responder cannot be bound (or the bound address read). The transport
+    /// is shut down again before that error is returned.
     pub async fn build(
         self,
     ) -> std::result::Result<BoundServer, Box<dyn std::error::Error + Send + Sync>> {
         let manager = PpbaManager::new(&self.config, self.factory);
 
-        // Eager hardware validation at startup: opens the port,
-        // runs the handshake, and spawns the reconnect supervisor
-        // before binding the HTTP listener. Handshake failures
-        // bubble up to `main` for a non-zero exit.
+        // Eager hardware validation at startup: opens the port, runs the
+        // handshake, and spawns the reconnect supervisor before binding the
+        // HTTP listener. A failure is logged and the service serves on, both
+        // devices not connected until a client's connect starts the
+        // transport: the PPBA may be off whenever its rig is idle, and
+        // exiting would only have the service manager restart the service
+        // until it answered.
         info!("validating hardware via eager startup handshake");
-        manager.transport().start().await?;
+        manager.start().await;
 
         // All post-start work is fallible (bind / local_addr in
         // particular). Wrap it so a failure runs `transport.shutdown()`

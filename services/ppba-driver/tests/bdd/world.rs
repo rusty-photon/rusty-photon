@@ -11,6 +11,11 @@ use cucumber::World;
 
 use crate::steps::infrastructure::ServiceHandle;
 
+/// The variable naming the mock binary's power file (`ppba_driver::mock`'s
+/// `POWER_FILE_ENV`). The suite links the library without its `mock`
+/// feature, so the name is spelled here.
+const POWER_FILE_ENV: &str = "PPBA_DRIVER_MOCK_POWER_FILE";
+
 #[derive(Debug, Default, World)]
 pub struct PpbaWorld {
     /// Handle to the running ppba-driver process
@@ -56,6 +61,10 @@ pub struct PpbaWorld {
     pub config_file: Option<(std::path::PathBuf, Vec<u8>)>,
     /// Exit status and output of a start the driver refused.
     pub refused_start: Option<std::process::Output>,
+    /// Scratch directory holding the mock PPBA's power file.
+    pub power_dir: Option<tempfile::TempDir>,
+    /// The mock PPBA's power file: powered while it exists.
+    pub power_file: Option<std::path::PathBuf>,
 }
 
 impl bdd_infra::doctor_smoke::DoctorSmokeWorld for PpbaWorld {
@@ -115,6 +124,32 @@ impl PpbaWorld {
             config_path.into(),
         );
         self.adopt(handle).await;
+    }
+
+    /// Start the ppba-driver binary with the current config and its mock
+    /// PPBA unpowered: the power file the binary watches does not exist yet.
+    pub async fn start_ppba_unpowered(&mut self) {
+        let power_dir = tempfile::tempdir().expect("failed to create the power directory");
+        let power_file = power_dir.path().join("power");
+        let config_path = self.write_config().await;
+        let handle = ServiceHandle::start_with_env(
+            env!("CARGO_PKG_NAME"),
+            &["--config", config_path.as_str()],
+            &[(POWER_FILE_ENV, power_file.to_str().unwrap())],
+        )
+        .await;
+        self.power_dir = Some(power_dir);
+        self.power_file = Some(power_file);
+        self.adopt(handle).await;
+    }
+
+    /// Power the mock PPBA a service was started unpowered with.
+    pub fn power_ppba(&self) {
+        let power_file = self
+            .power_file
+            .as_ref()
+            .expect("the service was started with its PPBA unpowered");
+        std::fs::write(power_file, "").expect("failed to write the power file");
     }
 
     /// Start the ppba-driver binary through the TLS + auth fixture, so the

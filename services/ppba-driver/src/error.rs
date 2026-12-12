@@ -25,11 +25,18 @@ rusty_photon_driver::driver_error! {
         SwitchNotWritable(usize),
         #[error("cannot write to switch {0} while auto-dew is enabled. Disable auto-dew (switch 5) first.")]
         AutoDewEnabled(usize),
+        /// A client's connect found the PPBA unavailable: the start it ran
+        /// failed (the port did not open, or the device on it did not
+        /// answer as a PPBA), or the transport is reconnecting to a lost
+        /// PPBA. `source` is the start's own error, or the reconnect.
+        #[error("the PPBA on {port} is unavailable: {source}")]
+        Unavailable { port: String, source: Box<Self> },
     }
     ascom {
         Self::InvalidSwitchId(_) => INVALID_VALUE,
         Self::SwitchNotWritable(_) => NOT_IMPLEMENTED,
         Self::AutoDewEnabled(_) => NOT_IMPLEMENTED,
+        Self::Unavailable { .. } => NOT_CONNECTED,
     }
 }
 
@@ -63,5 +70,27 @@ mod tests {
             err.message,
             "cannot write to switch 3 while auto-dew is enabled. Disable auto-dew (switch 5) first."
         );
+    }
+
+    #[test]
+    fn unavailable_names_the_port_and_the_cause() {
+        let err = PpbaError::Unavailable {
+            port: "COM3".to_string(),
+            source: Box::new(PpbaError::ConnectionFailed("no such file".to_string())),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the PPBA on COM3 is unavailable: connection failed: no such file"
+        );
+    }
+
+    #[test]
+    fn unavailable_is_not_connected() {
+        let err = PpbaError::Unavailable {
+            port: "/dev/ttyUSB0".to_string(),
+            source: Box::new(PpbaError::Timeout("read timed out".to_string())),
+        }
+        .to_ascom_error();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
     }
 }

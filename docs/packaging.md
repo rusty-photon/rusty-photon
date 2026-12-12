@@ -297,18 +297,18 @@ shipped providers up first. It is ordering only, not a requirement — an
 config-gated provider unit with no config file is simply skipped.
 
 **Serial-device drivers** (`ppba-driver`, `upbv2-driver`, `gemini-powerbox-adv3-driver`,
-`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti`, and the
-config-gated `ap-mount`) validate their
-hardware eagerly at startup and exit if the device is missing — by design,
-so a broken device is never advertised on the network. Until the device is
-attached (and its path matches the config), the unit sits in a
-restart-every-5s loop; it comes up by itself once the hardware appears.
-`dsd-fp2` validates its flat panel at startup too, but serves the panel as
-not connected when that fails, and opens it at a client's connect.
-The cameras and the network-only services serve with no hardware attached.
-`ap-mount` is gated first: until its config exists the unit waits on
-its condition and nothing starts; once it exists, a controller that does
-not answer, over TCP or serial, fails its start the same way.
+`qhy-focuser`, `pa-falcon-rotator`, `pa-scops-oag`, `star-adventurer-gti` and
+`dsd-fp2`) validate their hardware eagerly at startup. A device that is
+missing, held by another process or not the device configured is logged
+with the cause and served as not connected: the unit stays up, a client's
+connect answers `NOT_CONNECTED` naming the port and the cause, and the
+first connect after the device is attached (and its path matches the
+config) opens it. Nothing retries in the background before that connect.
+The cameras and the network-only services serve with no hardware attached
+too. The config-gated `ap-mount` is gated first: until its config exists
+the unit waits on its condition and nothing starts; once it exists, a
+controller that does not answer, over TCP or serial, fails its start, and
+the unit sits in a restart-every-5s loop until the controller answers.
 
 ## First wiring: rusty-photon-doctor
 
@@ -392,11 +392,11 @@ reboot, by hand, or by saving a setup page (which reloads its service),
 with every device powered, USB and 12 V. A start or a reload looks for each
 service's devices then. A camera that is off at that moment is not served
 until the service is restarted or reloaded with the camera powered (a
-listed camera is a placeholder meanwhile). A serial device that is off
-fails its service's start, or ends its process on a reload, and the service
-restarts every 5 s until the device answers. The FP2 flat panel is the
-exception: `dsd-fp2` serves it as not connected and opens it at a client's
-connect.
+listed camera is a placeholder meanwhile). A serial device that is off is
+served as not connected, and the first client's connect after it is powered
+opens it. `ap-mount` is the exception: a controller that is off fails its
+service's start, or ends its process on a reload, and the service restarts
+every 5 s until the controller answers.
 
 ## Camera specifics
 

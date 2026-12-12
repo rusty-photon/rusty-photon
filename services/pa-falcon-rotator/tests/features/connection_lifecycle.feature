@@ -3,8 +3,15 @@ Feature: Connection lifecycle
   a single ASCOM Alpaca server. The service opens the port and runs the Falcon
   handshake (F# → FV → DR:0 → FA → VS) when it starts, before it serves any
   client, and keeps the port open until it stops. Both devices share the port:
-  a connect runs no handshake, and each device connects and disconnects
-  independently of the other.
+  a connect to a started port runs no handshake, and each device connects and
+  disconnects independently of the other.
+
+  A start that fails, as against a Falcon that is unplugged or unpowered, does
+  not end the service. It serves both devices as not connected, every read and
+  write answering NOT_CONNECTED (1031), and nothing retries until a client
+  connects. Each Connected = true runs the start again: while the Falcon stays
+  away the connect answers NOT_CONNECTED naming the port, and once the Falcon
+  is powered the connect runs the handshake and connects.
 
   A disconnect that leaves no client on either device clears the target of
   the last move, so TargetPosition reads the current Position again; one that
@@ -68,6 +75,47 @@ Feature: Connection lifecycle
     Given a running pa-falcon-rotator service
     When I read GetSwitchValue for id 0
     Then the switch read should fail with code 1031
+
+  Scenario: A service started with the Falcon unpowered serves both devices as not connected
+    Given a running pa-falcon-rotator process whose Falcon is unpowered
+    Then the rotator should be disconnected
+    And the status switch should be disconnected
+
+  Scenario: A Position read from a Falcon unpowered at start answers as not connected
+    Given a running pa-falcon-rotator process whose Falcon is unpowered
+    When I read Position
+    Then the operation should fail with code 1031
+
+  Scenario: A move sent to a Falcon unpowered at start answers as not connected
+    Given a running pa-falcon-rotator process whose Falcon is unpowered
+    When I call MoveAbsolute with 90.00
+    Then the move should fail with code 1031
+
+  Scenario: A status switch read from a Falcon unpowered at start answers as not connected
+    Given a running pa-falcon-rotator process whose Falcon is unpowered
+    When I read GetSwitchValue for id 0
+    Then the switch read should fail with code 1031
+
+  Scenario Outline: Connecting to an unpowered Falcon fails as not connected naming the port
+    Given a running pa-falcon-rotator process whose Falcon is unpowered
+    When I try to connect the <device>
+    Then the operation should fail with code 1031
+    And the last error message should contain "/dev/mock"
+    And the <device> should be disconnected
+
+    Examples:
+      | device        |
+      | rotator       |
+      | status switch |
+
+  Scenario: A Falcon powered after a refused connect connects on the next connect
+    Given a running pa-falcon-rotator process whose Falcon is unpowered
+    When I try to connect the rotator
+    And the Falcon is powered
+    And I connect the rotator
+    And I connect the status switch
+    Then the rotator should be connected
+    And the status switch should be connected
 
   Scenario: The last client's disconnect clears the stored target
     Given a running pa-falcon-rotator service

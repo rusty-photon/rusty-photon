@@ -56,9 +56,13 @@ protocol-specific pieces:
 - **Mock mode**: `MockScopsTransportFactory` implements `TransportFactory`
   directly and runs an in-memory Scops state machine. Feature-gated on `mock`
   for binaries, and `#[cfg(any(feature = "mock", test))]` so unit and BDD tests
-  both drive the canonical mock. See `src/mock.rs`.
+  both drive the canonical mock. With `PA_SCOPS_OAG_MOCK_POWER_FILE` set, the
+  mock binary's Scops OAG is powered only while the file it names exists:
+  every open fails as an absent port's does while it is missing, which is how
+  the BDD suite starts the service with the device off. See `src/mock.rs`.
 - **Server builder**: configures the factory, runs the eager startup handshake
-  (`transport().start()`), and starts the ASCOM Alpaca server (`src/lib.rs`).
+  (`FocuserManager::start()`, which serves the focuser as not connected when
+  it fails), and starts the ASCOM Alpaca server (`src/lib.rs`).
 
 ## Hardware Constraints
 
@@ -129,7 +133,7 @@ rejects them and ASCOM has no matching property.
 | ASCOM Property/Method | Implementation |
 |-----------------------|----------------|
 | Absolute | `true` (always) |
-| Position | Cached from the `A` report (checked i64 → i32 conversion; a report beyond the i32 range is surfaced as an error, never wrapped). The eager startup handshake seeds the cache before the HTTP listener binds, so it is available immediately after connect; polling keeps it fresh. `INVALID_OPERATION` only in the unseeded-cache edge case (never in normal startup) |
+| Position | Cached from the `A` report (checked i64 → i32 conversion; a report beyond the i32 range is surfaced as an error, never wrapped). The handshake seeds the cache before a connect succeeds (the eager startup one, or the one a connect runs when the Scops OAG was absent at start), so it is available immediately after connect; polling keeps it fresh. `INVALID_OPERATION` only in the unseeded-cache edge case (never after a connect) |
 | IsMoving | Cached from `A` field 6; force-refreshed via `A` when a move is in flight |
 | MaxStep | From config `max_step` |
 | MaxIncrement | From config `max_step` (a single absolute move can span full travel) |
@@ -288,23 +292,37 @@ freshly-persisted file, rebinding the same port.
 
 The service runs in the shared crate's `ServiceLifetime`
 [lifecycle](../crates/rusty-photon-shared-transport.md#lifecycles):
-`ServerBuilder::build()` calls
+`ServerBuilder::build()` calls `FocuserManager::start()`, which runs
 `transport().start()` so the port is opened, the handshake runs, and the poll
-task spawns **before** the HTTP listener binds (eager hardware validation — a
-handshake failure exits the process non-zero rather than advertising a broken
-device).
+task spawns **before** the HTTP listener binds (eager hardware validation).
 
-1. `ServerBuilder::build()` runs `transport().start()`:
+1. `ServerBuilder::build()` runs the start:
    - opens the serial port via `ScopsTransportFactory`,
    - handshake hook: `#` → verify `OK_SCOPS`, then `A` → seed cache (position,
      is_moving, firmware),
    - spawns the `while_open` poll task (issues `A` on the configured interval).
-2. ASCOM client calls `set_connected(true)` → the device `acquire()`s a session
-   (fast refcount-bump; the port is already open). While the transport
-   reconnects to an OAG that has gone, the connect is refused with
-   `NOT_CONNECTED` ([`rusty_photon_driver::refuse_connect_while_reconnecting`](../crates/rusty-photon-shared-transport.md#the-device-side)),
-   so a connect that succeeds reads back as connected; a device that holds a
-   session keeps it, and reads connected again once the OAG answers.
+
+   A start that fails (the port absent or held, a device that does not answer
+   `OK_SCOPS`, a malformed answer or none) is logged as a warning naming the
+   port and the cause, and the service binds and serves the focuser as not
+   connected: `Connected` reads `false`, `Position`, `IsMoving`, `Move` and
+   `Halt` answer `NOT_CONNECTED`, and nothing retries in the background. The
+   Scops OAG may be off whenever its rig is idle, and a service that exited
+   instead would be restarted every few seconds until it answered.
+2. ASCOM client calls `set_connected(true)` → the device first calls
+   `FocuserManager::ensure_serving()`, the shared crate's `start_at_connect`
+   ([The device side](../crates/rusty-photon-shared-transport.md#the-device-side)):
+   on a transport no start has published it runs the start of step 1 again,
+   serialised with any other connect's. Once the Scops OAG is present the
+   transport serves as though the boot start had succeeded, reconnect
+   supervisor included; while it stays away the connect answers
+   `NOT_CONNECTED` naming the port and the cause, and the next connect tries
+   again. The device then `acquire()`s a session (fast refcount-bump; the port
+   is already open). A transport that has started is never started again by a
+   connect: while it reconnects to an OAG that has gone, the connect is
+   refused with `NOT_CONNECTED` naming the port, so a connect that succeeds
+   reads back as connected; a device that holds a session keeps it, and reads
+   connected again once the OAG answers.
 3. Background polling refreshes position + is_moving from `A`.
 4. Move: `move_(pos)` validates `0..=max_step`, sets cache `is_moving = true`
    optimistically, sends `M:<pos>`. The next report read after the move's
@@ -335,9 +353,10 @@ request](../crates/rusty-photon-service-lifecycle.md#restart-on-request)).
   behaviour driven through the mock transport factory. Race / refcount /
   rollback / while-open lifecycle invariants are tested once for everyone in
   `rusty-photon-shared-transport`'s own suite — not duplicated here.
-- **BDD tests** (cucumber-rs): connection lifecycle, device metadata, movement
-  control, focuser readings, background polling, setup pages, auth, TLS — all
-  driving the spawned `--features mock` binary over the typed Alpaca client.
+- **BDD tests** (cucumber-rs): connection lifecycle (a Scops OAG unpowered at
+  start included), device metadata, movement control, focuser readings,
+  background polling, setup pages, auth, TLS — all driving the spawned
+  `--features mock` binary over the typed Alpaca client.
 - **Server tests** (`test_lib.rs`, feature-gated `mock`): server startup +
   device registration.
 - **ConformU** (`conformu_integration.rs`, feature-gated `conformu`): ASCOM

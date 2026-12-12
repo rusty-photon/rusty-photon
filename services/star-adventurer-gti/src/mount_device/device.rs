@@ -1,7 +1,8 @@
 //! ASCOM `IDevice` trait implementation for [`MountDevice`].
 //!
 //! Mostly trivial getters that pass through to [`MountConfig`]; the
-//! interesting method is `set_connected` which drives the shared
+//! interesting method is `set_connected` which starts the transport when
+//! no start has (the mount absent at service startup), drives the shared
 //! transport's session refcount and, on a 0→1 transition, runs the
 //! post-acquire fallible hooks (`seed_after_connect` then
 //! `load_park_target_after_connect`) with structural rollback via
@@ -44,13 +45,12 @@ impl Device for MountDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the mount absent then), and refuses while the supervisor
+            // recovers a lost mount, so a connect that succeeds is one that
+            // reads back as connected and whose post-acquire hooks run on a
+            // link that answers.
+            self.manager.ensure_serving().await?;
         }
         // A disconnect first takes both axes from any guide pulse, under
         // `axis_ownership` and before the session slot — the lock order

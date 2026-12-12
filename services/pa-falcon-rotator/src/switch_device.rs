@@ -13,7 +13,8 @@
 //! devices share a single [`FalconManager`] and therefore a single
 //! [`rusty_photon_shared_transport::SharedTransport`]: each device holds
 //! its own session on the one serial port, which the service opens at
-//! start and keeps open until it stops.
+//! startup, or at the first connect when the Falcon was absent then, and
+//! keeps open until it stops.
 
 use std::sync::Arc;
 
@@ -181,13 +182,11 @@ impl Device for FalconStatusSwitchDevice {
     )]
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            // A session taken while the transport reconnects would read
-            // back as not connected, so the connect is refused until the
-            // link is back.
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the Falcon absent then), and refuses while the supervisor
+            // recovers a lost Falcon, so a connect that succeeds is one that
+            // reads back as connected.
+            self.manager.ensure_serving().await?;
         }
         let mut slot = self.session.write().await;
         match (connected, slot.is_some()) {
@@ -415,8 +414,9 @@ mod tests {
     use rusty_photon_shared_transport::{FrameTransport, TransportError, TransportFactory};
 
     /// Test-only no-op factory: never used at runtime (the
-    /// connection-guard tests assert behaviour while disconnected, so
-    /// `open` is never called).
+    /// connection-guard tests assert behaviour while disconnected, on a
+    /// transport no start has run — the state a start that fails leaves —
+    /// so `open` is never called).
     struct NoopFactory;
 
     #[async_trait]
@@ -428,7 +428,7 @@ mod tests {
     }
 
     fn disconnected_device() -> FalconStatusSwitchDevice {
-        let manager = FalconManager::new(Arc::new(NoopFactory));
+        let manager = FalconManager::new(Arc::new(NoopFactory), "/dev/mock");
         FalconStatusSwitchDevice::new(SwitchConfig::default(), manager)
     }
 
@@ -480,7 +480,7 @@ mod tests {
 
     #[tokio::test]
     async fn unique_id_comes_from_config() {
-        let manager = FalconManager::new(Arc::new(NoopFactory));
+        let manager = FalconManager::new(Arc::new(NoopFactory), "/dev/mock");
         let device = FalconStatusSwitchDevice::new(
             SwitchConfig {
                 unique_id: "test-switch-unique-id".to_string(),
@@ -526,6 +526,28 @@ mod tests {
     async fn connected_reports_false_when_transport_unavailable() {
         let device = disconnected_device();
         assert!(!device.connected().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn every_read_returns_not_connected_when_disconnected() {
+        let device = disconnected_device();
+        for id in [SWITCH_ID_VOLTAGE, SWITCH_ID_LIMIT] {
+            for err in [
+                device.get_switch(id).await.unwrap_err(),
+                device.get_switch_value(id).await.unwrap_err(),
+                device.get_switch_name(id).await.unwrap_err(),
+                device.get_switch_description(id).await.unwrap_err(),
+                device.min_switch_value(id).await.unwrap_err(),
+                device.max_switch_value(id).await.unwrap_err(),
+                device.switch_step(id).await.unwrap_err(),
+            ] {
+                assert_eq!(
+                    err.code,
+                    ASCOMErrorCode::NOT_CONNECTED,
+                    "switch {id}: {err}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -634,9 +656,12 @@ mod mock_tests {
     use super::*;
     use crate::mock::MockFalconTransportFactory;
 
+    /// The port the manager under test names; the mock opens no port.
+    const PORT: &str = "/dev/mock";
+
     async fn connected_device() -> (FalconStatusSwitchDevice, Arc<MockFalconTransportFactory>) {
         let factory = Arc::new(MockFalconTransportFactory::default());
-        let manager = FalconManager::new(Arc::<MockFalconTransportFactory>::clone(&factory));
+        let manager = FalconManager::new(Arc::<MockFalconTransportFactory>::clone(&factory), PORT);
         let device = FalconStatusSwitchDevice::new(SwitchConfig::default(), manager);
         device.set_connected(true).await.unwrap();
         (device, factory)
@@ -927,6 +952,41 @@ mod mock_tests {
         assert_eq!(err.code, ASCOMErrorCode::INVALID_VALUE);
     }
 
+    /// A Falcon absent when the service started is served not connected: a
+    /// read answers as not connected and sends nothing, a connect is refused
+    /// as not connected naming the port, and a connect once it is present
+    /// connects.
+    #[tokio::test]
+    async fn a_falcon_absent_at_start_connects_at_a_connect_once_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power");
+        let factory = Arc::new(MockFalconTransportFactory::default().with_power_file(&power));
+        let manager = FalconManager::new(Arc::<MockFalconTransportFactory>::clone(&factory), PORT);
+        manager.start().await;
+        let device = FalconStatusSwitchDevice::new(SwitchConfig::default(), Arc::clone(&manager));
+        assert!(!device.connected().await.unwrap());
+
+        let err = device
+            .get_switch_value(SWITCH_ID_VOLTAGE)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
+        let err = device.set_connected(true).await.unwrap_err();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED, "{err}");
+        assert!(
+            err.message.contains(PORT),
+            "the refusal names the port: {err}"
+        );
+        assert!(!device.connected().await.unwrap());
+        assert_eq!(factory.command_log().await, Vec::<String>::new());
+
+        std::fs::write(&power, "").unwrap();
+        device.set_connected(true).await.unwrap();
+        assert!(device.connected().await.unwrap());
+        device.set_connected(false).await.unwrap();
+        manager.transport().shutdown().await.unwrap();
+    }
+
     /// A connect while the transport reconnects is refused, so it never
     /// succeeds while `Connected` reads `false`; the session the device held
     /// reads connected again once the link is back.
@@ -938,7 +998,7 @@ mod mock_tests {
         ));
         let dyn_factory: Arc<dyn rusty_photon_shared_transport::TransportFactory> =
             Arc::<transport_doubles::FailingFactory<_>>::clone(&factory);
-        let manager = FalconManager::new(dyn_factory);
+        let manager = FalconManager::new(dyn_factory, PORT);
         manager
             .transport()
             .set_reconnect_interval(Duration::from_millis(50))

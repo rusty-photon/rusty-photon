@@ -86,6 +86,8 @@ pub struct Upbv2Manager {
     /// Kept so [`Upbv2Manager::set_averaging_period`] can size the
     /// instantaneous window against the poll cadence.
     poll_interval: Duration,
+    /// The configured serial port, which a start that fails names.
+    port: String,
 }
 
 impl Upbv2Manager {
@@ -113,6 +115,55 @@ impl Upbv2Manager {
             transport,
             cached_state,
             poll_interval,
+            port: config.serial.port.clone(),
+        })
+    }
+
+    /// Start the transport at service startup: open the port, run the
+    /// read-only handshake, and spawn the poll and the reconnect supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves both devices as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The `UPBv2` may be off whenever its rig is idle, and a service that
+    /// exited here would be restarted every few seconds until it answered,
+    /// which no restart brings.
+    pub async fn start(&self) {
+        if let Err(e) = self.transport.start().await {
+            let error = Upbv2Error::from(e);
+            warn!(
+                port = %self.port,
+                %error,
+                "the UPBv2 did not start; serving it as not connected until a client connects"
+            );
+        }
+    }
+
+    /// Make the transport ready for a device's `Connected = true`: run the
+    /// start on a transport no start has published, and refuse while the
+    /// supervisor recovers a lost `UPBv2`. Each device calls it before it
+    /// takes a session.
+    ///
+    /// The start at startup fails while the `UPBv2` is absent, so a connect
+    /// runs it again, through the transport's
+    /// [`start_at_connect`](SharedTransport::start_at_connect), which
+    /// serialises the starts and never starts a transport whose supervisor
+    /// owns the recovery of a lost `UPBv2`.
+    ///
+    /// # Errors
+    ///
+    /// [`Upbv2Error::Unavailable`], naming the port, with the start's own
+    /// error when the start fails (the transport stays unstarted for the
+    /// next connect), or with `transport is reconnecting` while the
+    /// supervisor recovers the `UPBv2`.
+    pub async fn ensure_serving(&self) -> Result<()> {
+        self.transport.start_at_connect().await.map_err(|e| {
+            let source = Upbv2Error::from(e);
+            debug!(port = %self.port, error = %source, "refusing a connect to the UPBv2");
+            Upbv2Error::Unavailable {
+                port: self.port.clone(),
+                source: Box::new(source),
+            }
         })
     }
 
@@ -460,6 +511,81 @@ mod tests {
         let mut config = Config::default();
         config.serial.polling_interval = poll_interval;
         Upbv2Manager::new(&config, Arc::new(MockUpbv2TransportFactory::default()))
+    }
+
+    /// A manager over a mock `UPBv2` powered by a file in `dir`, which does
+    /// not exist yet: the `UPBv2` starts unpowered.
+    fn manager_unpowered_in(dir: &tempfile::TempDir) -> (Arc<Upbv2Manager>, std::path::PathBuf) {
+        let power = dir.path().join("power");
+        let factory = MockUpbv2TransportFactory::default().with_power_file(&power);
+        (
+            Upbv2Manager::new(&Config::default(), Arc::new(factory)),
+            power,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_leaves_the_transport_unstarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+
+        manager.start().await;
+
+        assert!(!manager.transport().is_service_lifetime());
+        assert!(!manager.is_available());
+    }
+
+    #[tokio::test]
+    async fn a_connect_to_an_absent_upbv2_is_unavailable_naming_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _power) = manager_unpowered_in(&dir);
+        manager.start().await;
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        let Upbv2Error::Unavailable { port, source } = &err else {
+            panic!("expected Unavailable, got {err:?}");
+        };
+        assert_eq!(port, &Config::default().serial.port);
+        assert!(
+            matches!(**source, Upbv2Error::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!manager.transport().is_service_lifetime());
+    }
+
+    #[tokio::test]
+    async fn a_connect_once_the_upbv2_is_present_starts_the_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, power) = manager_unpowered_in(&dir);
+        manager.start().await;
+        std::fs::write(&power, "").unwrap();
+
+        manager.ensure_serving().await.unwrap();
+
+        assert!(manager.transport().is_service_lifetime());
+        assert!(manager.is_available());
+        assert!(manager.get_cached_state().await.status.get().is_some());
+        manager.transport().shutdown().await.unwrap();
+    }
+
+    /// A PPBA on the port fails the start as an absent box does, and the
+    /// connect's refusal still names the service that drives it.
+    #[tokio::test]
+    async fn a_connect_to_a_ppba_on_the_port_is_unavailable_naming_ppba_driver() {
+        let manager = Upbv2Manager::new(&Config::default(), Arc::new(PpbaPingFactory));
+        manager.start().await;
+        assert!(!manager.transport().is_service_lifetime());
+
+        let err = manager.ensure_serving().await.unwrap_err();
+
+        assert!(matches!(err, Upbv2Error::Unavailable { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(
+            message.contains("ppba-driver"),
+            "the refusal should name ppba-driver, got: {message}"
+        );
+        assert!(!manager.transport().is_service_lifetime());
     }
 
     /// Poll the cache until `done` accepts it, or fail once `CACHE_DEADLINE`

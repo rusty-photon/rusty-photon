@@ -523,10 +523,10 @@ impl<C: Codec> SharedTransport<C> {
     /// [`Session::request`] tell a service going down from a
     /// `LazyAcquire` conduit that merely failed to reopen.
     ///
-    /// A driver that serves on when its start at boot fails reads it to
-    /// run the start at a client's connect: `false` is a transport no
-    /// start has published, and `true` one whose supervisor owns its
-    /// recovery, which a fresh start would take away.
+    /// [`start_at_connect`](Self::start_at_connect) reads it to run the
+    /// start at a client's connect: `false` is a transport no start has
+    /// published, and `true` one whose supervisor owns its recovery,
+    /// which a fresh start would take away.
     pub fn is_service_lifetime(&self) -> bool {
         self.service_lifetime.load(Ordering::SeqCst)
     }
@@ -539,14 +539,11 @@ impl<C: Codec> SharedTransport<C> {
     ///
     /// Intended call site: service startup, before the Alpaca HTTP
     /// listener binds, as every driver's `ServerBuilder::build()` does.
-    /// On error most services map the returned [`SessionError`] to a
-    /// non-zero `ExitCode`, so systemd / orchestration treats startup as
-    /// a failure instead of advertising a broken device. A service whose
-    /// device is unpowered whenever its rig is idle serves on instead,
-    /// and calls this again at a client's connect only while
-    /// [`is_service_lifetime`](Self::is_service_lifetime) reads `false`,
-    /// so it never cold-starts a transport whose supervisor owns its
-    /// recovery; `dsd-fp2` does.
+    /// A start that fails leaves the transport unstarted. A driver
+    /// whose device may be absent at boot serves it as not connected
+    /// and runs [`start_at_connect`](Self::start_at_connect) at a
+    /// client's connect; one that must not serve without its device
+    /// maps the [`SessionError`] to a non-zero `ExitCode` instead.
     ///
     /// Idempotent on a serving transport: a second call that finds
     /// `service_lifetime` and `available` both set returns `Ok(())`
@@ -590,7 +587,47 @@ impl<C: Codec> SharedTransport<C> {
     /// out, so the port is free for whoever tries next.
     pub async fn start(self: &Arc<Self>) -> Result<(), SessionError<C::Error>> {
         let _guard = self.acquire_lock.lock().await;
+        self.start_locked().await
+    }
 
+    /// Make the transport ready for a client's `Connected = true`: a
+    /// [`start`](Self::start) on a transport no start has published,
+    /// nothing on one whose start has, and a refusal while its
+    /// supervisor recovers a lost link. A device calls it before it
+    /// takes a session.
+    ///
+    /// The start at boot fails while the device is absent, so a connect
+    /// runs it again; once the device is present, the transport serves
+    /// as though the boot start had succeeded, its supervisor included.
+    /// The check and the start run under one hold of the lock every
+    /// start takes, so a connect that waited on another's start reads
+    /// the mode that start left. A transport that has started is never
+    /// started again here: its supervisor owns the recovery of a lost
+    /// link, and a fresh start would take the supervisor away and,
+    /// failing, leave nothing to retry. While that recovery runs the
+    /// connect is refused, as [the request gate](Session::request)
+    /// refuses a session's requests, so a `Connected = true` that
+    /// succeeds is one that `Connected` reads back as true.
+    ///
+    /// # Errors
+    ///
+    /// The start's own [`SessionError`] when it fails, the transport
+    /// staying unstarted for the next connect, and
+    /// [`TransportError::Reconnecting`] while the supervisor recovers
+    /// the link.
+    pub async fn start_at_connect(self: &Arc<Self>) -> Result<(), SessionError<C::Error>> {
+        let _guard = self.acquire_lock.lock().await;
+        if !self.service_lifetime.load(Ordering::SeqCst) {
+            return self.start_locked().await;
+        }
+        if self.reconnecting.load(Ordering::SeqCst) {
+            return Err(SessionError::Transport(TransportError::Reconnecting));
+        }
+        Ok(())
+    }
+
+    /// [`start`](Self::start)'s body. The caller holds `acquire_lock`.
+    async fn start_locked(self: &Arc<Self>) -> Result<(), SessionError<C::Error>> {
         if self.service_lifetime.load(Ordering::SeqCst) && self.available.load(Ordering::SeqCst) {
             // Already in ServiceLifetime mode with an open transport
             // — idempotent.
