@@ -2506,8 +2506,10 @@ own descriptors and nothing naming Astro-Physics
 ([the A7 USB record](../validation/2026-12-11-ap-mount-a7-a5-ap1100-usb/README.md)),
 so `hardware.usb-device` would take any FT232R cable for the controller
 and fail one served through its RS-232 port by an adapter on another
-chip. The `by-id` path the configuration names carries the chip's
-serial, and `hardware.serial-node` checks it.
+chip. `hardware.serial-node` checks the configured port: a Linux
+`by-id` path names the chip's serial, a `COMn` or `/dev/ttyUSB0` only a
+port that is present, and the start's `:V#` refuses a device that is
+not a P02 controller.
 
 ### Setup pages
 

@@ -53,13 +53,17 @@ record rests on, at trace level, which logs every frame.
 
 - **The start** sent `#`, `:V#`, `:GR#`, `:GD#`, `:GOS#`, `:G_E#`,
   `:GS#`, `:pS#`, `:GA#`, `:GZ#`, `:Gt#`, `:Gg#`, `:GC#`, `:GL#` and
-  `:GG#`, judged the controller uninitialized (`:GD#` `+90*00:00#`,
-  `:GC#` `0/0/0#`) and logged at `warn!` that it is refused motion, and
-  that the controller's site differs from the configured one with
-  nothing written. `:GR#` answered `00:00:00#`, long, so no `:U#` was
-  sent. Whether the debug-level start before it sent one is not logged;
-  the [`:U#` over TCP](../2026-12-11-ap-mount-a7-ap1100-pier3/README.md)
-  at 14:45 preceded both.
+  `:GG#`, read the controller as uninitialized (`:GD#` `+90*00:00#`,
+  `:GC#` `0/0/0#`), the verdict the debug-level start had latched and
+  logged at `warn!` (refused motion until initialized), and logged at
+  `warn!` that the controller's site differs from the configured one,
+  with nothing written. `:GR#` answered `00:00:00#`, long, so no `:U#`
+  was sent. The debug-level start sent none either: it logs
+  `the connection answers in short format; sending :U#` before every
+  `:U#`, and its log has no such line. So the USB port's first `:GR#`
+  read long with no `:U#` sent on it, after the
+  [`:U#` over TCP](../2026-12-11-ap-mount-a7-ap1100-pier3/README.md)
+  at 14:45.
 - **The poll** sent `:GOS#`, `:GR#`, `:GD#`, `:GS#`, `:pS#`, `:GA#` and
   `:GZ#` each second. [wire-commands.txt](wire-commands.txt) counts every
   frame of the run: reads and `#` only.
@@ -81,6 +85,13 @@ record rests on, at trace level, which logs every frame.
   probe.
 - **Shutdown** on Ctrl+C sent nothing.
 
+The commands: [alpaca-reads.sh](alpaca-reads.sh) made
+[alpaca-reads.txt](alpaca-reads.txt);
+`python3 -I usb-id-check.py <by-id path> 9600 ':GOS#' ':GR#' ':GD#' ':GA#' ':GZ#' ':pS#' ':GC#'`
+made [before.txt](before.txt) and [after.txt](after.txt); and
+`grep 'wire send' service-trace.log | sed -E 's/.*bytes=//' | sort | uniq -c | sort -rn`
+made [wire-commands.txt](wire-commands.txt).
+
 `ap-mount doctor --config ap-mount.json` passes (`config.full-shape`
 ok, exit 0). Central doctor's checks for an installed service do not
 apply to a run from the checkout.
@@ -93,5 +104,7 @@ USB identity is FTDI's generic `0403:6001` with FTDI's own descriptors,
 so `pkg/doctor.toml` declares none: a declared identity would take any
 FT232R cable for the controller, and would fail a controller served
 through its RS-232 port by an adapter built on another chip. Doctor
-checks the configured serial node, whose `by-id` path carries the
-chip's serial. Left of A7: A6 on sky.
+checks the configured serial node: a Linux `by-id` path names the
+chip's serial, a `COMn` or `/dev/ttyUSB0` only a port that is present.
+A5 ran from the checkout, not an install: plain HTTP on loopback, the
+watchdog off, no `doctor --fix`. Left of A7: A6 on sky.

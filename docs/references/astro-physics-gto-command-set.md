@@ -680,8 +680,10 @@ Auto-Park, with no other client:
   an FTDI FT232R, `0403:6001`, with FTDI's default descriptors
   (`FTDI`, `FT232R USB UART`) and nothing naming Astro-Physics, at 9600
   8N1. `:V#` `VCP4-P02-22#`; `:G^N#` unanswered within 5 s; `:GR#`
-  `00:00:00#` beside `:GD#` `+90*00:00#`, after the `:U#` over TCP;
-  no line feed after a reply.
+  `00:00:00#` beside `:GD#` `+90*00:00#` with no `:U#` sent on the port,
+  after the `:U#` over TCP: either that `:U#` reaches this port too, or
+  the USB port answers the uninitialized `:GR#` long on its own, and
+  these reads do not tell which; no line feed after a reply.
 
 ### The AP1100's controller
 
