@@ -2295,15 +2295,16 @@ dither, a slew, a rotation, a focus or a re-centre due overlaps the
 write as well: the write touches no camera, mount or focuser, and `rp`
 frees the camera's slot and the motion gate at the download.
 
-What the frame's events start comes one frame late. `rp` emits the
-frame's `exposure_complete` after the write, and its `frame_measured`
-and `frame_solved` once their lanes finish, all while the next frame
-is exposing, and the overlay reads them at the safe point after that
-frame's `capture` answers. A refocus a frame calls for, by frame count
-or by HFR, and a re-centre its drift calls for therefore run after the
-next frame, which is taken at the old focus and pointing;
-the frame-count rule then counts that frame as the first since its
-focus. The HFR
+What the frame's events start usually comes one frame late. `rp`
+emits the frame's `exposure_complete` after the write, and its
+`frame_measured` and `frame_solved` once their lanes finish, while the
+next frame is exposing unless the pass between them outlasts them — a
+dither's settle, a focus after a filter change — and the overlay reads
+them at the safe point after that frame's `capture` answers. A refocus
+a frame calls for, by frame count or by HFR, and a re-centre its drift
+calls for therefore usually run after the next frame, which is taken
+at the old focus and pointing; the frame-count rule then counts that
+frame as the first since its focus. The HFR
 rules take the events in whatever order they come: they hold a frame
 only against a baseline recorded from a frame taken as the same
 `frame` — target, filter, binning, exposure and focuser position — so
@@ -2380,8 +2381,10 @@ catch-log:
   factor of 1.5, whose bare product computes as `0.8999999999999999`.
   The comparison is part of the `when` gate, so every light frame is
   compared, and `cooldown: "15m"` bounds how often the rule refocuses:
-  a focus that does not bring a degraded frame back tries again once
-  the cooldown has passed. Its `while` gate asks again, at fire time,
+  after a focus that fails, which leaves the baseline, a frame still
+  degraded refocuses again once the cooldown has passed, while a focus
+  that succeeds clears the baseline, and the frames after it are held
+  against one of their own. Its `while` gate asks again, at fire time,
   that a baseline holds for the frame: when a rule ahead of it in the
   same batch has refocused and cleared the baseline, the frame
   predates that focus and is not compared.

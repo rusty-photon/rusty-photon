@@ -1196,7 +1196,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 |-------|---------|------|
 | `exposure_started` | camera_id, duration | Exposure begins |
 | `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted — after the call has answered, for a capture that answered at download. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
-| `exposure_failed` | error | Exposure failed (start error, camera error state, readout timeout, or FITS write — a write after a capture that answered at download too) |
+| `exposure_failed` | error, and document_id and file_path for a write that failed after its capture answered | Exposure failed (start error, camera error state, readout timeout, or FITS write — a write after a capture that answered at download too, which names its frame since it comes while the camera's next frame is exposing) |
 | `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
 | `frame_solved` | document_id, file_path, train_id, frame_type, frame, ra_center, dec_center, pixel_scale_arcsec, rotation_deg, offset_arcsec, error | A capture that named `solve` has solved its frame, or failed to, once the frame is written (point event, after the frame's `exposure_complete`). The first five fields are `frame_measured`'s; `offset_arcsec` is the great-circle distance from the solved centre to the target's catalogue position the frame's document records (`null` when it records none); the solution's fields and `offset_arcsec` are `null` with an `error` when the frame did not solve, which `rp` logs at `warn!` (see [Capture Tool Details](#capture-tool-details), Solving the frame) |
 | `slew_started` | ra, dec | Mount begins slew |
@@ -2035,7 +2035,9 @@ whichever its capture's `answer_at`, and `rp` keeps it in view:
 - **A failed write fails the next capture.** When the write of a frame
   whose capture answered at download fails, its `exposure_failed`
   carries the error, as for a capture whose write fails before it
-  answers, `rp` logs it as a warning, since no call is left to answer
+  answers, and the frame's `document_id` and `file_path`, since it
+  comes while the camera's next frame is exposing; `rp` logs it as a
+  warning, since no call is left to answer
   it, and keeps the error for the camera. The next capture
   through the camera to start after the failure fails at once, before
   it exposes, with `frame <document_id> was not saved: <error>`, and
