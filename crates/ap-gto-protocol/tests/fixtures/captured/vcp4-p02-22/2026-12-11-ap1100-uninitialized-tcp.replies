@@ -1,0 +1,24 @@
+# controller: VCP4-P02-22 (GTOCP4, the AP1100's)
+# path: tcp
+# state: uninitialized
+# source: docs/validation/2026-12-11-ap-mount-a7-ap1100-pier3/snapshot/2026-12-11-rig2-parked-tcp.replies
+# note: ap-gto-probe.ps1's snapshot after the firmware upgrade, powered up and not initialized, parked by Auto-Park, no other client; only the commands of the crate's set are kept: the record has the rest
+@ 2026-12-11T14:38:07-08:00 the probe's snapshot over tcp, the first commands on a new connection
+:V#	VCP4-P02-22#\x0a
+:GR#	00:00.0#\x0a
+:GD#	+90*00:00#\x0a
+:GOS#	P29000232O000039#\x0a
+:G_E#	0#\x0a
+:GA#	-39*53:38.3#\x0a
+:GZ#	+270*00:00.0#\x0a
+:GS#	09:15:43.89#\x0a
+:GL#	00:36:04.07#\x0a
+:GC#	0/0/0#\x0a
+:Gt#	+00*00:00.0#\x0a
+:Gg#	+89*25:00.1#\x0a
+:GG#	08:00:00.00#\x0a
+:pS#	West#\x0a
+:Rr#	0#\x0a
+:Rd#	0#\x0a
+:ITP#	23#\x0a
+:IUP#	23#\x0a

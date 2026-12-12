@@ -1,0 +1,28 @@
+time	transport	state	snapshot	seq	command	outcome	first_ms	last_ms	reads	read_ms_bytes	reply	late_first_ms	late	note	http_status
+2026-12-11T14:45:00.239-08:00	tcp	parked	1	1	:V#	reply	28	28	1	28:13	VCP4-P02-22#\x0a				
+2026-12-11T14:45:01.064-08:00	tcp	parked	1	2	:GR#	reply	1	1	1	1:9	00:00.0#\x0a				
+2026-12-11T14:45:01.724-08:00	tcp	parked	1	3	:GD#	reply	1	1	1	1:11	+90*00:00#\x0a				
+2026-12-11T14:45:02.398-08:00	tcp	parked	1	4	:GOS#	reply	1	1	1	1:18	P29000232O000039#\x0a				
+2026-12-11T14:45:03.072-08:00	tcp	parked	1	5	:G_E#	reply	2	2	1	2:3	0#\x0a				
+2026-12-11T14:45:03.745-08:00	tcp	parked	1	6	:GA#	reply	3	3	1	3:13	-39*53:38.3#\x0a				
+2026-12-11T14:45:04.416-08:00	tcp	parked	1	7	:GZ#	reply	1	1	1	1:14	+270*00:00.0#\x0a				
+2026-12-11T14:45:05.075-08:00	tcp	parked	1	8	:GS#	reply	1	1	1	1:13	09:22:37.55#\x0a				
+2026-12-11T14:45:05.744-08:00	tcp	parked	1	9	:GL#	reply	1	1	1	1:13	00:42:56.61#\x0a				
+2026-12-11T14:45:06.416-08:00	tcp	parked	1	10	:GC#	reply	1	1	1	1:7	0/0/0#\x0a				
+2026-12-11T14:45:07.088-08:00	tcp	parked	1	11	:Gt#	reply	1	1	1	1:13	+00*00:00.0#\x0a				
+2026-12-11T14:45:07.760-08:00	tcp	parked	1	12	:Gg#	reply	1	1	1	1:13	+89*25:00.1#\x0a				
+2026-12-11T14:45:08.432-08:00	tcp	parked	1	13	:GG#	reply	1	1	1	1:13	08:00:00.00#\x0a				
+2026-12-11T14:45:09.104-08:00	tcp	parked	1	14	:pS#	reply	1	1	1	1:6	West#\x0a				
+2026-12-11T14:45:09.777-08:00	tcp	parked	1	15	:Rr#	reply	1	1	1	1:3	0#\x0a				
+2026-12-11T14:45:10.448-08:00	tcp	parked	1	16	:Rd#	reply	1	1	1	1:3	0#\x0a				
+2026-12-11T14:45:11.120-08:00	tcp	parked	1	17	:ITP#	reply	1	1	1	1:4	23#\x0a				
+2026-12-11T14:45:11.795-08:00	tcp	parked	1	18	:IUP#	reply	1	1	1	1:4	23#\x0a				
+2026-12-11T14:45:12.465-08:00	tcp	parked	1	19	:GH#	reply	1	1	1	1:8	0:00.0#\x0a				
+2026-12-11T14:45:13.136-08:00	tcp	parked	1	20	:Gh#	reply	1	1	1	1:8	0:00.0#\x0a				
+2026-12-11T14:45:13.809-08:00	tcp	parked	1	21	:GM#	reply	1	1	1	1:13	00:00:00.00#\x0a				
+2026-12-11T14:45:14.483-08:00	tcp	parked	1	22	:HRG#	reply	1	1	1	1:13	+14*57:17.0#\x0a				
+2026-12-11T14:45:15.152-08:00	tcp	parked	1	23	:HDG#	reply	1	1	1	1:13	+00*00:59.9#\x0a				
+2026-12-11T14:45:15.818-08:00	tcp	parked	1	24	:GP#	reply	1	1	1	1:13	00:00:00.00#\x0a				
+2026-12-11T14:45:16.634-08:00	tcp	parked	2	1	:U#	silence			0						
+2026-12-11T14:45:19.910-08:00	tcp	parked	2	2	:GR#	reply	1	1	1	1:10	00:00:00#\x0a				
+2026-12-11T14:45:20.581-08:00	tcp	parked	2	3	:GD#	reply	1	1	1	1:11	+90*00:00#\x0a				

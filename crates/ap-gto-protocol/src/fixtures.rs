@@ -66,6 +66,23 @@ pub const AP1100_UNINITIALIZED_TCP: Fixture = Fixture {
     ),
 };
 
+/// The AP1100's VCP4-P02-22, powered up after its upgrade and not
+/// initialized, over TCP: the A7 record's snapshot, 2026-12-11.
+pub const AP1100_P02_22_UNINITIALIZED_TCP: Fixture = Fixture {
+    name: "captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-tcp.replies",
+    text: include_str!(
+        "../tests/fixtures/captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-tcp.replies"
+    ),
+};
+
+/// The same controller in the same state over UDP, 2026-12-11.
+pub const AP1100_P02_22_UNINITIALIZED_UDP: Fixture = Fixture {
+    name: "captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-udp.replies",
+    text: include_str!(
+        "../tests/fixtures/captured/vcp4-p02-22/2026-12-11-ap1100-uninitialized-udp.replies"
+    ),
+};
+
 /// [CMD]'s replies: `:CM#`, `:CMR#`, `:MS#`, `:SC` and the one-character
 /// setters.
 pub const CMD: Fixture = Fixture {
@@ -86,12 +103,14 @@ pub const POWER_UP: Fixture = Fixture {
 };
 
 /// Every embedded fixture.
-pub const ALL: [Fixture; 8] = [
+pub const ALL: [Fixture; 10] = [
     RIG2_PARKED_HTTP,
     RIG2_POWER_UP_HTTP,
     RIG2_STILL_HTTP,
     AP1100_UNINITIALIZED_SERIAL,
     AP1100_UNINITIALIZED_TCP,
+    AP1100_P02_22_UNINITIALIZED_TCP,
+    AP1100_P02_22_UNINITIALIZED_UDP,
     CMD,
     INDI,
     POWER_UP,

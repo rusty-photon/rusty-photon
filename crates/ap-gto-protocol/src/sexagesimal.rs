@@ -24,9 +24,12 @@ pub enum Precision {
     Short,
     /// Whole seconds of time, `HH:MM:SS`: the form [CMD] prints for the
     /// setters, and the form an uninitialized VCP4-P02-22 answers `:GR#` in
-    /// (`00:00:00#`, rig2, 2026-11-29) while its other hour fields answer in
-    /// `High`. Hours only: a degrees field in whole arcseconds is `Long`, so
-    /// no degrees field reads as this, and one formats at it as at `Long`.
+    /// once the controller has received a `:U#` (`00:00:00#`, rig2,
+    /// 2026-11-29; the AP1100, 2026-12-11), while its other hour fields
+    /// answer in `High`; before any `:U#` it answers `Short`, though its
+    /// other fields already answer long. Hours only: a degrees field in
+    /// whole arcseconds is `Long`, so no degrees field reads as this, and one
+    /// formats at it as at `Long`.
     WholeSeconds,
     /// [CMD]'s long format: `HH:MM:SS.S`, `sDD*MM:SS`.
     Long,

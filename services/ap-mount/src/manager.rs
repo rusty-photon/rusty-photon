@@ -508,9 +508,10 @@ async fn handshake(context: &Context, wire: Wire<'_>) -> Result<(), GtoError> {
         reason: why.to_string(),
     })?;
     // A right ascension still short after :U# can be the controller's
-    // rather than the port's: VCP4-P02-08 answers it short whatever its
-    // port's format until it is initialized. The declination, read next,
-    // tells the two apart: on a port still short it is short too.
+    // rather than the port's: VCP4-P02-08 answers it short beside a long
+    // declination until it is initialized, and whether it stays short after
+    // :U# is not on record. The declination, read next, tells the two apart:
+    // on a port still short it is short too.
     let mut right_ascension_short = false;
     if right_ascension_precision(context, wire).await? == Precision::Short {
         debug!("the connection answers in short format; sending :U#");
