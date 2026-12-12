@@ -112,7 +112,7 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
   Nothing retries before that connect. A service that failed its start
   instead would restart every 5 s with no start limit, all day while its
   device is off (rig2, 2026-09-06: 608 starts in 69 minutes). `ap-mount`
-  still fails its start on a controller that does not answer. Once
+  serves a controller that does not answer at start the same way. Once
   running, the shared transport's supervisor retries a lost link every 5 s
   and never gives up. It warns once when the link is lost, logs each failed
   retry at `debug!`, and logs at `INFO` when the link comes back. The
@@ -206,6 +206,11 @@ by switching the Gemini Advanced 3's `USB A` and rig2's UPBv2 12 V output 1.
      cause rather than as decision 4's restart loop. The rule still holds
      for the cameras and for `ap-mount`
      ([#2145](https://github.com/rusty-photon/rusty-photon/issues/2145)).
+   - **Amended 2026-12-12: `ap-mount` too.** A controller unreachable at
+     start, refused by the firmware gate, or whose start's stop does not
+     land is served as not connected, and a client's connect runs the start
+     again, its cold-start work included. The rule still holds for the
+     cameras ([#2145](https://github.com/rusty-photon/rusty-photon/issues/2145)).
 
 3. **No device's session crosses a power cut** (settled 2026-11-04).
    Before an output is switched off, every device on it is disconnected

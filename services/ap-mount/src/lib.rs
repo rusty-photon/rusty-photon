@@ -84,9 +84,6 @@ use crate::setup::ApMountDriver;
 use crate::state_record::StateRecord;
 use crate::transport::LinkFactory;
 
-/// The site difference at which a start warns: `rp`'s own fixed check.
-const SITE_WARN_DEGREES: f64 = 0.01;
-
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Builds the server: opens the link and runs the start, registers
@@ -197,13 +194,15 @@ impl ServerBuilder {
     }
 
     /// Opens the link, runs the handshake and the start's own work, then
-    /// registers the device and binds the listener.
+    /// registers the device and binds the listener. A controller that
+    /// cannot be reached, is not served, or whose start's stop did not land
+    /// is logged, and the mount served as not connected: a client's connect
+    /// runs the start again ([`MountManager::start`]).
     ///
     /// # Errors
     ///
-    /// The transport's error when the controller cannot be reached, is not
-    /// served, or the start's stop did not land; the listener's when it
-    /// cannot bind. The transport is shut down before a bind error returns.
+    /// The listener's when it cannot bind. The transport is shut down
+    /// before a bind error returns.
     pub async fn build(self) -> Result<BoundServer, BoxError> {
         let controller = self.controller();
         let link = self.config.transport.link.clone();
@@ -215,8 +214,8 @@ impl ServerBuilder {
         });
         let motion = Arc::new(Motion::new(self.choices()));
         let manager = MountManager::new(&self.config, factory, controller, motion);
-        manager.transport().start().await?;
-        report_controller(&self.config, &manager);
+        manager.start().await;
+        report_config(&self.config);
         match self.bind(&manager).await {
             Ok(bound) => Ok(bound),
             Err(e) => {
@@ -316,28 +315,9 @@ impl ServerBuilder {
     }
 }
 
-/// The start's `info!` lines naming the controller and a negative altitude
-/// floor, and its `warn!` on a site that differs from the configured one,
-/// which it does not correct.
-fn report_controller(config: &Config, manager: &MountManager) {
-    let (identity, site) = {
-        let controller = manager.controller().lock();
-        (
-            controller.identity,
-            (
-                controller.readings.latitude.value(),
-                controller.readings.longitude.value(),
-            ),
-        )
-    };
-    if let Some(identity) = identity {
-        info!(
-            "serving an Astro-Physics {:?} on firmware {} over {}",
-            identity.firmware.generation(),
-            identity.version,
-            config.transport.link
-        );
-    }
+/// The start's `info!` lines on the guard's configuration: a horizon that
+/// reaches below 0° and a single value its table leaves unused.
+fn report_config(config: &Config) {
     let guard = GuardLimits::from(config.mount.guard.clone());
     let lowest = guard.lowest_horizon();
     if lowest < 0.0 {
@@ -349,21 +329,6 @@ fn report_controller(config: &Config, manager: &MountManager) {
     }
     for field in guard.unused_single_values() {
         info!("{field} is unused: the guard's table in its place holds this limit");
-    }
-    if let (Some(lat), Some(lon)) = site {
-        let (lat, lon) = (lat.degrees(), lon.east_degrees());
-        let want = config.mount.site;
-        let dlat = (lat - want.latitude_degrees).abs();
-        let dlon = (lon - want.longitude_degrees + 180.0).rem_euclid(360.0) - 180.0;
-        if dlat > SITE_WARN_DEGREES || dlon.abs() > SITE_WARN_DEGREES {
-            warn!(
-                "the controller's site ({lat:.5}°, {lon:.5}°) differs from the configured site \
-                 ({:.5}°, {:.5}°) by more than {SITE_WARN_DEGREES}°; nothing is written to the \
-                 controller: correct the configuration, or initialize the controller after a \
-                 power cycle",
-                want.latitude_degrees, want.longitude_degrees
-            );
-        }
     }
 }
 

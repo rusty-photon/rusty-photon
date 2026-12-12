@@ -115,8 +115,9 @@ appear as `/dev/tty.usbserial-*` / `/dev/cu.*` on macOS) opens it. Nothing
 retries in the background before that connect. The cameras and the
 network-only services serve with no hardware attached too. `ap-mount` is
 gated first: without its config it starts nothing; once the config exists,
-a controller that does not answer, over TCP or serial, fails its start, and
-launchd respawns the service every ~10 s until the controller answers.
+a controller that does not answer, over TCP or serial, is served as not
+connected the same way, and the first client's connect after it answers
+opens it.
 
 Because brew-installed binaries are downloaded by Homebrew's curl (no
 quarantine xattr) and Rust's linker ad-hoc-signs arm64 binaries, nothing

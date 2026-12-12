@@ -307,8 +307,9 @@ config) opens it. Nothing retries in the background before that connect.
 The cameras and the network-only services serve with no hardware attached
 too. The config-gated `ap-mount` is gated first: until its config exists
 the unit waits on its condition and nothing starts; once it exists, a
-controller that does not answer, over TCP or serial, fails its start, and
-the unit sits in a restart-every-5s loop until the controller answers.
+controller that does not answer, over TCP or serial, is served as not
+connected the same way, and the first client's connect after it answers
+opens it.
 
 ## First wiring: rusty-photon-doctor
 
@@ -394,9 +395,7 @@ service's devices then. A camera that is off at that moment is not served
 until the service is restarted or reloaded with the camera powered (a
 listed camera is a placeholder meanwhile). A serial device that is off is
 served as not connected, and the first client's connect after it is powered
-opens it. `ap-mount` is the exception: a controller that is off fails its
-service's start, or ends its process on a reload, and the service restarts
-every 5 s until the controller answers.
+opens it, and so is a mount controller that is off.
 
 ## Camera specifics
 

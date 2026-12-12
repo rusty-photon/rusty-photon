@@ -238,10 +238,11 @@ impl Device for MountDevice {
 
     async fn set_connected(&self, connected: bool) -> ASCOMResult<()> {
         if connected {
-            rusty_photon_driver::refuse_connect_while_reconnecting(
-                self.static_name(),
-                self.manager.transport().is_reconnecting(),
-            )?;
+            // The manager runs the start the one at startup left undone
+            // (the controller unreachable then), and refuses while the
+            // supervisor recovers a lost controller, so a connect that
+            // succeeds is one that reads back as connected.
+            self.manager.ensure_serving().await?;
         }
         let mut slot = self.session.write().await;
         if connected && slot.is_none() {

@@ -52,7 +52,8 @@ given. Everything below keeps that fact in view.
 
 - **Tenet 3, no actuation on connect.** A start, a client's connect, a
   reconnect and a reload read. The start stops only motion with no end
-  of its own on a mount that is not parked; the safety work stops the
+  of its own on a mount that is not parked, whether the service's start
+  or the one a client's connect runs after it failed; the safety work stops the
   tracking of a controller that does not know where it points, and
   resets the servo's watchdog where the configuration has the driver
   feed it. Nothing on those paths writes the site, the time, a rate,
@@ -362,9 +363,10 @@ releases a session on it.
 3. **The no-client state**, which the transport asserts at every cold
    start: for this driver it is nothing, and nothing is sent.
 4. **The start's own work**, the transport's `on_cold_start`, which runs
-   at every cold start, a reload's included, and never on a reconnect, a
-   client's connect or a last disconnect. From the state the handshake
-   has just read:
+   at every cold start, a reload's included and the one a client's
+   connect runs after the start at startup failed, and never on a
+   reconnect, a connect to a started transport or a last disconnect.
+   From the state the handshake has just read:
    - **A move with no end of its own is stopped.** On a controller that
      does not read parked, an axis that reads moving with no goto in
      flight is a keypad button held, another program's `:Mn#`, or a
@@ -393,19 +395,46 @@ releases a session on it.
    - **A parked controller is sent nothing else.**
 
    A command of the hook that fails on the wire, or a stop the status
-   does not then confirm, fails the start: `build()` errors and the
-   process exits non-zero, rather than advertise a mount whose motion it
-   could not stop, and the service manager starts it again. The
-   transport's error tells the two apart.
+   does not then confirm, fails the start, rather than serve a mount
+   whose motion it could not stop. The transport's error tells the two
+   apart.
 5. **Publish**, spawn the poll and the supervisor, bind the listener.
 
+**A start that fails leaves the service serving.** Whatever failed — the
+link not opening (a refused connection, a timeout, no serial port), a
+reply the firmware gate refuses, a connection still short after its
+`:U#`, or the start's own stop not landing or not confirmed — `build()`
+logs a `warn!` naming the link and the cause, binds, and serves the mount
+as not connected: `Connected` reads `false`, every read and request
+answers `NOT_CONNECTED`, and nothing retries in the background, so the
+link stays closed until a client connects. On the daily power cycle the
+controller may be off whenever the rig is idle
+([daily-power-cycle.md](../plans/daily-power-cycle.md)), and a service
+that exited instead would be restarted by its service manager every 5 s
+until it answered, which no restart brings.
+
 The start logs one `info!` line naming the controller, its firmware and
-the transport, and one naming the port it serves on.
+the transport, and one naming the port it serves on. A start that fails
+logs neither controller line; the connect that later runs the start logs
+it then. Either start warns on a controller site that differs from the
+configured one ([§ Site and clock](#site-and-clock)).
 
 ### Connect and disconnect
 
-`Connected = true` acquires a session: a refcount, and nothing on the
-wire. `Connected = false` releases it, and the last release sends
+`Connected = true` on a transport whose start at startup failed runs
+that start first (the transport's `start_at_connect`, which serialises
+the starts): the handshake, the judgement and the start's own work, as
+at startup. If the controller answers, the transport then serves as
+though the start at startup had succeeded, its supervisor included; if
+the start fails again, the connect answers `NOT_CONNECTED` naming the
+link and the cause (`the controller on tcp://192.168.1.50:23 is
+unavailable: connection failed: …`), and the next connect tries again.
+No client is attached to that start, as none is at startup. On a
+transport that has started, `Connected = true` acquires a session: a
+refcount, and nothing on the wire. It never starts that transport again:
+while the supervisor reconnects, it is refused with `NOT_CONNECTED`
+naming the link, so a connect that succeeds is one `Connected` reads
+back as `true`. `Connected = false` releases it, and the last release sends
 nothing either: a client that leaves does not stop a tracking mount, and
 the driver keeps no motion of its own that would run on without a
 client (it sends no open-ended move; pulses are timed by the
@@ -535,7 +564,7 @@ then.
 "Guard" is the guard's `:RT9#` at the poll's first tick for a tracking
 mount already past a limit.
 
-| Mount state when the event happens | Start | Connect | Reconnect | Reload |
+| Mount state when the event happens | Start, or a connect after a failed start | Connect | Reconnect | Reload |
 |---|---|---|---|---|
 | Parked | reads, watchdog | nothing | reads, watchdog | reads, watchdog |
 | Unparked and tracking | reads, watchdog, guard | nothing | reads, watchdog, guard | reads, watchdog, guard |
@@ -546,6 +575,10 @@ mount already past a limit.
 | Uninitialized and still | reads | nothing | reads | reads |
 | Uninitialized and moving | reads, `:Q#`, then `:RT9#` if it tracks | nothing | reads, `:RT9#` if it tracks | reads, `:Q#`, then `:RT9#` if it tracks |
 | Uninitialized and parked | reads | nothing | reads | reads |
+
+A connect after a failed start is the start: the start at startup sent
+nothing, the controller being unreachable, and the connect runs it, so
+its cell is the start's. "Connect" is a connect to a started transport.
 
 A park the driver had in flight when the link dropped finishes after
 the reconnect with its own `:KA#` ([§ Reconnect](#reconnect)); that
@@ -2650,10 +2683,12 @@ of imaging logs its slews and parks at `debug!`.
 
 | Condition | Result |
 |---|---|
-| The controller unreachable at start (a refused connection, a timeout, no serial port) | The start fails and the service manager restarts it, every 5 s on systemd; the operator starts the services with every device powered ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions), decision 2) |
-| `:V#` not a GTOCP4, GTOCP5 or GTOCP6 on P02 | The start fails, naming the reply |
-| `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails |
-| The start's stop not landed or not confirmed | The start fails |
+| The controller unreachable at start (a refused connection, a timeout, no serial port) | The start fails, logged at `warn!` naming the link and the cause; the service serves the mount as not connected, and nothing retries until a client connects ([§ Start](#start)) |
+| `:V#` not a GTOCP4, GTOCP5 or GTOCP6 on P02 | The start fails, naming the reply, and the mount is served not connected |
+| `:GR#` still short after `:U#`, and the `:GD#` after it short too | The start fails, and the mount is served not connected |
+| The start's stop not landed or not confirmed | The start fails, and the mount is served not connected |
+| `Connected = true` while the start at startup has failed | The connect runs the start; while it fails, `NOT_CONNECTED` naming the link and the start's cause, and the next connect tries again |
+| `Connected = true` while the link reconnects | `NOT_CONNECTED`, naming the link; a session already held follows the recovered link |
 | The link drops while serving | The supervisor reconnects every 5 s; requests answer the retryable `Reconnecting`; the claims of a slew or pulse chain in flight are voided, and a park's watch waits through the outage and finishes after the reconnect ([§ Reconnect](#reconnect)); nothing is polled or fed |
 | A reply that does not decode | That request fails with `INVALID_OPERATION` naming the command and the reply; no reconnect, since the controller answered; the poll, and the guard's read again for a reading other than the status, keeps its last good value and logs the failure at `debug!`; the guard judges a kept sidereal time advanced to each right ascension's read, and a kept altitude or azimuth derived from the position, and any of the three with none that decodes for 5 minutes has it stop tracking ([§ The guard](#the-guard)); the ASCOM reads serve the kept value |
 | A goto refused | `INVALID_OPERATION` with the controller's reason, or "without a reason" for a confirmed silence |
@@ -2795,7 +2830,7 @@ while slewing answers are the model's, and say so.
 
 | Design section | Feature file | Covers |
 |---|---|---|
-| Firmware gate, handshake, start, shutdown | `connection_lifecycle.feature` | The gate's acceptances and refusals by name; `:U#` once, only on a short reply; a second short reply with a short `:GD#` after it fails the start, and with a long one is served, a VCP4-P02-08 judged uninitialized, its right ascension `00:00.0` or advancing; connect and disconnect send nothing; the reconnect's reads |
+| Firmware gate, handshake, start, shutdown | `connection_lifecycle.feature` | The gate's acceptances and refusals by name, a refused controller served not connected and a connect refused naming its reply; `:U#` once, only on a short reply; a second short reply with a short `:GD#` after it fails the start, and with a long one is served, a VCP4-P02-08 judged uninitialized, its right ascension `00:00.0` or advancing; a controller unreachable at start served not connected, a connect refused naming the link, and connected once it answers; connect and disconnect send nothing; the reconnect's reads |
 | The tenet-3 contract | `no_actuation.feature` | The matrix below |
 | Initialized and uninitialized | `uninitialized.feature` | The signature in long format, either pole, never short; the latch; the verdict through a reload and a restart; the blind tracking stopped at a start, after a reconnect (by the poll) and mid-night; every refusal of the table; the way out and its refusal on a live signature |
 | Initialization | `initialization.feature` | From the stored park and from each named pose; each refusal; the writes and their order; PEM on and off by configuration, sent while unparked; the mount left parked; a sequence failed at each step |
@@ -2827,10 +2862,11 @@ without starting the service.
 ### The tenet-3 matrix
 
 `no_actuation.feature` is one outline over the nine states of
-[§ The tenet-3 contract](#the-tenet-3-contract) and its four events. For
+[§ The tenet-3 contract](#the-tenet-3-contract) and its five events. For
 each, the simulator is seeded in the state, the event happens (a start,
-a client's connect, a dropped link and its reconnect, a setup-page save
-that reloads), and the scenario reads every frame the simulator received
+a client's connect, a client's connect after a start that found the
+link down, a dropped link and its reconnect, a setup-page save that
+reloads), and the scenario reads every frame the simulator received
 from the event to two polling intervals after it. The frames must be the
 cell's: reads, `#`, one `:U#` where the connection answered short, the
 watchdog's commands where it is armed, the guard's stop where the mount
