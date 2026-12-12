@@ -61,9 +61,9 @@ pub struct PowerWatch {
     /// `:F` set the init flags, so a retry after a failure later in the
     /// handshake would otherwise read them set and miss it.
     restart_pending: AtomicBool,
-    /// Whether a start has published a conduit, so the driver has served
-    /// the mount. Until one has, a restart the handshake finds is the
-    /// controller's own power-up, not a cut while serving.
+    /// Whether a conduit has been published and its poll has run, so the
+    /// driver has served the mount. Until then, a restart the handshake
+    /// finds is the controller's own power-up, not a cut while serving.
     served: AtomicBool,
     /// When a request first failed after the last success: the latest
     /// instant the link can have gone. `None` while requests succeed.
@@ -164,15 +164,17 @@ impl PowerWatch {
         self.restart_pending.store(pending, Ordering::SeqCst);
     }
 
-    /// A conduit is being published: from here on the driver serves the
-    /// mount, and a restart the handshake finds is a cut while serving.
+    /// A published conduit's poll has started: from here on the driver
+    /// serves the mount, and a restart the handshake finds is a cut while
+    /// serving.
     pub fn note_served(&self) {
         self.served.store(true, Ordering::SeqCst);
     }
 
-    /// Whether a start has published a conduit to the mount. A start
-    /// that fails publishes none: it is the connect's or the service's
-    /// attempt, and what its handshake read was served to no client.
+    /// Whether a conduit to the mount has been published and its poll has
+    /// run. A start that fails publishes none: it is the connect's or the
+    /// service's attempt, and what its handshake read was served to no
+    /// client.
     pub fn has_served(&self) -> bool {
         self.served.load(Ordering::SeqCst)
     }

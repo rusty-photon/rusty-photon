@@ -1006,24 +1006,19 @@ fn build_hooks(
             let parameters = Arc::clone(&p_sd);
             Box::pin(shutdown_teardown(conn, parameters))
         }),
-        // Built for each conduit after its handshake, just before the
-        // conduit is published: from here on the driver serves the mount,
-        // which is what lets a later handshake take a restart for a cut
-        // while serving.
+        // The poll task runs only once its conduit is published, so its
+        // first step marks the mount served: from then on a handshake
+        // that finds the controller restarted takes it for a cut while
+        // serving. A start dropped before its publish never runs it.
         while_open: Some(Box::new(move |ctx| {
             let snapshot = Arc::clone(&s_poll);
             let step_periods = Arc::clone(&periods_poll);
             let depth = Arc::clone(&depth_poll);
             let power = Arc::clone(&power_poll);
-            power.note_served();
-            Box::pin(poll_loop(
-                ctx,
-                snapshot,
-                step_periods,
-                depth,
-                power,
-                polling_interval,
-            ))
+            Box::pin(async move {
+                power.note_served();
+                poll_loop(ctx, snapshot, step_periods, depth, power, polling_interval).await;
+            })
         })),
     }
 }
