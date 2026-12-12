@@ -6,6 +6,7 @@ use cucumber::{given, then, when};
 
 use bdd_infra::rp_harness::OpticalTrainConfig;
 
+use crate::steps::capture_gain_offset_steps::add_the_simulated_camera;
 use crate::steps::tool_steps::{add_camera, add_filter_wheel, ensure_mcp_client, ensure_omnisim};
 use crate::world::RpWorld;
 
@@ -79,6 +80,16 @@ async fn rp_running_with_filterless_capture_rig(world: &mut RpWorld) {
     add_camera(world);
     // No filter wheel, no train at all: `capture`'s live-filter lookup
     // finds no train for the camera and falls back to "NA"/0.
+    configure_naming_templates(world);
+    crate::steps::tool_steps::start_rp(world).await;
+}
+
+/// `guide-simulator-alpaca`'s camera, in no train, under the documented
+/// naming pattern. It has no temperature sensor: its `CCDTemperature`
+/// answers `NOT_IMPLEMENTED`.
+#[given("rp is running with the simulated camera and naming templates configured")]
+async fn rp_running_with_the_simulated_camera_and_templates(world: &mut RpWorld) {
+    add_the_simulated_camera(world).await;
     configure_naming_templates(world);
     crate::steps::tool_steps::start_rp(world).await;
 }

@@ -14,8 +14,8 @@ use crate::world::RpWorld;
 // ---------------------------------------------------------------------------
 
 /// No file naming pattern, so a typed frame keeps the flat `<uuid8>.fits`
-/// name and needs none of the tokens (`{night_date}`, `{sensor_temp}`)
-/// the simulated camera's roster gives no value for.
+/// name and needs no `{night_date}`, which this rig, configuring no
+/// site, gives no value for.
 #[given("rp is running with the simulated camera and no naming templates configured")]
 async fn rp_with_the_simulated_camera_and_no_templates(world: &mut RpWorld) {
     add_the_simulated_camera(world).await;

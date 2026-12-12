@@ -39,6 +39,12 @@ Feature: Capture threads target identity into the file-naming template
   frame type falls back to the same `"NA"`/`0` when the train has no
   filter wheel at all.
 
+  `{sensor_temp}` renders the sensor temperature in whole degrees
+  (`-10C`). A camera with no temperature sensor, whose `CCDTemperature`
+  answers `NOT_IMPLEMENTED`, renders the fixed `"NA"`, its document
+  carrying no `sensor_temperature_c`. A failed read on a camera that
+  has a sensor fails the capture instead.
+
   `light_source` (`panel`/`sky`) says what lit the frame. It tells a
   panel flat from a sky flat, which are both `Flat`; it is accepted on
   a `Flat` and on an untyped capture, recorded on the document verbatim
@@ -125,6 +131,14 @@ Feature: Capture threads target identity into the file-naming template
     When the MCP client calls "capture" with camera "main-cam" for 1000 ms, the added target, and frame_type "Light"
     Then the tool call should succeed
     And the captured image_path should contain "_NA_"
+
+  Scenario: A camera with no temperature sensor renders "NA" for sensor_temp
+    Given rp is running with the simulated camera and naming templates configured
+    When the MCP client calls "capture" with camera "sim-cam" for 100 ms and frame_type "Dark"
+    And I fetch the document for the captured document_id
+    Then the tool call should succeed
+    And the captured image_path should contain "_fpos_0_NA_"
+    And the document body should not contain "sensor_temperature_c"
 
   Scenario: Two captures in the same sub-spec get incrementing frame numbers
     Given rp is running with a capture rig and naming templates configured

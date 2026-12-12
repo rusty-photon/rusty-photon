@@ -507,7 +507,9 @@ and a rig whose rotator cannot reliably return to the same position
 needs flats taken right after each target finishes, tied to that
 target. See rp.md § Capture Tool Details for the full resolution
 rules, including the `"NA"`/`0` fallback `{filter}`/`{filter_position}`
-render when no filter wheel is present (or, for `Dark`/`Bias`, always).
+render when no filter wheel is present (or, for `Dark`/`Bias`, always),
+and the `"NA"` `{sensor_temp}` renders for a camera with no temperature
+sensor.
 
 **Diagnostic captures are not filed by target.** A focus sweep's
 captures and `center_on_target`'s internal diagnostic captures call
@@ -558,7 +560,7 @@ regex with named captures — never a naive `split('_')`, which the
 | `{frame_number}` | `\d+` | per-spec sequence, rendered zero-padded to width 4 (`0002`) |
 | `{exposure_duration}` | `(?:\d+(?:ns\|us\|ms\|s\|m\|h\|d))+` | `Duration` as space-free humantime (`2m`, `5m`, `32us`) |
 | `{filter_position}` | `\d+` | wheel slot |
-| `{sensor_temp}` | `-?\d+C` | measured at capture |
+| `{sensor_temp}` | `-?\d+C\|NA` | measured at capture; `NA` from a camera with no temperature sensor |
 | `{night_date}` | `\d{4}-\d{2}-\d{2}` | observing-night date |
 | `{frame_type}` | `Light\|Dark\|Flat\|Bias` | capture intent |
 

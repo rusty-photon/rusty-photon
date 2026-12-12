@@ -721,12 +721,10 @@ async fn start_provider_then_rp(world: &mut GuideDarksWorld, rig: Rig) {
     // renders `{night_date}` from the site's local night.
     builder.with_site(47.6062, -122.3321);
 
-    let mut rp_config = builder.build();
-    // The simulated camera has no temperature sensor, and a file naming
-    // pattern that names `{sensor_temp}` fails every dark of a camera that
-    // reports none (rp.md § Capture Tool Details).
-    rp_config["session"]["file_naming_pattern"] =
-        json!("{target}_{filter}_{binning}_{frame_number}_{exposure_duration}");
+    // The documented file naming pattern names `{sensor_temp}`, which
+    // the simulated camera, having no temperature sensor, renders `NA`
+    // (rp.md § Capture Tool Details, *Sensor temperature*).
+    let rp_config = builder.build();
     let rp = start_rp(&rp_config).await;
     relay.forward_to(rp.port());
     let rp_url = rp.base_url();

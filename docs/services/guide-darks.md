@@ -516,12 +516,13 @@ serves the train lease is installed.
 A guiding train whose cover the build is to close lists its cover
 calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
 
-`rp` files each dark under its `session.file_naming_pattern`, and a
-pattern that names `{sensor_temp}` fails every capture of a camera that
-reports no temperature
-([rp.md § Capture Tool Details](rp.md#capture-tool-details)). A rig whose
-guide camera has no temperature sensor leaves the token out of the
-pattern.
+`rp` files each dark under its `session.file_naming_pattern`. A pattern
+that names `{sensor_temp}` renders it `NA` for a guide camera with no
+temperature sensor, so the rig's one pattern files that camera's darks
+too, and a failed temperature read on a camera that has a sensor fails
+its capture
+([rp.md § Capture Tool Details](rp.md#capture-tool-details), *Sensor
+temperature*).
 
 ## Module Structure
 

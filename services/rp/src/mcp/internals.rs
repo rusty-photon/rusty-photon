@@ -721,13 +721,52 @@ pub(super) async fn bounded_read<T, E: std::fmt::Display>(
     }
 }
 
+/// What a capture's `CCDTemperature` read found (rp.md § Capture Tool
+/// Details, *Sensor temperature*).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SensorReading {
+    /// The sensor's temperature, °C.
+    Celsius(f64),
+    /// The read answered `NOT_IMPLEMENTED`, ASCOM's answer from a camera
+    /// that cannot report its temperature: there is no sensor.
+    NoSensor,
+    /// Any other failure: the camera has a sensor, or may have one, and
+    /// the read did not reach it or it could not report a value.
+    Failed,
+}
+
+impl SensorReading {
+    fn from_read(read: ascom_alpaca::ASCOMResult<f64>, camera_id: &str) -> Self {
+        match read {
+            Ok(celsius) => Self::Celsius(celsius),
+            Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => Self::NoSensor,
+            Err(e) => {
+                debug!(
+                    camera_id,
+                    error = %e,
+                    "sensor temperature unavailable; the frame omits it, and a filename naming {{sensor_temp}} fails"
+                );
+                Self::Failed
+            }
+        }
+    }
+
+    /// The document's `sensor_temperature_c`.
+    const fn celsius(self) -> Option<f64> {
+        match self {
+            Self::Celsius(celsius) => Some(celsius),
+            Self::NoSensor | Self::Failed => None,
+        }
+    }
+}
+
 /// What `capture_conditions` reads once the frame is ready, while the
 /// capture still holds the camera.
 struct CaptureConditions {
     captured_at: DateTime<Utc>,
     exposure_started_at: DateTime<Utc>,
     cooler_setpoint_c: Option<i32>,
-    sensor_temperature_c: Option<f64>,
+    sensor_temperature: SensorReading,
     cooler_power_pct: Option<f64>,
     gain: Option<i32>,
     offset: Option<i32>,
@@ -1210,7 +1249,7 @@ struct TemplateRenderCtx<'a> {
     /// token and the sidecar can never disagree.
     binning: Binning,
     captured_at: chrono::DateTime<chrono::Utc>,
-    sensor_temperature_c: Option<f64>,
+    sensor_temperature: SensorReading,
     /// The capture's one filter-wheel read — the same value the
     /// document's `filter` field records.
     filter: &'a FilterRead,
@@ -2286,7 +2325,7 @@ impl McpHandler {
                 duration: req.duration,
                 binning,
                 captured_at: reads.conditions.captured_at,
-                sensor_temperature_c: reads.conditions.sensor_temperature_c,
+                sensor_temperature: reads.conditions.sensor_temperature,
                 filter: &reads.filter_read,
                 uuid8,
             };
@@ -2387,7 +2426,7 @@ impl McpHandler {
             bayer_offset_x: frame.invariants.bayer_offset_x,
             bayer_offset_y: frame.invariants.bayer_offset_y,
             cooler_setpoint_c: frame.conditions.cooler_setpoint_c,
-            sensor_temperature_c: frame.conditions.sensor_temperature_c,
+            sensor_temperature_c: frame.conditions.sensor_temperature.celsius(),
             cooler_power_pct: frame.conditions.cooler_power_pct,
             pointing: frame.mount.pointing,
             pier_side: frame.mount.pier_side,
@@ -2561,7 +2600,7 @@ impl McpHandler {
     /// the capture — and issued together, so they cost one round-trip of
     /// latency. Read after the exposure completes, not after the FITS
     /// write, because the naming template's render step may need
-    /// `sensor_temperature_c` to finalize `image_path` before the FITS
+    /// the sensor temperature to finalize `image_path` before the FITS
     /// write happens. `captured_at` is the window's `ready` instant —
     /// once, reused both for `{night_date}` and the document's
     /// `captured_at` field — rather than read twice a few hundred
@@ -2658,7 +2697,7 @@ impl McpHandler {
             captured_at: window.ready,
             exposure_started_at: exposure_start(driver_start, window, exposure),
             cooler_setpoint_c,
-            sensor_temperature_c: temperature.ok(),
+            sensor_temperature: SensorReading::from_read(temperature, camera_id),
             cooler_power_pct,
             gain,
             offset,
@@ -3120,19 +3159,29 @@ impl McpHandler {
             .as_ref()
             .map(|site| site.night_date(ctx.captured_at));
 
+        // A camera with no sensor renders `{sensor_temp}` as `NA`; a
+        // failed read leaves the token without a value, so a pattern
+        // naming it fails the capture rather than mis-filing the frame
+        // (rp.md § Capture Tool Details, *Sensor temperature*).
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
             reason = "sensor temperatures are tens of degrees; `as` saturates at the i32 rails and the value only feeds a filename field"
         )]
-        let sensor_temp_c = ctx.sensor_temperature_c.map(|t| t.round() as i32);
+        let sensor_temp = match ctx.sensor_temperature {
+            SensorReading::Celsius(t) => {
+                Some(naming_template::SensorTemp::Celsius(t.round() as i32))
+            }
+            SensorReading::NoSensor => Some(naming_template::SensorTemp::NoSensor),
+            SensorReading::Failed => None,
+        };
         let mut fields = naming_template::TemplateFields {
             target: Some(target_slug),
             filter: Some(filter_name.clone()),
             binning: Some(binning),
             exposure_duration: Some(ctx.duration),
             filter_position: Some(filter_position),
-            sensor_temp_c,
+            sensor_temp,
             night_date,
             frame_type: Some(ctx.frame_type),
             ..Default::default()
