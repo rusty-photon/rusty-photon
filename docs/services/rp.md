@@ -5792,7 +5792,7 @@ refocus plan. rp never moves a focuser on its own initiative.
 Mechanics — the watch polls `GET /api/v1/guiding/metrics` every
 `poll_interval` (default `"5s"`) while the guider reports the state
 `guiding`, and is idle otherwise. A guider that stops guiding re-arms
-it, as a `focus_complete` does (below): the next run may guide on
+it, as the guiding train's own `focus_complete` does (below): the next run may guide on
 other stars, on another target or another night, so what the watch
 holds is no reference for it. A focus of the guiding train is the
 exception. From a `focus_started` whose `train_id` is the guiding
@@ -5800,7 +5800,10 @@ train, or whose `focuser_id` is one of its focusers, until the
 `focus_complete` or `focus_failed` of the same `train_id`, a pause or
 a stop of guiding leaves the watch as it is, idle: the walk stops
 guiding for its sweep through the guide camera and starts it again on
-the same target. A `focus_complete` then re-arms it. A `focus_failed`
+the same target, and an imaging train's sweep of a focuser the guiding
+train shares pauses guide corrections. The guiding train's own
+`focus_complete` then re-arms it, and a focus of the shared focuser
+marks the frames it judges by (below). A `focus_failed`
 of a call that was cancelled re-arms it: a cancelled walk leaves
 guiding stopped, and whatever starts it again — a resume, perhaps on
 another target — guides on stars the baseline was not measured on.
@@ -5818,12 +5821,39 @@ cooldown:
 - **Baseline**: the median HFD of the first `window` (default 10)
   valid frames after guiding becomes active. The watch subscribes
   to rp's own event stream and re-arms after any `focus_complete`
-  that involved the guiding train **or moved one of its focusers** —
-  the event's own `train_id` / `focuser_id`, or any entry of its
-  `steps` by `run_train_id` / `focuser_id` (a shared focuser swept in
-  an imaging train changes the guide focus just the same) — a fresh focus is a fresh
+  of the guiding train's own focus — the event's own `train_id` or a
+  `steps` entry's `run_train_id` naming the guiding train, or its
+  `focuser_id` or a `steps` entry's naming a focuser of the guiding
+  train that no imaging train holds — a fresh focus is a fresh
   reference, and re-arming also clears the cooldown so a trend
   degrading against the new baseline fires immediately.
+- **A focus of the shared focuser**: a `focus_complete` that moved a
+  focuser of the guiding train that an imaging train holds, by the
+  same fields, without being the guiding train's own focus — the
+  imaging train's focus of a focuser ahead of an off-axis pick-off —
+  does not re-arm. That focus moves the guide path's focus too, but
+  by what the imaging camera needs: a shared drift corrected there
+  brings the guide path back, while a correction of the imaging path
+  alone (a filter's offset, a sag behind the pick-off as the mount
+  tracks, a drift the guide focuser had already taken up) leaves it
+  soft. So the watch keeps its baseline, its open episode and its
+  cooldown, and judges the guide path only by what the guide camera
+  measures after the focus: at its next poll that finds the guider
+  guiding it marks the highest `frame` number in the window, and from
+  then on the baseline, when it
+  has none, and the trailing median are drawn from frames numbered
+  above that mark alone. The window still holds the frames the guide
+  camera measured while the sweep moved the focuser (a sweep through
+  the imaging camera only pauses guide corrections, and every
+  measured frame enters the window), and those would read as a
+  degradation. A guide path the focus left soft then degrades
+  against the baseline from before it, and the event's guide refocus
+  moves the guiding train's own focuser alone, leaving the imaging
+  train's focus where it put it. A re-arm drops the mark, since a new
+  `epoch` counts its frames anew. A meridian flip is no such case:
+  `rp` stops guiding for the flip, which re-arms the watch before the
+  flip's focus of the imaging train, so the guide run started after
+  it is a new reference.
 - **Degraded**: the median HFD of the trailing `window` frames
   exceeds `baseline × degrade_ratio` (default `1.25`). Emit
   `guide_focus_degraded {train_id, baseline_hfd, current_hfd, window}` once,

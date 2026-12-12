@@ -8,8 +8,8 @@
 //! never moves a focuser on its own initiative.
 //!
 //! The trend logic lives in [`WatchCore`], a pure state machine over
-//! `(guiding, valid HFDs, now)` observations and the focus events of
-//! rp's bracket, so the thresholds and the re-arm rules are
+//! `(guiding, measured frames, now)` observations and the focus events
+//! of rp's bracket, so the thresholds and the re-arm rules are
 //! unit-testable without a runtime; the spawned task owns the polling
 //! and feeds it the bus. A guider that has restarted re-arms it too:
 //! its answers carry a new `epoch`.
@@ -28,6 +28,16 @@ pub enum WatchEvent {
     Degraded { baseline_hfd: f64, current_hfd: f64 },
 }
 
+/// One frame of the guider's metrics window, as the watch reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObservedFrame {
+    /// The guider's frame number, which only grows under one `epoch`.
+    pub frame: u64,
+    /// The frame's half-flux diameter; `None` for a star-lost frame or
+    /// one with no HFD, which never enters a median.
+    pub hfd: Option<f64>,
+}
+
 /// A focus event of rp's bracket that concerns the guiding train, as
 /// [`focus_signal`] reads it off the bus.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,11 +46,61 @@ pub enum FocusSignal {
     /// focusers: a focus of the guiding train runs, named by the
     /// call's `train_id`.
     Started { train_id: String },
-    /// A `focus_complete`. `rearms` when it involved the guiding train
-    /// or moved one of its focusers.
-    Completed { train_id: String, rearms: bool },
+    /// A `focus_complete`, and what it does to the watch.
+    Completed {
+        train_id: String,
+        completion: Completion,
+    },
     /// A `focus_failed`, and whether its call was cancelled.
     Failed { train_id: String, cancelled: bool },
+}
+
+/// What a `focus_complete` does to the watch (rp.md § Guide Focus
+/// Watch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Completion {
+    /// The guiding train's own focus: a fresh reference, so the watch
+    /// re-arms.
+    Rearms,
+    /// A focus of a focuser the guiding train shares with an imaging
+    /// train, by what the imaging camera needs: the baseline stands,
+    /// and the watch judges only the frames measured after it.
+    Marks,
+    /// A focus that moved nothing of the guiding train.
+    Leaves,
+}
+
+/// The guiding train's focusers, split by whether an imaging train
+/// holds them.
+#[derive(Debug, Clone, Default)]
+pub struct GuidingFocusers {
+    /// Focusers no imaging train holds: the guide path's own.
+    pub own: Vec<String>,
+    /// Focusers an imaging train holds, ahead of an off-axis pick-off.
+    pub shared: Vec<String>,
+}
+
+impl GuidingFocusers {
+    /// The guiding train's focusers in `trains`; none without a guiding
+    /// train.
+    #[must_use]
+    pub fn of(trains: &crate::equipment::trains::TrainModel) -> Self {
+        let mut focusers = Self::default();
+        let guiding_focusers = trains.guiding_train().into_iter().flat_map(|train| {
+            train
+                .devices
+                .iter()
+                .filter(|d| d.kind == crate::equipment::trains::TrainDeviceKind::Focuser)
+        });
+        for focuser in guiding_focusers {
+            if trains.imaging_train_focusing(&focuser.id).is_some() {
+                focusers.shared.push(focuser.id.clone());
+            } else {
+                focusers.own.push(focuser.id.clone());
+            }
+        }
+        focusers
+    }
 }
 
 /// The pure trend state machine. Feed it one observation per poll and
@@ -58,6 +118,13 @@ pub struct WatchCore {
     /// from its `focus_started` to its `focus_complete` or
     /// `focus_failed`.
     focus: Option<String>,
+    /// A focus of the shared focuser has completed, and the next poll
+    /// marks the highest frame number in the window.
+    mark_pending: bool,
+    /// The frame number at or below which frames measured while a focus
+    /// of the shared focuser ran: the baseline and the trailing median
+    /// leave them out.
+    mark: Option<u64>,
 }
 
 impl WatchCore {
@@ -70,6 +137,8 @@ impl WatchCore {
             cooldown_until: None,
             epoch: None,
             focus: None,
+            mark_pending: false,
+            mark: None,
         }
     }
 
@@ -87,36 +156,51 @@ impl WatchCore {
         self.epoch = Some(epoch.to_string());
     }
 
-    /// Drop the baseline, any open episode, and the cooldown — a
-    /// fresh focus (or a new guide run) is a fresh reference, and a
+    /// Drop the baseline, any open episode, the cooldown and the mark —
+    /// a fresh focus (or a new guide run) is a fresh reference, and a
     /// trend degrading against it deserves a fresh event rather than
-    /// suppression left over from the previous episode.
+    /// suppression left over from the previous episode. A new run
+    /// counts its frames anew, so the mark goes too.
     pub const fn rearm(&mut self) {
         self.baseline = None;
         self.episode = false;
         self.cooldown_until = None;
+        self.mark_pending = false;
+        self.mark = None;
     }
 
     /// One focus event of the bracket. A focus of the guiding train
     /// holds the watch through the stop of guiding its sweep through
     /// the guide camera takes; its `focus_complete` re-arms, as does
     /// the `focus_failed` of a cancelled call, which leaves guiding
-    /// stopped. Any other `focus_failed` keeps the baseline, closes the
-    /// episode and starts the cooldown again from `now`, so a trend
-    /// still degraded once it has passed fires again.
+    /// stopped. The `focus_complete` of a focus of the shared focuser
+    /// keeps the baseline and marks the frames the sweep moved under.
+    /// Any other `focus_failed` keeps the baseline, closes the episode
+    /// and starts the cooldown again from `now`, so a trend still
+    /// degraded once it has passed fires again.
     pub fn on_focus(&mut self, signal: FocusSignal, now: Instant) {
         match signal {
             FocusSignal::Started { train_id } => {
                 debug!(%train_id, "guide focus watch held: a focus of the guiding train runs");
                 self.focus = Some(train_id);
             }
-            FocusSignal::Completed { train_id, rearms } => {
+            FocusSignal::Completed {
+                train_id,
+                completion,
+            } => {
                 if self.focus.as_deref() == Some(train_id.as_str()) {
                     self.focus = None;
                 }
-                if rearms {
-                    debug!(%train_id, "guide focus watch re-armed: a focus completed");
-                    self.rearm();
+                match completion {
+                    Completion::Rearms => {
+                        debug!(%train_id, "guide focus watch re-armed: a focus completed");
+                        self.rearm();
+                    }
+                    Completion::Marks => {
+                        debug!(%train_id, "guide focus watch: the shared focuser was focused; the baseline stands, judged by the frames after it");
+                        self.mark_pending = true;
+                    }
+                    Completion::Leaves => {}
                 }
             }
             FocusSignal::Failed {
@@ -142,10 +226,14 @@ impl WatchCore {
         }
     }
 
-    /// One observation: `valid_hfds` are the metrics ring's valid
-    /// HFDs (no star-lost, no null), oldest first. Returns the events
-    /// to emit.
-    pub fn observe(&mut self, guiding: bool, valid_hfds: &[f64], now: Instant) -> Vec<WatchEvent> {
+    /// One observation: `frames` is the metrics window, oldest first.
+    /// Returns the events to emit.
+    pub fn observe(
+        &mut self,
+        guiding: bool,
+        frames: &[ObservedFrame],
+        now: Instant,
+    ) -> Vec<WatchEvent> {
         if !guiding {
             // Between guide runs the ring is stale; the next active
             // poll re-derives the baseline from fresh frames. A focus
@@ -157,6 +245,21 @@ impl WatchCore {
             }
             return Vec::new();
         }
+        if self.mark_pending {
+            if let Some(highest) = frames.iter().map(|f| f.frame).max() {
+                debug!(
+                    mark = highest,
+                    "guide focus watch: judging the frames after the shared focuser's focus"
+                );
+                self.mark = Some(highest);
+                self.mark_pending = false;
+            }
+        }
+        let valid_hfds: Vec<f64> = frames
+            .iter()
+            .filter(|f| self.mark.is_none_or(|mark| f.frame > mark))
+            .filter_map(|f| f.hfd)
+            .collect();
         let window = self.config.window.value();
         if self.baseline.is_none() && valid_hfds.len() >= window {
             // In bounds: the guard above proved `len >= window`.
@@ -216,13 +319,14 @@ fn median(values: &[f64]) -> f64 {
 
 /// Spawn the watch task. `guiding_train_id` / `guiding_focusers`
 /// scope the focus events it follows to those that involved the
-/// guiding train.
+/// guiding train, and tell its own focus from one of a focuser it
+/// shares.
 pub fn spawn(
     client: Arc<dyn rp_guider::GuiderClient>,
     event_bus: Arc<EventBus>,
     config: FocusWatchConfig,
     guiding_train_id: Option<String>,
-    guiding_focusers: Vec<String>,
+    guiding_focusers: GuidingFocusers,
 ) -> tokio::task::JoinHandle<()> {
     let mut core = WatchCore::new(config);
     let mut bus_rx = event_bus.subscribe();
@@ -231,23 +335,25 @@ pub fn spawn(
         loop {
             tokio::select! {
                 () = tokio::time::sleep(config.poll_interval) => {
-                    let (guiding, valid) = match client.guiding_metrics().await {
+                    let (guiding, frames) = match client.guiding_metrics().await {
                         Ok(metrics) => {
                             core.under_epoch(&metrics.epoch);
-                            let valid: Vec<f64> = metrics
+                            let frames: Vec<ObservedFrame> = metrics
                                 .frames
                                 .iter()
-                                .filter(|f| !f.star_lost)
-                                .filter_map(|f| f.hfd)
+                                .map(|f| ObservedFrame {
+                                    frame: f.frame,
+                                    hfd: f.hfd.filter(|_| !f.star_lost),
+                                })
                                 .collect();
-                            (metrics.guiding, valid)
+                            (metrics.guiding, frames)
                         }
                         Err(e) => {
                             debug!(error = %e, "guide focus watch: metrics unavailable");
                             continue;
                         }
                     };
-                    for event in core.observe(guiding, &valid, Instant::now()) {
+                    for event in core.observe(guiding, &frames, Instant::now()) {
                         // The payload names the guiding train (null
                         // without one) so an orchestrator trigger can
                         // address the responding focus rig-agnostically.
@@ -290,37 +396,51 @@ pub fn spawn(
 /// The focus event of rp's bracket an envelope is, when the watch
 /// follows it. A `focus_started` counts when its `train_id` is the
 /// guiding train or its `focuser_id` one of the guiding train's
-/// focusers. A `focus_complete` always counts, re-arming when it
-/// involved the guiding train or moved one of its focusers — its own
-/// `train_id` / `focuser_id`, or any entry of its `steps` by
-/// `run_train_id` / `focuser_id` (a shared guiding-member focuser swept
-/// in an imaging train changes the guide focus just the same). A
-/// `focus_failed` always counts; [`WatchCore::on_focus`] acts on it only
-/// for the focus it holds.
+/// focusers. A `focus_complete` always counts: it re-arms when it was
+/// the guiding train's own focus — its own `train_id` or a `steps`
+/// entry's `run_train_id` naming the guiding train, or its own or a
+/// `steps` entry's `focuser_id` naming a focuser no imaging train
+/// holds — and otherwise marks when it moved a focuser the guiding
+/// train shares with an imaging train. A `focus_failed` always counts;
+/// [`WatchCore::on_focus`] acts on it only for the focus it holds.
 fn focus_signal(
     event: &str,
     payload: &serde_json::Value,
     guiding_train_id: Option<&str>,
-    guiding_focusers: &[String],
+    focusers: &GuidingFocusers,
 ) -> Option<FocusSignal> {
-    let touches_guiding = |entry: &serde_json::Value| {
-        let train_matches = guiding_train_id.is_some_and(|id| {
+    let names_guiding_train = |entry: &serde_json::Value| {
+        guiding_train_id.is_some_and(|id| {
             entry["train_id"].as_str() == Some(id) || entry["run_train_id"].as_str() == Some(id)
-        });
-        let focuser_matches = entry["focuser_id"]
+        })
+    };
+    let moves_one_of = |entry: &serde_json::Value, ids: &[String]| {
+        entry["focuser_id"]
             .as_str()
-            .is_some_and(|f| guiding_focusers.iter().any(|g| g == f));
-        train_matches || focuser_matches
+            .is_some_and(|f| ids.iter().any(|id| id == f))
     };
     let train_id = payload["train_id"].as_str().unwrap_or_default().to_string();
     match event {
-        "focus_started" => touches_guiding(payload).then_some(FocusSignal::Started { train_id }),
+        "focus_started" => (names_guiding_train(payload)
+            || moves_one_of(payload, &focusers.own)
+            || moves_one_of(payload, &focusers.shared))
+        .then_some(FocusSignal::Started { train_id }),
         "focus_complete" => {
-            let rearms = touches_guiding(payload)
-                || payload["steps"]
-                    .as_array()
-                    .is_some_and(|steps| steps.iter().any(touches_guiding));
-            Some(FocusSignal::Completed { train_id, rearms })
+            let steps = payload["steps"].as_array().map_or(&[][..], Vec::as_slice);
+            let entries = || std::iter::once(payload).chain(steps);
+            let completion = if entries()
+                .any(|entry| names_guiding_train(entry) || moves_one_of(entry, &focusers.own))
+            {
+                Completion::Rearms
+            } else if entries().any(|entry| moves_one_of(entry, &focusers.shared)) {
+                Completion::Marks
+            } else {
+                Completion::Leaves
+            };
+            Some(FocusSignal::Completed {
+                train_id,
+                completion,
+            })
         }
         "focus_failed" => Some(FocusSignal::Failed {
             train_id,
@@ -349,6 +469,22 @@ mod tests {
     const BASELINE: [f64; 3] = [2.0, 2.0, 2.0];
     const DEGRADED: [f64; 6] = [2.0, 2.0, 2.0, 3.0, 3.0, 3.0];
 
+    /// A metrics window of `hfds`, numbered from 1.
+    fn frames(hfds: &[f64]) -> Vec<ObservedFrame> {
+        numbered(1, hfds)
+    }
+
+    /// A metrics window of `hfds`, numbered from `first`.
+    fn numbered(first: u64, hfds: &[f64]) -> Vec<ObservedFrame> {
+        (first..)
+            .zip(hfds)
+            .map(|(frame, hfd)| ObservedFrame {
+                frame,
+                hfd: Some(*hfd),
+            })
+            .collect()
+    }
+
     fn started(train_id: &str) -> FocusSignal {
         FocusSignal::Started {
             train_id: train_id.to_string(),
@@ -366,8 +502,11 @@ mod tests {
     /// `t0`.
     fn fired(cooldown: Duration, t0: Instant) -> WatchCore {
         let mut core = WatchCore::new(config(3, 1.25, cooldown));
-        assert_eq!(core.observe(true, &BASELINE, t0), Vec::<WatchEvent>::new());
-        assert_eq!(core.observe(true, &DEGRADED, t0).len(), 1);
+        assert_eq!(
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
+        assert_eq!(core.observe(true, &frames(&DEGRADED), t0).len(), 1);
         core
     }
 
@@ -377,14 +516,17 @@ mod tests {
         let t0 = Instant::now();
 
         // Baseline forms from the first window; stable trend is quiet.
-        assert_eq!(core.observe(true, &BASELINE, t0), Vec::<WatchEvent>::new());
         assert_eq!(
-            core.observe(true, &[2.0, 2.0, 2.0, 2.1], t0),
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
+        assert_eq!(
+            core.observe(true, &frames(&[2.0, 2.0, 2.0, 2.1]), t0),
             Vec::<WatchEvent>::new()
         );
 
         // Trailing median 3.0 > 2.0 × 1.25 → one degraded event.
-        let events = core.observe(true, &DEGRADED, t0 + Duration::from_secs(1));
+        let events = core.observe(true, &frames(&DEGRADED), t0 + Duration::from_secs(1));
         assert_eq!(
             events,
             vec![WatchEvent::Degraded {
@@ -396,7 +538,7 @@ mod tests {
         // Still degraded, however long: silent while the episode is open.
         for secs in [5, 60, 3600] {
             assert_eq!(
-                core.observe(true, &DEGRADED, t0 + Duration::from_secs(secs)),
+                core.observe(true, &frames(&DEGRADED), t0 + Duration::from_secs(secs)),
                 Vec::<WatchEvent>::new()
             );
         }
@@ -411,20 +553,24 @@ mod tests {
         // Recovery: silent.
         let recovered = [2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 2.0, 2.0, 2.0];
         assert_eq!(
-            core.observe(true, &recovered, t0 + Duration::from_secs(5)),
+            core.observe(true, &frames(&recovered), t0 + Duration::from_secs(5)),
             Vec::<WatchEvent>::new()
         );
 
         // Degrading again inside the cooldown: still silent.
         assert_eq!(
-            core.observe(true, &DEGRADED, t0 + Duration::from_secs(10)),
+            core.observe(true, &frames(&DEGRADED), t0 + Duration::from_secs(10)),
             Vec::<WatchEvent>::new()
         );
 
         // Past the cooldown: fires again.
         assert_eq!(
-            core.observe(true, &DEGRADED, t0 + cooldown + Duration::from_secs(1))
-                .len(),
+            core.observe(
+                true,
+                &frames(&DEGRADED),
+                t0 + cooldown + Duration::from_secs(1)
+            )
+            .len(),
             1
         );
     }
@@ -438,11 +584,11 @@ mod tests {
         // immediately — the old episode's cooldown must not linger.
         core.rearm();
         assert_eq!(
-            core.observe(true, &BASELINE, t0 + Duration::from_secs(1)),
+            core.observe(true, &frames(&BASELINE), t0 + Duration::from_secs(1)),
             Vec::<WatchEvent>::new()
         );
         assert_eq!(
-            core.observe(true, &DEGRADED, t0 + Duration::from_secs(2))
+            core.observe(true, &frames(&DEGRADED), t0 + Duration::from_secs(2))
                 .len(),
             1
         );
@@ -452,16 +598,19 @@ mod tests {
     fn not_guiding_resets_the_baseline() {
         let mut core = WatchCore::new(config(3, 1.25, Duration::from_mins(10)));
         let t0 = Instant::now();
-        assert_eq!(core.observe(true, &BASELINE, t0), Vec::<WatchEvent>::new());
+        assert_eq!(
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
         assert_eq!(core.observe(false, &[], t0), Vec::<WatchEvent>::new());
         // Fresh baseline derives from the new frames — 3.0 is now
         // normal, not degraded.
         assert_eq!(
-            core.observe(true, &[3.0, 3.0, 3.0], t0),
+            core.observe(true, &frames(&[3.0, 3.0, 3.0]), t0),
             Vec::<WatchEvent>::new()
         );
         assert_eq!(
-            core.observe(true, &[3.0, 3.0, 3.0, 3.2, 3.2, 3.2], t0),
+            core.observe(true, &frames(&[3.0, 3.0, 3.0, 3.2, 3.2, 3.2]), t0),
             Vec::<WatchEvent>::new()
         );
     }
@@ -477,7 +626,10 @@ mod tests {
 
         // Guiding again on the same stars, still degraded: the episode is
         // still open, so nothing fires, and the baseline is still 2.0.
-        assert_eq!(core.observe(true, &DEGRADED, t0), Vec::<WatchEvent>::new());
+        assert_eq!(
+            core.observe(true, &frames(&DEGRADED), t0),
+            Vec::<WatchEvent>::new()
+        );
         assert_eq!(core.baseline, Some(2.0));
     }
 
@@ -489,7 +641,7 @@ mod tests {
         core.on_focus(
             FocusSignal::Completed {
                 train_id: "guide".to_string(),
-                rearms: true,
+                completion: Completion::Rearms,
             },
             t0,
         );
@@ -497,7 +649,10 @@ mod tests {
         assert_eq!(core.focus, None);
 
         // Out of the focus, a stop of guiding re-arms again.
-        assert_eq!(core.observe(true, &BASELINE, t0), Vec::<WatchEvent>::new());
+        assert_eq!(
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
         assert_eq!(core.observe(false, &[], t0), Vec::<WatchEvent>::new());
         assert_eq!(core.baseline, None);
     }
@@ -510,9 +665,12 @@ mod tests {
         core.on_focus(failed("guide", true), t0);
         assert_eq!(core.baseline, None);
         assert_eq!(core.focus, None);
-        assert_eq!(core.observe(true, &BASELINE, t0), Vec::<WatchEvent>::new());
         assert_eq!(
-            core.observe(true, &DEGRADED, t0).len(),
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
+        assert_eq!(
+            core.observe(true, &frames(&DEGRADED), t0).len(),
             1,
             "no cooldown left"
         );
@@ -534,14 +692,14 @@ mod tests {
         assert_eq!(core.focus, None);
 
         assert_eq!(
-            core.observe(true, &DEGRADED, failed_at + Duration::from_mins(5)),
+            core.observe(true, &frames(&DEGRADED), failed_at + Duration::from_mins(5)),
             Vec::<WatchEvent>::new(),
             "the cooldown runs from the failure"
         );
         assert_eq!(
             core.observe(
                 true,
-                &DEGRADED,
+                &frames(&DEGRADED),
                 failed_at + cooldown + Duration::from_secs(1)
             ),
             vec![WatchEvent::Degraded {
@@ -559,7 +717,7 @@ mod tests {
         core.on_focus(failed("main", false), t0 + Duration::from_hours(2));
         assert_eq!(core.baseline, Some(2.0));
         assert_eq!(
-            core.observe(true, &DEGRADED, t0 + Duration::from_hours(2)),
+            core.observe(true, &frames(&DEGRADED), t0 + Duration::from_hours(2)),
             Vec::<WatchEvent>::new(),
             "the episode is still open"
         );
@@ -574,11 +732,11 @@ mod tests {
         let mut core = WatchCore::new(config(3, 1.25, Duration::from_mins(10)));
         let t0 = Instant::now();
         core.under_epoch("run-1");
-        core.observe(true, &BASELINE, t0);
+        core.observe(true, &frames(&BASELINE), t0);
 
         // The same run: the baseline of 2.0 stands, and 3.0 degrades it.
         core.under_epoch("run-1");
-        let events = core.observe(true, &DEGRADED, t0);
+        let events = core.observe(true, &frames(&DEGRADED), t0);
         assert_eq!(
             events,
             vec![WatchEvent::Degraded {
@@ -591,10 +749,10 @@ mod tests {
         // cooldown of the run before does not hold a fire against it.
         core.under_epoch("run-2");
         assert_eq!(
-            core.observe(true, &[3.0, 3.0, 3.0], t0),
+            core.observe(true, &frames(&[3.0, 3.0, 3.0]), t0),
             Vec::<WatchEvent>::new()
         );
-        let events = core.observe(true, &[3.0, 3.0, 3.0, 4.5, 4.5, 4.5], t0);
+        let events = core.observe(true, &frames(&[3.0, 3.0, 3.0, 4.5, 4.5, 4.5]), t0);
         assert_eq!(
             events,
             vec![WatchEvent::Degraded {
@@ -604,74 +762,285 @@ mod tests {
         );
     }
 
+    /// The imaging train's focus of the shared focuser, after a baseline
+    /// of 2.0 from frames 1–3: the guider is paused for the sweep, whose
+    /// defocused frames 4–9 stay in the window after guiding resumes.
+    fn after_a_focus_of_the_shared_focuser(core: &mut WatchCore, t0: Instant) {
+        assert_eq!(
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
+        core.on_focus(started("main"), t0);
+        assert_eq!(core.observe(false, &[], t0), Vec::<WatchEvent>::new());
+        core.on_focus(
+            FocusSignal::Completed {
+                train_id: "main".to_string(),
+                completion: Completion::Marks,
+            },
+            t0,
+        );
+        assert_eq!(core.focus, None, "the completion ends the hold");
+        assert_eq!(
+            core.observe(
+                true,
+                &frames(&[2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0]),
+                t0
+            ),
+            Vec::<WatchEvent>::new(),
+            "the sweep's frames are marked off, not read as a degradation"
+        );
+    }
+
+    #[test]
+    fn a_focus_of_the_shared_focuser_keeps_the_baseline_and_judges_the_frames_after_it() {
+        let t0 = Instant::now();
+        let mut core = WatchCore::new(config(3, 1.25, Duration::from_mins(10)));
+        after_a_focus_of_the_shared_focuser(&mut core, t0);
+
+        // The guide path the focus brought back: quiet, on the old baseline.
+        let mut window = frames(&[2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0]);
+        window.extend(numbered(10, &[2.1, 2.1, 2.1]));
+        assert_eq!(core.observe(true, &window, t0), Vec::<WatchEvent>::new());
+        assert_eq!(core.baseline, Some(2.0));
+    }
+
+    #[test]
+    fn a_guide_path_the_shared_focus_left_soft_degrades_against_the_baseline_from_before_it() {
+        let t0 = Instant::now();
+        let mut core = WatchCore::new(config(3, 1.25, Duration::from_mins(10)));
+        after_a_focus_of_the_shared_focuser(&mut core, t0);
+
+        let mut window = frames(&[2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0]);
+        window.extend(numbered(10, &[3.0, 3.0, 3.0]));
+        assert_eq!(
+            core.observe(true, &window, t0),
+            vec![WatchEvent::Degraded {
+                baseline_hfd: 2.0,
+                current_hfd: 3.0
+            }]
+        );
+    }
+
+    /// The baseline and the open episode stand.
+    #[test]
+    fn a_focus_of_the_shared_focuser_keeps_the_open_episode() {
+        let t0 = Instant::now();
+        let mut core = fired(Duration::from_mins(10), t0);
+        core.on_focus(
+            FocusSignal::Completed {
+                train_id: "main".to_string(),
+                completion: Completion::Marks,
+            },
+            t0,
+        );
+        let mut window = frames(&DEGRADED);
+        window.extend(numbered(7, &[3.0, 3.0, 3.0]));
+        assert_eq!(
+            core.observe(true, &frames(&DEGRADED), t0),
+            Vec::<WatchEvent>::new()
+        );
+        assert_eq!(
+            core.observe(true, &window, t0 + Duration::from_hours(1)),
+            Vec::<WatchEvent>::new(),
+            "the episode is still open"
+        );
+        assert_eq!(core.baseline, Some(2.0));
+    }
+
+    /// The cooldown of the event before the focus stands: a recovery
+    /// after it, and a degradation inside the cooldown, stay quiet until
+    /// the cooldown has passed.
+    #[test]
+    fn a_focus_of_the_shared_focuser_keeps_the_cooldown() {
+        let cooldown = Duration::from_mins(10);
+        let t0 = Instant::now();
+        let mut core = fired(cooldown, t0);
+        core.on_focus(
+            FocusSignal::Completed {
+                train_id: "main".to_string(),
+                completion: Completion::Marks,
+            },
+            t0,
+        );
+        // The mark falls at frame 6; frames 7–9 recover, closing the
+        // episode, and frames 10–12 degrade again.
+        assert_eq!(
+            core.observe(true, &frames(&DEGRADED), t0),
+            Vec::<WatchEvent>::new()
+        );
+        let mut recovered = frames(&DEGRADED);
+        recovered.extend(numbered(7, &[2.0, 2.0, 2.0]));
+        assert_eq!(
+            core.observe(true, &recovered, t0 + Duration::from_mins(1)),
+            Vec::<WatchEvent>::new()
+        );
+        let mut degraded = recovered.clone();
+        degraded.extend(numbered(10, &[3.0, 3.0, 3.0]));
+        assert_eq!(
+            core.observe(true, &degraded, t0 + Duration::from_mins(2)),
+            Vec::<WatchEvent>::new(),
+            "inside the cooldown of the event before the focus"
+        );
+        assert_eq!(
+            core.observe(true, &degraded, t0 + cooldown + Duration::from_secs(1)),
+            vec![WatchEvent::Degraded {
+                baseline_hfd: 2.0,
+                current_hfd: 3.0
+            }]
+        );
+    }
+
+    /// A restarted guider counts its frames anew, so a re-arm drops the
+    /// mark: the new run's frames form a baseline although their numbers
+    /// lie below it.
+    #[test]
+    fn a_rearm_drops_the_mark() {
+        let t0 = Instant::now();
+        let mut core = WatchCore::new(config(3, 1.25, Duration::from_mins(10)));
+        core.under_epoch("run-1");
+        after_a_focus_of_the_shared_focuser(&mut core, t0);
+        core.under_epoch("run-2");
+        assert_eq!(
+            core.observe(true, &frames(&BASELINE), t0),
+            Vec::<WatchEvent>::new()
+        );
+        assert_eq!(core.baseline, Some(2.0));
+    }
+
+    /// A focus that moved nothing of the guiding train leaves the watch
+    /// as it was.
+    #[test]
+    fn a_focus_of_another_train_leaves_the_watch() {
+        let t0 = Instant::now();
+        let mut core = fired(Duration::from_hours(1), t0);
+        core.on_focus(
+            FocusSignal::Completed {
+                train_id: "wide".to_string(),
+                completion: Completion::Leaves,
+            },
+            t0,
+        );
+        assert_eq!(core.baseline, Some(2.0));
+        assert_eq!(
+            core.observe(true, &frames(&DEGRADED), t0),
+            Vec::<WatchEvent>::new(),
+            "the episode is still open"
+        );
+    }
+
+    /// The reference rig's guiding train: its own `guide-focuser` behind
+    /// `main-focuser`, which the imaging train holds.
+    fn reference_focusers() -> GuidingFocusers {
+        GuidingFocusers {
+            own: vec!["guide-focuser".to_string()],
+            shared: vec!["main-focuser".to_string()],
+        }
+    }
+
+    /// The guiding train's own focuser behind the shared one, as on the
+    /// reference rig; no guiding train, no focusers.
+    #[test]
+    fn the_guiding_focusers_split_into_its_own_and_the_shared() {
+        let equipment: crate::config::EquipmentConfig = serde_json::from_value(serde_json::json!({
+            "cameras": [
+                {"id": "main-cam", "alpaca_url": "http://x"},
+                {"id": "guide-cam", "alpaca_url": "http://x"}
+            ],
+            "focusers": [
+                {"id": "main-focuser", "alpaca_url": "http://x"},
+                {"id": "guide-focuser", "alpaca_url": "http://x"}
+            ],
+            "mount": {"alpaca_url": "http://x", "guiding": {"url": "http://x"}},
+            "optical_trains": [
+                {"id": "main", "devices": ["main-focuser", "main-cam"]},
+                {"id": "guide", "purpose": "guiding",
+                 "devices": ["main-focuser", "guide-focuser", "guide-cam"]}
+            ]
+        }))
+        .unwrap();
+        let trains = crate::equipment::trains::TrainModel::try_from_equipment(&equipment).unwrap();
+        let focusers = GuidingFocusers::of(&trains);
+        assert_eq!(focusers.own, ["guide-focuser"]);
+        assert_eq!(focusers.shared, ["main-focuser"]);
+
+        let none = GuidingFocusers::of(&crate::equipment::trains::TrainModel::default());
+        assert!(none.own.is_empty() && none.shared.is_empty());
+    }
+
     #[test]
     fn focus_signals_follow_the_guiding_train_and_its_focusers() {
-        let focusers = vec!["guide-focuser".to_string()];
+        let focusers = reference_focusers();
         let signal = |event: &str, payload: serde_json::Value| {
             focus_signal(event, &payload, Some("guide"), &focusers)
         };
-        let completed = |train_id: &str, rearms: bool| {
+        let completed = |train_id: &str, completion: Completion| {
             Some(FocusSignal::Completed {
                 train_id: train_id.to_string(),
-                rearms,
+                completion,
             })
         };
 
-        // focus_started: the guiding train, or one of its focusers.
+        // focus_started: the guiding train, or one of its focusers, its
+        // own or the shared one.
         assert_eq!(
             signal("focus_started", serde_json::json!({ "train_id": "guide" })),
             Some(started("guide"))
         );
+        for focuser in ["guide-focuser", "main-focuser"] {
+            assert_eq!(
+                signal(
+                    "focus_started",
+                    serde_json::json!({ "train_id": "main", "focuser_id": focuser })
+                ),
+                Some(started("main")),
+                "{focuser}"
+            );
+        }
         assert_eq!(
             signal(
                 "focus_started",
-                serde_json::json!({ "train_id": "main", "focuser_id": "guide-focuser" })
-            ),
-            Some(started("main"))
-        );
-        assert_eq!(
-            signal(
-                "focus_started",
-                serde_json::json!({ "train_id": "main", "focuser_id": "main-focuser" })
+                serde_json::json!({ "train_id": "wide", "focuser_id": "wide-focuser" })
             ),
             None
         );
 
-        // focus_complete: re-arms for the guiding train, one of its
-        // focusers, or a step that names either.
-        for (payload, rearms) in [
-            (serde_json::json!({ "train_id": "guide" }), true),
+        // focus_complete: re-arms for the guiding train's own focus,
+        // marks for a focus of the shared focuser, and leaves the watch
+        // for any other.
+        for (payload, completion) in [
+            (
+                serde_json::json!({ "train_id": "guide" }),
+                Completion::Rearms,
+            ),
             (
                 serde_json::json!({ "train_id": "main", "focuser_id": "guide-focuser" }),
-                true,
+                Completion::Rearms,
+            ),
+            (
+                serde_json::json!({ "train_id": "main", "focuser_id": "main-focuser", "steps": [
+                    { "run_train_id": "guide", "focuser_id": "guide-focuser" }
+                ] }),
+                Completion::Rearms,
             ),
             (
                 serde_json::json!({ "train_id": "main", "focuser_id": "main-focuser" }),
-                false,
+                Completion::Marks,
             ),
             (
-                serde_json::json!({ "train_id": "main", "focuser_id": "main-focuser", "steps": [
-                    { "run_train_id": "main", "focuser_id": "guide-focuser" }
-                ] }),
-                true,
-            ),
-            (
-                serde_json::json!({ "train_id": "main", "focuser_id": "main-focuser", "steps": [
-                    { "run_train_id": "guide", "focuser_id": "other" }
-                ] }),
-                true,
-            ),
-            (
-                serde_json::json!({ "train_id": "main", "focuser_id": "main-focuser", "steps": [
+                serde_json::json!({ "train_id": "main", "steps": [
                     { "run_train_id": "main", "focuser_id": "main-focuser" }
                 ] }),
-                false,
+                Completion::Marks,
+            ),
+            (
+                serde_json::json!({ "train_id": "wide", "focuser_id": "wide-focuser" }),
+                Completion::Leaves,
             ),
         ] {
             let train_id = payload["train_id"].as_str().unwrap().to_string();
             assert_eq!(
                 signal("focus_complete", payload.clone()),
-                completed(&train_id, rearms),
+                completed(&train_id, completion),
                 "{payload}"
             );
         }
