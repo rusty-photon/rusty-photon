@@ -145,6 +145,12 @@ struct MockCamera {
     /// `CanGetCoolerPower` says — as `OmniSim` answers 0 with it false;
     /// `None` ⇒ `NOT_IMPLEMENTED`.
     cooler_power: Option<f64>,
+    /// `Some` ⇒ `ccd_temperature()` answers it; `None` ⇒
+    /// `NOT_IMPLEMENTED`, a camera with no temperature sensor.
+    ccd_temperature: Option<f64>,
+    /// When set, `ccd_temperature()` fails with a non-`NOT_IMPLEMENTED`
+    /// error — a camera with a sensor whose read failed.
+    fail_ccd_temperature: bool,
     /// `Some` ⇒ `last_exposure_start_time()` answers it, whenever the
     /// exposure ran — a stale or skewed driver clock.
     last_exposure_start: Option<std::time::SystemTime>,
@@ -487,6 +493,13 @@ impl ascom_alpaca::api::Camera for MockCamera {
 
     async fn cooler_power(&self) -> ascom_alpaca::ASCOMResult<f64> {
         self.cooler_power.ok_or(ASCOMError::NOT_IMPLEMENTED)
+    }
+
+    async fn ccd_temperature(&self) -> ascom_alpaca::ASCOMResult<f64> {
+        if self.fail_ccd_temperature {
+            return Err(ASCOMError::invalid_operation("temperature unavailable"));
+        }
+        self.ccd_temperature.ok_or(ASCOMError::NOT_IMPLEMENTED)
     }
 
     async fn last_exposure_start_time(&self) -> ascom_alpaca::ASCOMResult<std::time::SystemTime> {
@@ -3034,6 +3047,92 @@ async fn test_capture_filename_uses_uuid8_suffix() {
     assert!(
         std::path::Path::new(&image_path).exists(),
         "FITS file should exist at the reported path"
+    );
+}
+
+// -----------------------------------------------------------------------
+// capture — {sensor_temp} in a templated filename
+// -----------------------------------------------------------------------
+
+/// One `Dark` through camera "cam" under the documented naming pattern,
+/// which names `{sensor_temp}`. The directory is returned beside the
+/// outcome so the frame outlives the call.
+async fn templated_dark(
+    cam: MockCamera,
+) -> (
+    std::result::Result<(String, String), String>,
+    tempfile::TempDir,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let handler = McpHandler::new(
+        Arc::new(camera_registry(Arc::new(cam))),
+        Arc::new(crate::events::EventBus::from_config(&[], None).unwrap()),
+        SessionConfig {
+            data_directory: tmp.path().to_string_lossy().to_string(),
+        },
+        ImageCache::new(64, 4, std::path::PathBuf::from("/nonexistent"), 0),
+        Some(test_site()),
+    )
+    .with_naming_templates(Some(Arc::new(test_naming_templates())));
+    let request = CaptureRequest {
+        frame_type: Some(rp_vocabulary::FrameType::Dark),
+        ..capture_request("cam", 1)
+    };
+    let outcome = handler.do_capture(request, None, &Cancel::never()).await;
+    (outcome, tmp)
+}
+
+#[tokio::test]
+async fn a_camera_with_no_temperature_sensor_files_its_frame_with_sensor_temp_na() {
+    let (outcome, _tmp) = templated_dark(MockCamera::default()).await;
+    let (image_path, document_id) = outcome.unwrap();
+
+    let file_name = std::path::Path::new(&image_path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        file_name,
+        format!(
+            "dark_NA_1x1_0001_100ms_fpos_0_NA_{}.fits",
+            &document_id[..8]
+        )
+    );
+    let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
+    let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
+    assert_eq!(doc.sensor_temperature_c, None);
+}
+
+#[tokio::test]
+async fn a_camera_with_a_temperature_sensor_files_its_frame_with_the_whole_degree_reading() {
+    let cam = MockCamera {
+        ccd_temperature: Some(-9.6),
+        ..Default::default()
+    };
+    let (outcome, _tmp) = templated_dark(cam).await;
+    let (image_path, document_id) = outcome.unwrap();
+
+    assert!(
+        image_path.ends_with(&format!("_fpos_0_-10C_{}.fits", &document_id[..8])),
+        "{image_path}"
+    );
+    let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
+    let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
+    assert_eq!(doc.sensor_temperature_c, Some(-9.6));
+}
+
+#[tokio::test]
+async fn a_failed_temperature_read_fails_a_capture_whose_filename_names_sensor_temp() {
+    let cam = MockCamera {
+        fail_ccd_temperature: true,
+        ..Default::default()
+    };
+    let (outcome, _tmp) = templated_dark(cam).await;
+
+    assert_eq!(
+        outcome.unwrap_err(),
+        "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}"
     );
 }
 

@@ -138,11 +138,13 @@ impl Token {
                 trailing: "[0-9]",
                 shape: r"\d+",
             },
+            // A reading in whole degrees (`-10C`), or `NA` from a camera
+            // with no temperature sensor ([`SensorTemp`]).
             Self::SensorTemp => TokenSpec {
                 canonical: "sensor_temp",
-                leading: "[-0-9]",
-                trailing: "C",
-                shape: r"-?\d+C",
+                leading: "[-0-9N]",
+                trailing: "[CA]",
+                shape: r"-?\d+C|NA",
             },
             Self::NightDate => TokenSpec {
                 canonical: "night_date",
@@ -590,6 +592,41 @@ pub fn uuid8_of(document: &Uuid) -> String {
     format!("{:08x}", document.as_fields().0)
 }
 
+/// A frame's `{sensor_temp}` value (rp.md § Capture Tool Details,
+/// *Sensor temperature*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorTemp {
+    /// Whole-degree Celsius; rendered `format!("{c}C")` (Rust's `i32`
+    /// `Display` already omits the sign for non-negatives and includes
+    /// it for negatives, matching the `-?\d+C` shape exactly).
+    Celsius(i32),
+    /// The camera has no temperature sensor; rendered as the literal
+    /// `NA`, as `{filter}` renders `NA` on a train with no wheel.
+    NoSensor,
+}
+
+impl SensorTemp {
+    /// The literal [`Self::NoSensor`] renders as.
+    const NO_SENSOR: &'static str = "NA";
+
+    fn render(self) -> String {
+        match self {
+            Self::Celsius(c) => format!("{c}C"),
+            Self::NoSensor => Self::NO_SENSOR.to_string(),
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        if value == Self::NO_SENSOR {
+            return Some(Self::NoSensor);
+        }
+        value
+            .strip_suffix('C')
+            .and_then(|c| c.parse().ok())
+            .map(Self::Celsius)
+    }
+}
+
 /// One frame's naming-template field values — [`CompiledTemplate::render`]'s
 /// input and [`CompiledTemplate::parse`]'s output.
 ///
@@ -611,10 +648,7 @@ pub struct TemplateFields {
     /// template).
     pub exposure_duration: Option<Duration>,
     pub filter_position: Option<u32>,
-    /// Whole-degree Celsius; rendered `format!("{c}C")` (Rust's `i32`
-    /// `Display` already omits the sign for non-negatives and includes
-    /// it for negatives, matching the `-?\d+C` shape exactly).
-    pub sensor_temp_c: Option<i32>,
+    pub sensor_temp: Option<SensorTemp>,
     /// The observing-night date (rp-targets.md § Progress derivation's
     /// noon-rollover rule) — a calendar concern this module doesn't
     /// compute itself, only render/parse.
@@ -647,7 +681,7 @@ impl TemplateFields {
                 .exposure_duration
                 .map(|d| humantime::format_duration(d).to_string().replace(' ', "")),
             Token::FilterPosition => self.filter_position.map(|n| n.to_string()),
-            Token::SensorTemp => self.sensor_temp_c.map(|c| format!("{c}C")),
+            Token::SensorTemp => self.sensor_temp.map(SensorTemp::render),
             Token::NightDate => self.night_date.map(|d| d.format("%Y-%m-%d").to_string()),
             Token::FrameType => self.frame_type.map(|t| t.to_string()),
         };
@@ -672,9 +706,7 @@ impl TemplateFields {
                 self.exposure_duration = humantime::parse_duration(value).ok();
             }
             Token::FilterPosition => self.filter_position = value.parse().ok(),
-            Token::SensorTemp => {
-                self.sensor_temp_c = value.strip_suffix('C').and_then(|s| s.parse().ok());
-            }
+            Token::SensorTemp => self.sensor_temp = SensorTemp::parse(value),
             Token::NightDate => self.night_date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
             Token::FrameType => self.frame_type = value.parse().ok(),
         }
@@ -1220,7 +1252,7 @@ mod tests {
             frame_number: Some(2),
             exposure_duration: Some(Duration::from_mins(2)),
             filter_position: Some(680),
-            sensor_temp_c: Some(-20),
+            sensor_temp: Some(SensorTemp::Celsius(-20)),
             uuid8: Some("a1b2c3d4".to_string()),
             ..Default::default()
         }
@@ -1264,6 +1296,38 @@ mod tests {
         fields.filter = Some("H-alpha".to_string()); // hyphen is outside [A-Za-z0-9]
         let err = template.render(&fields).unwrap_err();
         assert!(err.contains("filter"), "{err}");
+    }
+
+    #[test]
+    fn a_camera_with_no_sensor_renders_and_parses_sensor_temp_as_na() {
+        let template = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
+        let mut fields = documented_example_fields();
+        fields.sensor_temp = Some(SensorTemp::NoSensor);
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(rendered, "m33_Ha_1x1_0002_2m_fpos_680_NA_a1b2c3d4");
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
+    }
+
+    #[test]
+    fn render_names_a_missing_sensor_temp() {
+        let template = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
+        let mut fields = documented_example_fields();
+        fields.sensor_temp = None;
+        let err = template.render(&fields).unwrap_err();
+        assert_eq!(err, "missing value for token {sensor_temp}");
+    }
+
+    #[test]
+    fn a_separator_holding_an_edge_letter_of_na_is_rejected() {
+        // `NA` starts with "N" and ends with "A", so neither letter can
+        // mark where {sensor_temp} begins or ends.
+        for pattern in ["{filter_position}N{sensor_temp}", "{sensor_temp}A{target}"] {
+            let err = validate_directory_pattern(pattern).unwrap_err();
+            assert!(
+                err.contains("does not unambiguously split"),
+                "{pattern}: {err}"
+            );
+        }
     }
 
     #[test]
