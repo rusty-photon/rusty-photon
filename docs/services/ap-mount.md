@@ -748,7 +748,10 @@ declared it. It is refused while the controller reads the signature at
 that moment: the way out is for a verdict the readings no longer
 support, not for overriding a live power-up reading. It is not an
 Action: it overrides a safety judgement on a person's word, and nothing
-automated has a reason to make it.
+automated has a reason to make it. The declaration writes nothing; on a
+transport whose start at startup failed, the page runs that start first,
+as a client's connect runs it, and its own work may stop a move or a
+blind tracking ([§ Start](#start)).
 
 ## Initialization
 
@@ -768,7 +771,8 @@ one exception is the resume after a power cut, which an `Unpark` makes
 
 ### Refusals
 
-Each refuses with nothing sent: `INVALID_OPERATION` from the Action
+Each refuses with nothing sent but the start a transport whose start at
+startup failed runs first (below): `INVALID_OPERATION` from the Action
 with the reason, a `422` form or `409` banner from the page.
 
 - The controller is not judged uninitialized. Re-initializing an

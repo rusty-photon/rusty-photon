@@ -421,7 +421,9 @@ impl MountDevice {
     /// The operator's way out of an uninitialized verdict: cleared in memory
     /// and in the state record, on the operator's word, with nothing written
     /// to the controller. Refused while the controller reads the signature
-    /// at that moment, by a declination and a date read for the request.
+    /// at that moment, by a declination and a date read for the request. On
+    /// a transport whose start at startup failed, that start runs first, as
+    /// a client's connect runs it, its own stop-class work included.
     ///
     /// # Errors
     ///

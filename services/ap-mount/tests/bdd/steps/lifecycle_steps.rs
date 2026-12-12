@@ -1,6 +1,6 @@
 //! The service's life: its configuration and state record, its start,
 //! reload and restart, a client's connect, the link and the controller's
-//! power, and the four events of the tenet-3 matrix.
+//! power, and the five events of the tenet-3 matrix.
 
 use std::time::Duration;
 
@@ -243,7 +243,13 @@ async fn service_restarts(world: &mut ApMountWorld) {
     world.start_service().await;
 }
 
-/// One of the tenet-3 matrix's four events, in the state already seeded.
+/// One of the tenet-3 matrix's five events, in the state already seeded.
+///
+/// A start, and a connect after a failed start, judge the whole log: the
+/// service is started (for the second, with the link down, so the start at
+/// startup sends nothing and the connect runs it once the link is up), and
+/// the window runs to two of the poll's ticks after the start or the
+/// connect.
 ///
 /// For a connect, a reconnect or a reload the service is started first,
 /// and the note is taken only once its start is behind it: the service

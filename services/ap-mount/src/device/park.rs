@@ -815,10 +815,15 @@ impl MountDevice {
     /// reach it; it runs on a session of its own, so it needs no client
     /// connected.
     ///
+    /// On a transport whose start at startup failed, that start runs
+    /// first, as a client's connect runs it: the handshake's reads and the
+    /// start's own stop-class work.
+    ///
     /// # Errors
     ///
-    /// `INVALID_OPERATION` for each refusal, with nothing sent, and for a
-    /// step that failed, naming it.
+    /// `INVALID_OPERATION` for each refusal, with nothing sent beyond that
+    /// start, and for a step that failed, naming it; `NOT_CONNECTED`,
+    /// naming the link, when that start fails.
     pub async fn initialize(&self, request: InitRequest) -> Result<Initialized, ApMountError> {
         let done = self.initialize_now(request).await;
         self.last_outcome
