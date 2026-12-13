@@ -9722,6 +9722,13 @@ services/rp/src/
                           The mount's pier side, tracking, altitude and
                           azimuth ride the frame's one mount read in
                           internals.rs.
+    frame_writes.rs     A capture's work after its download (§ Capture
+                          Tool Details, Answering at download and
+                          Measuring the frame): answer_at and the
+                          measure policy, the frame key frame_measured
+                          carries, and per camera the write order, the
+                          failed write its next capture reports and the
+                          measurement lane.
     internals.rs        Private/`pub(crate)` helpers shared across
                           categories: do_capture, do_move_focuser_blocking,
                           persist_capture_artifact, do_plate_solve,
@@ -9853,7 +9860,12 @@ services/rp/src/
     cache.rs            ImageCache: CachedPixels enum (U16 | I32),
                           Arc<CachedImage> holding pixels + document
                           together, LRU eviction over combined memory
-                          footprint, readdir+DOC_ID disk fallback.
+                          footprint, readdir+DOC_ID disk fallback; its
+                          lookups wait for a frame being written.
+    writing.rs          The frames being written (§ Capture Tool
+                          Details, Answering at download): what a lookup
+                          waits for, what the progress and frame-number
+                          scans count, what shutdown waits for.
     fits.rs             FITS read/write via rp-fits (writes BITPIX=16 for
                           16-bit sensors, BITPIX=32 fallback when max_adu
                           exceeds u16::MAX; reads normalise to i32; embeds
@@ -10001,6 +10013,17 @@ Behavioral specifications for `rp`'s responsibilities:
   what the last capture left, and a value the driver refuses exposes
   nothing. Against OmniSim's camera, which has neither, a capture that
   names one fails, naming the property
+- Capture's work after its download (`capture_after_download.feature`):
+  a capture that answers at download returns a frame its lookup finds;
+  a measured frame's `frame_measured` names it and carries what it was
+  taken as, its focuser position included, and its measurement is
+  recorded as its `image_analysis` section; a `measure` without
+  `max_area` is refused before the exposure starts. The frames being
+  written counted by the progress and frame-number scans, a capture
+  waiting to answer for its camera's previous write, a failed write
+  after a download answer, and a frame written while its camera
+  measures another are unit tests (`persistence/writing.rs`,
+  `mcp/frame_writes.rs`, `mcp/tests.rs`, `planner/progress_scan.rs`)
 - Power failure recovery (`startup_recovery.feature`: derived
   progress survives an rp restart on disk — see § What Survives an rp
   Restart; the end-to-end restart of a run against a real engine lives

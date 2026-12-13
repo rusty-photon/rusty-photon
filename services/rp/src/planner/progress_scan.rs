@@ -2,7 +2,8 @@
 //! derivation).
 //!
 //! `rp` stores no progress counters. A target's actuals are the frames
-//! `capture` already wrote, so every read walks the night directories
+//! `capture` already wrote, and the ones it is writing, so every read
+//! walks the night directories
 //! under the target's slug, parses each filename back through the
 //! configured naming templates, and buckets frames by the
 //! `(filter, binning, exposure_duration)` triple — which is exactly an
@@ -20,7 +21,7 @@
 //! contradict, so the sidecar reads are skipped entirely and
 //! `good == total`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ use rp_vocabulary::FrameType;
 use tracing::debug;
 
 use crate::config::naming_template::{NamingTemplates, TemplateFields};
+use crate::persistence::FramesBeingWritten;
 
 /// The literal `{filter}` value `capture` renders for a train with no
 /// filter wheel (rp.md § Capture Tool Details). The scan maps it back to
@@ -156,11 +158,17 @@ impl GradingMetrics {
 /// nothing on disk to attribute. Filesystem errors are logged and
 /// treated as "no frames here" rather than propagated — a progress read
 /// must never be the thing that ends a night.
+///
+/// A frame being written (`writing`) counts as though it were on disk,
+/// and as good, since it has no grading section yet (rp.md § Progress
+/// derivation): a caller that reads progress straight after a capture
+/// that answered at download sees that capture's frame.
 pub async fn scan_target(
     data_directory: &Path,
     templates: Option<&NamingTemplates>,
     target: &Target,
     thresholds: GradingThresholds,
+    writing: &FramesBeingWritten,
 ) -> Vec<GoalProgress> {
     let empty = || vec![GoalProgress::default(); target.goals.len()];
     let Some(templates) = templates else {
@@ -180,7 +188,7 @@ pub async fn scan_target(
     };
     let mut buckets: HashMap<SubSpec, GoalProgress> = HashMap::new();
     for dir in candidate_directories(data_directory, templates, target.slug.as_str()).await {
-        scan.collect_frames(&dir.path, &dir.fields, &mut buckets)
+        scan.collect_frames(&dir.path, &dir.fields, writing, &mut buckets)
             .await;
     }
 
@@ -278,65 +286,102 @@ async fn candidate_directories(
 }
 
 impl Scan<'_> {
-    /// Count every `.fits` frame in one candidate directory into `buckets`.
+    /// Count every `.fits` frame in one candidate directory into
+    /// `buckets`, and every frame being written into it that is not on
+    /// disk yet.
     async fn collect_frames(
         &self,
         dir: &Path,
         dir_fields: &TemplateFields,
+        writing: &FramesBeingWritten,
         buckets: &mut HashMap<SubSpec, GoalProgress>,
     ) {
-        let mut entries = match tokio::fs::read_dir(dir).await {
-            Ok(entries) => entries,
+        let mut on_disk = HashSet::new();
+        match tokio::fs::read_dir(dir).await {
+            Ok(mut entries) => loop {
+                let entry = match entries.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(e) => {
+                        debug!(path = %dir.display(), error = %e, "progress scan: frame read failed");
+                        break;
+                    }
+                };
+                let path = entry.path();
+                on_disk.insert(entry.file_name());
+                self.count_frame(&path, dir_fields, Graded::FromSidecar, buckets)
+                    .await;
+            },
             Err(e) => {
                 debug!(path = %dir.display(), error = %e, "progress scan: unreadable frame directory");
-                return;
-            }
-        };
-        loop {
-            let entry = match entries.next_entry().await {
-                Ok(Some(entry)) => entry,
-                Ok(None) => break,
-                Err(e) => {
-                    debug!(path = %dir.display(), error = %e, "progress scan: frame read failed");
-                    break;
-                }
-            };
-            let path = entry.path();
-            // Sidecars share a stem with their FITS file; counting both
-            // would double-count every frame.
-            if path.extension().and_then(|e| e.to_str()) != Some("fits") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Some(fields) = self.templates.file.parse(stem) else {
-                debug!(path = %path.display(), "progress scan: filename does not match file_naming_pattern");
-                continue;
-            };
-
-            // The filename is authoritative where it speaks; the directory
-            // fills in what the filename pattern omits (typically the frame
-            // type and night date).
-            let frame_type = fields.frame_type.or(dir_fields.frame_type);
-            if frame_type.is_some_and(|ft| ft != FrameType::Light) {
-                continue;
-            }
-            let frame_target = fields.target.as_ref().or(dir_fields.target.as_ref());
-            if frame_target.is_none_or(|parsed| parsed.as_str() != self.slug) {
-                continue;
-            }
-            let Some(spec) = SubSpec::from_fields(&fields) else {
-                continue;
-            };
-
-            let counts = buckets.entry(spec).or_default();
-            counts.total = counts.total.saturating_add(1);
-            if !self.grade || !is_rejected(&path, &self.thresholds).await {
-                counts.good = counts.good.saturating_add(1);
             }
         }
+        // A frame whose write ends between the read above and this list
+        // is on disk already: its name keeps it from counting twice.
+        for path in writing.paths_in(dir) {
+            if path.file_name().is_some_and(|name| on_disk.contains(name)) {
+                continue;
+            }
+            self.count_frame(&path, dir_fields, Graded::Good, buckets)
+                .await;
+        }
     }
+
+    /// Count one frame into `buckets` when its name parses as a light
+    /// frame of this target.
+    async fn count_frame(
+        &self,
+        path: &Path,
+        dir_fields: &TemplateFields,
+        graded: Graded,
+        buckets: &mut HashMap<SubSpec, GoalProgress>,
+    ) {
+        // Sidecars share a stem with their FITS file; counting both
+        // would double-count every frame.
+        if path.extension().and_then(|e| e.to_str()) != Some("fits") {
+            return;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let Some(fields) = self.templates.file.parse(stem) else {
+            debug!(path = %path.display(), "progress scan: filename does not match file_naming_pattern");
+            return;
+        };
+
+        // The filename is authoritative where it speaks; the directory
+        // fills in what the filename pattern omits (typically the frame
+        // type and night date).
+        let frame_type = fields.frame_type.or(dir_fields.frame_type);
+        if frame_type.is_some_and(|ft| ft != FrameType::Light) {
+            return;
+        }
+        let frame_target = fields.target.as_ref().or(dir_fields.target.as_ref());
+        if frame_target.is_none_or(|parsed| parsed.as_str() != self.slug) {
+            return;
+        }
+        let Some(spec) = SubSpec::from_fields(&fields) else {
+            return;
+        };
+
+        let counts = buckets.entry(spec).or_default();
+        counts.total = counts.total.saturating_add(1);
+        let good = match graded {
+            Graded::Good => true,
+            Graded::FromSidecar => !self.grade || !is_rejected(path, &self.thresholds).await,
+        };
+        if good {
+            counts.good = counts.good.saturating_add(1);
+        }
+    }
+}
+
+/// How a counted frame is graded: by its sidecar's grading section, or
+/// as good outright — a frame being written has no sidecar yet.
+#[derive(Clone, Copy)]
+enum Graded {
+    FromSidecar,
+    Good,
 }
 
 /// Read a frame's sidecar `grading` section and judge it. Anything that
@@ -541,6 +586,79 @@ mod tests {
             exposure_duration: Duration::from_mins(5),
             desired_count,
         }
+    }
+
+    /// A `{target}/{frame_type}` layout over `{target}_{filter}_{binning}_{frame_number}_{exposure_duration}` names.
+    fn templates() -> NamingTemplates {
+        NamingTemplates {
+            directory: crate::config::naming_template::CompiledTemplate::compile_directory(
+                "{target}/{frame_type}",
+            )
+            .unwrap(),
+            file: crate::config::naming_template::CompiledTemplate::compile(
+                "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}",
+            )
+            .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_being_written_counts_as_good() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("m31").join("Light");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits"), b"").unwrap();
+        let writing = FramesBeingWritten::default();
+        let _frame = writing.begin("b", dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"));
+        // A threshold the absent sidecar could not judge either way.
+        let progress = scan_target(
+            data.path(),
+            Some(&templates()),
+            &sample_target(),
+            thresholds(Some(2.0), None),
+            &writing,
+        )
+        .await;
+        assert_eq!(progress, vec![GoalProgress { good: 2, total: 2 }]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_on_disk_and_still_entered_as_being_written_counts_once() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("m31").join("Light");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits");
+        std::fs::write(&path, b"").unwrap();
+        let writing = FramesBeingWritten::default();
+        let _frame = writing.begin("a", path);
+        let progress = scan_target(
+            data.path(),
+            Some(&templates()),
+            &sample_target(),
+            GradingThresholds::default(),
+            &writing,
+        )
+        .await;
+        assert_eq!(progress, vec![GoalProgress { good: 1, total: 1 }]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_being_written_for_another_target_does_not_count() {
+        let data = tempfile::tempdir().unwrap();
+        let other = data.path().join("m42").join("Light");
+        std::fs::create_dir_all(data.path().join("m31").join("Light")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let writing = FramesBeingWritten::default();
+        let _frame = writing.begin("b", other.join("m42_L_1x1_0001_5m_bbbbbbbb.fits"));
+        let progress = scan_target(
+            data.path(),
+            Some(&templates()),
+            &sample_target(),
+            GradingThresholds::default(),
+            &writing,
+        )
+        .await;
+        assert_eq!(progress, vec![GoalProgress { good: 0, total: 0 }]);
     }
 
     fn sample_target() -> Target {

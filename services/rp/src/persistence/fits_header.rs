@@ -392,7 +392,7 @@ fn bayer_pattern(doc: &ExposureDocument) -> Option<&'static str> {
 /// focuser in `train_devices`. `None` when the train has no focuser or
 /// that focuser has no entry: another focuser's reading never stands in
 /// for it (rp.md §"FITS header").
-fn terminal_focuser(doc: &ExposureDocument) -> Option<&ExposureFocuser> {
+pub(crate) fn terminal_focuser(doc: &ExposureDocument) -> Option<&ExposureFocuser> {
     let id = doc
         .train_devices
         .as_deref()?

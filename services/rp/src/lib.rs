@@ -230,7 +230,7 @@ impl ServerBuilder {
             crate::meridian_flip::MeridianFlipWatch::new(flip, equipment.clone(), event_bus.clone())
         });
 
-        let leases = mcp.leases.clone();
+        let (leases, frames_being_written) = (mcp.leases.clone(), image_cache.writing().clone());
 
         // The page's running config is the loaded file: rp has no
         // config-overriding CLI flags.
@@ -260,6 +260,7 @@ impl ServerBuilder {
             temperature_watch,
             meridian_flip_watch,
             leases,
+            frames_being_written,
         })
     }
 }
@@ -843,6 +844,10 @@ pub struct BoundServer {
     /// handler: shutdown ends every one and waits, bounded, for each to
     /// give everything back.
     leases: Arc<crate::train_lease::TrainLeases>,
+    /// The frames being written (rp.md § Capture Tool Details,
+    /// Answering at download): shutdown ends no frame's write, and
+    /// waits for each to end.
+    frames_being_written: crate::persistence::FramesBeingWritten,
 }
 
 impl BoundServer {
@@ -942,6 +947,9 @@ impl BoundServer {
         // Each ended lease gives everything back once nothing runs under
         // it; one still giving back at the bound ends with the process.
         self.leases.settle(LEASE_SHUTDOWN_BOUND).await;
+        // A frame a capture answered for at its download is the caller's
+        // already: it is written before the process ends.
+        self.frames_being_written.wait_all().await;
 
         debug!("rp service shut down");
         Ok(())

@@ -11,6 +11,7 @@ use super::built_in::imaging::*;
 use super::built_in::mount::*;
 use super::built_in::planner::*;
 use super::built_in::plate_solve::*;
+use super::frame_writes::AnswerAt;
 use super::handler::McpHandler;
 use super::handler::SessionConfig;
 use super::inflight::Cancel;
@@ -1737,6 +1738,8 @@ async fn test_capture_start_exposure_fails() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -1765,6 +1768,8 @@ async fn test_capture_image_ready_error() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -1793,6 +1798,8 @@ async fn test_capture_image_array_fails() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -1830,6 +1837,8 @@ async fn test_capture_failed_exposure_surfaces_error_not_hang() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -1867,6 +1876,8 @@ async fn test_capture_times_out_when_camera_never_ready() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -1902,6 +1913,8 @@ async fn test_capture_surfaces_an_aborted_exposure_instead_of_waiting_out_the_ba
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -1940,6 +1953,8 @@ async fn test_capture_surfaces_a_read_error_on_the_aborted_idle_recheck() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -2806,12 +2821,332 @@ async fn test_capture_write_fits_fails() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
         )
         .await;
     assert_tool_error(result, "failed to write FITS file");
+}
+
+// -----------------------------------------------------------------------
+// capture — answering at download and measuring the frame
+// (rp.md § Capture Tool Details, Answering at download and Measuring the
+// frame)
+// -----------------------------------------------------------------------
+
+/// A handler whose one camera, `cam`, writes its frames under
+/// `data_directory`, with the cache resolving from the same directory.
+fn writing_handler(data_directory: &std::path::Path) -> McpHandler {
+    McpHandler::new(
+        Arc::new(camera_registry(Arc::new(MockCamera::default()))),
+        Arc::new(crate::events::EventBus::from_config(&[], None).unwrap()),
+        SessionConfig {
+            data_directory: data_directory.to_string_lossy().to_string(),
+        },
+        ImageCache::new(64, 4, data_directory.to_path_buf(), 0),
+        None,
+    )
+}
+
+fn capture_answering(answer_at: AnswerAt) -> CaptureParams {
+    CaptureParams {
+        answer_at,
+        ..plain_capture_params()
+    }
+}
+
+/// The next envelope named `name`, skipping the others, failing the
+/// test if none comes within a generous bound.
+async fn event_named(
+    rx: &mut tokio::sync::broadcast::Receiver<crate::events::EventEnvelope>,
+    name: &str,
+) -> crate::events::EventEnvelope {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = rx.recv().await.expect("event channel closed or lagged");
+            if event.event == name {
+                return event;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {name} event within 5 s"))
+}
+
+#[tokio::test]
+async fn a_capture_answering_at_download_returns_a_document_its_lookup_finds() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let result = handler
+        .capture_inner(
+            capture_answering(AnswerAt::Downloaded),
+            None,
+            &Cancel::never(),
+        )
+        .await
+        .unwrap();
+    let answer = success_json(result);
+    let document_id = answer["document_id"].as_str().unwrap();
+    // The lookup waits for the frame's write, so it finds the frame
+    // however far the background write has got.
+    let resolved = handler
+        .image_cache
+        .resolve_document(document_id)
+        .await
+        .unwrap();
+    assert_eq!(resolved.document.id, document_id);
+    assert!(resolved.fits_path.exists());
+}
+
+#[tokio::test]
+async fn a_capture_answering_at_download_answers_once_its_camera_s_previous_write_has_ended() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    // The camera's previous frame is still being written.
+    let previous_write = handler.frame_writes.order("cam").lock_owned().await;
+    let capture = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            handler
+                .capture_inner(
+                    capture_answering(AnswerAt::Downloaded),
+                    None,
+                    &Cancel::never(),
+                )
+                .await
+        })
+    };
+    // Downloaded, so being written, but not answered while its write
+    // cannot start.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handler
+            .image_cache
+            .writing()
+            .paths_in(temp.path())
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the downloaded frame was never entered as being written");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !capture.is_finished(),
+        "the capture answered while its camera's previous frame was still being written"
+    );
+    drop(previous_write);
+    let result = tokio::time::timeout(Duration::from_secs(5), capture)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    success_json(result);
+}
+
+#[tokio::test]
+async fn a_frame_being_written_counts_toward_the_next_frame_number() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let file_template = crate::config::naming_template::CompiledTemplate::compile(
+        "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}",
+    )
+    .unwrap();
+    let dir = temp.path().join("m31");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits"), b"").unwrap();
+    let _writing = handler
+        .image_cache
+        .writing()
+        .begin("being-written", dir.join("m31_L_1x1_0002_5m_bbbbbbbb.fits"));
+    let number = super::internals::next_frame_number(
+        &file_template,
+        &dir,
+        (
+            "L",
+            rp_targets::Binning { x: 1, y: 1 },
+            Duration::from_secs(300),
+        ),
+        handler.image_cache.writing(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(number, 3);
+}
+
+#[tokio::test]
+async fn a_frame_whose_write_ended_counts_once_toward_the_next_frame_number() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let file_template = crate::config::naming_template::CompiledTemplate::compile(
+        "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}",
+    )
+    .unwrap();
+    let dir = temp.path().join("m31");
+    std::fs::create_dir_all(&dir).unwrap();
+    // On disk already, its guard not yet dropped.
+    let path = dir.join("m31_L_1x1_0001_5m_aaaaaaaa.fits");
+    std::fs::write(&path, b"").unwrap();
+    let _writing = handler.image_cache.writing().begin("written", path);
+    let number = super::internals::next_frame_number(
+        &file_template,
+        &dir,
+        (
+            "L",
+            rp_targets::Binning { x: 1, y: 1 },
+            Duration::from_secs(300),
+        ),
+        handler.image_cache.writing(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(number, 2);
+}
+
+#[tokio::test]
+async fn a_failed_write_after_a_download_answer_is_reported_and_fails_the_next_capture() {
+    // An existing file as the data directory: creating the frame inside
+    // it fails on every OS.
+    let blocker = tempfile::NamedTempFile::new().unwrap();
+    let handler = writing_handler(blocker.path());
+    let mut rx = handler.event_bus.subscribe();
+
+    let answer = success_json(
+        handler
+            .capture_inner(
+                capture_answering(AnswerAt::Downloaded),
+                None,
+                &Cancel::never(),
+            )
+            .await
+            .unwrap(),
+    );
+    let document_id = answer["document_id"].as_str().unwrap().to_owned();
+
+    let failed = event_named(&mut rx, "exposure_failed").await;
+    assert_eq!(failed.payload["document_id"], document_id.as_str());
+    assert_eq!(failed.payload["file_path"], answer["image_path"]);
+    assert!(
+        failed.payload["error"]
+            .as_str()
+            .unwrap()
+            .contains("failed to write FITS file"),
+        "unexpected error: {}",
+        failed.payload["error"]
+    );
+
+    let next = handler
+        .capture_inner(plain_capture_params(), None, &Cancel::never())
+        .await;
+    assert_tool_error(next, &format!("frame {document_id} was not saved"));
+}
+
+#[tokio::test]
+async fn a_capture_refused_for_an_earlier_frame_exposes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    handler
+        .frame_writes
+        .keep_failure("cam", "frame a was not saved: disk full".to_owned());
+    let mut rx = handler.event_bus.subscribe();
+    let result = handler
+        .capture_inner(plain_capture_params(), None, &Cancel::never())
+        .await;
+    assert_tool_error(result, "frame a was not saved: disk full");
+    assert_no_more_events(&mut rx).await;
+    // Reported once: the next capture is taken.
+    success_json(
+        handler
+            .capture_inner(plain_capture_params(), None, &Cancel::never())
+            .await
+            .unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn a_capture_answering_once_persisted_reports_its_own_failed_write_and_keeps_nothing() {
+    let blocker = tempfile::NamedTempFile::new().unwrap();
+    let handler = writing_handler(blocker.path());
+    let result = handler
+        .capture_inner(plain_capture_params(), None, &Cancel::never())
+        .await;
+    assert_tool_error(result, "failed to write FITS file");
+    assert_eq!(handler.frame_writes.take_failure("cam"), None);
+}
+
+#[tokio::test]
+async fn a_measured_capture_emits_frame_measured_with_what_the_frame_was_taken_as() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let mut rx = handler.event_bus.subscribe();
+    let params = CaptureParams {
+        measure: Some(super::frame_writes::MeasurePolicy {
+            min_area: 5,
+            max_area: 500,
+            threshold_sigma: 5.0,
+        }),
+        ..plain_capture_params()
+    };
+    let answer = success_json(
+        handler
+            .capture_inner(params, None, &Cancel::never())
+            .await
+            .unwrap(),
+    );
+    let measured = event_named(&mut rx, "frame_measured").await;
+    assert_eq!(measured.payload["document_id"], answer["document_id"]);
+    assert_eq!(measured.payload["file_path"], answer["image_path"]);
+    assert_eq!(measured.payload["train_id"], serde_json::Value::Null);
+    assert_eq!(measured.payload["frame_type"], serde_json::Value::Null);
+    assert_eq!(
+        measured.payload["frame"],
+        serde_json::json!({
+            "target": null,
+            "filter": null,
+            "binning": "1x1",
+            "duration": "100ms",
+            "focuser_position": null,
+        })
+    );
+    assert_eq!(measured.payload["error"], serde_json::Value::Null);
+    assert!(measured.payload["pixel_count"].as_u64().unwrap() > 0);
+    // The result is recorded with the frame, as measure_basic records it.
+    let resolved = handler
+        .image_cache
+        .resolve_document(answer["document_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(resolved.document.sections.contains_key("image_analysis"));
+}
+
+#[tokio::test]
+async fn a_frame_written_while_its_camera_measures_another_is_not_measured() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    let busy = handler.frame_writes.start_measuring("cam").unwrap();
+    let mut rx = handler.event_bus.subscribe();
+    let params = CaptureParams {
+        measure: Some(super::frame_writes::MeasurePolicy {
+            min_area: 5,
+            max_area: 500,
+            threshold_sigma: 5.0,
+        }),
+        ..plain_capture_params()
+    };
+    // Answering once persisted, the lane has been asked by the time the
+    // call answers.
+    success_json(
+        handler
+            .capture_inner(params, None, &Cancel::never())
+            .await
+            .unwrap(),
+    );
+    drop(busy);
+    event_named(&mut rx, "exposure_complete").await;
+    assert_no_more_events(&mut rx).await;
 }
 
 // -----------------------------------------------------------------------
@@ -2855,6 +3190,8 @@ async fn test_capture_caches_i32_when_max_adu_above_u16_max() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -2922,6 +3259,8 @@ fn plain_capture_params() -> CaptureParams {
         train_id: None,
         duration: Duration::from_millis(100),
         lease_id: None,
+        answer_at: AnswerAt::default(),
+        measure: None,
     }
 }
 
@@ -3019,6 +3358,8 @@ async fn test_capture_filename_uses_uuid8_suffix() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -3449,6 +3790,8 @@ async fn capture_addressed_by_train_resolves_the_terminal_camera() {
                 train_id: Some("main".into()),
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -3477,6 +3820,8 @@ async fn capture_rejects_both_camera_and_train_addressing() {
                 train_id: Some("main".into()),
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -3504,6 +3849,8 @@ async fn capture_with_neither_address_names_both_alternatives() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -3528,6 +3875,8 @@ async fn capture_through_an_unknown_train_is_rejected() {
                 train_id: Some("nope".into()),
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -3783,6 +4132,8 @@ async fn capture_into(
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -10589,6 +10940,8 @@ async fn capture_with_binning(
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -10696,6 +11049,8 @@ async fn a_binning_above_the_cameras_maximum_is_rejected_before_any_write() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -10739,6 +11094,8 @@ async fn capture_at_settings(
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -10828,6 +11185,8 @@ async fn a_gain_on_a_camera_without_one_fails_before_anything_is_exposed() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -10940,6 +11299,8 @@ async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -10993,6 +11354,8 @@ async fn an_unreadable_binning_envelope_leaves_the_driver_as_the_backstop() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -11033,6 +11396,8 @@ async fn a_sensor_size_missing_from_the_cache_is_re_read_rather_than_skipped() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -11072,6 +11437,8 @@ async fn a_sensor_size_neither_cached_nor_readable_fails_the_capture() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -11107,6 +11474,8 @@ async fn a_camera_that_lands_on_a_different_binning_fails_the_capture() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -11145,6 +11514,8 @@ async fn only_the_axis_whose_limit_failed_to_read_loses_its_check() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -11177,6 +11548,8 @@ async fn a_camera_that_refuses_the_binning_write_fails_the_capture_without_event
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -11216,6 +11589,8 @@ async fn a_capture_cancelled_during_the_geometry_writes_never_exposes() {
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &cancel,
@@ -11269,6 +11644,8 @@ async fn a_capture_cancelled_before_the_geometry_writes_never_touches_the_camera
                 train_id: None,
                 duration: Duration::from_millis(10),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &cancel,
@@ -11711,6 +12088,8 @@ async fn capture_through_an_imaging_train_camera_waits_for_motion() {
                         train_id: None,
                         duration: Duration::from_millis(100),
                         lease_id: None,
+                        answer_at: AnswerAt::default(),
+                        measure: None,
                     },
                     None,
                     &Cancel::never(),
@@ -11752,6 +12131,8 @@ async fn capture_through_an_untrained_camera_ignores_the_gate() {
                 train_id: None,
                 duration: Duration::from_millis(100),
                 lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
             },
             None,
             &Cancel::never(),
@@ -14276,6 +14657,8 @@ fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
         train_id: None,
         duration: Duration::from_millis(100),
         lease_id: lease_id.map(str::to_string),
+        answer_at: AnswerAt::default(),
+        measure: None,
     }
 }
 
