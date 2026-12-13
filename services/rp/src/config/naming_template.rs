@@ -62,6 +62,9 @@ enum Token {
     SensorTemp,
     NightDate,
     FrameType,
+    ReadoutMode,
+    Gain,
+    Offset,
 }
 
 /// A [`Token`]'s regex-facing data: its canonical `{name}`, the leading/
@@ -157,6 +160,28 @@ impl Token {
                 leading: "[LDFB]",
                 trailing: "[tks]",
                 shape: "Light|Dark|Flat|Bias",
+            },
+            // A readout mode's name in its filename form
+            // ([`rp_targets::readout_mode_filename_form`]), or `NA` when
+            // the frame's mode is not known ([`CameraSetting`]).
+            Self::ReadoutMode => TokenSpec {
+                canonical: "readout_mode",
+                leading: "[A-Za-z0-9]",
+                trailing: "[A-Za-z0-9]",
+                shape: "[A-Za-z0-9]+",
+            },
+            // An integer the driver reported, or `NA` when it is not known.
+            Self::Gain => TokenSpec {
+                canonical: "gain",
+                leading: "[-0-9N]",
+                trailing: "[0-9A]",
+                shape: r"-?\d+|NA",
+            },
+            Self::Offset => TokenSpec {
+                canonical: "offset",
+                leading: "[-0-9N]",
+                trailing: "[0-9A]",
+                shape: r"-?\d+|NA",
             },
         }
     }
@@ -627,6 +652,87 @@ impl SensorTemp {
     }
 }
 
+/// A frame's `{readout_mode}`, `{gain}` or `{offset}` value (rp.md §
+/// Capture Tool Details, *Camera settings*).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CameraSetting<T> {
+    /// The value the camera reported; for a readout mode, its name's
+    /// filename form ([`rp_targets::readout_mode_filename_form`]).
+    Known(T),
+    /// Not known — the driver does not implement the property, its read
+    /// failed, or the mode has no name; rendered as the literal `NA`, as
+    /// `{filter}` renders `NA` on a train with no wheel.
+    Unknown,
+}
+
+impl<T: std::fmt::Display> CameraSetting<T> {
+    /// The literal [`Self::Unknown`] renders as.
+    const UNKNOWN: &'static str = "NA";
+
+    fn render(&self) -> String {
+        match self {
+            Self::Known(value) => value.to_string(),
+            Self::Unknown => Self::UNKNOWN.to_string(),
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self>
+    where
+        T: std::str::FromStr,
+    {
+        if value == Self::UNKNOWN {
+            return Some(Self::Unknown);
+        }
+        value.parse().ok().map(Self::Known)
+    }
+}
+
+/// Which camera-setting tokens a file template carries.
+///
+/// They are the settings a goal may name and still have its frames
+/// counted (rp.md § Goal camera settings). All `false` on a rig with no
+/// `session.file_naming_pattern`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettingTokens {
+    pub readout_mode: bool,
+    pub gain: bool,
+    pub offset: bool,
+}
+
+impl SettingTokens {
+    /// The tokens `templates`' file pattern carries; none without one.
+    #[must_use]
+    pub fn of(templates: Option<&NamingTemplates>) -> Self {
+        templates.map_or_else(Self::default, |templates| templates.file.setting_tokens())
+    }
+
+    /// Of the settings a goal names, each whose token the pattern lacks:
+    /// the goal field's name and the message a validator reports for it.
+    pub fn uncounted(
+        self,
+        names_readout_mode: bool,
+        names_gain: bool,
+        names_offset: bool,
+    ) -> impl Iterator<Item = (&'static str, String)> {
+        [
+            (names_readout_mode, self.readout_mode, "readout_mode"),
+            (names_gain, self.gain, "gain"),
+            (names_offset, self.offset, "offset"),
+        ]
+        .into_iter()
+        .filter(|&(named, carried, _)| named && !carried)
+        .map(|(_, _, field)| {
+            (
+                field,
+                format!(
+                    "session.file_naming_pattern carries no {{{field}}} token, so rp could not \
+                     count this goal's frames"
+                ),
+            )
+        })
+    }
+}
+
 /// One frame's naming-template field values — [`CompiledTemplate::render`]'s
 /// input and [`CompiledTemplate::parse`]'s output.
 ///
@@ -654,6 +760,12 @@ pub struct TemplateFields {
     /// compute itself, only render/parse.
     pub night_date: Option<NaiveDate>,
     pub frame_type: Option<FrameType>,
+    /// The frame's readout mode, by its name's filename form.
+    pub readout_mode: Option<CameraSetting<String>>,
+    /// The frame's `Gain`.
+    pub gain: Option<CameraSetting<i32>>,
+    /// The frame's `Offset`.
+    pub offset: Option<CameraSetting<i32>>,
     /// The first 8 hex characters of the exposure document's UUID — the
     /// suffix a file template's `render` appends after its last part
     /// and `parse` reads back ([`frame_stem`]), never a token the
@@ -684,6 +796,9 @@ impl TemplateFields {
             Token::SensorTemp => self.sensor_temp.map(SensorTemp::render),
             Token::NightDate => self.night_date.map(|d| d.format("%Y-%m-%d").to_string()),
             Token::FrameType => self.frame_type.map(|t| t.to_string()),
+            Token::ReadoutMode => self.readout_mode.as_ref().map(CameraSetting::render),
+            Token::Gain => self.gain.as_ref().map(CameraSetting::render),
+            Token::Offset => self.offset.as_ref().map(CameraSetting::render),
         };
         value.ok_or_else(|| format!("missing value for token {{{}}}", token.canonical()))
     }
@@ -709,6 +824,9 @@ impl TemplateFields {
             Token::SensorTemp => self.sensor_temp = SensorTemp::parse(value),
             Token::NightDate => self.night_date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
             Token::FrameType => self.frame_type = value.parse().ok(),
+            Token::ReadoutMode => self.readout_mode = CameraSetting::parse(value),
+            Token::Gain => self.gain = CameraSetting::parse(value),
+            Token::Offset => self.offset = CameraSetting::parse(value),
         }
     }
 }
@@ -912,6 +1030,22 @@ impl CompiledTemplate {
             ));
         }
         Ok(frame_stem(Some(&out), uuid8))
+    }
+
+    /// Which camera-setting tokens — `{readout_mode}`, `{gain}`,
+    /// `{offset}` — this template carries.
+    #[must_use]
+    pub fn setting_tokens(&self) -> SettingTokens {
+        let carries = |wanted: Token| {
+            self.parts
+                .iter()
+                .any(|part| matches!(part, TemplatePart::Token(token) if *token == wanted))
+        };
+        SettingTokens {
+            readout_mode: carries(Token::ReadoutMode),
+            gain: carries(Token::Gain),
+            offset: carries(Token::Offset),
+        }
     }
 
     /// How many `/`-separated path components this pattern renders to —
@@ -1153,7 +1287,7 @@ mod tests {
     /// `session.file_naming_pattern` / `session.directory_pattern`:
     /// changing one silently invalidates every deployed config that
     /// uses it, so it is a wire contract, not an implementation detail.
-    const EXPECTED_TOKENS: [(Token, &str); 9] = [
+    const EXPECTED_TOKENS: [(Token, &str); 12] = [
         (Token::Target, "target"),
         (Token::Filter, "filter"),
         (Token::Binning, "binning"),
@@ -1163,6 +1297,9 @@ mod tests {
         (Token::SensorTemp, "sensor_temp"),
         (Token::NightDate, "night_date"),
         (Token::FrameType, "frame_type"),
+        (Token::ReadoutMode, "readout_mode"),
+        (Token::Gain, "gain"),
+        (Token::Offset, "offset"),
     ];
 
     #[test]
@@ -1306,6 +1443,70 @@ mod tests {
         let rendered = template.render(&fields).unwrap();
         assert_eq!(rendered, "m33_Ha_1x1_0002_2m_fpos_680_NA_a1b2c3d4");
         assert_eq!(template.parse(&rendered).unwrap(), fields);
+    }
+
+    /// The documented pattern with the three camera-setting tokens.
+    const SETTINGS_PATTERN: &str = "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_{gain}_{offset}";
+
+    #[test]
+    fn camera_settings_render_and_parse_back() {
+        let template = CompiledTemplate::compile(SETTINGS_PATTERN).unwrap();
+        let mut fields = documented_example_fields();
+        fields.filter_position = None;
+        fields.sensor_temp = None;
+        fields.readout_mode = Some(CameraSetting::Known("HighGainMode16BIT".to_string()));
+        fields.gain = Some(CameraSetting::Known(30));
+        fields.offset = Some(CameraSetting::Known(-5));
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(
+            rendered,
+            "m33_Ha_1x1_0002_2m_HighGainMode16BIT_30_-5_a1b2c3d4"
+        );
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
+    }
+
+    #[test]
+    fn an_unknown_camera_setting_renders_and_parses_as_na() {
+        let template = CompiledTemplate::compile(SETTINGS_PATTERN).unwrap();
+        let mut fields = documented_example_fields();
+        fields.filter_position = None;
+        fields.sensor_temp = None;
+        fields.readout_mode = Some(CameraSetting::Unknown);
+        fields.gain = Some(CameraSetting::Unknown);
+        fields.offset = Some(CameraSetting::Unknown);
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(rendered, "m33_Ha_1x1_0002_2m_NA_NA_NA_a1b2c3d4");
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
+    }
+
+    #[test]
+    fn a_template_reports_the_camera_setting_tokens_it_carries() {
+        let settings = CompiledTemplate::compile(SETTINGS_PATTERN)
+            .unwrap()
+            .setting_tokens();
+        assert_eq!(
+            settings,
+            SettingTokens {
+                readout_mode: true,
+                gain: true,
+                offset: true,
+            }
+        );
+        let none = CompiledTemplate::compile(DEFAULT_PATTERN)
+            .unwrap()
+            .setting_tokens();
+        assert_eq!(none, SettingTokens::default());
+    }
+
+    #[test]
+    fn a_letter_beside_the_readout_mode_token_is_an_ambiguous_separator() {
+        // A readout mode's filename form is letters and digits, so a
+        // letter cannot tell where it ends.
+        let err = validate_pattern(
+            "{target}_{filter}_{binning}_{exposure_duration}_{readout_mode}_g{gain}",
+        )
+        .unwrap_err();
+        assert!(err.contains("readout_mode"), "{err}");
     }
 
     #[test]

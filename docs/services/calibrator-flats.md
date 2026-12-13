@@ -28,12 +28,14 @@ The service has no run surface of its own: MCP is the only way in, and
    and brightness. Nothing is re-derived on a night that is only taking
    flats.
 3. **A stale record is untrained.** A record whose `camera_id`,
-   `max_adu`, `gain` or `offset` no longer match what `rp` reports for
-   the train's camera is refused, naming the filter and the field that
-   changed. Age alone is not a criterion, and neither is the binning:
-   the provider names the binning of every frame it takes, so the
-   record's binning is the one its flats are taken at
-   ([Binning](#binning)).
+   `max_adu`, `gain`, `offset` or `readout_mode` no longer match what
+   `rp` reports for the train's camera is refused, naming the filter and
+   the field that changed. A flat taken in another readout mode does not
+   calibrate a frame, and a mode can change the sensor's response, so
+   the duration a search found in one mode does not carry to another.
+   Age alone is not a criterion, and neither is the binning: the
+   provider names the binning of every frame it takes, so the record's
+   binning is the one its flats are taken at ([Binning](#binning)).
 4. **A bad request actuates nothing.** `take_flats` checks every
    requested filter against the store *before* touching the cover, the
    panel or the wheel. The first thing a refused call moves is nothing.
@@ -268,6 +270,7 @@ Result:
     { "train_id": "main", "filter": "Luminance", "duration": "1s 200ms",
       "brightness": 127, "median_adu": 32100, "bin_x": 1, "bin_y": 1,
       "max_adu": 65535, "gain": 100, "offset": 10,
+      "readout_mode": "PhotoGraphic DSO 16BIT",
       "camera_id": "main-cam", "trained_at": "2026-09-05T19:02:11Z" }
   ],
   "unconverged": [                    // per failure; nothing was written
@@ -296,8 +299,8 @@ reads are the ones the flats are taken at.
 
 1. **Checks the store before touching anything.** Every requested filter
    must have a record, and that record must match the live camera facts
-   (`camera_id`, `max_adu`, `gain`, `offset` — read through
-   `get_camera_info`) and, when the call names a `binning`, be at that
+   (`camera_id`, `max_adu`, `gain`, `offset`, `readout_mode` — read
+   through `get_camera_info`) and, when the call names a `binning`, be at that
    binning. The call fails naming every untrained, stale or
    other-binning filter and, for a stale one, each field that changed;
    `rp` sees no actuation at all. `count` must be at least 1.
@@ -345,7 +348,8 @@ see *why* a filter counts as untrained. Reads `get_train_info` and
 ```jsonc
 {
   "train_id": "main",
-  "camera": { "camera_id": "main-cam", "max_adu": 65535, "gain": 120, "offset": 10 },
+  "camera": { "camera_id": "main-cam", "max_adu": 65535, "gain": 120, "offset": 10,
+              "readout_mode": "PhotoGraphic DSO 16BIT" },
   "records": [
     { "record": { …FlatRecord… }, "status": "stale",
       "stale": [ "gain changed from 100 to 120" ] },
@@ -501,15 +505,23 @@ open a file written by a newer build.
 - **Record.** `train_id`, `filter` (or null), `duration`, `brightness`
   (the ladder level the search settled on), `median_adu`, `bin_x`,
   `bin_y` (the binning the search captured at), `max_adu`, `gain`,
-  `offset` (null when the driver has none), `camera_id`, `trained_at`
-  (RFC 3339, UTC).
+  `offset` (null when the driver has none), `readout_mode` (the name of
+  the camera's readout mode, `get_camera_info`'s `readout_mode_name`;
+  null when `rp` reports none), `camera_id`, `trained_at` (RFC 3339,
+  UTC).
 - **Writes.** A converged search overwrites the record for the same
   train and filter; an unconverged search writes nothing. `take_flats`
   and `get_flat_training` never write.
 - **Staleness.** A record is stale when any of `camera_id`, `max_adu`,
-  `gain`, `offset` differs from what `get_camera_info` reports now;
-  every changed field is named, as
-  `<field> changed from <recorded> to <current>`. The record's binning
+  `gain`, `offset`, `readout_mode` differs from what `get_camera_info`
+  reports now; every changed field is named, as
+  `<field> changed from <recorded> to <current>`. The readout mode is
+  compared by name, as `rp` reports it, since an index means nothing
+  once a camera SDK lists a mode more or less. A record that holds no
+  readout mode reads stale against a camera that reports one
+  (`readout_mode changed from none to PhotoGraphic DSO 16BIT`) until
+  `train_flats` runs again for its filter, as a record without a gain
+  does against a camera that reports one. The record's binning
   is not compared: it is the binning `take_flats` captures at
   ([Binning](#binning)).
 

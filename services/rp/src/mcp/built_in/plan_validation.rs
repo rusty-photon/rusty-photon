@@ -24,6 +24,7 @@ use rp_targets::AcquisitionGoal;
 use rp_vocabulary::IcrsCoord;
 use rusty_photon_config::driver::FieldError;
 
+use crate::config::naming_template::SettingTokens;
 use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
 
@@ -47,6 +48,11 @@ fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
 /// so this never touches hardware. An empty roster is permissive: a rig
 /// with no wheels configured has nothing to validate against.
 ///
+/// `settings` is which camera-setting tokens `session.file_naming_pattern`
+/// carries (rp.md § Goal camera settings): a goal naming a readout mode,
+/// a gain or an offset whose token the pattern lacks is refused, since
+/// the progress scan could never count its frames.
+///
 /// Both the per-goal rules (parseable binning and exposure, non-zero
 /// count) and the set-level rule (no duplicate
 /// `(filter, binning, exposure_duration)` key) are checked. The
@@ -59,12 +65,14 @@ fn err(path: impl Into<String>, msg: impl Into<String>) -> FieldError {
 ///
 /// Returns every [`FieldError`] found, each at `<path_prefix>[i].<field>`:
 /// an unparseable `binning`, an unparseable or zero `exposure_duration`,
-/// a zero `desired_count`, or a `filter` missing from a non-empty
-/// roster. Only when every goal parses cleanly is the store's set-level
-/// rule consulted, reported at `path_prefix` itself.
+/// a zero `desired_count`, a `filter` missing from a non-empty
+/// roster, or a camera setting the pattern cannot carry. Only when every
+/// goal parses cleanly is the store's set-level rule consulted, reported
+/// at `path_prefix` itself.
 pub fn validate_goals(
     wire: &[GoalWire],
     roster: &[String],
+    settings: SettingTokens,
     path_prefix: &str,
 ) -> Result<Vec<AcquisitionGoal>, Vec<FieldError>> {
     let mut errors = Vec::new();
@@ -111,12 +119,23 @@ pub fn validate_goals(
             ));
         }
 
+        for (field, msg) in settings.uncounted(
+            goal.readout_mode.is_some(),
+            goal.gain.is_some(),
+            goal.offset.is_some(),
+        ) {
+            errors.push(err(at(field), msg));
+        }
+
         if let (Some(binning), Some(exposure_duration)) = (binning, exposure) {
             parsed.push(AcquisitionGoal {
                 filter: goal.filter.clone(),
                 binning,
                 exposure_duration,
                 desired_count: goal.desired_count,
+                readout_mode: goal.readout_mode.clone(),
+                gain: goal.gain,
+                offset: goal.offset,
             });
         }
     }
@@ -261,12 +280,14 @@ pub fn filter_roster(equipment: &EquipmentRegistry) -> Vec<String> {
 /// whole rather than one field per round trip.
 ///
 /// `defaults` supplies the goals used when the payload omits them
-/// (`target_store.default_goals`), matching what the write would store.
+/// (`target_store.default_goals`), matching what the write would store;
+/// `settings` is as for [`validate_goals`].
 #[must_use]
 pub fn validate_add_target(
     params: &AddTargetParams,
     defaults: &[AcquisitionGoal],
     equipment: &EquipmentRegistry,
+    settings: SettingTokens,
 ) -> Vec<FieldError> {
     let mut errors = Vec::new();
 
@@ -337,7 +358,7 @@ pub fn validate_add_target(
     let roster = filter_roster(equipment);
     match &params.goals {
         Some(goals) => {
-            if let Err(goal_errors) = validate_goals(goals, &roster, "goals") {
+            if let Err(goal_errors) = validate_goals(goals, &roster, settings, "goals") {
                 errors.extend(goal_errors);
             }
         }
@@ -376,6 +397,9 @@ mod tests {
             binning: binning.to_string(),
             exposure_duration: exposure.to_string(),
             desired_count: count,
+            readout_mode: None,
+            gain: None,
+            offset: None,
         }
     }
 
@@ -385,7 +409,13 @@ mod tests {
 
     #[test]
     fn a_well_formed_goal_set_parses() {
-        let goals = validate_goals(&[goal("Red", "1x1", "2m", 10)], &[], "goals").unwrap();
+        let goals = validate_goals(
+            &[goal("Red", "1x1", "2m", 10)],
+            &[],
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap();
         assert_eq!(goals.len(), 1);
         assert_eq!(goals[0].desired_count, 10);
     }
@@ -398,6 +428,7 @@ mod tests {
                 goal("Red", "nope", "not-a-duration", 0),
             ],
             &[],
+            SettingTokens::default(),
             "goals",
         )
         .unwrap_err();
@@ -419,30 +450,105 @@ mod tests {
         let errors = validate_goals(
             &[goal("Red", "1x1", "2m", 10), goal("Red", "1x1", "2m", 5)],
             &[],
+            SettingTokens::default(),
             "goals",
         )
         .unwrap_err();
         assert_eq!(paths(&errors), vec!["goals"]);
-        assert!(errors[0].msg.contains("duplicate"), "{:?}", errors[0]);
+        assert!(errors[0].msg.contains("overlapping"), "{:?}", errors[0]);
     }
 
     #[test]
     fn an_empty_roster_accepts_any_filter_name() {
-        assert!(validate_goals(&[goal("Whatever", "1x1", "2m", 1)], &[], "goals").is_ok());
+        assert!(validate_goals(
+            &[goal("Whatever", "1x1", "2m", 1)],
+            &[],
+            SettingTokens::default(),
+            "goals"
+        )
+        .is_ok());
     }
 
     #[test]
     fn a_filter_outside_a_configured_roster_is_reported_against_the_goal() {
         let roster = vec!["Red".to_string(), "Blue".to_string()];
-        let errors =
-            validate_goals(&[goal("Sulphur", "1x1", "2m", 1)], &roster, "goals").unwrap_err();
+        let errors = validate_goals(
+            &[goal("Sulphur", "1x1", "2m", 1)],
+            &roster,
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap_err();
         assert_eq!(paths(&errors), vec!["goals[0].filter"]);
     }
 
     #[test]
     fn a_zero_exposure_is_rejected_before_it_reaches_the_store() {
-        let errors = validate_goals(&[goal("Red", "1x1", "0s", 1)], &[], "goals").unwrap_err();
+        let errors = validate_goals(
+            &[goal("Red", "1x1", "0s", 1)],
+            &[],
+            SettingTokens::default(),
+            "goals",
+        )
+        .unwrap_err();
         assert_eq!(paths(&errors), vec!["goals[0].exposure_duration"]);
+    }
+
+    /// A Red 2m goal naming a readout mode, a gain and an offset.
+    fn goal_with_settings() -> GoalWire {
+        GoalWire {
+            readout_mode: Some("High Gain Mode 16BIT".to_string()),
+            gain: Some(30),
+            offset: Some(10),
+            ..goal("Red", "1x1", "2m", 5)
+        }
+    }
+
+    #[test]
+    fn a_goal_naming_settings_the_pattern_carries_is_accepted_with_them() {
+        let carried = SettingTokens {
+            readout_mode: true,
+            gain: true,
+            offset: true,
+        };
+        let goals = validate_goals(&[goal_with_settings()], &[], carried, "goals").unwrap();
+        assert_eq!(
+            goals[0].readout_mode.as_deref(),
+            Some("High Gain Mode 16BIT")
+        );
+        assert_eq!((goals[0].gain, goals[0].offset), (Some(30), Some(10)));
+    }
+
+    #[test]
+    fn a_setting_the_pattern_cannot_carry_is_reported_against_the_goal() {
+        let gain_only = SettingTokens {
+            gain: true,
+            ..SettingTokens::default()
+        };
+        let errors = validate_goals(&[goal_with_settings()], &[], gain_only, "goals").unwrap_err();
+        assert_eq!(
+            paths(&errors),
+            vec!["goals[0].readout_mode", "goals[0].offset"]
+        );
+        assert!(errors[0].msg.contains("{readout_mode}"), "{:?}", errors[0]);
+    }
+
+    #[test]
+    fn overlapping_goals_are_caught_by_the_stores_own_invariant() {
+        let carried = SettingTokens {
+            readout_mode: true,
+            gain: true,
+            offset: true,
+        };
+        let errors = validate_goals(
+            &[goal("Red", "1x1", "2m", 10), goal_with_settings()],
+            &[],
+            carried,
+            "goals",
+        )
+        .unwrap_err();
+        assert_eq!(paths(&errors), vec!["goals"]);
+        assert!(errors[0].msg.contains("overlapping"), "{:?}", errors[0]);
     }
 
     #[test]
@@ -518,7 +624,12 @@ mod tests {
     }
 
     fn add_target_paths(value: serde_json::Value) -> Vec<String> {
-        let errors = validate_add_target(&params(value), &[], &EquipmentRegistry::default());
+        let errors = validate_add_target(
+            &params(value),
+            &[],
+            &EquipmentRegistry::default(),
+            SettingTokens::default(),
+        );
         errors.into_iter().map(|e| e.path).collect()
     }
 

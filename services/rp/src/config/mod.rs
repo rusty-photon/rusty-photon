@@ -281,6 +281,7 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
                 .to_string(),
         });
     }
+    errors.extend(default_goal_errors(config));
     for (index, cam) in config.equipment.cameras.iter().enumerate() {
         errors.extend(cam.field_errors(index));
     }
@@ -765,6 +766,50 @@ impl ToolProviderRegistration {
 /// [`EventSubscription`] parse — takes it from the check rather than
 /// re-reading the `Value` and having to handle a "not a string" case
 /// this function has already ruled out.
+/// `target_store.default_goals` under the rules `add_target` applies to
+/// the goals it is given (rp.md § Goal camera settings): no two goals
+/// overlap, and a goal names only the camera settings
+/// `session.file_naming_pattern` carries a token for.
+fn default_goal_errors(config: &Config) -> Vec<FieldError> {
+    let goals = &config.target_store.default_goals;
+    let mut errors = Vec::new();
+    // A goal that does not parse is reported where the block is parsed;
+    // the set-level rule needs them all.
+    let parsed: std::result::Result<Vec<rp_targets::AcquisitionGoal>, String> = goals
+        .iter()
+        .map(rp_targets::AcquisitionGoal::try_from)
+        .collect();
+    if let Ok(parsed) = parsed {
+        if let Err(e) = rp_targets::validate_goals(&parsed) {
+            errors.push(FieldError {
+                path: "target_store.default_goals".to_string(),
+                msg: e.to_string(),
+            });
+        }
+    }
+    let settings = match config.session.file_naming_pattern.as_deref() {
+        None => naming_template::SettingTokens::default(),
+        Some(pattern) => match naming_template::CompiledTemplate::compile(pattern) {
+            Ok(template) => template.setting_tokens(),
+            // The pattern's own error is reported where it is checked.
+            Err(_) => return errors,
+        },
+    };
+    for (index, goal) in goals.iter().enumerate() {
+        for (field, msg) in settings.uncounted(
+            goal.readout_mode.is_some(),
+            goal.gain.is_some(),
+            goal.offset.is_some(),
+        ) {
+            errors.push(FieldError {
+                path: format!("target_store.default_goals.{index}.{field}"),
+                msg,
+            });
+        }
+    }
+    errors
+}
+
 fn validate_callback_url(value: &Value) -> std::result::Result<&str, String> {
     let Some(url) = value.as_str() else {
         return Err(format!("must be a string, got {value}"));

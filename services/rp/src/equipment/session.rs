@@ -170,6 +170,24 @@ impl<T: ?Sized, M> DeviceSession<T, M> {
                 .is_some_and(|current| Arc::ptr_eq(current, device))
     }
 
+    /// Change the metadata of the session `device` belongs to, when that
+    /// session is still the live one, under one guard; returns whether it
+    /// was. For a caller that changed the device in a way the metadata
+    /// describes — a capture that switched a camera's readout mode — and
+    /// must not write what it read onto a session established since.
+    pub fn update_metadata(&self, device: &Arc<T>, update: impl FnOnce(&mut M)) -> bool {
+        let mut state = self.write();
+        let live = state.connected
+            && state
+                .device
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, device));
+        if live {
+            update(&mut state.metadata);
+        }
+        live
+    }
+
     /// Install a freshly established session — its handle and the
     /// metadata read from it — and mark it connected, unless the slot
     /// is held out: then the pair is kept, for a `disconnect_device` to

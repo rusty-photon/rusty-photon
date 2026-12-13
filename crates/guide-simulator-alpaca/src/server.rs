@@ -106,7 +106,7 @@ impl SimDevices {
     }
 
     /// Sets `device`'s `Connected`. Connecting the camera starts it at
-    /// the full frame at bin 1, with no frame.
+    /// the full frame at bin 1 in readout mode 0, with no frame.
     pub fn set_connected(&self, device: Device, connected: bool) {
         self.rig.with(|state| match device {
             Device::Camera => camera::connect(state, connected),

@@ -239,6 +239,92 @@ async fn an_exposure_runs_to_its_image() {
     assert_eq!((exposures[0].bin, exposures[0].gain), (1, 30));
 }
 
+/// `config()` with a camera of three readout modes.
+fn with_readout_modes() -> DevicesConfig {
+    let mut config = config();
+    config.camera.readout_modes = vec![
+        "Normal".to_owned(),
+        "High Gain".to_owned(),
+        "Fast".to_owned(),
+    ];
+    config
+}
+
+#[tokio::test]
+async fn a_camera_without_readout_modes_answers_not_implemented() {
+    let (_devices, camera, _mount) = connected().await;
+    assert_eq!(
+        code(camera.readout_modes().await),
+        ASCOMErrorCode::NOT_IMPLEMENTED
+    );
+    assert_eq!(
+        code(camera.readout_mode().await),
+        ASCOMErrorCode::NOT_IMPLEMENTED
+    );
+    assert_eq!(
+        code(camera.set_readout_mode(0).await),
+        ASCOMErrorCode::NOT_IMPLEMENTED
+    );
+}
+
+#[tokio::test]
+async fn an_exposure_of_a_camera_without_readout_modes_records_no_mode() {
+    let (devices, camera, _mount) = connected().await;
+    camera
+        .start_exposure(Duration::from_millis(20), true)
+        .await
+        .unwrap();
+    assert_eq!(devices.exposures()[0].readout_mode, None);
+}
+
+#[tokio::test]
+async fn a_camera_lists_its_readout_modes() {
+    let (_devices, camera, _mount) = connected_with(with_readout_modes()).await;
+    assert_eq!(
+        camera.readout_modes().await.unwrap(),
+        ["Normal", "High Gain", "Fast"]
+    );
+}
+
+#[tokio::test]
+async fn a_readout_mode_set_inside_the_list_reads_back_and_is_recorded() {
+    let (devices, camera, _mount) = connected_with(with_readout_modes()).await;
+    frame(&*camera, Duration::from_millis(20)).await;
+    camera.set_readout_mode(2).await.unwrap();
+    assert_eq!(camera.readout_mode().await.unwrap(), 2);
+    frame(&*camera, Duration::from_millis(20)).await;
+    let modes: Vec<_> = devices
+        .exposures()
+        .iter()
+        .map(|exposure| exposure.readout_mode)
+        .collect();
+    assert_eq!(modes, [Some(0), Some(2)]);
+}
+
+#[tokio::test]
+async fn a_readout_mode_outside_the_list_is_refused_and_leaves_the_mode() {
+    let (_devices, camera, _mount) = connected_with(with_readout_modes()).await;
+    camera.set_readout_mode(1).await.unwrap();
+    let refused = camera.set_readout_mode(3).await.unwrap_err();
+    assert_eq!(refused.code, ASCOMErrorCode::INVALID_VALUE);
+    assert!(refused.message.contains("0 to 2"), "{refused}");
+    assert_eq!(camera.readout_mode().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_connect_starts_the_camera_in_readout_mode_0() {
+    let (_devices, camera, _mount) = connected_with(with_readout_modes()).await;
+    assert_eq!(camera.readout_mode().await.unwrap(), 0);
+    camera.set_readout_mode(2).await.unwrap();
+    camera.set_connected(false).await.unwrap();
+    assert_eq!(
+        code(camera.readout_mode().await),
+        ASCOMErrorCode::NOT_CONNECTED
+    );
+    camera.set_connected(true).await.unwrap();
+    assert_eq!(camera.readout_mode().await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn a_second_exposure_is_refused_while_one_runs_and_an_abort_drops_it() {
     let (devices, camera, mount) = connected().await;

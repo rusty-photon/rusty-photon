@@ -358,6 +358,9 @@ mod tests {
             binning: crate::Binning { x: 1, y: 1 },
             exposure_duration: std::time::Duration::from_mins(5),
             desired_count: 20,
+            readout_mode: Some("High Gain Mode 16BIT".to_string()),
+            gain: Some(30),
+            offset: None,
         }];
         store
             .set_goals(&slug, goals.clone(), sample_stamp())

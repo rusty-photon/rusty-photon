@@ -367,6 +367,13 @@ impl McpHandler {
         self
     }
 
+    /// Which camera-setting tokens `session.file_naming_pattern` carries
+    /// — the settings a goal may name (rp.md § Goal camera settings).
+    #[must_use]
+    pub fn setting_tokens(&self) -> crate::config::naming_template::SettingTokens {
+        crate::config::naming_template::SettingTokens::of(self.naming_templates.as_deref())
+    }
+
     /// Wire the Meridian Flip Watch's state (rp.md § Meridian Flip Watch).
     /// `None` when no mount is configured or the watch is off.
     #[must_use]

@@ -66,6 +66,11 @@ pub struct CameraInfo {
     pub gain: Option<i32>,
     #[serde(default)]
     pub offset: Option<i32>,
+    /// The name of the camera's current readout mode; `None` when `rp`
+    /// reports none. A record is judged by the name, never by the mode's
+    /// index, which shifts when a camera SDK lists a mode more or less.
+    #[serde(default)]
+    pub readout_mode_name: Option<String>,
 }
 
 /// Result from the `capture` tool.
@@ -256,6 +261,7 @@ impl TrainContext {
             max_adu: self.camera.max_adu,
             gain: self.camera.gain,
             offset: self.camera.offset,
+            readout_mode: self.camera.readout_mode_name.clone(),
         }
     }
 
@@ -801,6 +807,7 @@ async fn train_body(
                 max_adu: facts.max_adu,
                 gain: facts.gain,
                 offset: facts.offset,
+                readout_mode: facts.readout_mode.clone(),
                 camera_id: facts.camera_id.clone(),
                 trained_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             };
@@ -1137,6 +1144,7 @@ mod tests {
     const TARGET: u32 = 32_767;
     const ONE_BY_ONE: Binning = Binning { x: 1, y: 1 };
     const TWO_BY_TWO: Binning = Binning { x: 2, y: 2 };
+    const MODE: &str = "PhotoGraphic DSO 16BIT";
 
     fn camera() -> CameraInfo {
         CameraInfo {
@@ -1145,6 +1153,7 @@ mod tests {
             exposure_max: MAX,
             gain: Some(100),
             offset: Some(10),
+            readout_mode_name: Some(MODE.into()),
         }
     }
 
@@ -1260,6 +1269,7 @@ mod tests {
             bin_y: 1,
             gain: Some(100),
             offset: Some(10),
+            readout_mode: Some(MODE.into()),
             camera_id: "main-cam".into(),
             trained_at: "2026-09-05T19:02:11Z".into(),
         }
@@ -1946,6 +1956,7 @@ mod tests {
         assert_eq!(stored.binning(), ONE_BY_ONE);
         assert_eq!(stored.camera_id, "main-cam");
         assert_eq!(stored.gain, Some(100));
+        assert_eq!(stored.readout_mode.as_deref(), Some(MODE));
         assert_eq!(stored.duration, Duration::from_secs(1));
         assert!(stored.trained_at.ends_with('Z'), "{}", stored.trained_at);
     }
@@ -2133,6 +2144,40 @@ mod tests {
         assert_eq!(
             err.tool_message(),
             "train 'main' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 50 to 100) — run train_flats first"
+        );
+    }
+
+    #[tokio::test]
+    async fn take_flats_refuses_a_record_trained_in_another_readout_mode_before_actuating() {
+        let store = FlatStore::in_memory();
+        let mut other_mode = record(Some("Red"));
+        other_mode.readout_mode = Some("High Gain Mode".into());
+        store.put(other_mode).await.unwrap();
+        // No cover, panel, wheel or capture expectations: any actuation
+        // panics the mock.
+        let active = rig_resolving(train_info(true, true));
+        let cleanup = MockFlatsRig::new();
+
+        let err = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &TakeFlatsParams {
+                train_id: "main".into(),
+                count: 1,
+                filters: Some(vec!["Red".into()]),
+                binning: None,
+            },
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.tool_message(),
+            "train 'main' is not ready for take_flats: Red stale (readout_mode changed from High Gain Mode to PhotoGraphic DSO 16BIT) — run train_flats first"
         );
     }
 
@@ -2515,5 +2560,43 @@ mod tests {
             .await
             .unwrap();
         assert!(none.records.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_flat_training_reports_the_cameras_readout_mode() {
+        let store = FlatStore::in_memory();
+        let rig = rig_resolving(train_info(true, true));
+
+        let outcome = get_flat_training(&rig, &store, "main", None).await.unwrap();
+        let json = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(json["camera"]["readout_mode"], MODE, "{json}");
+    }
+
+    // --- get_camera_info ---------------------------------------------
+
+    #[test]
+    fn camera_info_reads_the_readout_mode_by_its_name() {
+        let info: CameraInfo = serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "max_adu": 65_535,
+            "exposure_min": "10us", "exposure_max": "1h",
+            "gain": 100, "offset": 10,
+            "readout_mode": 1,
+            "readout_mode_name": MODE,
+            "readout_modes": ["High Gain Mode", MODE]
+        }))
+        .unwrap();
+        assert_eq!(info.readout_mode_name.as_deref(), Some(MODE));
+    }
+
+    #[test]
+    fn camera_info_without_a_readout_mode_name_reads_none() {
+        let info: CameraInfo = serde_json::from_value(serde_json::json!({
+            "camera_id": "main-cam", "max_adu": 65_535,
+            "exposure_min": "10us", "exposure_max": "1h",
+            "gain": null, "offset": null,
+            "readout_mode": null, "readout_mode_name": null, "readout_modes": null
+        }))
+        .unwrap();
+        assert_eq!(info.readout_mode_name, None);
     }
 }

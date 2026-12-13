@@ -25,6 +25,7 @@ use rp_targets::{
     AcquisitionGoal, IcrsCoord, Target, TargetSlug, TargetStore, WriteStamp, OPERATOR_WRITER,
 };
 
+use crate::config::naming_template::SettingTokens;
 use crate::config::target_store::GradingWire;
 use crate::equipment::EquipmentRegistry;
 use crate::planner::goal_wire::GoalWire;
@@ -274,6 +275,7 @@ impl McpHandler {
             &params,
             &self.target_store_defaults.default_goals,
             &self.equipment,
+            self.setting_tokens(),
         );
         if !payload_errors.is_empty() {
             return Ok(tool_error!("{}", render_first(&payload_errors)));
@@ -377,6 +379,7 @@ impl McpHandler {
             params.goals.as_deref(),
             &self.target_store_defaults.default_goals,
             &self.equipment,
+            self.setting_tokens(),
         ) {
             Ok(g) => g,
             Err(e) => return Ok(tool_error!("{}", e)),
@@ -639,6 +642,7 @@ impl McpHandler {
         let goals = match super::plan_validation::validate_goals(
             &params.goals,
             &super::plan_validation::filter_roster(&self.equipment),
+            self.setting_tokens(),
             "goals",
         ) {
             Ok(g) => g,
@@ -688,6 +692,7 @@ impl McpHandler {
             params.goals.as_deref(),
             &self.target_store_defaults.default_goals,
             &self.equipment,
+            self.setting_tokens(),
         ) {
             Ok(g) => g,
             Err(e) => return Ok(tool_error!("{}", e)),
@@ -971,6 +976,7 @@ fn parse_goals(
     wire: Option<&[GoalWire]>,
     defaults: &[AcquisitionGoal],
     equipment: &EquipmentRegistry,
+    settings: SettingTokens,
 ) -> Result<Vec<AcquisitionGoal>, String> {
     wire.map_or_else(
         || Ok(defaults.to_vec()),
@@ -978,6 +984,7 @@ fn parse_goals(
             super::plan_validation::validate_goals(
                 wire_goals,
                 &super::plan_validation::filter_roster(equipment),
+                settings,
                 "goals",
             )
             .map_err(|errors| render_first(&errors))

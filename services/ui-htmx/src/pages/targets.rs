@@ -55,13 +55,83 @@ fn with_push_url(mut response: Response) -> Response {
 
 // --- the data joins --------------------------------------------------------
 
-/// One acquisition goal, as the tool wire shape renders it.
-#[derive(Debug, Clone, Default)]
+/// One acquisition goal as the page holds it: the tool wire shape's
+/// fields as the text an input carries. A camera setting the goal leaves
+/// unset (rp.md § Goal camera settings) is an empty string.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Goal {
     filter: String,
     binning: String,
     exposure: String,
     desired_count: String,
+    readout_mode: String,
+    gain: String,
+    offset: String,
+}
+
+impl Goal {
+    /// A goal object of rp's tool wire (`list_targets` / `get_target`
+    /// output), which omits a camera setting the goal leaves unset.
+    fn from_wire(goal: &Value) -> Self {
+        let text = |key: &str| {
+            goal.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let integer = |key: &str| {
+            goal.get(key)
+                .and_then(Value::as_i64)
+                .map_or_default(|n| n.to_string())
+        };
+        Self {
+            filter: text("filter"),
+            binning: text("binning"),
+            exposure: text("exposure_duration"),
+            desired_count: goal
+                .get("desired_count")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+                .to_string(),
+            readout_mode: text("readout_mode"),
+            gain: integer("gain"),
+            offset: integer("offset"),
+        }
+    }
+
+    /// The inbox's one-line summary: `12 × 5m Ha 1x1`, then each camera
+    /// setting the goal names — `· High Gain Mode 16BIT · gain 30 ·
+    /// offset 30`.
+    fn summary(&self) -> String {
+        let mut summary = format!(
+            "{} × {} {} {}",
+            self.desired_count, self.exposure, self.filter, self.binning
+        );
+        if !self.readout_mode.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&self.readout_mode);
+        }
+        if !self.gain.is_empty() {
+            summary.push_str(" · gain ");
+            summary.push_str(&self.gain);
+        }
+        if !self.offset.is_empty() {
+            summary.push_str(" · offset ");
+            summary.push_str(&self.offset);
+        }
+        summary
+    }
+
+    /// Every field empty: an unused blank row from "Add goal".
+    const fn is_blank(&self) -> bool {
+        self.filter.is_empty()
+            && self.binning.is_empty()
+            && self.exposure.is_empty()
+            && self.desired_count.is_empty()
+            && self.readout_mode.is_empty()
+            && self.gain.is_empty()
+            && self.offset.is_empty()
+    }
 }
 
 /// One store row, parsed leniently from `list_targets` / `get_target`
@@ -115,33 +185,7 @@ fn parse_row(value: &Value) -> Row {
         goals: value
             .get("goals")
             .and_then(Value::as_array)
-            .map_or_default(|goals| {
-                goals
-                    .iter()
-                    .map(|g| Goal {
-                        filter: g
-                            .get("filter")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        binning: g
-                            .get("binning")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        exposure: g
-                            .get("exposure_duration")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        desired_count: g
-                            .get("desired_count")
-                            .and_then(Value::as_u64)
-                            .unwrap_or_default()
-                            .to_string(),
-                    })
-                    .collect()
-            }),
+            .map_or_default(|goals| goals.iter().map(Goal::from_wire).collect()),
         notes: opt_text("notes"),
         created_by: text("created_by"),
         updated_by: text("updated_by"),
@@ -344,7 +388,7 @@ fn row_markup(row: &Row, join: &ConfigJoin) -> Markup {
                 }
                 @for goal in &row.goals {
                     span.goal {
-                        (format!("{} × {} {} {}", goal.desired_count, goal.exposure, goal.filter, goal.binning))
+                        (goal.summary())
                         @if goal_flagged(&goal.filter, &join.filter_roster) {
                             span.goal-flag { (format!("{:?} {GOAL_FLAG}", goal.filter)) }
                         }
@@ -429,11 +473,30 @@ fn trim_float(value: f64) -> String {
 struct FormErrors {
     display_name: Option<String>,
     position_angle: Option<String>,
+    /// Each goal row's field errors, index-aligned with the echoed rows
+    /// (empty when no row has one).
+    goals: Vec<GoalRowErrors>,
 }
 
 impl FormErrors {
+    fn any(&self) -> bool {
+        self.display_name.is_some()
+            || self.position_angle.is_some()
+            || self.goals.iter().any(GoalRowErrors::any)
+    }
+}
+
+/// A goal row's field errors: the camera settings whose integer-ness the
+/// BFF checks itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct GoalRowErrors {
+    gain: Option<String>,
+    offset: Option<String>,
+}
+
+impl GoalRowErrors {
     const fn any(&self) -> bool {
-        self.display_name.is_some() || self.position_angle.is_some()
+        self.gain.is_some() || self.offset.is_some()
     }
 }
 
@@ -495,8 +558,8 @@ fn review_markup(
                 fieldset {
                     legend { "Acquisition goals" }
                     div #goal-rows {
-                        @for goal in &echo.goals {
-                            (goal_row_markup(goal, join))
+                        @for (index, goal) in echo.goals.iter().enumerate() {
+                            (goal_row_markup(goal, errors.goals.get(index), join))
                         }
                     }
                     button.add-goal type="button" hx-get="/targets/goal-row"
@@ -555,7 +618,7 @@ fn pa_hint(join: &ConfigJoin) -> String {
     }
 }
 
-fn goal_row_markup(goal: &Goal, join: &ConfigJoin) -> Markup {
+fn goal_row_markup(goal: &Goal, errors: Option<&GoalRowErrors>, join: &ConfigJoin) -> Markup {
     html! {
         div.goal-row {
             input type="text" name="goal_filter" value=(goal.filter)
@@ -566,6 +629,12 @@ fn goal_row_markup(goal: &Goal, join: &ConfigJoin) -> Markup {
                 placeholder="5m";
             input type="text" name="goal_count" value=(goal.desired_count)
                 placeholder="frames";
+            input type="text" name="goal_readout_mode" value=(goal.readout_mode)
+                placeholder="readout mode";
+            (setting_input("goal_gain", &goal.gain, "gain",
+                errors.and_then(|e| e.gain.as_deref())))
+            (setting_input("goal_offset", &goal.offset, "offset",
+                errors.and_then(|e| e.offset.as_deref())))
             @if goal_flagged(&goal.filter, &join.filter_roster) {
                 span.goal-flag { (GOAL_FLAG) }
             }
@@ -577,6 +646,24 @@ fn goal_row_markup(goal: &Goal, join: &ConfigJoin) -> Markup {
                 }
             }
         }
+    }
+}
+
+/// A goal row's gain or offset input. One the BFF rejected sits in an
+/// invalid field carrying its error, the convention of the form's other
+/// fields.
+fn setting_input(name: &str, value: &str, placeholder: &str, error: Option<&str>) -> Markup {
+    let input = html! {
+        input type="text" name=(name) value=(value) placeholder=(placeholder);
+    };
+    match error {
+        Some(error) => html! {
+            div class="field invalid" {
+                (input)
+                span.error { (error) }
+            }
+        },
+        None => input,
     }
 }
 
@@ -604,11 +691,24 @@ fn parse_position_angle(raw: &str) -> Result<Value, String> {
         })
 }
 
-/// Zip the goal-row columns back into goal objects, in row order. A row
-/// whose every field is empty is dropped (the belt-and-braces companion
-/// to the htmx row Remove). Strings pass through untouched — binning and
-/// exposure validation is rp's (`GoalWire`'s per-field errors).
-fn parse_goal_rows(pairs: &[(String, String)]) -> Result<Vec<Value>, String> {
+/// A goal's camera-setting field (`gain`, `offset`): blank leaves the
+/// setting out of the goal, so the camera's own value stands; an integer
+/// is sent as that integer. Only integer-ness is checked here — what the
+/// camera takes is rp's to judge, surfaced from its own error.
+fn parse_setting(raw: &str) -> Result<Option<i64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed.parse().map(Some).map_err(|_| {
+        "not a whole number — an integer, or blank to leave the camera's own value".to_string()
+    })
+}
+
+/// The submitted goal rows: the goal-row columns zipped back together in
+/// row order, each cell trimmed. A row whose every field is empty is
+/// dropped (the belt-and-braces companion to the htmx row Remove).
+fn submitted_goal_rows(pairs: &[(String, String)]) -> Vec<Goal> {
     let column = |name: &str| -> Vec<&str> {
         pairs
             .iter()
@@ -620,36 +720,95 @@ fn parse_goal_rows(pairs: &[(String, String)]) -> Result<Vec<Value>, String> {
     let binnings = column("goal_binning");
     let exposures = column("goal_exposure");
     let counts = column("goal_count");
-    let rows = filters
-        .len()
-        .max(binnings.len())
-        .max(exposures.len())
-        .max(counts.len());
+    let readout_modes = column("goal_readout_mode");
+    let gains = column("goal_gain");
+    let offsets = column("goal_offset");
+    let rows = [
+        &filters,
+        &binnings,
+        &exposures,
+        &counts,
+        &readout_modes,
+        &gains,
+        &offsets,
+    ]
+    .iter()
+    .map(|col| col.len())
+    .max()
+    .unwrap_or_default();
     let cell =
-        |col: &Vec<&str>, index: usize| col.get(index).copied().unwrap_or("").trim().to_string();
-    let mut goals = Vec::new();
-    for index in 0..rows {
-        let filter = cell(&filters, index);
-        let binning = cell(&binnings, index);
-        let exposure = cell(&exposures, index);
-        let count = cell(&counts, index);
-        if filter.is_empty() && binning.is_empty() && exposure.is_empty() && count.is_empty() {
-            continue;
+        |col: &[&str], index: usize| col.get(index).copied().unwrap_or("").trim().to_string();
+    (0..rows)
+        .map(|index| Goal {
+            filter: cell(&filters, index),
+            binning: cell(&binnings, index),
+            exposure: cell(&exposures, index),
+            desired_count: cell(&counts, index),
+            readout_mode: cell(&readout_modes, index),
+            gain: cell(&gains, index),
+            offset: cell(&offsets, index),
+        })
+        .filter(|goal| !goal.is_blank())
+        .collect()
+}
+
+/// Why the submitted goal rows cannot be sent to `set_goals`.
+#[derive(Debug, Default)]
+struct GoalRowsRejected {
+    /// The first frame count that is not a whole number, naming its row:
+    /// the form's banner.
+    count: Option<String>,
+    /// Each row's field errors, index-aligned with the rows.
+    rows: Vec<GoalRowErrors>,
+}
+
+/// The goal objects `set_goals` takes, one per row, in row order. Strings
+/// pass through untouched — binning, exposure and readout-mode validation
+/// is rp's (`GoalWire`'s per-field errors) — and a blank camera setting is
+/// left out of its goal. The BFF checks numeric-ness only: a frame count
+/// that is not a whole number, or a gain or offset that is not an
+/// integer, rejects the set.
+fn parse_goal_rows(rows: &[Goal]) -> Result<Vec<Value>, GoalRowsRejected> {
+    let mut goals = Vec::with_capacity(rows.len());
+    let mut rejected = GoalRowsRejected::default();
+    for (index, row) in rows.iter().enumerate() {
+        let count = row.desired_count.parse::<u32>();
+        if count.is_err() && rejected.count.is_none() {
+            rejected.count = Some(format!(
+                "goal {}: frame count {:?} is not a whole number",
+                index.saturating_add(1),
+                row.desired_count
+            ));
         }
-        let desired_count: u32 = count.parse().map_err(|_| {
-            format!(
-                "goal {}: frame count {count:?} is not a whole number",
-                index.saturating_add(1)
-            )
-        })?;
-        goals.push(json!({
-            "filter": filter,
-            "binning": binning,
-            "exposure_duration": exposure,
-            "desired_count": desired_count,
-        }));
+        let gain = parse_setting(&row.gain);
+        let offset = parse_setting(&row.offset);
+        rejected.rows.push(GoalRowErrors {
+            gain: gain.as_ref().err().cloned(),
+            offset: offset.as_ref().err().cloned(),
+        });
+        if let (Ok(count), Ok(gain), Ok(offset)) = (count, gain, offset) {
+            let mut goal = Map::new();
+            goal.insert("filter".to_string(), json!(row.filter));
+            goal.insert("binning".to_string(), json!(row.binning));
+            goal.insert("exposure_duration".to_string(), json!(row.exposure));
+            goal.insert("desired_count".to_string(), json!(count));
+            if !row.readout_mode.is_empty() {
+                goal.insert("readout_mode".to_string(), json!(row.readout_mode));
+            }
+            if let Some(gain) = gain {
+                goal.insert("gain".to_string(), json!(gain));
+            }
+            if let Some(offset) = offset {
+                goal.insert("offset".to_string(), json!(offset));
+            }
+            goals.push(Value::Object(goal));
+        }
     }
-    Ok(goals)
+    if rejected.count.is_some() || rejected.rows.iter().any(GoalRowErrors::any) {
+        Err(rejected)
+    } else {
+        Ok(goals)
+    }
 }
 
 fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -705,20 +864,6 @@ async fn review_state(
     review_markup(&row, &echo, &errors, banner.as_ref(), &join)
 }
 
-/// A parsed goal row as the re-rendered form echoes it back.
-fn goal_echo(goal: &Value) -> Goal {
-    let text = |key: &str| goal[key].as_str().unwrap_or_default().to_string();
-    Goal {
-        filter: text("filter"),
-        binning: text("binning"),
-        exposure: text("exposure_duration"),
-        desired_count: goal["desired_count"]
-            .as_u64()
-            .unwrap_or_default()
-            .to_string(),
-    }
-}
-
 /// `POST /targets/{slug}` — save the review form: `update_target` (the
 /// scalar subset, with the PA tri-state), then `set_goals` (atomic
 /// replacement). Rejections re-render field-level with everything the
@@ -738,20 +883,20 @@ pub(crate) async fn save(
         angle,
         notes,
     } = parse_scalar_fields(&form);
-    let goals = match parse_goal_rows(&form) {
-        Ok(goals) => {
-            echo.goals = goals.iter().map(goal_echo).collect();
-            Some(goals)
-        }
-        Err(message) => {
-            echo.goals = raw_goal_rows(&form);
+    let rows = submitted_goal_rows(&form);
+    let parsed = parse_goal_rows(&rows);
+    echo.goals = rows;
+    let goals = match parsed {
+        Ok(goals) => goals,
+        Err(rejected) => {
+            errors.goals = rejected.rows;
             return respond(
                 rp,
                 review_state(
                     rp,
                     &slug,
                     Some((echo, errors)),
-                    Some(ReviewBanner::Problem(message)),
+                    rejected.count.map(ReviewBanner::Problem),
                 )
                 .await,
                 &headers,
@@ -760,7 +905,6 @@ pub(crate) async fn save(
     };
 
     if errors.any() {
-        echo.goals = raw_goal_rows(&form);
         return respond(
             rp,
             review_state(rp, &slug, Some((echo, errors)), None).await,
@@ -797,22 +941,20 @@ pub(crate) async fn save(
         return respond(rp, markup, &headers);
     }
 
-    if let Some(goals) = goals {
-        if let Err(err) = rp.targets.set_goals(&slug, goals).await {
-            let markup = match err {
-                TargetsError::Tool(msg) => {
-                    review_state(
-                        rp,
-                        &slug,
-                        Some((echo, errors)),
-                        Some(ReviewBanner::GoalsRejected(msg)),
-                    )
-                    .await
-                }
-                other => targets_error_card(&other),
-            };
-            return respond(rp, markup, &headers);
-        }
+    if let Err(err) = rp.targets.set_goals(&slug, goals).await {
+        let markup = match err {
+            TargetsError::Tool(msg) => {
+                review_state(
+                    rp,
+                    &slug,
+                    Some((echo, errors)),
+                    Some(ReviewBanner::GoalsRejected(msg)),
+                )
+                .await
+            }
+            other => targets_error_card(&other),
+        };
+        return respond(rp, markup, &headers);
     }
 
     respond(
@@ -869,41 +1011,6 @@ fn parse_scalar_fields(form: &[(String, String)]) -> ScalarFields {
     }
 }
 
-/// The submitted goal rows verbatim (for the error echo, where a row may
-/// not parse into a goal object).
-fn raw_goal_rows(pairs: &[(String, String)]) -> Vec<Goal> {
-    let column = |name: &str| -> Vec<String> {
-        pairs
-            .iter()
-            .filter(|(n, _)| n == name)
-            .map(|(_, v)| v.clone())
-            .collect()
-    };
-    let filters = column("goal_filter");
-    let binnings = column("goal_binning");
-    let exposures = column("goal_exposure");
-    let counts = column("goal_count");
-    let rows = filters
-        .len()
-        .max(binnings.len())
-        .max(exposures.len())
-        .max(counts.len());
-    (0..rows)
-        .map(|i| Goal {
-            filter: filters.get(i).cloned().unwrap_or_default(),
-            binning: binnings.get(i).cloned().unwrap_or_default(),
-            exposure: exposures.get(i).cloned().unwrap_or_default(),
-            desired_count: counts.get(i).cloned().unwrap_or_default(),
-        })
-        .filter(|g| {
-            !(g.filter.is_empty()
-                && g.binning.is_empty()
-                && g.exposure.is_empty()
-                && g.desired_count.is_empty())
-        })
-        .collect()
-}
-
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ActiveQuery {
     active: bool,
@@ -954,7 +1061,7 @@ pub(crate) async fn goal_row_fragment(Query(query): Query<GoalRowQuery>) -> Resp
     if query.remove.is_some() {
         return ().into_response();
     }
-    goal_row_markup(&Goal::default(), &ConfigJoin::default()).into_response()
+    goal_row_markup(&Goal::default(), None, &ConfigJoin::default()).into_response()
 }
 
 #[cfg(test)]
@@ -1015,20 +1122,46 @@ mod tests {
 
     // --- the goals editor ---------------------------------------------------
 
+    /// A submitted form's `(name, value)` pairs.
+    fn pairs(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    /// One goal row's columns, camera settings included.
+    fn goal_row(
+        count: &str,
+        readout_mode: &str,
+        gain: &str,
+        offset: &str,
+    ) -> Vec<(String, String)> {
+        pairs(&[
+            ("goal_filter", "Ha"),
+            ("goal_binning", "1x1"),
+            ("goal_exposure", "5m"),
+            ("goal_count", count),
+            ("goal_readout_mode", readout_mode),
+            ("goal_gain", gain),
+            ("goal_offset", offset),
+        ])
+    }
+
     #[test]
     fn goal_rows_zip_in_order_and_blank_rows_drop() {
-        let pairs = vec![
-            ("goal_filter".to_string(), "Ha".to_string()),
-            ("goal_binning".to_string(), "1x1".to_string()),
-            ("goal_exposure".to_string(), "5m".to_string()),
-            ("goal_count".to_string(), "12".to_string()),
+        let pairs = pairs(&[
+            ("goal_filter", "Ha"),
+            ("goal_binning", "1x1"),
+            ("goal_exposure", "5m"),
+            ("goal_count", "12"),
             // The all-empty second row (an unused blank from "Add goal").
-            ("goal_filter".to_string(), String::new()),
-            ("goal_binning".to_string(), String::new()),
-            ("goal_exposure".to_string(), String::new()),
-            ("goal_count".to_string(), String::new()),
-        ];
-        let goals = parse_goal_rows(&pairs).unwrap();
+            ("goal_filter", ""),
+            ("goal_binning", ""),
+            ("goal_exposure", ""),
+            ("goal_count", ""),
+        ]);
+        let goals = parse_goal_rows(&submitted_goal_rows(&pairs)).unwrap();
         assert_eq!(goals.len(), 1);
         assert_eq!(
             goals[0],
@@ -1037,16 +1170,176 @@ mod tests {
     }
 
     #[test]
+    fn goal_rows_trim_their_cells() {
+        let rows = submitted_goal_rows(&goal_row(" 5 ", " High Gain Mode 16BIT ", " 30 ", ""));
+        assert_eq!(
+            rows,
+            vec![Goal {
+                filter: "Ha".to_string(),
+                binning: "1x1".to_string(),
+                exposure: "5m".to_string(),
+                desired_count: "5".to_string(),
+                readout_mode: "High Gain Mode 16BIT".to_string(),
+                gain: "30".to_string(),
+                offset: String::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_row_naming_only_a_camera_setting_is_not_blank() {
+        let rows = submitted_goal_rows(&pairs(&[
+            ("goal_filter", ""),
+            ("goal_binning", ""),
+            ("goal_exposure", ""),
+            ("goal_count", ""),
+            ("goal_readout_mode", ""),
+            ("goal_gain", "30"),
+            ("goal_offset", ""),
+        ]));
+        assert_eq!(rows.len(), 1, "{rows:?}");
+    }
+
+    #[test]
     fn a_bad_frame_count_names_the_row() {
-        let pairs = vec![
-            ("goal_filter".to_string(), "Ha".to_string()),
-            ("goal_binning".to_string(), "1x1".to_string()),
-            ("goal_exposure".to_string(), "5m".to_string()),
-            ("goal_count".to_string(), "a dozen".to_string()),
-        ];
-        let error = parse_goal_rows(&pairs).unwrap_err();
+        let rows = submitted_goal_rows(&goal_row("a dozen", "", "", ""));
+        let error = parse_goal_rows(&rows).unwrap_err().count.unwrap();
         assert!(error.contains("goal 1"), "{error}");
         assert!(error.contains("a dozen"), "{error}");
+    }
+
+    #[test]
+    fn blank_camera_settings_are_left_out_of_the_goal() {
+        let rows = submitted_goal_rows(&goal_row("5", "", "", ""));
+        let goals = parse_goal_rows(&rows).unwrap();
+        assert_eq!(
+            goals,
+            vec![
+                json!({"filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 5})
+            ]
+        );
+    }
+
+    #[test]
+    fn named_camera_settings_are_sent_with_the_goal() {
+        let rows = submitted_goal_rows(&goal_row("5", "High Gain Mode 16BIT", "30", "-5"));
+        let goals = parse_goal_rows(&rows).unwrap();
+        assert_eq!(
+            goals,
+            vec![json!({
+                "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 5,
+                "readout_mode": "High Gain Mode 16BIT", "gain": 30, "offset": -5
+            })]
+        );
+    }
+
+    #[test]
+    fn each_camera_setting_is_left_out_on_its_own() {
+        let rows = submitted_goal_rows(&goal_row("5", "", "30", ""));
+        let goals = parse_goal_rows(&rows).unwrap();
+        assert_eq!(goals[0].get("gain"), Some(&json!(30)));
+        assert_eq!(goals[0].get("readout_mode"), None, "{}", goals[0]);
+        assert_eq!(goals[0].get("offset"), None, "{}", goals[0]);
+    }
+
+    #[test]
+    fn blank_setting_is_unset() {
+        assert_eq!(parse_setting("").unwrap(), None);
+        assert_eq!(parse_setting("  ").unwrap(), None);
+    }
+
+    #[test]
+    fn integer_setting_parses_as_typed() {
+        assert_eq!(parse_setting("30").unwrap(), Some(30));
+        assert_eq!(parse_setting(" 0 ").unwrap(), Some(0));
+        assert_eq!(parse_setting("-5").unwrap(), Some(-5));
+    }
+
+    #[test]
+    fn non_integer_setting_is_an_error() {
+        assert!(parse_setting("high")
+            .unwrap_err()
+            .contains("not a whole number"));
+        assert!(parse_setting("1.5")
+            .unwrap_err()
+            .contains("not a whole number"));
+    }
+
+    #[test]
+    fn a_non_integer_gain_or_offset_is_its_rows_field_error() {
+        let mut submitted = goal_row("5", "", "30", "");
+        submitted.extend(goal_row("5", "", "high", "1.5"));
+        let rejected = parse_goal_rows(&submitted_goal_rows(&submitted)).unwrap_err();
+        assert_eq!(rejected.count, None);
+        assert_eq!(rejected.rows.len(), 2);
+        assert_eq!(rejected.rows[0], GoalRowErrors::default());
+        assert!(rejected.rows[1]
+            .gain
+            .as_deref()
+            .unwrap()
+            .contains("not a whole number"));
+        assert!(rejected.rows[1]
+            .offset
+            .as_deref()
+            .unwrap()
+            .contains("not a whole number"));
+    }
+
+    #[test]
+    fn a_wire_goal_reads_its_camera_settings() {
+        let goal = Goal::from_wire(&json!({
+            "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 5,
+            "readout_mode": "High Gain Mode 16BIT", "gain": 30, "offset": -5
+        }));
+        assert_eq!(goal.readout_mode, "High Gain Mode 16BIT");
+        assert_eq!(goal.gain, "30");
+        assert_eq!(goal.offset, "-5");
+    }
+
+    #[test]
+    fn a_wire_goal_without_camera_settings_reads_them_blank() {
+        let goal = Goal::from_wire(&json!({
+            "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 12
+        }));
+        assert_eq!(
+            goal,
+            Goal {
+                filter: "Ha".to_string(),
+                binning: "1x1".to_string(),
+                exposure: "5m".to_string(),
+                desired_count: "12".to_string(),
+                ..Goal::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_goal_summary_without_camera_settings_is_count_exposure_filter_binning() {
+        let goal = Goal::from_wire(&json!({
+            "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 12
+        }));
+        assert_eq!(goal.summary(), "12 × 5m Ha 1x1");
+    }
+
+    #[test]
+    fn a_goal_summary_appends_every_camera_setting_the_goal_names() {
+        let goal = Goal::from_wire(&json!({
+            "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 5,
+            "readout_mode": "High Gain Mode 16BIT", "gain": 30, "offset": 30
+        }));
+        assert_eq!(
+            goal.summary(),
+            "5 × 5m Ha 1x1 · High Gain Mode 16BIT · gain 30 · offset 30"
+        );
+    }
+
+    #[test]
+    fn a_goal_summary_appends_only_the_camera_settings_the_goal_names() {
+        let goal = Goal::from_wire(&json!({
+            "filter": "Ha", "binning": "1x1", "exposure_duration": "5m", "desired_count": 5,
+            "offset": 30
+        }));
+        assert_eq!(goal.summary(), "5 × 5m Ha 1x1 · offset 30");
     }
 
     #[test]
@@ -1245,6 +1538,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_non_integer_gain_is_a_field_error_and_nothing_is_written() {
+        // No expect_update_target / expect_set_goals: a write would panic
+        // the mock, proving the BFF's own check short-circuits the save.
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        let mut form = base_form();
+        form.extend(goal_row("5", "High Gain Mode 16BIT", "high", "30"));
+        let html = run_save(targets, form).await;
+        // The offending input sits in the invalid field, its text kept.
+        assert!(
+            html.contains(
+                r#"<div class="field invalid"><input type="text" name="goal_gain" value="high""#
+            ),
+            "{html}"
+        );
+        assert!(html.contains("not a whole number"), "{html}");
+        // The row's other settings survive the re-render for correction.
+        assert!(
+            html.contains(r#"name="goal_readout_mode" value="High Gain Mode 16BIT""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"name="goal_offset" value="30""#), "{html}");
+        assert!(!html.contains("banner error"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_successful_save_sends_the_goals_camera_settings() {
+        let mut targets = MockTargetsClient::new();
+        targets
+            .expect_get_target()
+            .returning(|_| Ok(stored_target()));
+        targets.expect_update_target().returning(|_, _| Ok(()));
+        targets
+            .expect_set_goals()
+            .withf(|_, goals| {
+                *goals
+                    == [json!({
+                        "filter": "Ha", "binning": "1x1", "exposure_duration": "5m",
+                        "desired_count": 5, "readout_mode": "High Gain Mode 16BIT",
+                        "gain": 30, "offset": 30
+                    })]
+            })
+            .returning(|_, _| Ok(()));
+        let mut form = base_form();
+        form.extend(goal_row("5", "High Gain Mode 16BIT", "30", "30"));
+        let html = run_save(targets, form).await;
+        assert!(html.contains("Saved."), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_review_form_echoes_a_stored_goals_camera_settings() {
+        let mut targets = MockTargetsClient::new();
+        targets.expect_get_target().returning(|_| {
+            let mut target = stored_target();
+            target["goals"] = json!([{
+                "filter": "Ha", "binning": "1x1", "exposure_duration": "5m",
+                "desired_count": 5, "readout_mode": "High Gain Mode 16BIT",
+                "gain": 30, "offset": 30
+            }]);
+            Ok(target)
+        });
+        let response = review(
+            axum::extract::State(state_with_targets_and_context(targets)),
+            Path("m-82".to_string()),
+            HeaderMap::new(),
+        )
+        .await;
+        let html = body_of(response).await;
+        assert!(
+            html.contains(r#"name="goal_readout_mode" value="High Gain Mode 16BIT""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"name="goal_gain" value="30""#), "{html}");
+        assert!(html.contains(r#"name="goal_offset" value="30""#), "{html}");
+    }
+
+    #[tokio::test]
     async fn a_non_pa_tool_rejection_renders_as_the_banner() {
         let mut targets = MockTargetsClient::new();
         targets
@@ -1359,7 +1731,20 @@ mod tests {
     async fn the_goal_row_fragment_serves_a_blank_row_or_nothing() {
         let added = goal_row_fragment(Query(GoalRowQuery::default())).await;
         let html = body_of(added).await;
-        assert!(html.contains(r#"name="goal_filter""#), "{html}");
+        for name in [
+            "goal_filter",
+            "goal_binning",
+            "goal_exposure",
+            "goal_count",
+            "goal_readout_mode",
+            "goal_gain",
+            "goal_offset",
+        ] {
+            assert!(
+                html.contains(&format!(r#"name="{name}""#)),
+                "{name}: {html}"
+            );
+        }
         let removed = goal_row_fragment(Query(GoalRowQuery {
             remove: Some("1".to_string()),
         }))

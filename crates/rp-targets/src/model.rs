@@ -206,10 +206,11 @@ pub enum TargetSlugError {
 
 /// Desired frame count for one acquisition sub-spec.
 ///
-/// The `(filter, binning, exposure_duration)` triple is the quota key
-/// from the filename scheme — frame type is always `Light` for goals,
-/// and gain is a fixed per-setup camera setting rather than a sub-spec
-/// dimension.
+/// The `(filter, binning, exposure_duration)` triple and the camera
+/// settings the goal names are the quota key from the filename scheme —
+/// frame type is always `Light` for goals. A setting the goal leaves
+/// unset matches a frame taken at any value of it (see
+/// [`AcquisitionGoal::overlaps`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcquisitionGoal {
     /// Filter name, e.g. `"Ha"`, `"L"`, `"R"`.
@@ -222,6 +223,66 @@ pub struct AcquisitionGoal {
     pub exposure_duration: Duration,
     /// Number of good frames desired for this sub-spec.
     pub desired_count: u32,
+    /// The camera's readout mode, by its name in the camera's
+    /// `ReadoutModes` (`"High Gain Mode 16BIT"`). A row written without
+    /// it reads as unset, with no schema-version step, and an unset one
+    /// is omitted on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readout_mode: Option<String>,
+    /// The camera's `Gain`, as its driver takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<i32>,
+    /// The camera's `Offset`, as its driver takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
+}
+
+impl AcquisitionGoal {
+    /// Whether one frame could count toward both goals: they share the
+    /// filter, the binning and the exposure, and each camera setting is
+    /// the same in both or unset in at least one. Readout modes compare
+    /// in their [filename form](readout_mode_filename_form), the form a
+    /// frame's name carries them in.
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        fn compatible<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+        }
+        self.filter == other.filter
+            && self.binning == other.binning
+            && self.exposure_duration == other.exposure_duration
+            && compatible(
+                self.readout_mode
+                    .as_deref()
+                    .and_then(readout_mode_filename_form),
+                other
+                    .readout_mode
+                    .as_deref()
+                    .and_then(readout_mode_filename_form),
+            )
+            && compatible(self.gain, other.gain)
+            && compatible(self.offset, other.offset)
+    }
+}
+
+/// A readout mode's name as a frame's filename carries it.
+///
+/// The name is folded to ASCII ([`fold_to_ascii`]) with every character
+/// but an ASCII letter or digit removed, so `"High Gain Mode 16BIT"` is
+/// `HighGainMode16BIT`. `None` for a name with no letter or digit, which
+/// no filename can carry. The one implementation `rp`'s render, its
+/// progress scan and [`validate_goals`] share (rp-targets.md §
+/// File-naming template).
+#[must_use]
+pub fn readout_mode_filename_form(name: &str) -> Option<String> {
+    let form: String = fold_to_ascii(name)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    (!form.is_empty()).then_some(form)
 }
 
 /// Per-target scheduling constraints.
@@ -373,9 +434,9 @@ pub struct WriteStamp {
 /// Validates a goal set for [`crate::TargetStore::upsert_target`] and
 /// [`crate::TargetStore::set_goals`].
 ///
-/// No two goals may share the same `(filter, binning,
-/// exposure_duration)` key, and no goal may have a zero `desired_count`
-/// or zero `exposure_duration`.
+/// No two goals may [overlap](AcquisitionGoal::overlaps), no goal may
+/// have a zero `desired_count` or zero `exposure_duration`, and a goal's
+/// readout mode must have a [filename form](readout_mode_filename_form).
 ///
 /// # Errors
 ///
@@ -398,18 +459,28 @@ pub fn validate_goals(goals: &[AcquisitionGoal]) -> Result<(), TargetStoreError>
                 ),
             });
         }
+        if let Some(mode) = &goal.readout_mode {
+            if readout_mode_filename_form(mode).is_none() {
+                return Err(TargetStoreError::InvalidGoals {
+                    reason: format!(
+                        "goal for filter {:?} names readout mode {mode:?}, which has no letter or \
+                         digit for a frame's name to carry",
+                        goal.filter
+                    ),
+                });
+            }
+        }
     }
 
     for (i, a) in goals.iter().enumerate() {
         // `i < len`, so `i + 1` is a valid (possibly empty) tail start.
         for b in goals.get(i.saturating_add(1)..).unwrap_or_default() {
-            if a.filter == b.filter
-                && a.binning == b.binning
-                && a.exposure_duration == b.exposure_duration
-            {
+            if a.overlaps(b) {
                 return Err(TargetStoreError::InvalidGoals {
                     reason: format!(
-                        "duplicate goal key: filter {:?}, binning {}, exposure_duration {:?}",
+                        "overlapping goals: filter {:?}, binning {}, exposure_duration {:?} \
+                         appears twice, and no readout mode, gain or offset tells their \
+                         frames apart",
                         a.filter, a.binning, a.exposure_duration
                     ),
                 });
@@ -757,7 +828,149 @@ mod tests {
             binning: Binning { x, y },
             exposure_duration: Duration::from_secs(secs),
             desired_count,
+            readout_mode: None,
+            gain: None,
+            offset: None,
         }
+    }
+
+    /// An Ha 5m goal in `mode`.
+    fn ha_in_mode(mode: &str) -> AcquisitionGoal {
+        AcquisitionGoal {
+            readout_mode: Some(mode.to_string()),
+            ..goal("Ha", 1, 1, 300, 5)
+        }
+    }
+
+    #[test]
+    fn a_readout_mode_name_keeps_only_its_letters_and_digits() {
+        assert_eq!(
+            readout_mode_filename_form("High Gain Mode 16BIT").as_deref(),
+            Some("HighGainMode16BIT")
+        );
+        assert_eq!(
+            readout_mode_filename_form("Bin3*3Mode (hardware)").as_deref(),
+            Some("Bin33Modehardware")
+        );
+        assert_eq!(
+            readout_mode_filename_form("Éclair-2").as_deref(),
+            Some("Eclair2")
+        );
+    }
+
+    #[test]
+    fn a_readout_mode_name_without_a_letter_or_digit_has_no_filename_form() {
+        assert_eq!(readout_mode_filename_form(" - () "), None);
+        assert_eq!(readout_mode_filename_form(""), None);
+    }
+
+    #[test]
+    fn goals_in_two_readout_modes_do_not_overlap() {
+        let goals = vec![
+            ha_in_mode("PhotoGraphic DSO 16BIT"),
+            ha_in_mode("High Gain Mode 16BIT"),
+        ];
+        validate_goals(&goals).unwrap();
+    }
+
+    #[test]
+    fn a_goal_naming_no_readout_mode_overlaps_one_naming_a_mode() {
+        let goals = vec![goal("Ha", 1, 1, 300, 5), ha_in_mode("High Gain Mode 16BIT")];
+        let err = validate_goals(&goals).unwrap_err();
+        assert!(
+            err.to_string().contains("overlapping goals"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn readout_modes_that_differ_only_in_punctuation_overlap() {
+        let goals = vec![ha_in_mode("2CMS-0"), ha_in_mode("2CMS 0")];
+        let err = validate_goals(&goals).unwrap_err();
+        assert!(matches!(err, TargetStoreError::InvalidGoals { .. }));
+    }
+
+    #[test]
+    fn goals_at_two_gains_do_not_overlap() {
+        let goals = vec![
+            AcquisitionGoal {
+                gain: Some(0),
+                ..goal("Ha", 1, 1, 300, 5)
+            },
+            AcquisitionGoal {
+                gain: Some(56),
+                ..goal("Ha", 1, 1, 300, 5)
+            },
+        ];
+        validate_goals(&goals).unwrap();
+    }
+
+    #[test]
+    fn goals_apart_in_one_setting_and_unset_in_another_do_not_overlap() {
+        let goals = vec![
+            AcquisitionGoal {
+                offset: Some(10),
+                ..ha_in_mode("PhotoGraphic DSO 16BIT")
+            },
+            ha_in_mode("High Gain Mode 16BIT"),
+        ];
+        validate_goals(&goals).unwrap();
+    }
+
+    #[test]
+    fn goals_alike_where_both_name_a_setting_and_unset_elsewhere_overlap() {
+        let goals = vec![
+            AcquisitionGoal {
+                gain: Some(30),
+                ..ha_in_mode("High Gain Mode 16BIT")
+            },
+            AcquisitionGoal {
+                offset: Some(30),
+                ..ha_in_mode("High Gain Mode 16BIT")
+            },
+        ];
+        let err = validate_goals(&goals).unwrap_err();
+        assert!(matches!(err, TargetStoreError::InvalidGoals { .. }));
+    }
+
+    #[test]
+    fn validate_goals_rejects_a_readout_mode_without_a_filename_form() {
+        let goals = vec![ha_in_mode("()")];
+        let err = validate_goals(&goals).unwrap_err();
+        assert!(
+            err.to_string().contains("no letter or digit"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // A goal stored without camera settings reads as naming none, with no
+    // schema-version step, and a goal naming none writes none of them.
+    #[test]
+    fn a_goal_without_camera_settings_reads_as_naming_none_and_writes_none() {
+        let old_goal = serde_json::json!({
+            "filter": "Ha",
+            "binning": "1x1",
+            "exposure_duration": "5m",
+            "desired_count": 5
+        });
+        let parsed: AcquisitionGoal = serde_json::from_value(old_goal.clone()).unwrap();
+        assert_eq!(parsed, goal("Ha", 1, 1, 300, 5));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), old_goal);
+    }
+
+    #[test]
+    fn a_goal_round_trips_its_camera_settings() {
+        let named = AcquisitionGoal {
+            gain: Some(30),
+            offset: Some(-5),
+            ..ha_in_mode("High Gain Mode 16BIT")
+        };
+        let wire = serde_json::to_value(&named).unwrap();
+        assert_eq!(wire["readout_mode"], "High Gain Mode 16BIT");
+        assert_eq!(wire["gain"], 30);
+        assert_eq!(wire["offset"], -5);
+        let back: AcquisitionGoal = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, named);
     }
 
     #[test]
