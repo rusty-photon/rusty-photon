@@ -1317,6 +1317,37 @@ mod served {
     }
 
     #[tokio::test]
+    async fn test_initialize_while_the_link_reconnects_is_not_connected_naming_the_link() {
+        let rig = rig(json!({}), &uninitialized_and_parked()).await;
+        rig.sim.apply(&StatePatch {
+            link: Some(crate::simulator::state::Link::Dropped),
+            ..StatePatch::default()
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !rig.manager.transport().is_reconnecting() {
+            assert!(tokio::time::Instant::now() < until, "the link did not drop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let sent = rig.sim.commands().len();
+
+        let err = rig
+            .device
+            .initialize(request(InitSource::Pose(ParkPosition::Park3)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_ascom_error().code,
+            ascom_alpaca::ASCOMErrorCode::NOT_CONNECTED
+        );
+        let message = err.to_string();
+        assert!(message.contains("tcp://simulator.invalid:23"), "{message}");
+        assert!(message.contains("reconnecting"), "{message}");
+        assert_eq!(rig.sim.commands().len(), sent, "nothing sent");
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn test_initialize_of_an_initialized_controller_is_refused() {
         let patch = StatePatch {
             mount: Some(MountSeed::Parked),

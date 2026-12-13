@@ -773,7 +773,8 @@ one exception is the resume after a power cut, which an `Unpark` makes
 
 Each refuses with nothing sent but the start a transport whose start at
 startup failed runs first (below): `INVALID_OPERATION` from the Action
-with the reason, a `422` form or `409` banner from the page.
+with the reason (`NOT_CONNECTED` for a transport that does not serve,
+below), a `422` form or `409` banner from the page.
 
 - The controller is not judged uninitialized. Re-initializing an
   initialized controller "can result in changes to the mount's
@@ -787,9 +788,10 @@ with the reason, a `422` form or `409` banner from the page.
 - `at_pose` is not `true`, from either source.
 - The safety work has stopped, or the transport is not serving. A
   transport whose start at startup failed is started first, as a
-  client's connect starts it ([§ Connect and disconnect](#connect-and-disconnect)),
-  and the initialization is refused, naming the link and the cause, when
-  that start fails.
+  client's connect starts it ([§ Connect and disconnect](#connect-and-disconnect)).
+  When that start fails, or while the link reconnects, the
+  initialization is refused as a connect is: `NOT_CONNECTED` from the
+  Action, naming the link and the cause.
 - A slew, park or initialization of the driver's is in flight.
 
 ### Sequence
@@ -2340,7 +2342,7 @@ answers a JSON object.
 |---|---|---|---|
 | `ParkMatchesPowerUpPose` | none | Read-only | [§ `ParkMatchesPowerUpPose`](#parkmatchespoweruppose) |
 | `PemState` | none | Read-only | `{"pem": "playback"}`: `off`, `playback`, `recording`, `encoder` |
-| `InitializeController` | `{"source": "stored_park" or "park_1".."park_5", "power_cycled": true, "at_pose": true}` (`at_pose` from either source) | The initialization ([§ Initialization](#initialization)) | `{"initialized": true, "source": "…", "pem_playback": true, "parked": true}`; a refusal is `INVALID_OPERATION` with the reason, malformed parameters `INVALID_VALUE` |
+| `InitializeController` | `{"source": "stored_park" or "park_1".."park_5", "power_cycled": true, "at_pose": true}` (`at_pose` from either source) | The initialization ([§ Initialization](#initialization)) | `{"initialized": true, "source": "…", "pem_playback": true, "parked": true}`; a refusal is `INVALID_OPERATION` with the reason, but `NOT_CONNECTED`, naming the link, when the start it runs fails or the link reconnects; malformed parameters `INVALID_VALUE` |
 | `WatchdogState` | none | Read-only | `{"enabled": true, "armed": true, "disarmed_by_operator": false, "interval": "5m", "action": "in_place_set" or "in_place_confirmed" or "unknown", "last_reset": "…", "not_armed_because": [ … ]}` |
 | `DisarmWatchdog` | none | The operator's disarm ([§ Disarm and re-arm](#disarm-and-re-arm)), written to the state record, voiding the park record; logged at `info!`. It answers once the file holds the change, or after 2 s with the change held in memory ([§ The state record](#the-state-record)) | `WatchdogState`'s answer |
 | `ArmWatchdog` | `{"action_in_place": true}`, required where A0 found no command that sets the action; absent or false is `INVALID_OPERATION` naming it | Clears the operator's disarm, waiting for the state record as `DisarmWatchdog` does; the feed arms at the next tick where every condition holds; logged at `info!` | `WatchdogState`'s answer |
