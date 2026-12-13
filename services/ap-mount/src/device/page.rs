@@ -421,7 +421,9 @@ impl MountDevice {
     /// The operator's way out of an uninitialized verdict: cleared in memory
     /// and in the state record, on the operator's word, with nothing written
     /// to the controller. Refused while the controller reads the signature
-    /// at that moment, by a declination and a date read for the request.
+    /// at that moment, by a declination and a date read for the request. On
+    /// a transport whose start at startup failed, that start runs first, as
+    /// a client's connect runs it, its own stop-class work included.
     ///
     /// # Errors
     ///
@@ -475,10 +477,14 @@ impl MountDevice {
         Ok(self.manager.controller().lock().readings.show_signature())
     }
 
-    /// A session of the driver's own, once the transport serves.
+    /// A session of the driver's own, once the transport serves. A
+    /// transport whose start at startup failed is started first, as a
+    /// client's connect starts it, so the page reaches a controller that
+    /// was unreachable then.
     async fn own_session(
         &self,
     ) -> Result<rusty_photon_shared_transport::Session<crate::codec::GtoCodec>, ApMountError> {
+        self.manager.ensure_serving().await?;
         let transport = self.manager.transport();
         if !transport.is_serving() {
             return Err(ApMountError::Refused(

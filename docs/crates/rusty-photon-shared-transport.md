@@ -61,7 +61,6 @@ designed onto it: the [reply shapes](#reply-shapes),
   client's connect runs the start again through `start_at_connect()`
   ([The device side](#the-device-side)). A device that is off whenever
   its rig is idle would otherwise restart-loop its service all day.
-  `ap-mount` alone fails its process on a start that fails.
   `BoundServer::start()` calls `shutdown()` once the HTTP server has
   stopped, on a shutdown and a reload alike, so the port and the
   supervisor are released before the service rebinds.
@@ -116,9 +115,9 @@ would succeed while `Connected` read `false` until the link recovered.
 Refused, a connect that succeeds reads back as connected. A device that
 already holds a session keeps it; the session follows the recovered
 link, and the device reads connected again with no second connect.
-`ap-mount`, whose start at boot either succeeds or ends the process,
-refuses the same connect through
-`rusty_photon_driver::refuse_connect_while_reconnecting`.
+`ap-mount`'s start at a connect runs its cold-start hook too: the start
+a connect runs is the start, its own work included
+([Hooks](#hooks)).
 
 Work that must not reach the device until the transport serves asks the
 transport, not its two flags. `is_serving()` is `true` while a session's
@@ -317,13 +316,14 @@ end and a tracking mount keeps tracking; a reconnect sends it none of
 that ([ap-mount.md](../services/ap-mount.md)). It puts its start work
 here and keeps in `on_last_disconnect` only its no-client state.
 
-- **Where it runs**: on every cold `start()`, a reload's included, on
-  the conduit just opened and handshaken, after the no-client assertion
-  and before the publish, so no client can have commanded anything it
-  acts on. Nowhere else: not on a promotion, whose conduit may have a
-  client on it; not on an `acquire` or a lazy 0→1, which are a client's
-  connect and not a start; not on a reconnect, a release or a
-  `shutdown()`.
+- **Where it runs**: on every cold `start()`, a reload's included and
+  the one `start_at_connect()` runs for a client's connect after the
+  start at boot failed, on the conduit just opened and handshaken, after
+  the no-client assertion and before the publish, so no client can have
+  commanded anything it acts on. Nowhere else: not on a promotion, whose
+  conduit may have a client on it; not on an `acquire` or a lazy 0→1,
+  which are a client's connect and not a start; not on a reconnect, a
+  release or a `shutdown()`.
 - **What it sends**: inquiries, stop-class commands and keep-alives
   ([Stops and keep-alives](#stops-and-keep-alives)).
 - **It returns a verdict** and is best-effort about its own errors, as

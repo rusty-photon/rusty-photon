@@ -13,6 +13,14 @@ Feature: Firmware gate, handshake, start and shutdown
   sends nothing. A dropped link is retried every 5 s, and each reconnect
   runs the handshake again, reads only, and judges the controller again.
 
+  A start that fails does not end the service, whether the controller is
+  unreachable or the handshake refuses what answered. The service serves
+  the mount as not connected, and each Connected = true runs the start
+  again, its own work included: while it still fails the connect answers
+  NOT_CONNECTED naming the link and the cause, and once the controller
+  answers it connects. Nothing retries in the background before that
+  connect.
+
   Scenario: A GTOCP4 on P02 firmware is served
     Given the controller is seeded with:
       | field    | value       |
@@ -22,12 +30,16 @@ Feature: Firmware gate, handshake, start and shutdown
     And the controller received "#" since the note
     And the controller received ":V#" since the note
 
-  Scenario Outline: A controller off the P02 line fails the start, naming its reply
+  Scenario Outline: A controller off the P02 line is served not connected, and a connect is refused naming its reply
     Given the controller is seeded with:
       | field    | value      |
       | firmware | <firmware> |
-    When the service starts and fails
-    Then the start fails, naming "<firmware>"
+    When the service starts
+    Then Connected reads "false"
+    When a client connects
+    Then the request fails with NOT_CONNECTED
+    And the error names "<firmware>"
+    And Connected reads "false"
 
     Examples:
       | firmware    |
@@ -89,13 +101,15 @@ Feature: Firmware gate, handshake, start and shutdown
     Then the controller received ":U#" once since the note
     And the state record holds "verdict" as "uninitialized"
 
-  Scenario: A connection still short after :U# fails the start
+  Scenario: A connection still short after :U# fails the start, and a connect is refused naming it
     Given the controller is seeded with:
       | field               | value |
       | connections_answer  | short |
       | long_format_ignored | true  |
-    When the service starts and fails
-    Then the start fails, naming "short format"
+    When the service starts
+    And a client connects
+    Then the request fails with NOT_CONNECTED
+    And the error names "short format"
 
   Scenario: A connection still short after :U# fails the start though its right ascension reads 00:00.0
     Given the controller is seeded with:
@@ -105,8 +119,56 @@ Feature: Firmware gate, handshake, start and shutdown
       | long_format_ignored | true        |
       | initialized         | false       |
       | mount               | parked      |
-    When the service starts and fails
-    Then the start fails, naming "short format (00:00.0) after :U#"
+    When the service starts
+    And a client connects
+    Then the request fails with NOT_CONNECTED
+    And the error names "short format (00:00.0) after :U#"
+
+  Scenario: A controller unreachable at start is served not connected, and nothing opens its link before a connect
+    Given the controller is seeded with:
+      | field | value   |
+      | link  | dropped |
+    When the service starts
+    Then Connected reads "false"
+    When the controller becomes reachable
+    And 7 seconds pass
+    Then the controller did not receive "#" since the note
+    And Connected reads "false"
+
+  Scenario: A connect to an unreachable controller is refused naming the link
+    Given the controller is seeded with:
+      | field | value   |
+      | link  | dropped |
+    When the service starts
+    And a client connects
+    Then the request fails with NOT_CONNECTED
+    And the error names "tcp://simulator.invalid:23"
+    And Connected reads "false"
+
+  Scenario: The controller page's stop starts a controller unreachable at start and halts it
+    Given the controller is seeded with:
+      | field | value   |
+      | link  | dropped |
+      | mount | slewing |
+    When the service starts
+    And the controller becomes reachable
+    And the operator runs "stop" on the controller page
+    Then the controller page answers 303
+    And the controller received ":V#" since the note
+    And the controller received ":Q#" since the note
+    And the controller received ":RT9#" since the note
+
+  Scenario: A controller that answers after the start is connected at a client's connect
+    Given the controller is seeded with:
+      | field | value   |
+      | link  | dropped |
+    When the service starts
+    And a client connects
+    And the controller becomes reachable
+    And a client connects
+    Then the request succeeds
+    And Connected reads "true"
+    And the controller received ":V#" since the note
 
   Scenario: A connection that answers long is sent no :U#
     Given the controller is seeded with:

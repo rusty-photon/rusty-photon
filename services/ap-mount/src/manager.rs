@@ -51,10 +51,10 @@ use rusty_photon_shared_transport::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, Instant};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::codec::{GtoCodec, GtoError};
-use crate::config::Config;
+use crate::config::{Config, SiteConfig};
 use crate::controller::{ControllerCell, Identity};
 use crate::error::ApMountError;
 use crate::guard::{Breach, GuardLimits};
@@ -256,6 +256,9 @@ const fn tracking_unparked(s: &StatusString) -> bool {
     matches!(s.park_state(), ParkState::Unparked) && s.is_tracking()
 }
 
+/// The site difference at which a start warns: `rp`'s own fixed check.
+const SITE_WARN_DEGREES: f64 = 0.01;
+
 /// The transport, the controller it reads into, and the motion lock.
 pub struct MountManager {
     transport: Arc<SharedTransport<GtoCodec>>,
@@ -263,6 +266,10 @@ pub struct MountManager {
     motion: Arc<AsyncMutex<()>>,
     context: Arc<Context>,
     goto_silence: Duration,
+    /// The configured link, which a start that fails names.
+    link: String,
+    /// The configured site, which a start checks the controller's against.
+    site: SiteConfig,
 }
 
 impl MountManager {
@@ -298,7 +305,116 @@ impl MountManager {
             motion,
             context,
             goto_silence: config.transport.goto_silence,
+            link: config.transport.link.to_string(),
+            site: config.mount.site,
         })
+    }
+
+    /// Start the transport at service startup: open the link, run the
+    /// handshake and the start's own work, and spawn the poll and the
+    /// reconnect supervisor.
+    ///
+    /// A start that fails is logged and leaves the transport unstarted, so
+    /// the service serves the mount as not connected until a client's
+    /// connect runs the start again ([`ensure_serving`](Self::ensure_serving)).
+    /// The controller may be off whenever its rig is idle, and a service
+    /// that exited here would be restarted every few seconds until it
+    /// answered, which no restart brings.
+    pub async fn start(&self) {
+        match self.transport.start().await {
+            Ok(()) => self.report_serving(),
+            Err(e) => {
+                let error = ApMountError::from(e);
+                warn!(
+                    link = %self.link,
+                    %error,
+                    "the controller did not start; serving the mount as not connected until a client connects"
+                );
+            }
+        }
+    }
+
+    /// Make the transport ready for the device's `Connected = true`: run
+    /// the start on a transport no start has published, and refuse while
+    /// the supervisor recovers a lost controller. The device calls it
+    /// before it takes a session.
+    ///
+    /// The start at startup fails while the controller is unreachable, so
+    /// a connect runs it again, its own work included, through the
+    /// transport's [`start_at_connect`](SharedTransport::start_at_connect),
+    /// which serialises the starts and never starts a transport whose
+    /// supervisor owns the recovery of a lost controller.
+    ///
+    /// # Errors
+    ///
+    /// [`ApMountError::ControllerUnavailable`], naming the link, with the
+    /// start's own error when the start fails (the transport stays
+    /// unstarted for the next connect), or with `transport is reconnecting`
+    /// while the supervisor recovers the controller.
+    pub async fn ensure_serving(&self) -> Result<(), ApMountError> {
+        let unstarted = !self.transport.is_service_lifetime();
+        // The start runs in a task of its own, as a request's wire sequence
+        // does: a client that hangs up drops its wait for the answer, never
+        // the start and the stops its own work confirms.
+        let transport = Arc::clone(&self.transport);
+        let start = tokio::spawn(async move { transport.start_at_connect().await });
+        let failed = match start.await {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(ApMountError::from(e)),
+            Err(e) => Some(ApMountError::Refused(format!(
+                "the start did not finish: {e}"
+            ))),
+        };
+        if let Some(source) = failed {
+            debug!(link = %self.link, error = %source, "refusing a connect to the controller");
+            return Err(ApMountError::ControllerUnavailable {
+                link: self.link.clone(),
+                source: Box::new(source),
+            });
+        }
+        if unstarted {
+            self.report_serving();
+        }
+        Ok(())
+    }
+
+    /// Logs the controller a start has just read, its firmware and the
+    /// link it is served over, and warns on a site that differs from the
+    /// configured one, which the start does not correct.
+    fn report_serving(&self) {
+        let (identity, site) = {
+            let controller = self.controller.lock();
+            (
+                controller.identity,
+                (
+                    controller.readings.latitude.value(),
+                    controller.readings.longitude.value(),
+                ),
+            )
+        };
+        if let Some(identity) = identity {
+            info!(
+                "serving an Astro-Physics {:?} on firmware {} over {}",
+                identity.firmware.generation(),
+                identity.version,
+                self.link
+            );
+        }
+        if let (Some(lat), Some(lon)) = site {
+            let (lat, lon) = (lat.degrees(), lon.east_degrees());
+            let want = self.site;
+            let dlat = (lat - want.latitude_degrees).abs();
+            let dlon = (lon - want.longitude_degrees + 180.0).rem_euclid(360.0) - 180.0;
+            if dlat > SITE_WARN_DEGREES || dlon.abs() > SITE_WARN_DEGREES {
+                warn!(
+                    "the controller's site ({lat:.5}°, {lon:.5}°) differs from the configured site \
+                     ({:.5}°, {:.5}°) by more than {SITE_WARN_DEGREES}°; nothing is written to the \
+                     controller: correct the configuration, or initialize the controller after a \
+                     power cycle",
+                    want.latitude_degrees, want.longitude_degrees
+                );
+            }
+        }
     }
 
     /// `transport.polling_interval`.
@@ -1089,6 +1205,104 @@ mod tests {
             let c = Command::from_wire(f.frame.as_bytes()).unwrap();
             assert!(c.class().changes_nothing_on_the_mount(), "{}", f.frame);
         }
+    }
+
+    /// A simulator whose controller holds `mount` behind a link that is
+    /// down: every open is refused.
+    fn unreachable(mount: MountSeed) -> Simulator {
+        Simulator::with_state(&StatePatch {
+            link: Some(crate::simulator::state::Link::Dropped),
+            ..patch(mount, true)
+        })
+    }
+
+    #[tokio::test]
+    async fn test_a_start_that_fails_leaves_the_transport_unstarted() {
+        let sim = unreachable(MountSeed::Tracking);
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+
+        m.start().await;
+
+        assert!(!m.transport().is_service_lifetime());
+        assert!(!m.transport().is_available());
+        assert!(frames(&sim).is_empty(), "{:?}", frames(&sim));
+    }
+
+    #[tokio::test]
+    async fn test_a_connect_to_an_unreachable_controller_is_unavailable_naming_the_link() {
+        let sim = unreachable(MountSeed::Tracking);
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.start().await;
+
+        let err = m.ensure_serving().await.unwrap_err();
+
+        let ApMountError::ControllerUnavailable { link, source } = &err else {
+            panic!("expected ControllerUnavailable, got {err:?}");
+        };
+        assert_eq!(link, "tcp://simulator.invalid:23");
+        assert!(
+            matches!(**source, ApMountError::ConnectionFailed(_)),
+            "the start's own error, got {source:?}"
+        );
+        assert!(!m.transport().is_service_lifetime());
+    }
+
+    #[tokio::test]
+    async fn test_a_connect_once_the_controller_answers_runs_the_start_and_its_own_work() {
+        let sim = unreachable(MountSeed::Moving);
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.start().await;
+        sim.apply(&StatePatch {
+            link: Some(crate::simulator::state::Link::Up),
+            ..StatePatch::default()
+        });
+
+        m.ensure_serving().await.unwrap();
+
+        assert!(m.transport().is_service_lifetime());
+        assert!(m.controller().lock().identity.is_some());
+        let f = frames(&sim);
+        assert_eq!(
+            f.iter().filter(|x| *x == ":Q#").count(),
+            1,
+            "the start's own work stops the move and sends nothing else: {f:?}"
+        );
+        assert!(!sim.view().motion.moving);
+        m.transport().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_a_connect_dropped_mid_start_does_not_drop_the_start() {
+        let sim = unreachable(MountSeed::Moving);
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.start().await;
+        sim.apply(&StatePatch {
+            link: Some(crate::simulator::state::Link::Up),
+            ..StatePatch::default()
+        });
+
+        // The client hangs up once the connect has begun: one poll, then the
+        // connect is dropped.
+        {
+            let mut connect = std::pin::pin!(m.ensure_serving());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(connect.as_mut(), &mut cx).is_pending());
+        }
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !m.transport().is_service_lifetime() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the start a dropped connect began never finished");
+        assert!(frames(&sim).contains(&":Q#".to_owned()));
+        assert!(!sim.view().motion.moving);
+        m.transport().shutdown().await.unwrap();
     }
 
     #[tokio::test]

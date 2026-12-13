@@ -124,8 +124,8 @@ default is `COM3`) opens it. Nothing retries in the background before that
 connect. The cameras and the network-only services serve with no hardware
 attached too. `ap-mount` is gated first: without its config it starts
 nothing; once the config exists, a controller that does not answer, over
-TCP or serial, fails its start, and the service sits in a restart-every-5s
-loop driven by the failure actions until the controller answers.
+TCP or serial, is served as not connected the same way, and the first
+client's connect after it answers opens it.
 
 ## First wiring: rusty-photon-doctor
 
@@ -252,10 +252,8 @@ until the service is restarted with the camera powered (a listed camera is
 a placeholder meanwhile): QHY's SDK on Windows reliably lists only the
 cameras that were present when the process first initialised it, so a
 reload does not find one. A serial device that is off is served as not
-connected, and the first client's connect after it is powered opens it.
-`ap-mount` is the exception: a controller that is off fails its service's
-start, or ends its process on a reload, and the service restarts every 5 s
-until the controller answers.
+connected, and the first client's connect after it is powered opens it,
+and so is a mount controller that is off.
 
 ## Camera specifics
 

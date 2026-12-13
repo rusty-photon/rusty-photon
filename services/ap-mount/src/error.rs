@@ -39,9 +39,18 @@ rusty_photon_driver::driver_error! {
         /// read confirmed: the message says what the driver does about it.
         #[error("{0}")]
         Unconfirmed(String),
+
+        /// A client's connect found the controller unavailable: the start
+        /// it ran failed (the link did not open, what answered is not a
+        /// controller the driver serves, or the start's stop did not land),
+        /// or the transport is reconnecting to a lost one. `source` is the
+        /// start's own error, or the reconnect.
+        #[error("the controller on {link} is unavailable: {source}")]
+        ControllerUnavailable { link: String, source: Box<Self> },
     }
     ascom {
         Self::Parked(_) => INVALID_WHILE_PARKED,
+        Self::ControllerUnavailable { .. } => NOT_CONNECTED,
     }
 }
 
@@ -51,5 +60,36 @@ impl From<SessionError<GtoError>> for ApMountError {
             SessionError::Transport(t) => t.into(),
             other => Self::Controller(GtoError::from(other)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ascom_alpaca::ASCOMErrorCode;
+
+    #[test]
+    fn controller_unavailable_names_the_link_and_the_cause() {
+        let err = ApMountError::ControllerUnavailable {
+            link: "tcp://192.168.1.50:23".to_owned(),
+            source: Box::new(ApMountError::ConnectionFailed(
+                "connection refused".to_owned(),
+            )),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the controller on tcp://192.168.1.50:23 is unavailable: connection failed: \
+             connection refused"
+        );
+    }
+
+    #[test]
+    fn controller_unavailable_is_not_connected() {
+        let err = ApMountError::ControllerUnavailable {
+            link: "serial COM3 at 9600 baud".to_owned(),
+            source: Box::new(ApMountError::Timeout("read timed out".to_owned())),
+        }
+        .to_ascom_error();
+        assert_eq!(err.code, ASCOMErrorCode::NOT_CONNECTED);
     }
 }

@@ -1,7 +1,9 @@
 @serial
 Feature: No actuation on a start, a connect, a reconnect or a reload
   A start, a client's connect, a reconnect and a reload read the
-  controller. Beyond the reads (the handshake's and the poll's, the buffer
+  controller. A connect after a start that failed, the controller
+  unreachable at the service's start, runs that start, and sends what a
+  start sends. Beyond the reads (the handshake's and the poll's, the buffer
   clear and, on a connection that answers short, one :U#) the command log
   holds only the cell's frames: the watchdog's commands where the feed is
   armed, the guard's :RT9# for a tracking mount already past a limit, and
@@ -51,6 +53,18 @@ Feature: No actuation on a start, a connect, a reconnect or a reload
       | uninitialized and still    | connect | nothing |
       | uninitialized and moving   | connect | nothing |
       | uninitialized and parked   | connect | nothing |
+
+    Examples: Connect after a failed start
+      | state                      | event                        | cell                                 |
+      | parked                     | connect after a failed start | reads, watchdog                      |
+      | unparked and tracking      | connect after a failed start | reads, watchdog, guard               |
+      | unparked and still         | connect after a failed start | reads, watchdog                      |
+      | slewing                    | connect after a failed start | reads, watchdog                      |
+      | moving                     | connect after a failed start | reads, :Q#, watchdog                 |
+      | uninitialized and tracking | connect after a failed start | reads, :RT9#                         |
+      | uninitialized and still    | connect after a failed start | reads                                |
+      | uninitialized and moving   | connect after a failed start | reads, :Q#, then :RT9# if it tracks  |
+      | uninitialized and parked   | connect after a failed start | reads                                |
 
     Examples: Reconnect
       | state                      | event     | cell                       |

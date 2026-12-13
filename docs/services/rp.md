@@ -788,8 +788,9 @@ most of them under N.I.N.A.'s cards, one device's entry for a list
 
 ### Sections
 
-Results live in named sections. `rp`'s own analysis tools and
-`plate_solve` write theirs in-process (`image_analysis`, `wcs`, …); no
+Results live in named sections. `rp`'s own analysis tools,
+`plate_solve` and `capture`'s `measure` and `solve` write theirs
+in-process (`image_analysis`, `wcs`, `frame_solve`, …); no
 route lets another process write one. `rp` merges each section into the
 document and persists the sidecar JSON. Each section is opaque to `rp`
 — it stores and serves whatever its writer provides.
@@ -1201,8 +1202,10 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | Event | Payload | When |
 |-------|---------|------|
 | `exposure_started` | camera_id, duration | Exposure begins |
-| `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
-| `exposure_failed` | error | Exposure failed (start error, camera error state, readout timeout, or FITS write) |
+| `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted — after the call has answered, for a capture that answered at download. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
+| `exposure_failed` | error, and document_id and file_path for a write that failed after its capture answered | Exposure failed (start error, camera error state, readout timeout, or FITS write — a write after a capture that answered at download too, which names its frame since it comes while the camera's next frame is exposing) |
+| `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, readout_mode, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
+| `frame_solved` | document_id, file_path, train_id, frame_type, frame, ra_center, dec_center, pixel_scale_arcsec, rotation_deg, offset_arcsec, error | A capture that named `solve` has solved its frame, or failed to, once the frame is written (point event, after the frame's `exposure_complete`). The first five fields are `frame_measured`'s; `offset_arcsec` is the great-circle distance from the solved centre to the target's catalogue position the frame's document records (`null` when it records none); the solution's fields and `offset_arcsec` are `null` with an `error` when the frame did not solve, which `rp` logs at `warn!` (see [Capture Tool Details](#capture-tool-details), Solving the frame) |
 | `slew_started` | ra, dec | Mount begins slew |
 | `slew_complete` | ra, dec, actual_ra, actual_dec | Mount reports slew done |
 | `slew_failed` | error | Slew failed or timed out (best-effort abort issued) |
@@ -1550,7 +1553,7 @@ Operators can move any tool across the line with `safety.gate`
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), readout_mode (optional: an index into the camera's `ReadoutModes` or one of its names), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the readout mode, the gain and the offset when the call names them, the readout mode first. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared for the whole pipeline (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
+| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), readout_mode (optional: an index into the camera's `ReadoutModes` or one of its names), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), answer_at (optional: `persisted`, the default, or `downloaded`), measure (optional `{min_area, max_area, threshold_sigma}`), solve (optional boolean, with a `Light`), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. With `answer_at: downloaded` the call answers once the frame is downloaded, and the file and the document are written after it (§ Capture Tool Details, Answering at download). With `measure`, the frame is measured as `measure_basic` measures it once it is written, and the result arrives on `frame_measured` (§ Capture Tool Details, Measuring the frame). With `solve`, the frame is plate-solved once it is written, and the result arrives on `frame_solved` (§ Capture Tool Details, Solving the frame). While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the readout mode, the gain and the offset when the call names them, the readout mode first. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared from its exposure to its frame's download (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
 | `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, readout_mode, readout_mode_name, readout_modes, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read at connect time with the other sensor properties, and again when a `capture` switches the camera's readout mode ([Capture Tool Details](#capture-tool-details), *Readout mode*), and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `readout_mode` (`ReadoutMode`, the index) is read on every call under the same rule, and `readout_mode_name` is its entry in `readout_modes`, the `ReadoutModes` list read at connect time (each `null` when unknown): a flat-timing record is only valid in the readout mode it was trained in. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) |
 | `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
@@ -1713,7 +1716,7 @@ hours, `dec` is degrees. See
 | `get_next_target` | time (optional), train_id (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
-| `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
+| `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list, for every active target-store row |
 
 **Targets**
@@ -1972,7 +1975,9 @@ Captures through different cameras never wait for each other.
 - **Released at download, not at persistence.** Writing the FITS file
   and the sidecar and inserting into the cache touch no camera, so the
   next exposure starts while the previous frame is still being written
-  (tenet 2).
+  (tenet 2). A caller that issues its captures one after another gets
+  that overlap by answering at download (**Answering at download**,
+  below).
 - **Taken before the motion gate.** A capture waits for its camera
   first and only then takes the [mount motion gate](#mount-motion-gate)
   shared. A capture queued behind a busy camera therefore holds no
@@ -2045,6 +2050,201 @@ rusty-photon drivers reject a second concurrent `StartExposure`, and
 step 2 catches a re-bin that lands before the read-back, but nothing
 in `rp` can see one that lands after it. Capture through a camera from
 one client at a time.
+
+**Answering at download.** `capture` takes an optional `answer_at`.
+`persisted`, the default, answers once the frame's FITS file and
+sidecar are written and its cache entry is made. `downloaded` answers
+as soon as the frame is downloaded, with the same `image_path` and
+`document_id`, and the frame is written after the call has answered.
+Both are known by then: the filename is rendered from the reads made
+once the frame is ready, before the download (*Directory/file
+rendering*, below), and so is everything the document records of the
+camera, the mount and the rest of the rig, so the write touches no
+device. A caller that takes its frames one after another answers at
+download, and its next exposure starts while the previous frame is
+written: `deep_sky` does
+([session-runner.md § `deep_sky.json`](session-runner.md#deep_skyjson-the-night-cycle-document)).
+A caller that reads its frame straight after the call, as a focus
+sweep and `center_on_target` do, would only wait for the write in its
+next call, and keeps the default.
+
+A frame is *being written* from its download until its write ends,
+whichever its capture's `answer_at`, and `rp` keeps it in view:
+
+- **Its lookups wait.** A lookup of its `document_id` — an
+  image-analysis tool, a section write, `GET /api/documents/{id}`,
+  `GET /api/images/{id}` and its pixels — and a lookup of its
+  `image_path` wait for the write to end, then resolve as [Document
+  Resolution](#document-resolution) says, for a frame whose write
+  failed too.
+- **It counts.** The progress scan (§ [Progress
+  derivation](#progress-derivation)) counts it by its rendered name as
+  though it were on disk, and as good, since it has no grading section
+  yet, and `{frame_number}` counts it among the frames before the next.
+  So `record_exposure` and `get_next_target` see the frame as soon as
+  its capture answers, and the frame that meets a goal ends the goal
+  while it is written. A frame whose write fails stops counting, and
+  the planner asks for it again.
+- **A camera writes one frame at a time.** A frame's write starts once
+  its camera's previous frame has been written, and a capture that
+  answers at download answers when its write can start. A camera
+  whose exposures are shorter than a write therefore answers each
+  capture at the end of the previous frame's write, rather than
+  stacking frames in memory: at most one frame per camera is held
+  after its call has answered. Nothing else waits in that order: a
+  frame's measurement and its solve run after its write, each in a
+  lane of its own (**Measuring the frame** and **Solving the frame**,
+  below), and no write and no answer waits for either.
+- **A failed write fails the next capture.** When the write of a frame
+  whose capture answered at download fails, its `exposure_failed`
+  carries the error, as for a capture whose write fails before it
+  answers, and the frame's `document_id` and `file_path`, since it
+  comes while the camera's next frame is exposing; `rp` logs it as a
+  warning, since no call is left to answer
+  it, and keeps the error for the camera. The next capture
+  through the camera to start after the failure fails at once, before
+  it exposes, with `frame <document_id> was not saved: <error>`, and
+  the error is cleared; a second failure before then keeps the first.
+  The capture that was exposing while the frame was written is not
+  failed for it, since its own frame is good. A full disk therefore
+  ends a run of captures at the second capture after the first frame
+  lost, rather than exposing frames all night that are never written.
+- **Shutdown waits for it.** `rp`'s shutdown ends no frame's write: it
+  exits once every frame being written is on disk, or has failed. A
+  frame still being written when `rp` stops without a shutdown — a
+  crash, a power cut — is lost, as one in a capture that answers once
+  persisted is, and nothing reports it: its caller has counted it, and
+  the progress scan after the restart, which reads the disk, does not.
+
+`exposure_complete` keeps its meaning under either answer: it follows
+the write (§ [Events](#events)), so a subscriber that opens the file
+finds it there. A capture that answers at download ends its call at
+the download. Its camera's slot and its motion-gate permit go back
+there, as every capture's do (Concurrency, above; § [Mount Motion
+Gate](#mount-motion-gate)), its call under a [train
+lease](#train-lease) ends, and a cancellation or the unsafe transition
+after it finds nothing to cancel: the write goes on.
+
+**Measuring the frame.** `capture` takes an optional `measure`,
+`{min_area, max_area, threshold_sigma}`: the inputs of
+[`measure_basic`](#measure_basic-contract) other than the frame, with
+the tool's requirements (`min_area` and `max_area` required,
+`threshold_sigma` optional). They are checked before the camera is
+claimed, so a policy the tool would refuse is a parameter error rather
+than an exposure that ends unmeasured. Once the frame is written, `rp`
+measures it as `measure_basic` does, records the result as the
+document's `image_analysis` section as the tool does, and emits
+`frame_measured` (§ [Events](#events)), once the section is written,
+so a client that reads the document on the event finds it. The
+measurement runs after the call has answered, under either
+`answer_at`, so it never lengthens a capture and never delays an
+exposure; a caller that needs the number before its next call calls
+`measure_basic` itself. The policy stays the caller's, as it is for
+the tool: `rp` measures no frame unasked.
+
+Measurements run in a lane of their own, one frame per camera at a
+time. A frame written while its camera's previous frame is still
+being measured is not measured, which `rp` logs at `debug!`: no
+section and no event follow for it. A camera whose frames are shorter
+than a measurement therefore has some of them measured, and never a
+backlog of them, each holding its pixels. A measurement still running
+when `rp` stops is abandoned, and no event follows. The measurement
+touches no device, so it holds no camera slot, no motion permit and
+no train lease, and the unsafe transition leaves it running.
+
+`frame_measured` carries the frame's `document_id`, `file_path`,
+`train_id` and `frame_type`, as `exposure_complete` does; the fields of
+`measure_basic`'s result; and `frame`, what the frame was taken as:
+`{target, filter, binning, readout_mode, duration, focuser_position}`,
+the target's slug and the filter, binning, readout mode
+(`readout_mode_name`) and exposure duration the document records, and
+the position of the train's terminal focuser when the
+frame was ready, from its `focusers` entry (§ [Rig state](#rig-state)).
+A field the frame has none of is `null`: no target for an untyped
+capture, no filter without a wheel, no readout mode where the document
+records no name, and no position for a camera
+outside every train, a train with no focuser, or a focuser whose
+position the frame did not record. Two frames whose `frame` values are
+equal were taken of the same target, through the same filter, at the
+same binning, in the same readout mode and at the same exposure, with
+the focuser in the same place. An
+orchestrator that holds one frame's HFR against another's compares
+them only then, and needs no order between a frame's measurement and
+the focus runs around it: a frame taken before a focus that moved the
+focuser never matches one taken after it. A focuser that moves on its
+own between frames, such as one compensating for temperature in its
+firmware, gives every frame a `frame` of its own, so no two of its
+frames are compared.
+
+A frame that could not be measured, because its pixels could not be
+read or its background could not be estimated, still emits
+`frame_measured`, with the result's fields `null` and an `error`. One
+with no measurable star carries `hfr: null` and `star_count: 0`, as the
+tool's result does. A frame whose write failed is not measured: its
+`exposure_failed` reports it.
+
+**Solving the frame.** `capture` takes an optional `solve` (default
+`false`). With it, `rp` plate-solves the frame once it is written, after
+the call has answered, under either `answer_at`. No capture and no
+frame's write waits for the solve, so it never lengthens a capture and
+never delays an exposure. It is how an orchestrator watches where its
+light frames point without spending time between them: `deep_sky`
+holds each frame's offset from its target against a threshold and
+re-centres when the pointing drifts past it
+([session-runner.md § `deep_sky.json`](session-runner.md#deep_skyjson-the-night-cycle-document)).
+
+`solve` is accepted on a `Light` frame, which names its target: on any
+other frame type, or on an untyped capture, it is a tool error naming
+the parameter. A `capture` with `solve` on a rig with no
+`plate_solver` configured is refused (`capture: solve needs a plate
+solver, and none is configured`). Both refusals come before the camera
+is claimed, so they cost no exposure.
+
+The solve is `plate_solve`'s, called with only the frame's
+`document_id` ([`plate_solve` Contract](#plate_solve-contract)): hinted
+by the frame's recorded `pointing` and `optics.fov_height_deg`, with
+`plate_solver.default_search_radius_deg` as its radius. On success it
+writes the frame's `wcs` section. It emits no `plate_solve_*` triple:
+`rp` reports it on `frame_solved` (§ [Events](#events)), which carries
+
+- the frame's `document_id`, `file_path`, `train_id` and `frame_type`,
+  as `exposure_complete` does, and `frame`, as `frame_measured` does;
+- the solution: `ra_center`, `dec_center`, `pixel_scale_arcsec`,
+  `rotation_deg`;
+- `offset_arcsec`: the great-circle distance from the solved centre to
+  the target's catalogue position the document records
+  (`target.ra_hours` × 15, `target.dec_degrees`), measured as
+  `center_on_target` measures its residual, and `null` for a target the
+  document records no position for.
+
+A frame that does not solve — a trailed frame, a cloud, the solver
+unreachable — still emits `frame_solved`, with the solution's fields
+and `offset_arcsec` `null` and an `error`, and `rp` logs it at
+`warn!`, naming the frame. Such a frame tells nothing about where the
+mount points now, so its event is a report, not a measurement. A frame
+whose write failed is not solved: its `exposure_failed` reports it.
+
+Either outcome is noted with the frame, in a `frame_solve` section:
+`{"offset_arcsec": 33.1}` for a frame that solved, `{"error": "…"}`
+for one that did not ([Sections](#sections)). The section is written
+before `frame_solved` is emitted, so a client that reads the document
+on the event finds it. A section whose sidecar write fails is dropped,
+as any is.
+
+Solves run in a lane of their own, one frame per camera at a time,
+apart from the camera's writes and its measurements: a solve can run
+to the solver's timeout on a frame that will not solve, and nothing a
+capture answers on waits for it. A frame written while its camera's
+previous frame is still being solved is not solved, which `rp` logs at
+`debug!`: no section and no event follow for it. The plate-solver
+service solves one frame at a time ([plate-solver.md § Single-Flight
+Concurrency](plate-solver.md#single-flight-concurrency)), so frames
+shorter than a solve would otherwise queue there without bound, with
+every `center_on_target` behind them. A solve still running when `rp`
+stops is abandoned: the frame keeps no `wcs`, and no event follows.
+The solve touches no device, so it holds no camera slot, no motion
+permit and no train lease, and the unsafe transition leaves it
+running.
 
 **Target linkage.** `capture` takes two optional
 parameters: `target` (a slug string) and `frame_type`
@@ -2227,8 +2427,8 @@ uses the noon-rollover rule against the capture-completion instant
 scanning the target frame's directory for existing files sharing the
 same sub-spec — the `(filter, binning, exposure_duration)` triple and
 whichever of `{readout_mode}`, `{gain}` and `{offset}` the pattern
-carries — via
-`CompiledTemplate::parse` and using `count + 1` — nothing is stored,
+carries — via `CompiledTemplate::parse`, together with the frames being
+written to it (**Answering at download**, above), and using `count + 1` — nothing is stored,
 consistent with the "derive progress from disk" design (rp-targets.md
 § Progress derivation). Counting earlier frames by their names rather
 than their sidecars is deliberate ([Ground rules](#ground-rules)):
@@ -3260,6 +3460,11 @@ slope that sweep's own V-curve rises at.
 the exposure document as the `image_analysis` section, as every
 built-in image-metric tool's are.
 
+`capture`'s `measure` runs this measurement on a frame once it is
+written, with the same persistence, and carries the result on
+`frame_measured` ([Capture Tool Details](#capture-tool-details),
+Measuring the frame).
+
 #### `estimate_background` Contract
 
 A focused tool that returns sigma-clipped background statistics on their
@@ -3641,6 +3846,13 @@ A `document_id` (the full UUID) resolves through this order:
    differs, is refused ([Ground rules](#ground-rules), rule 1). On
    match, read both files, populate the cache, and return the entry.
 3. **Not found.** Return `None`. The HTTP API returns `404`.
+
+A frame **being written** — downloaded, its FITS file or sidecar not
+yet on disk ([Capture Tool Details](#capture-tool-details), Answering
+at download) — is waited for: a lookup of its id, or of its path,
+waits until its write ends and then resolves by these rules. Its
+caller may hold its `document_id` before the files exist, from a
+capture that answered at download.
 
 A **lookup by path**, `plate_solve`'s `image_path`, confirms the same
 two facts without a scan: the requested file's `DOC_ID` and the `id`
@@ -5322,7 +5534,7 @@ Acquisition rules:
 | `slew` — including `center_on_target`'s inner slews | Exclusive | Acquired before the pre-slew pointing read, so the predictive deadline never includes gate wait |
 | The meridian flip `acknowledge_meridian_flip` starts | Exclusive | Acquired before it stops guiding and emits `meridian_flip_started`, so the flip's deadline never includes gate wait, and an exposure through another train finishes first ([Meridian Flip Watch](#meridian-flip-watch)) |
 | `dither` | Exclusive | Acquired after parameter and unit resolution (invalid calls fail fast without waiting), before the request to the guider; held through settle. A dither cancelled mid-settle sends the guider `dither/abort`, which puts the lock where the stars are and ends the move, and answers its caller at once. The permit goes to a detached holder that keeps the gate exclusive until the guider has answered the dither request — bounded by the dither's own deadline (§ [Guider Service](#guider-service)) — so no capture starts into the tail of guide pulses |
-| `capture` through a camera terminating **any** train, imaging or guiding — including the internal captures of `center_on_target` | Shared | Held for the full exposure-to-persistence pipeline; concurrent captures share freely. A capture takes its camera's slot first and the gate second, so one queued behind another capture through the same camera holds no permit while it waits ([Capture Tool Details](#capture-tool-details), Concurrency). A capture cancelled mid-exposure gives its permit back as soon as its abort is sent. A capture under a [train lease](#train-lease) takes its permit as any capture does |
+| `capture` through a camera terminating **any** train, imaging or guiding — including the internal captures of `center_on_target` | Shared | Held from the exposure until its frame is downloaded: writing the frame moves nothing a motion could spoil, so a motion waits for no write. Concurrent captures share freely. A capture takes its camera's slot first and the gate second, so one queued behind another capture through the same camera holds no permit while it waits ([Capture Tool Details](#capture-tool-details), Concurrency). A capture cancelled mid-exposure gives its permit back as soon as its abort is sent. A capture under a [train lease](#train-lease) takes its permit as any capture does |
 
 A [train lease](#train-lease) holds no permit of its own. A lease that
 claims the mount refuses every other caller's slews, dithers and starts
@@ -6254,8 +6466,9 @@ This shape (service rather than built-in Rust code) is chosen because:
 - Sentinel can restart the wrapper via the standard rp-managed-service
   supervision flow (see [Sentinel Watchdog Integration](#sentinel-watchdog-integration)).
 
-The plate solver solves on request only: background solving of each
-frame on `exposure_complete` is not implemented.
+The plate solver solves on request: `plate_solve`, `center_on_target`'s
+iterations, and a frame captured with `solve` once it is written
+([Capture Tool Details](#capture-tool-details), Solving the frame).
 
 The service's own design
 doc — HTTP contract, supervision contract, configuration, mock test
@@ -7034,7 +7247,10 @@ land in another copy of the frame.
 **Compound caller note**: `center_on_target` calls the same handler
 with only a `document_id`, so its fresh frame's recorded `pointing`
 — what the mount reported as that exposure started — is the position
-hint, and its `optics.fov_height_deg` the scale. That keeps the
+hint, and its `optics.fov_height_deg` the scale. `capture`'s `solve`
+calls it the same way ([Capture Tool Details](#capture-tool-details),
+Solving the frame), and reports on `frame_solved` in place of the
+`plate_solve_*` triple. That keeps the
 hours→degrees conversion in one place (this contract) and avoids a
 parallel code path for the same data flow.
 
@@ -7897,6 +8113,16 @@ and directory names, rather than from its sidecar, is deliberate
 ([Ground rules](#ground-rules)): a frame whose name the current
 patterns no longer parse is not counted.
 
+**A frame being written counts.** A frame downloaded but not yet on
+disk ([Capture Tool Details](#capture-tool-details), Answering at
+download) is counted by the path its capture rendered, exactly as the
+file will be once it is written, and as good, since its sidecar has no
+grading section yet. So the reads after a capture that answered at
+download — its `record_exposure`, the next `get_next_target` — count
+the frame, and the frame that meets a goal ends the goal at once. A
+frame whose write fails stops counting at that moment, and the planner
+asks for it again.
+
 **When derivation is inert.** The whole scan is predicated on a
 configured `session.file_naming_pattern`: without one `capture` still
 succeeds and still stamps what each frame *is*, but it writes a flat
@@ -8108,7 +8334,7 @@ decide what to do next — `rp` does not make workflow decisions.
 | `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
-| `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
+| `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
 | `get_session_progress` | — | progress | Full progress overview: target slug → the per-goal list below, for every active target-store row |
 
 `get_target_status.progress`, `get_session_progress`, and
