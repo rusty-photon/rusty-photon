@@ -539,11 +539,10 @@ impl<C: Codec> SharedTransport<C> {
     ///
     /// Intended call site: service startup, before the Alpaca HTTP
     /// listener binds, as every driver's `ServerBuilder::build()` does.
-    /// A start that fails leaves the transport unstarted. A driver
-    /// whose device may be absent at boot serves it as not connected
-    /// and runs [`start_at_connect`](Self::start_at_connect) at a
-    /// client's connect; one that must not serve without its device
-    /// maps the [`SessionError`] to a non-zero `ExitCode` instead.
+    /// A start that fails leaves the transport unstarted: the driver
+    /// serves its device as not connected and runs
+    /// [`start_at_connect`](Self::start_at_connect) at a client's
+    /// connect.
     ///
     /// Idempotent on a serving transport: a second call that finds
     /// `service_lifetime` and `available` both set returns `Ok(())`

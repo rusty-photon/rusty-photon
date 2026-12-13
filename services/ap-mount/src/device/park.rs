@@ -815,10 +815,15 @@ impl MountDevice {
     /// reach it; it runs on a session of its own, so it needs no client
     /// connected.
     ///
+    /// On a transport whose start at startup failed, that start runs
+    /// first, as a client's connect runs it: the handshake's reads and the
+    /// start's own stop-class work.
+    ///
     /// # Errors
     ///
-    /// `INVALID_OPERATION` for each refusal, with nothing sent, and for a
-    /// step that failed, naming it.
+    /// `INVALID_OPERATION` for each refusal, with nothing sent beyond that
+    /// start, and for a step that failed, naming it; `NOT_CONNECTED`,
+    /// naming the link, when that start fails.
     pub async fn initialize(&self, request: InitRequest) -> Result<Initialized, ApMountError> {
         let done = self.initialize_now(request).await;
         self.last_outcome
@@ -839,6 +844,9 @@ impl MountDevice {
                  last park left it",
             ));
         }
+        // A transport whose start at startup failed is started first, as
+        // a client's connect starts it.
+        self.manager.ensure_serving().await?;
         let transport = self.manager.transport();
         if !transport.is_serving() {
             return Err(refused(
@@ -1305,6 +1313,37 @@ mod served {
             assert!(err.to_string().contains(named), "{err}");
         }
         rig.sent_only_reads();
+        rig.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_initialize_while_the_link_reconnects_is_not_connected_naming_the_link() {
+        let rig = rig(json!({}), &uninitialized_and_parked()).await;
+        rig.sim.apply(&StatePatch {
+            link: Some(crate::simulator::state::Link::Dropped),
+            ..StatePatch::default()
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !rig.manager.transport().is_reconnecting() {
+            assert!(tokio::time::Instant::now() < until, "the link did not drop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let sent = rig.sim.commands().len();
+
+        let err = rig
+            .device
+            .initialize(request(InitSource::Pose(ParkPosition::Park3)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_ascom_error().code,
+            ascom_alpaca::ASCOMErrorCode::NOT_CONNECTED
+        );
+        let message = err.to_string();
+        assert!(message.contains("tcp://simulator.invalid:23"), "{message}");
+        assert!(message.contains("reconnecting"), "{message}");
+        assert_eq!(rig.sim.commands().len(), sent, "nothing sent");
         rig.shutdown().await;
     }
 

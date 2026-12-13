@@ -1,6 +1,6 @@
 //! The service's life: its configuration and state record, its start,
 //! reload and restart, a client's connect, the link and the controller's
-//! power, and the four events of the tenet-3 matrix.
+//! power, and the five events of the tenet-3 matrix.
 
 use std::time::Duration;
 
@@ -92,6 +92,13 @@ async fn link_comes_back(world: &mut ApMountWorld) {
     let before = world.last_connection().await;
     world.put_state(&json!({"link": "up"})).await;
     world.wait_for_handshake_after(before).await;
+}
+
+/// The link comes up on a transport no start has published: nothing
+/// reconnects to it, so the step waits for no handshake.
+#[when("the controller becomes reachable")]
+async fn controller_becomes_reachable(world: &mut ApMountWorld) {
+    world.put_state(&json!({"link": "up"})).await;
 }
 
 #[when("the link drops and comes back")]
@@ -236,7 +243,13 @@ async fn service_restarts(world: &mut ApMountWorld) {
     world.start_service().await;
 }
 
-/// One of the tenet-3 matrix's four events, in the state already seeded.
+/// One of the tenet-3 matrix's five events, in the state already seeded.
+///
+/// A start, and a connect after a failed start, judge the whole log: the
+/// service is started (for the second, with the link down, so the start at
+/// startup sends nothing and the connect runs it once the link is up), and
+/// the window runs to two of the poll's ticks after the start or the
+/// connect.
 ///
 /// For a connect, a reconnect or a reload the service is started first,
 /// and the note is taken only once its start is behind it: the service
@@ -262,6 +275,19 @@ async fn event_happens(world: &mut ApMountWorld, event: String) {
         world.start_service().await;
         let served = world.log_len().await;
         world.wait_for_ticks_after(served, 2).await;
+        return;
+    }
+    if event == "connect after a failed start" {
+        // The start at boot finds the link down and sends nothing; the
+        // connect then runs the start, its own work included.
+        world.mark = 0;
+        world.parked_at_event = world.seed.get("mount") == Some(&json!("parked"));
+        world.seed(&json!({"link": "dropped"}));
+        world.start_service().await;
+        world.put_state(&json!({"link": "up"})).await;
+        world.mount().set_connected(true).await.expect("connect");
+        let after = world.log_len().await;
+        world.wait_for_ticks_after(after, 2).await;
         return;
     }
     world.start_service().await;

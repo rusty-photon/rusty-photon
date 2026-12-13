@@ -1115,8 +1115,11 @@ mod served {
     async fn test_tracking_true_on_a_tracking_mount_opens_no_grace() {
         let rig = rig(west_limit(), &past_the_west_limit(MountSeed::Tracking)).await;
         // A short grace holds the guard off for the test; re-asserting
-        // Tracking true must not lengthen it.
+        // Tracking true must not lengthen it. The guard's first tick can
+        // come before the grace opens and stop the tracking, so the mount
+        // tracks again once the grace holds the guard off.
         rig.device.motion.grace.open(Duration::from_secs(2));
+        rig.sim.apply(&past_the_west_limit(MountSeed::Tracking));
         rig.device.set_tracking(true).await.unwrap();
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         assert!(
