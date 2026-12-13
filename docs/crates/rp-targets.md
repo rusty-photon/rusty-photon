@@ -617,7 +617,9 @@ is rejected. Unknown tokens are rejected with the offending token named.
    (`debug!`-logged with the path) — they count toward neither total nor
    any sub-spec and never fail the scan. An absent or empty slug
    directory yields `total = 0` for every sub-spec, so each goal reports
-   `0/desired_count` — an uncaptured filter is 0 %, not an error.
+   `0/desired_count` — an uncaptured filter is 0 %, not an error. A
+   frame `rp` has downloaded and is still writing is counted by the
+   name it will be written under (rp.md § Progress derivation).
 2. **Good vs rejected** — for each frame, read its sidecar's grading
    section (metrics a separate grading component writes once; no
    component writes one, so every frame counts as good — rp.md

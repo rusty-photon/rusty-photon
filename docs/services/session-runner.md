@@ -382,29 +382,29 @@ procedure tree runs. They are declared at the document top level.
 ```jsonc
 {
   "id": "refocus-on-hfr-degradation",
-  "on": { "event": "exposure_complete" },
-  "when": "event.train_id == params.train_id && event.frame_type == 'Light' && has(session.baseline_hfr)",
+  "on": { "event": "frame_measured" },
+  "when": "event.train_id == params.train_id && event.frame_type == 'Light' && event.hfr != null && has(session.baseline_hfr) && session.baseline_frame == event.frame && event.hfr > session.baseline_hfr * 1.2",
   "while": "session.imaging == true",
   "cooldown": "15m",
   "do": [
-    { "tool": "measure_basic", "args": { "document_id": { "$expr": "event.document_id" } } },
-    { "if": "result.hfr != null && result.hfr > session.baseline_hfr * 1.2",
-      "then": [
-        { "tool": "focus_train", "args": { /* … */ } },
-        { "set": { "session.baseline_hfr": "null" } } ] }
+    { "tool": "focus_train", "args": { /* … */ } },
+    { "set": { "session.baseline_hfr": "null" } }
   ]
 }
 ```
 
-(`exposure_complete`'s payload carries `document_id`, `file_path`, the
-`train_id` of the train the camera ends and the capture's `frame_type` —
-`rp.md` § Events — but no HFR, so the trigger measures HFR itself before
-deciding. The `when` gate takes the imaging train's light frames alone,
-since a focus sweep's, a centring solve's and the guide camera's frames
-are untyped, and keeps the trigger idle until another rule has measured
-a light frame as `session.baseline_hfr`; the focus clears it, so the
-next light frame is measured as the new one; `cooldown` bounds how
-often the measurement itself runs.)
+(`frame_measured` is the event `rp` emits once it has measured a frame
+whose `capture` asked for it: the frame's `document_id`, the `train_id`
+of the train the camera ends and the capture's `frame_type`, as on
+`exposure_complete`, the frame's HFR, and `frame`, what the frame was
+taken as — its target, filter, binning, exposure and focuser position
+(`rp.md` § Capture Tool Details, Measuring the frame). The `when` gate
+takes the imaging train's light frames alone, since a focus sweep's, a
+centring solve's and the guide camera's frames are untyped, and holds a
+frame only against a baseline another rule recorded from a frame taken
+as the same `frame`; the focus clears it, so the next light frame is
+recorded as the new one. With the comparison in `when`, `cooldown`
+bounds how often the rule refocuses, and every frame is compared.)
 
 | Field | Meaning |
 |-------|---------|
@@ -1938,9 +1938,13 @@ itself: stop guiding if active, slew → optional
 position angle → optional `focus_train` → optional `start_guiding` →
 one `capture` per pass (carrying the pass's `target` and
 `frame_type: Light`, so the frame lands in the target's own directory
-and counts toward its goals — rp.md § Progress derivation) →
+and counts toward its goals — rp.md § Progress derivation — and
+answering at download, so the next exposure starts while `rp` writes,
+measures and, when centering is on, plate-solves the frame) →
 `record_exposure` → optional `dither` on the
-`dither_every` cadence, re-asking the planner after every frame) →
+`dither_every` cadence, re-asking the planner after every frame, and
+re-centring at the next pass that keeps the target once a frame's
+pointing has drifted past `recenter_arcsec`) →
 shutdown (stop guiding, optional `park`). The startup, the dispatch
 loop and the shutdown sit in a `try` whose `finally` calls
 `start_warmup`, so the camera ramps warm however the run ends —
@@ -1968,8 +1972,8 @@ the night's or the run's own, on every call that takes one,
 `focus_train` and `start_guiding` among them
 ([The run's lease](#the-runs-lease)). `focus_min_area` / `focus_max_area`
 are parameters because they are **measurement policy**, not
-sweep geometry: the `measure_basic` calls of the HFR baseline and
-HFR-degradation triggers require them (rp.md § `measure_basic`
+sweep geometry: the `measure` each light frame's `capture` carries
+while the HFR rules are on requires them (rp.md § `measure_basic`
 Contract — callers own that policy).
 
 **A filter change refocuses.** `focus-model`'s per-filter offsets reach
@@ -1997,7 +2001,7 @@ read only the imaging train's light frames. The call is the refocus rules': `cen
 focus recorded in `session.last_focus_hfr` and
 `session.last_focus_temperature` and `session.baseline_hfr` cleared;
 `session.frames_since_focus` back to zero; and a failure logged, the
-frame taken at the current focus. The HFR rule measures the new
+frame taken at the current focus. The HFR rule holds the new
 filter's frames against the first of them either way: the baseline
 belongs to one filter (`record-hfr-baseline`, below).
 
@@ -2035,6 +2039,79 @@ stop. A run started outside a night with `guide` on leases `rp`'s
 guiding train beside its imaging train
 ([The run's lease](#the-runs-lease)).
 
+**Drift re-centres.** Guiding holds a guide star where it is, not the
+target where it should be. The field moves, and stays moved, when a
+guide star is lost and selected again where the mount happens to point
+(`reselect-on-star-lost`, below), when the guiding and imaging trains
+flex against each other, or when the mount slips, and the dithers'
+random walk wanders without bound. So with `centering` on and
+`recenter_arcsec` (default `120`; `0` disables) above zero, every
+light frame's `capture` names `solve`: `rp` plate-solves the frame
+once it is written, while the next frame exposes, so the solve never
+delays an exposure ([rp.md § Capture Tool
+Details](rp.md#capture-tool-details), Solving the frame), and reports
+the frame's offset from the target on `frame_solved`. The
+`recenter-on-drift` rule (below) records it, and makes a re-centre due
+when the offset exceeds `recenter_arcsec`.
+
+The re-centre comes at the next pass that keeps its target, after its
+filter change and the focus that follows one, before its frame. It
+centres the way an acquisition does, without the slew: it clears
+`session.recenter_due` and `session.drift_frame`, so one drift makes
+one re-centre, then `session.imaging` false, `stop_guiding` when
+guiding is on,
+`center_on_target` on the committed target with the centering
+parameters, and `start_guiding` when `guide` is on. The start makes 3
+attempts 30 s apart, and a guided session that cannot guide fails, as
+at an acquisition. Nothing rotates and nothing focuses: the drift moved
+the field, not its angle or its focus. A pass that changes target, or
+acquires again, centres in its acquisition, which clears the due
+re-centre.
+
+The re-centre stands for the next dither: the pass that finds it due
+skips its dither, and the re-centre puts `session.frames_since_dither`
+back to zero. A refocus the same frame calls for runs at the safe
+point where the drift rule reads the solve, ahead of the re-centre at
+the next pass, so the two share one gap between frames. A meridian flip due there re-centres after itself
+(`flip-when-due`, below), which clears the due re-centre. A
+`center_on_target` that fails is logged, guiding starts again where
+the mount points, and the run goes on: the next frame that solves past
+the threshold makes a re-centre due again. `session.report.recenters`
+counts the re-centres for the run's `outcome`.
+
+A frame that does not solve, a trailed one or one under a cloud, makes
+no re-centre: it says nothing of where the mount points now. Its
+`frame_solved` carries an `error` and no offset; `rp` logs it at
+`warn!` and notes it with the frame, and the document passes it over.
+
+The rule acts only on the solve of the newest light frame since the
+last centring. Each pass records its frame's `document_id` in
+`session.drift_frame` straight after its `capture`, and every
+centring, an acquisition's, a flip's or a re-centre's, clears it
+before it moves the mount.
+
+- A frame's `frame_solved` comes one frame late, as its
+  `frame_measured` does: `rp` solves frame N after N's write, while
+  N+1 exposes. The overlay reads it at the safe point after N+1's
+  `capture` answers, before that pass records its own frame, so the
+  event is held while `session.drift_frame` still names N.
+- The solve of a frame taken before a centring, finishing during or
+  after it, names a frame the blackboard no longer holds.
+- A camera whose frames are shorter than a solve outruns this: `rp`
+  solves one frame per camera at a time and skips the frames written
+  meanwhile, and a solve that ends after a later frame has been
+  recorded is passed over. Such frames last seconds; the drift this
+  rule bounds builds over frames of minutes.
+
+`recenter_arcsec` must exceed `centering_tolerance_arcsec`. A centring
+leaves the target up to its tolerance off, and a threshold at or under
+it would make a re-centre due on the frames after the very centring
+that converged. A run whose parameters break this, with centering on
+and the rule enabled, fails at its start, before anything moves. The
+default sits above the default tolerance (`60`) and above the dithers'
+walk, which reaches about 30″ on rig2 in steps of 4–13″, so the
+re-centre never fights the dithering.
+
 Every `focus_train` the document makes — the acquisition's focus, the
 focus after a filter change that keeps the target, the focus after a
 meridian flip, the three refocus rules of the imaging train and
@@ -2061,7 +2138,9 @@ The full document lives in `workflows/deep_sky.json`; the shape:
 ```jsonc
 {
   "root": { "sequence": [
-    /* init: counter defaults; on a resume, null
+    /* init: a recenter_arcsec at or under centering_tolerance_arcsec
+       (centering on, the drift rule enabled) fails the run; counter
+       defaults; on a resume, null
        session.target_name and clear session.guiding so the loop
        re-acquires (re-slew, re-center, re-focus, re-start guiding)
        before the next frame */
@@ -2103,18 +2182,29 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            pass keeps its target and focus is on, focus_train on the
            imaging train through the new filter; on a target
            change or with session.reacquire set (cleared and counted
-           as the acquisition begins) stop_guiding if active, slew,
+           as the acquisition begins, which also clears
+           session.recenter_due and session.drift_frame)
+           stop_guiding if active, slew,
            center, move_rotator to the pass angle when params.rotate,
            focus, start_guiding when params.guide, commit
            session.target_* and session.imaging = true, then a
            put-off guide refocus when session.guide_refocus_due is
-           set; a pass that keeps its target sets session.imaging =
-           true instead (a target-less pass and the focus after a
-           filter change clear it); then one
-           capture at the pass duration, record_exposure, counter
+           set; a pass that keeps its target re-centres when
+           session.recenter_due is set (clearing it and
+           session.drift_frame, stop_guiding if active,
+           center_on_target, start_guiding when params.guide,
+           session.frames_since_dither back to zero) and sets
+           session.imaging = true (a target-less pass and the focus
+           after a filter change clear it); then one
+           capture at the pass duration, answered at download and,
+           while the HFR rules are on, measured by rp in the
+           background, solved by rp in the background when centering
+           is on and params.recenter_arcsec > 0, session.drift_frame =
+           its document_id, record_exposure, counter
            updates (session.reacquisitions back to zero unless
            session.reacquire is set), and a dither
-           every params.dither_every recorded frames, ending when
+           every params.dither_every recorded frames unless a
+           re-centre is due, ending when
            params.max_frames (> 0) is reached */ ] },
     /* shutdown: session.imaging = false, stop_guiding if active,
        optional park */ ],
@@ -2159,7 +2249,9 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   target's directory and `rp` derives per-goal progress from the files
   on every planner call (rp.md § Progress derivation) — that is what
   rotates plans, balances tied targets, and makes `end_of_session`
-  reachable mid-night once every goal is met. After every light frame
+  reachable mid-night once every goal is met. A frame counts from the
+  moment its `capture` answers, while `rp` is still writing it, so the
+  pass after it is planned with it. After every light frame
   the document calls `record_exposure`, which reads that progress back
   and fails for a target the planner cannot see; it stores nothing, so
   the call sits in `try`/`catch`-log and its failure costs no frame.
@@ -2184,7 +2276,49 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   its own: a document that read a twilight wait after sunrise as dusk
   would wait forever.
 
-**Triggers.** Nine reactive rules. The six imaging-loop rules are
+**The next exposure overlaps the last frame's write.** Each light
+frame's `capture` names `answer_at: downloaded`, and, while the HFR
+rules are on (`focus` true, `refocus_hfr_factor` > 0), `measure` with
+the `focus_min_area` / `focus_max_area` policy (rp.md § Capture Tool
+Details, Answering at download and Measuring the frame); an expression
+builds no object, so the two shapes sit under an `if`. Both shapes
+name `solve` when centering is on and `recenter_arcsec` is above zero
+(**Drift re-centres**, above). The call answers
+once the frame is downloaded, and the pass's own calls —
+`record_exposure`, `get_next_target` — take a fraction of a second, so
+the camera's next exposure starts while `rp` writes the frame,
+measures it and solves it. On rig2's night of 2026-12-10, 5-minute
+frames of 122 MB took 3.4–3.9 s from the exposure's end to the file on
+disk, download included, and each HFR measurement 7–12 s, all with the
+camera idle; only the download is left between frames. A pass with a
+dither, a slew, a rotation, a focus or a re-centre due overlaps the
+write as well: the write touches no camera, mount or focuser, and `rp`
+frees the camera's slot and the motion gate at the download.
+
+What the frame's events start usually comes one frame late. `rp`
+emits the frame's `exposure_complete` after the write, and its
+`frame_measured` and `frame_solved` once their lanes finish, while the
+next frame is exposing unless the pass between them outlasts them — a
+dither's settle, a focus after a filter change — and the overlay reads
+them at the safe point after that frame's `capture` answers. A refocus
+a frame calls for, by frame count or by HFR, and a re-centre its drift
+calls for therefore usually run after the next frame, which is taken
+at the old focus and pointing; the frame-count rule then counts that
+frame as the first since its focus. The HFR
+rules take the events in whatever order they come: they hold a frame
+only against a baseline recorded from a frame taken as the same
+`frame` — target, filter, binning, exposure and focuser position — so
+a measurement that arrives after a focus which moved the focuser is
+held against no frame taken after that focus, and the first frame
+taken after it becomes the new baseline (the rules below). The run's
+last frame is written after the tree has ended, and its events wake no
+rule (§ Triggers). A frame `rp` fails to write fails a later capture
+(rp.md § Capture Tool Details, Answering at download), which ends the
+run as any failed capture does, its `finally` warming the camera, so a
+full disk does not leave the night exposing frames that are never
+saved.
+
+**Triggers.** Ten reactive rules. The six imaging-loop rules are
 gated `while session.imaging == true` so they stay silent during
 acquisition, the focus after a filter change, a target-less wait and
 shutdown. A pass that keeps its target sets the flag true again before
@@ -2207,42 +2341,53 @@ silent when the watch runs without a guiding train and legally emits
 `train_id: null` — a null-addressed focus would only spam the
 catch-log:
 
-- `record-hfr-baseline` — on `exposure_complete` of a light frame
-  through the imaging train, when focus is on, `refocus_hfr_factor`
-  (> 0) is set and no baseline holds for the pass's frame:
-  `measure_basic` the finished frame and record its HFR as
-  `session.baseline_hfr`, with the frame it was measured on as
-  `session.baseline_frame`. The pass's frame is
-  `session.light_frame` — its target, filter and exposure duration —
-  which every pass writes right before its `capture`; a baseline holds
-  for the pass's frame when it is set and `session.baseline_frame`
-  equals `session.light_frame`. A frame with no measured star (`hfr`
-  `null`) records nothing, and the next light frame is measured
-  instead. The rule has no cooldown: the frame it must measure is the
-  first after the baseline cleared, whenever that falls. It comes
+- `record-hfr-baseline` — on `frame_measured` of a light frame through
+  the imaging train, when focus is on, `refocus_hfr_factor` (> 0) is
+  set, the frame has a measured star (`hfr` not `null`) and a focuser
+  position (`frame.focuser_position` not `null`), and no baseline holds
+  for it: record its HFR as `session.baseline_hfr`, and what it was
+  taken as, the event's `frame`, as `session.baseline_frame`. A
+  baseline holds for a frame when it is set and `session.baseline_frame`
+  equals the frame's `frame`: the same target, filter, binning and
+  exposure, with the imaging train's focuser in the same place
+  (rp.md § Capture Tool Details, Measuring the frame). A frame with no
+  measured star records nothing, and the next light frame is recorded
+  instead; so does a frame whose focuser position `rp` did not record,
+  which could be held against no other. The rule calls nothing and has
+  no cooldown: the frame it must record is the first after the
+  baseline cleared or stopped holding, whenever that falls. It comes
   first in the document, since queued actions run in document order
-  (§ Triggers): a frame that also wakes a refocus rule is measured
-  before that focus clears the baseline again, so a frame taken before
-  a focus never becomes the baseline of the focus after it.
+  (§ Triggers): a frame that also wakes a refocus rule is recorded
+  before that focus clears the baseline again. A frame taken before a
+  focus can still be recorded after it, when its measurement arrives
+  once the focus has cleared the baseline, but no frame taken after a
+  focus that moved the focuser holds against it, and the first of
+  those is recorded in its place.
 - `refocus-after-frames` — on `exposure_complete` of a light frame
   through the imaging train, when `session.frames_since_focus` reaches
   `refocus_every` (a parameter; `0` disables): re-run `focus_train` on
   the imaging train. The frame counter only counts light frames (the
-  capture loop increments it).
-- `refocus-on-hfr-degradation` — on `exposure_complete` of a light
-  frame through the imaging train, when focus is on,
-  `refocus_hfr_factor` (> 0) is set and a baseline holds for the
-  pass's frame: `measure_basic` the finished frame and re-focus when
-  its HFR exceeds `baseline_hfr × refocus_hfr_factor`. The two sides
-  are compared in milli-pixels, both rounded (§ Expressions,
-  *Semantics*), so a frame at exactly the factor does not refocus:
-  0.9 px against a 0.6 px baseline at a factor of 1.5, whose bare
-  product computes as `0.8999999999999999`. `cooldown: "15m"` bounds
-  how often the measurement itself runs. Its `while` gate asks again,
-  at fire time, that a baseline holds for the pass's frame: when
-  `refocus-after-frames`, ahead of it in the document, has refocused
-  on the same frame and cleared the baseline, the frame predates that
-  focus and is not compared.
+  capture loop increments it as each capture answers). The event
+  arrives once the frame is written, while the next frame is exposing,
+  so the focus usually runs after that next frame, which then counts as
+  the first since the focus.
+- `refocus-on-hfr-degradation` — on `frame_measured` of a light frame
+  through the imaging train, when focus is on, `refocus_hfr_factor`
+  (> 0) is set, a baseline holds for the frame and its HFR exceeds
+  `baseline_hfr × refocus_hfr_factor`: re-run `focus_train` on the
+  imaging train. The two sides are compared in milli-pixels, both
+  rounded (§ Expressions, *Semantics*), so a frame at exactly the
+  factor does not refocus: 0.9 px against a 0.6 px baseline at a
+  factor of 1.5, whose bare product computes as `0.8999999999999999`.
+  The comparison is part of the `when` gate, so every light frame is
+  compared, and `cooldown: "15m"` bounds how often the rule refocuses:
+  after a focus that fails, which leaves the baseline, a frame still
+  degraded refocuses again once the cooldown has passed, while a focus
+  that succeeds clears the baseline, and the frames after it are held
+  against one of their own. Its `while` gate asks again, at fire time,
+  that a baseline holds for the frame: when a rule ahead of it in the
+  same batch has refocused and cleared the baseline, the frame
+  predates that focus and is not compared.
 
   The baseline is a light frame because the rule holds light frames
   against it: the same exposure, filter, binning and star-detection
@@ -2257,34 +2402,37 @@ catch-log:
 
   Every focus of the imaging train that succeeds — the acquisition's,
   the one after a filter change, the flip's and the three refocus
-  rules' — clears `session.baseline_hfr`, so the light frame after it
-  is measured as the new baseline. A pass that takes another frame —
-  another target, filter or exposure duration — gets a new baseline
-  even with no focus that succeeds: an acquisition, or a filter
-  change, whose focus failed, or a goal of another duration through
-  the same filter. Its `session.light_frame` differs from the
-  baseline's, so the baseline no longer holds and its first frame is
-  measured as the new one. A focus that fails leaves the baseline as
-  it was: `focus-model` puts the focuser back where the call found it
-  ([focus-model.md § Put-back and
-  cancellation](focus-model.md#put-back-and-cancellation)), so the
+  rules' — clears `session.baseline_hfr`, so the next light frame
+  measured is recorded as the new baseline, also when the focus left
+  the focuser where it was. A frame of another kind gets a new
+  baseline even with no focus that succeeds: another target, filter or
+  exposure duration — an acquisition, or a filter change, whose focus
+  failed, or a goal of another duration through the same filter — or
+  the focuser moved. Its `frame` differs from the baseline's, so the
+  baseline no longer holds and the frame is recorded as the new one.
+  A focus that fails leaves the baseline as it was: `focus-model` puts
+  the focuser back where the call found it ([focus-model.md § Put-back
+  and cancellation](focus-model.md#put-back-and-cancellation)), so the
   frames are what they were, and a degraded one tries again once the
   cooldown has passed. A guide walk moves no focuser of the imaging
-  train and clears nothing.
+  train and clears nothing. A focuser that moves on its own between
+  frames, such as one compensating for temperature in its firmware,
+  gives every frame a `frame` of its own, so the HFR rule never
+  compares two of them, and the frame-count and temperature rules are
+  the ones that refocus such a train.
 
-  The three frame rules read the frame off the event: `rp`'s `exposure_complete`
-  names the train the camera ends and the capture's `frame_type`
-  ([rp.md § Events](rp.md#events)), and the rules'
-  `when` takes only `event.train_id == params.train_id` and
-  `event.frame_type == 'Light'`. Every other frame rp captures is
+  The three frame rules read the frame off the event: `rp`'s
+  `exposure_complete` and `frame_measured` name the train the camera
+  ends and the capture's `frame_type` ([rp.md § Events](rp.md#events)),
+  and the rules' `when` takes only `event.train_id == params.train_id`
+  and `event.frame_type == 'Light'`. Every other frame rp captures is
   another train's, or untyped: a focus sweep's, a centring solve's,
   the guide camera's. A sweep run inside a trigger action — a refocus
   rule's, the flip's, a guide walk's — provokes events that reach the
   overlay at the next safe point on the tree, after the rule has
-  ended, with `session.imaging` still true, and the HFR rules would
-  otherwise measure the sweep's first frame, taken far from focus, as
-  the baseline the focus just cleared, or against the baseline and
-  sweep again.
+  ended, with `session.imaging` still true. Its captures name no
+  `measure`, so no `frame_measured` comes of them, and the gate keeps
+  their `exposure_complete` from counting toward a frame-count focus.
 - `refocus-on-temperature` — on `temperature_changed` (rp's
   [Focuser Temperature Watch](rp.md#focuser-temperature-watch)), when
   focus is on, `refocus_temperature_delta` (a parameter, default
@@ -2323,7 +2471,10 @@ catch-log:
   answers `acknowledged: true` it stops guiding and flips the mount in
   the background, and the rule records the flip's `operation_id` and
   that guiding was on (`session.flip_restart_guiding`, `session.guiding`
-  false). It then reads `get_meridian_status` every 5 s until its
+  false), and clears `session.recenter_due` and `session.drift_frame`:
+  a frame from before the flip says nothing of the pointing after it,
+  and the flip re-centres, or the run acquires the target again. It
+  then reads `get_meridian_status` every 5 s until its
   `last_flip` names that `operation_id` with an outcome, `complete` or
   `failed`, or until `flip_state` is no longer `flipping` with no such
   outcome — an `rp` restart forgot the flip, so no outcome will come
@@ -2376,6 +2527,24 @@ catch-log:
   slew stays where it is, and `cooldown: "15m"` bounds how often the
   rule tries. With the watch on the poll reports a `flip_state`, and
   the rule leaves the flip to `rp`.
+- `recenter-on-drift` — on `frame_solved` of a light frame through the
+  imaging train whose `offset_arcsec` is not `null`, when `centering`
+  is on, `recenter_arcsec` is above zero and the frame is
+  `session.drift_frame`: record the frame's offset from the target and
+  its rotation (`session.frame_offset_arcsec`,
+  `session.frame_rotation_deg`), and when the offset exceeds
+  `recenter_arcsec`, log it and set `session.recenter_due`, which the
+  next pass that keeps its target answers with a re-centre (**Drift
+  re-centres**, above). The two are compared in milli-arcseconds, both
+  rounded (§ Expressions, *Semantics*), so a frame exactly at the
+  threshold re-centres nothing. Its `while` gate asks again, at fire
+  time, that the frame is still `session.drift_frame`: a flip
+  acknowledged at the same safe point, ahead of it in the batch, has
+  cleared the frame, which predates the flip. The rule is not gated on
+  `session.imaging`: a solve that lands during a target-less wait or a
+  focus is still the newest frame's, and the re-centre waits for the
+  next pass that keeps the target. A `frame_solved` with an `error`, of
+  a frame that did not solve, records nothing and makes nothing due.
 - `guide-af-on-degraded` — on `guide_focus_degraded` (rp's
   [Guide Focus Watch](rp.md#guide-focus-watch), emitted only while the watch is
   configured and guiding): `focus_train {train_id: event.train_id}` —
