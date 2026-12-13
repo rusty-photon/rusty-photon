@@ -315,6 +315,13 @@ pub struct SharedTransport<C: Codec> {
     /// `LazyAcquire` or `ServiceLifetime`; see the module docs for the
     /// two modes' behaviour.
     service_lifetime: AtomicBool,
+    /// `true` from a [`SharedTransport::shutdown`], whether or not a
+    /// start had published, until a [`SharedTransport::start`] publishes
+    /// again. [`SharedTransport::start_at_connect`] refuses while it is
+    /// set, so a connect's start that reaches the lock after the
+    /// service's shutdown opens nothing: a transport opened then would
+    /// have no shutdown left to close it.
+    retired: AtomicBool,
     /// `true` while a recovery is owed: from a wire failure the
     /// supervisor hears, or a `ServiceLifetime` 1→0 whose stop did not
     /// land, until a recovery is advertised or the lifecycle ends.
@@ -422,6 +429,7 @@ impl<C: Codec> SharedTransport<C> {
             count: AtomicU32::new(0),
             available: AtomicBool::new(false),
             service_lifetime: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             reconnecting: AtomicBool::new(false),
             slot: Mutex::new(None),
             acquire_lock: Mutex::new(()),
@@ -608,14 +616,28 @@ impl<C: Codec> SharedTransport<C> {
     /// refuses a session's requests, so a `Connected = true` that
     /// succeeds is one that `Connected` reads back as true.
     ///
+    /// After a [`shutdown`](Self::shutdown) it opens nothing, whether or
+    /// not a start had published. A caller that runs it in a task of its
+    /// own, so that a client hanging up does not drop the start, can
+    /// reach the lock after the service's shutdown has taken and released
+    /// it; a start then would open a transport no shutdown is left to
+    /// close. Whichever of the two takes the lock first, the transport
+    /// ends closed.
+    ///
     /// # Errors
     ///
     /// The start's own [`SessionError`] when it fails, the transport
-    /// staying unstarted for the next connect, and
+    /// staying unstarted for the next connect;
     /// [`TransportError::Reconnecting`] while the supervisor recovers
-    /// the link.
+    /// the link; and the I/O error "transport has been shut down" after
+    /// a shutdown.
     pub async fn start_at_connect(self: &Arc<Self>) -> Result<(), SessionError<C::Error>> {
         let _guard = self.acquire_lock.lock().await;
+        if self.retired.load(Ordering::SeqCst) {
+            return Err(SessionError::Transport(TransportError::Io(
+                io::Error::other("transport has been shut down"),
+            )));
+        }
         if !self.service_lifetime.load(Ordering::SeqCst) {
             return self.start_locked().await;
         }
@@ -658,6 +680,7 @@ impl<C: Codec> SharedTransport<C> {
             // there is no window where a supervisor exists unowned.
             self.spawn_supervisor().await;
             self.service_lifetime.store(true, Ordering::SeqCst);
+            self.retired.store(false, Ordering::SeqCst);
             return Ok(());
         }
 
@@ -764,6 +787,7 @@ impl<C: Codec> SharedTransport<C> {
         self.available.store(true, Ordering::SeqCst);
         self.reconnecting.store(false, Ordering::SeqCst);
         self.service_lifetime.store(true, Ordering::SeqCst);
+        self.retired.store(false, Ordering::SeqCst);
         self.serving.notify_waiters();
 
         if let Some((fut, cancel)) = while_open_pending {
@@ -1898,9 +1922,13 @@ impl<C: Codec> SharedTransport<C> {
     /// device that owns the session, and the driver's serve future
     /// drops all three before this is called.
     ///
-    /// No-op in `LazyAcquire` mode (returns `Ok(())` immediately).
+    /// Sends nothing and closes nothing in `LazyAcquire` mode, where it
+    /// only retires the transport, as it does in either mode: a later
+    /// [`start_at_connect`](Self::start_at_connect) refuses, so a
+    /// connect's start that comes after the shutdown opens nothing.
     /// After a `shutdown()` the slot is empty and `acquire` refuses; a
-    /// fresh [`start`](Self::start) cold-starts the transport.
+    /// fresh [`start`](Self::start) cold-starts the transport and lifts
+    /// the retirement.
     ///
     /// # Errors
     ///
@@ -1915,6 +1943,7 @@ impl<C: Codec> SharedTransport<C> {
     /// [`FrameTransport`](crate::FrameTransport).
     pub async fn shutdown(&self) -> Result<(), TransportError> {
         let _guard = self.acquire_lock.lock().await;
+        self.retired.store(true, Ordering::SeqCst);
 
         if !self.service_lifetime.load(Ordering::SeqCst) {
             return Ok(());

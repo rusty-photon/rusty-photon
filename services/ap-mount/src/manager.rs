@@ -1275,6 +1275,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_a_connect_after_the_services_shutdown_opens_nothing() {
+        let sim = unreachable(MountSeed::Moving);
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(&sim, &dir);
+        m.start().await;
+        m.transport().shutdown().await.unwrap();
+        sim.apply(&StatePatch {
+            link: Some(crate::simulator::state::Link::Up),
+            ..StatePatch::default()
+        });
+
+        let err = m.ensure_serving().await.unwrap_err();
+
+        assert!(
+            matches!(err, ApMountError::ControllerUnavailable { .. }),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("shut down"), "{err}");
+        assert!(frames(&sim).is_empty(), "{:?}", frames(&sim));
+        assert!(!m.transport().is_available());
+    }
+
+    #[tokio::test]
     async fn test_a_connect_dropped_mid_start_does_not_drop_the_start() {
         let sim = unreachable(MountSeed::Moving);
         let dir = tempfile::tempdir().unwrap();

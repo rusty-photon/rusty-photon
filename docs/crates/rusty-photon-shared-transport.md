@@ -183,10 +183,11 @@ as in a driver's unit tests. The conduit follows the clients.
 - The last release marks the transport unavailable, cancels the poll
   task, runs `on_last_disconnect`, closes the conduit and empties the
   slot.
-- `shutdown()` does nothing and `Hooks::shutdown` never runs. There is
-  no supervisor: a conduit that fails stays in the slot, its requests
-  failing, until every session is released and the next 0→1 opens a
-  fresh one.
+- `shutdown()` closes nothing and `Hooks::shutdown` never runs; it
+  only retires the transport, as it does in either mode, so a later
+  `start_at_connect()` opens nothing. There is no supervisor: a conduit
+  that fails stays in the slot, its requests failing, until every
+  session is released and the next 0→1 opens a fresh one.
 
 **`ServiceLifetime`** is what `start()` opts into: the conduit opens at
 `start()` and closes at `shutdown()`, whatever the clients do. The
@@ -206,7 +207,14 @@ a lost link is the supervisor's to recover, not the next client's.
 - `start_at_connect()` runs that cold start under the same lock when
   no start has published, does nothing on a transport that has started,
   and answers `TransportError::Reconnecting` while the supervisor
-  recovers it ([The device side](#the-device-side)).
+  recovers it ([The device side](#the-device-side)). After a
+  `shutdown()` it opens nothing and answers "transport has been shut
+  down", whether or not a start had published. `ap-mount` runs it in a
+  task of its own, so a client that hangs up does not drop the start,
+  and that task can take the lock after the service's shutdown has
+  taken and released it. Opened then, a transport would have no
+  shutdown left to close it. Whichever of the two takes the lock first,
+  the transport ends closed.
 - `start()` on a transport a client has already opened lazily promotes
   it in place: it spawns the supervisor, then sets the mode, with no
   I/O and no assertion, since a client may be driving the device. On a
@@ -226,7 +234,9 @@ a lost link is the supervisor's to recover, not the next client's.
   it, then empties the slot and closes what its cell holds at that
   moment. It clears the reconnecting flag, writes off the safety debt
   and resets the cadence clock. The mode stays set, so a later
-  `acquire` refuses and a later `start()` cold-starts.
+  `acquire` refuses and a later `start()` cold-starts, and the
+  transport is retired, so a later `start_at_connect()` refuses; a
+  `start()` that publishes lifts the retirement.
 
 `shutdown()` does not close live sessions; their requests fail from
 then on. It assumes the HTTP server has stopped and drained, as every
@@ -1170,7 +1180,7 @@ on a paused clock, as the retry ladder is.
 | `rollback.rs` | A failed 0→1 — the factory, the handshake, a panic in the handshake, a panicking poll constructor — leaves the refcount at zero, and the next acquire opens again |
 | `idempotent.rs` | Sequential acquires share one open; a reacquire handshakes again; the `Drop` release; availability by phase |
 | `while_open.rs` | The poll task's lifetime in `LazyAcquire`; the abort of one that ignores cancellation |
-| `lifecycle.rs` | `start` and `shutdown`, the startup gate's two failures, promotion, the `ServiceLifetime` release, releasing the port with sessions alive, panicking hooks, the quiesce before a cold open, tolerated probes; the cold-start hook after the no-client assertion and before the publish, its two failures, the debt it leaves alone, and the paths that never run it: promotion, `acquire`, the lazy 0→1, a reconnect, a release and `shutdown()` |
+| `lifecycle.rs` | `start` and `shutdown`, `start_at_connect` (a start after a failed one, a refusal while reconnecting, two connects racing, the retirement a shutdown leaves in either order), the startup gate's two failures, promotion, the `ServiceLifetime` release, releasing the port with sessions alive, panicking hooks, the quiesce before a cold open, tolerated probes; the cold-start hook after the no-client assertion and before the publish, its two failures, the debt it leaves alone, and the paths that never run it: promotion, `acquire`, the lazy 0→1, a reconnect, a release and `shutdown()` |
 | `reconnect.rs` | The supervisor and `reconnect_now`: the cell swap, `Reconnecting`, recovery by signal and by tick, close-before-open, the no-client replay, the debt across reconnects and lazy opens, refused stops, the cadence floor, panics mid-attempt |
 | `serving.rs` | `is_serving()` from a start through a failed and a successful reconnect to `shutdown()`; a wait for the transport to serve that ends at once, at a cold start, at a lazy open and at the supervisor's recovery, each after a window where it must not end |
 | `tcp.rs` | `open_tcp_stream` and the stream transport against a local listener: `TCP_NODELAY` on what it returns, a refused connect as `Open`, a reset and an EOF waking the supervisor, a fresh connection after each, and a silence-bounded exchange and the filler on a live socket |
