@@ -6858,7 +6858,7 @@ Different imaging types use different orchestrators:
 | Workflow | Shape | Ships as |
 |----------|-------|----------|
 | deep-sky | slew → center → focus → guide → capture loop, with dithering, refocus triggers, meridian flips, planner-driven target switching | `session-runner` document `deep_sky.json`; its guiding and dithering steps run when its `guide` and `dither_every` parameters ask for them |
-| calibrator-flats | read cover state → close cover → calibrator on → per-filter: find exposure time iteratively (halving panel brightness while pinned over-bright) → capture N flats → calibrator off → restore the cover's initial state | the `calibrator-flats` **tool provider**: `train_flats` learns the timing per train and filter into its store, and a night document (or an operator) takes flats with one `take_flats` call and a `train_id` through `rp`'s catalog |
+| calibrator-flats | read cover state → close cover → calibrator on → per-filter: find exposure time iteratively (halving panel brightness while pinned over-bright) → capture N flats → calibrator off → restore the cover's initial state | the `calibrator-flats` **tool provider**: `train_flats` learns the timing per train, filter, binning and camera settings into its store, and a night document (or an operator) takes flats with one `take_flats` call per binning and set of settings its lights used, through `rp`'s catalog |
 | sky-flat | point at the zenith → per-filter during twilight: capture with per-frame exposure adaptation against the changing sky | `session-runner` document `sky_flat.json` |
 | planetary | slew → focus → high-fps capture, no guiding or plate solving | not yet built |
 

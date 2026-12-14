@@ -37,6 +37,13 @@
         "args": { "camera_id": { "$expr": "session.camera_id" } }
       },
       {
+        "id": "readout-modes-unread-guard",
+        "if": "result.readout_mode != null && result.readout_modes == null",
+        "then": [
+          { "fail": { "message": "'the camera is in a readout mode, but rp could not read its readout modes when it connected — reconnect the camera'" } }
+        ]
+      },
+      {
         "id": "readout-mode-named-guard",
         "if": "params.readout_mode == null && result.readout_modes != null",
         "then": [

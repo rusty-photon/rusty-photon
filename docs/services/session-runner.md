@@ -1920,9 +1920,10 @@ after it, until the config's `params` match the new document; the
 refuses.
 
 Panel flats are deliberately *not* a shipped document: a night
-document takes flats with one `take_flats` call and a `train_id`,
-because the exposure time and panel brightness that hit the target are
-learned once and kept per train and filter in the provider's store —
+document takes flats with one `take_flats` call per binning and set of
+camera settings its lights used, because the exposure time and panel
+brightness that hit the target are learned once and kept per train,
+filter, binning and settings in the provider's store —
 state a document cannot carry across nights. The tool contracts are in
 [`calibrator-flats.md`](calibrator-flats.md).
 
@@ -2729,8 +2730,10 @@ document lives in `workflows/sky_flat.json`; the load-bearing decisions:
   such property, and `rp` then leaves it alone. A run whose setting is
   `null` for a property `get_camera_info` reports the camera has, or
   named for one it reports the camera lacks, fails at its start, before
-  anything moves; a readout mode the camera does not list is refused by
-  `rp` at the first capture. A run names them rather
+  anything moves, and so does a run on a camera that reports a readout
+  mode whose list `rp` could not read when it connected; a readout mode
+  the camera does not list is refused by `rp` at the first capture (the
+  expression language has no list membership). A run names them rather
   than inheriting what the camera was left at, since after a night of
   goals in several modes the camera is in whichever the last goal named;
   a night whose lights used several settings runs the document once for

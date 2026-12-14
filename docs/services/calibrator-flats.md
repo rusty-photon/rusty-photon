@@ -5,14 +5,16 @@
 `calibrator-flats` is a tool provider ([rp.md § Plugin-Provided
 Tools](rp.md#plugin-provided-tools)) that owns one thing neither `rp`
 nor a `session-runner` document can hold: **the exposure time and panel
-brightness that produce a 50 % flat for each optical train and filter**,
-learned once at dusk and reused every night after. It serves three tools
+brightness that produce a 50 % flat for each optical train, filter,
+binning and set of camera settings**, learned once at dusk and reused
+every night after. It serves three tools
 through `rp`'s catalog — `train_flats`, `take_flats`,
 `get_flat_training` — backed by a [redb](https://crates.io/crates/redb)
 store keyed by train, filter, binning and camera settings (readout mode,
 gain, offset), and drives the rig by calling `rp`'s
 own primitive tools as an MCP client. A night document takes flats with
-one `take_flats` call, a `train_id` and its night's
+one `take_flats` call per binning and set of settings its lights used,
+naming the `train_id`, those settings and its night's
 [train lease](#the-train-lease).
 
 The service has no run surface of its own: MCP is the only way in, and
@@ -147,7 +149,8 @@ On a train with a filter wheel, `filters` defaults to every name the
 wheel reports, in position order; a name the wheel does not have is an
 error naming it and listing what the wheel has. On a filterless train
 (a one-shot-color camera), `filters` must be absent — passing it is an
-error — and the single capture group stores under the train id alone.
+error — and the single capture group's records leave the key's filter
+part empty ([Store](#store)).
 
 ### Binning and camera settings
 
@@ -176,6 +179,11 @@ says the camera has no such property. Each is checked against
 - A value for a camera without the property is an error naming it.
 - A `readout_mode` the camera does not list is an error naming the
   camera's modes, matched exactly as `capture` matches it.
+- A camera that reports a readout mode while its list is unknown —
+  `rp` could not read `ReadoutModes` when it connected — is refused
+  whatever the call names: neither a name nor `null` would say what its
+  flats are taken at, and reconnecting the camera reads the list
+  again.
 
 The binning is checked by `rp` when it captures: a binning the camera
 cannot do fails the run at its first capture, after cleanup, with
@@ -419,6 +427,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | A wheel with no configured names, or an empty `filters` list | `the filter wheel 'main-fw' of train 'x' has no configured filters` / `filters must name at least one filter` |
 | `count` of 0 | `count must be at least 1` |
 | A setting `null` for a property the camera has, named for one it lacks, or a readout mode it does not list ([Binning and camera settings](#binning-and-camera-settings)) | `camera 'main-cam' has a Gain; name the gain its flats are taken at` / `camera 'main-cam' has readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT); name the readout mode its flats are taken at` / `camera 'main-cam' has no Offset; pass offset null` / `readout mode 'High Gain' is not one of camera 'main-cam''s readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT)`; nothing has moved |
+| A camera in a readout mode whose list `rp` could not read | `camera 'main-cam' is in a readout mode, but rp could not read its readout modes when it connected; reconnect the camera`; nothing has moved |
 | `take_flats` on untrained or stale filters | `train 'x' is not ready for take_flats at 1x1, readout mode High Gain Mode 16BIT, gain 30, offset 10: Luminance untrained; Red stale (max_adu changed from 65535 to 4095) — run train_flats first` |
 | A record whose `max_adu` differs once the run's first flat has switched the camera into its readout mode | `train 'x' is not ready for take_flats at …: Red stale (max_adu changed from 65535 to 255) — run train_flats first; the flat taken before the camera's max_adu could be read in the call's readout mode, <image_path>, is not a valid flat`, after cleanup |
 | Another workflow's lease holds a device of the train when the run takes its own ([The train lease](#the-train-lease)) | `rp`'s refusal, naming that lease; nothing has moved |
@@ -555,10 +564,10 @@ open a file written by a newer build.
   can be built before anything moves.
 - **Record.** `train_id`, `filter` (or null), `duration`, `brightness`
   (the ladder level the search settled on), `median_adu`, `bin_x`,
-  `bin_y` (the binning the search captured at), `max_adu`, `gain`,
-  `offset` (null when the driver has none), `readout_mode` (the name of
-  the camera's readout mode, `get_camera_info`'s `readout_mode_name`;
-  null when `rp` reports none), `camera_id`, `trained_at` (RFC 3339,
+  `bin_y` (the binning the search captured at), `readout_mode`, `gain`,
+  `offset` (the call's settings, which the probes were taken at; each
+  null for a property the camera lacks), `max_adu` (the camera's, read
+  after the run's first probe), `camera_id`, `trained_at` (RFC 3339,
   UTC).
 - **Writes.** A converged search overwrites the record for the same
   train, filter, binning and settings; an unconverged search writes

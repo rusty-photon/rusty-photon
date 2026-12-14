@@ -71,6 +71,10 @@ pub struct CameraInfo {
     /// which shifts when a camera SDK lists a mode more or less.
     #[serde(default)]
     pub readout_mode_name: Option<String>,
+    /// The index of the camera's current readout mode; `None` for a
+    /// camera without readout modes.
+    #[serde(default)]
+    pub readout_mode: Option<u32>,
     /// The names of the camera's readout modes; `None` for a camera
     /// without them.
     #[serde(default)]
@@ -299,6 +303,15 @@ impl TrainContext {
             .readout_modes
             .as_deref()
             .filter(|modes| !modes.is_empty());
+        // A camera in a readout mode whose list rp could not read at
+        // connect has modes the run cannot name: neither a name nor a
+        // null would say what its flats are taken at.
+        if modes.is_none() && self.camera.readout_mode.is_some() {
+            return refuse(format!(
+                "camera '{camera}' is in a readout mode, but rp could not read its readout modes \
+                 when it connected; reconnect the camera"
+            ));
+        }
         match (modes, settings.readout_mode.as_deref()) {
             (None, Some(_)) => {
                 return refuse(format!(
@@ -1347,6 +1360,7 @@ mod tests {
             gain: Some(100),
             offset: Some(10),
             readout_mode_name: Some(MODE.into()),
+            readout_mode: Some(0),
             readout_modes: Some(vec![MODE.into(), HIGH_GAIN.into()]),
         }
     }
@@ -1356,6 +1370,7 @@ mod tests {
         CameraInfo {
             max_adu: 255,
             readout_mode_name: Some(HIGH_GAIN.into()),
+            readout_mode: Some(1),
             ..camera()
         }
     }
@@ -2167,6 +2182,7 @@ mod tests {
             gain: None,
             offset: None,
             readout_mode_name: None,
+            readout_mode: None,
             readout_modes: None,
             ..camera()
         })
@@ -2178,6 +2194,24 @@ mod tests {
             offset: None,
         })
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_camera_in_a_readout_mode_whose_list_rp_could_not_read_is_refused() {
+        let ctx = resolved(CameraInfo {
+            readout_mode_name: None,
+            readout_modes: None,
+            ..camera()
+        })
+        .await;
+        let unnamed = CaptureSettings {
+            readout_mode: None,
+            ..settings()
+        };
+        assert_eq!(
+            ctx.check_settings(&unnamed).unwrap_err().tool_message(),
+            "camera 'main-cam' is in a readout mode, but rp could not read its readout modes when it connected; reconnect the camera"
+        );
     }
 
     #[tokio::test]
@@ -2208,6 +2242,7 @@ mod tests {
             gain: None,
             offset: None,
             readout_mode_name: None,
+            readout_mode: None,
             readout_modes: None,
             ..camera()
         })

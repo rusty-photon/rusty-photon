@@ -2911,6 +2911,30 @@ async fn test_golden_sky_flat_fails_before_anything_moves_on_a_readout_mode_name
 }
 
 #[tokio::test]
+async fn test_golden_sky_flat_fails_before_anything_moves_on_a_camera_whose_readout_modes_rp_could_not_read(
+) {
+    let (outcome, tools) = run_sky_flat_against_camera(
+        json!({ "readout_mode": 1, "readout_modes": null }),
+        json!({ "readout_mode": null }),
+    )
+    .await;
+
+    let error = failure(outcome);
+    assert!(
+        error
+            .message
+            .contains("rp could not read its readout modes when it connected"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_train_info", "get_camera_info"],
+        "no cover, unpark or slew"
+    );
+}
+
+#[tokio::test]
 async fn test_golden_sky_flat_null_settings_pass_for_a_camera_without_the_properties() {
     let (outcome, tools) = run_sky_flat_against_camera(
         json!({ "readout_modes": null, "gain": null, "offset": null }),
