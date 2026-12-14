@@ -20,7 +20,9 @@ Feature: Mount tools
 
   get_park_state reports park_matches_power_up_pose: the driver's answer
   to its read-only ParkMatchesPowerUpPose Action when SupportedActions
-  lists it, else the mount entry's power_cut_keeps_pose, else null.
+  lists it, else the mount entry's power_cut_keeps_pose, else null. A
+  driver whose SupportedActions read fails offers no Action rp can call,
+  so it is answered for the same way, and the park state still reads.
 
   Scenario: A mount whose driver offers no pose check reads null without the operator's word
     Given a running Alpaca simulator
@@ -37,6 +39,18 @@ Feature: Mount tools
     And an MCP client connected to rp
     When the MCP client calls "get_park_state"
     Then the tool call should succeed
+    And the tool result at "/park_matches_power_up_pose" should be the JSON true
+
+  Scenario: A parked mount whose driver cannot answer SupportedActions still reports its park state
+    Given a stub Alpaca service hosting a parked mount whose driver cannot answer SupportedActions
+    And the mount entry sets power_cut_keeps_pose to true
+    And rp is running with a mount on the stub service
+    And an MCP client connected to rp
+    When the MCP client calls "get_park_state"
+    Then the tool call should succeed
+    And the tool result at "/at_park" should be the JSON true
+    And the tool result at "/can_park" should be the JSON true
+    And the tool result at "/can_unpark" should be the JSON true
     And the tool result at "/park_matches_power_up_pose" should be the JSON true
 
   Scenario: Tool catalog includes Mount tools
