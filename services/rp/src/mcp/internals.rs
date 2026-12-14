@@ -731,14 +731,29 @@ enum SensorReading {
     /// that cannot report its temperature: there is no sensor.
     NoSensor,
     /// Any other failure: the camera has a sensor, or may have one, and
-    /// the read did not reach it or it could not report a value.
+    /// the read did not reach it or it could not report a value, or it
+    /// answered a temperature no sensor can have.
     Failed,
 }
+
+/// The temperatures, in °C, a camera sensor can report: none reads below
+/// absolute zero, and no working sensor reaches 100 °C. A reading outside
+/// them, or one that is not a number, is a failed read, so it never names
+/// a frame (rp.md § Capture Tool Details, *Sensor temperature*).
+const REPORTABLE_TEMPERATURE_C: std::ops::RangeInclusive<f64> = -273.15..=100.0;
 
 impl SensorReading {
     fn from_read(read: ascom_alpaca::ASCOMResult<f64>, camera_id: &str) -> Self {
         match read {
-            Ok(celsius) => Self::Celsius(celsius),
+            Ok(celsius) if REPORTABLE_TEMPERATURE_C.contains(&celsius) => Self::Celsius(celsius),
+            Ok(celsius) => {
+                debug!(
+                    camera_id,
+                    celsius,
+                    "sensor temperature reading is one no sensor can have; the frame omits it, and a filename naming {{sensor_temp}} fails"
+                );
+                Self::Failed
+            }
             Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => Self::NoSensor,
             Err(e) => {
                 debug!(
@@ -3166,7 +3181,7 @@ impl McpHandler {
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
-            reason = "sensor temperatures are tens of degrees; `as` saturates at the i32 rails and the value only feeds a filename field"
+            reason = "a reading lies in REPORTABLE_TEMPERATURE_C, so its rounded value converts to i32 exactly"
         )]
         let sensor_temp = match ctx.sensor_temperature {
             SensorReading::Celsius(t) => {
@@ -4905,5 +4920,26 @@ mod tests {
             finished_spawned_read(Some(SpawnedRead(read)), "mount").await,
             Some(pointing)
         );
+    }
+
+    #[test]
+    fn a_temperature_from_absolute_zero_to_100_c_is_a_reading() {
+        for celsius in [-273.15, -10.4, 0.0, 100.0] {
+            assert_eq!(
+                SensorReading::from_read(Ok(celsius), "cam"),
+                SensorReading::Celsius(celsius)
+            );
+        }
+    }
+
+    #[test]
+    fn a_temperature_no_sensor_can_have_is_a_failed_read() {
+        for celsius in [-273.16, 100.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                SensorReading::from_read(Ok(celsius), "cam"),
+                SensorReading::Failed,
+                "{celsius}"
+            );
+        }
     }
 }

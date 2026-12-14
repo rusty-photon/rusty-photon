@@ -3136,6 +3136,57 @@ async fn a_failed_temperature_read_fails_a_capture_whose_filename_names_sensor_t
     );
 }
 
+/// Readings a driver can answer as a success that no sensor can have:
+/// not a number, infinite, or the −5005.8 °C a wedged QHY178M's SDK
+/// reported (qhy-camera.md K2).
+const TEMPERATURES_NO_SENSOR_CAN_HAVE: [f64; 4] =
+    [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5005.8];
+
+#[tokio::test]
+async fn a_temperature_no_sensor_can_have_fails_a_capture_whose_filename_names_sensor_temp() {
+    for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
+        let cam = MockCamera {
+            ccd_temperature: Some(reading),
+            ..Default::default()
+        };
+        let (outcome, _tmp) = templated_dark(cam).await;
+
+        assert_eq!(
+            outcome.unwrap_err(),
+            "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}",
+            "{reading}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn capture_omits_a_temperature_no_sensor_can_have_from_its_sidecar_and_header() {
+    for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
+        let cam = MockCamera {
+            ccd_temperature: Some(reading),
+            ..Default::default()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let doc = capture_into(
+            temp.path(),
+            camera_registry(Arc::new(cam)),
+            crate::equipment::trains::TrainModel::default(),
+        )
+        .await;
+
+        // Absent, not `null`: read the sidecar as written.
+        let sidecar = persistence::ExposureDocument::sidecar_path_for(&doc.file_path).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(sidecar).unwrap()).unwrap();
+        assert_eq!(json.get("sensor_temperature_c"), None, "{reading}");
+        assert_eq!(
+            fits_header_card(&doc.file_path, "CCD-TEMP"),
+            None,
+            "{reading}"
+        );
+    }
+}
+
 // -----------------------------------------------------------------------
 // Train addressing — capture / set_filter / center_on_target
 // -----------------------------------------------------------------------
