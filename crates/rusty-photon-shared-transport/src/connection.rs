@@ -16,10 +16,12 @@
 //! fires once per `TransportError` `request` observes *on the wire*.
 //! The reconnect supervisor listens on this notify to react to
 //! mid-stream transport loss. Two kinds of failure deliberately do not
-//! fire it: codec errors and skip-budget exhaustion, which are
-//! protocol mismatches a reconnect cannot fix, and a request that
-//! found the conduit already closed, which is where teardown leaves
-//! things and not something to recover from. Of those, only the
+//! fire it: codec errors and skip-budget exhaustion, where the device
+//! answered and a reopened conduit would have nothing to restore (a
+//! frame such a reply leaves on the line is dropped by the next
+//! exchange's discard, [`Codec::discard_before_send`]), and a request
+//! that found the conduit already closed, which is where teardown
+//! leaves things and not something to recover from. Of those, only the
 //! closed-conduit case counts toward [`Connection::wire_failures`]:
 //! that counter is about requests that never reached the device, and a
 //! codec error or an exhausted skip budget means one did reach it and
@@ -36,13 +38,15 @@
 //! the server drops its handler, a poll task is aborted — and the
 //! protocols here carry no tag a later reader could use to recognise a
 //! reply that was left unread. Were the exchange dropped with its
-//! caller, its reply would answer the next request on the conduit, and
-//! every reply after it would be one exchange late until a read timed
-//! out or the conduit was reopened. Finishing the exchange keeps each
-//! reply with the request that sent it, and keeps the device to one
-//! command outstanding at a time. The cost is that the next request
-//! waits for it: one round trip, or one read timeout if the reply never
-//! comes — the same wait it has behind any request still in flight.
+//! caller, its reply could still be on its way when the next request
+//! went out, past that request's discard
+//! ([`Codec::discard_before_send`]), and would answer it, leaving that
+//! request's own reply to the request after. Finishing the exchange
+//! keeps each reply with the request that sent it, and keeps the
+//! device to one command outstanding at a time. The cost is that the
+//! next request waits for it: one round trip, or one read timeout if
+//! the reply never comes — the same wait it has behind any request
+//! still in flight.
 //!
 //! A request that has not yet taken the lock sends nothing when its
 //! caller goes away.
@@ -364,16 +368,21 @@ impl<C: Codec> Connection<C> {
     /// carries the `rtt` since the command frame went out. Disabled by
     /// default — enable per-target with
     /// `RUST_LOG=rusty_photon_shared_transport=trace` (or a finer
-    /// filter) when debugging.
+    /// filter) when debugging. A reply that fails the request, because
+    /// it does not decode or is the last of the frames that do not
+    /// match, is also a `debug!` event with its bytes, so the frame
+    /// behind a codec error or an exhausted skip budget can be read
+    /// without wire tracing.
     ///
     /// # Security
     ///
     /// `Connection<C>` is generic over the codec; the trace events
     /// log raw wire bytes verbatim and **cannot redact
     /// protocol-specific sensitive content** (the layer doesn't know
-    /// what the bytes mean). So does the `debug!` event for a frame
-    /// skipped because it does not decode, for a codec that asks for
-    /// that skip. Operators enabling trace logging on a
+    /// what the bytes mean). So do the `debug!` events for a reply
+    /// that fails the request and for a frame skipped because it does
+    /// not decode, for a codec that asks for that skip. Operators
+    /// enabling debug or trace logging on a
     /// service whose codec carries credentials, PII, or other secrets
     /// own that disclosure. The `DisplayWire` formatter does escape
     /// non-printable bytes (so log-tail control sequences can't
@@ -479,11 +488,12 @@ impl<C: Codec> Exchange<C> {
         // request still queueing for the wire, or by one that gave up
         // while it queued.
         let bytes = codec.encode(&cmd);
-        // A device that speaks unasked may have left a frame in the
-        // input buffer; for a command whose reply that frame could pass
-        // for, the codec asks for it to be dropped first. A discard that
-        // fails is a conduit that cannot be read, which is what a failed
-        // read would have said a moment later.
+        // Nothing waiting before the frame goes out is its reply: it is a
+        // frame the device sent unasked, or one an earlier exchange left
+        // on the line. The codec asks for it to be dropped first, as it
+        // does by default for every command. A discard that fails is a
+        // conduit that cannot be read, which is what a failed read would
+        // have said a moment later.
         if codec.discard_before_send(&cmd) {
             if let Err(e) = transport.discard_input().await {
                 failures.signal_reconnect();
@@ -608,10 +618,26 @@ async fn read_answer<C: Codec>(
                 );
                 continue;
             }
-            Err(e) => return Err(SessionError::Codec(e)),
+            Err(e) => {
+                debug!(
+                    error = %e,
+                    len = bytes.len(),
+                    bytes = %DisplayWire(bytes),
+                    "a reply that does not decode fails the request"
+                );
+                return Err(SessionError::Codec(e));
+            }
         };
         if codec.matches(cmd, &resp) {
             return Ok((resp, timing));
+        }
+        if skipped == budget {
+            debug!(
+                skipped,
+                len = bytes.len(),
+                bytes = %DisplayWire(bytes),
+                "a reply that does not match fails the request"
+            );
         }
     }
     Err(SessionError::SkipExhausted(budget.saturating_add(1)))
@@ -1079,9 +1105,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_codec_never_asks_for_a_discard() {
-        // A codec that does not override the hook never has the input
-        // discarded: the default answers false for every command.
+    async fn the_default_codec_asks_for_a_discard_before_every_command() {
         let journal = Arc::new(Journal::default());
         let conn = Connection::new(
             Box::new(JournalledEcho {
@@ -1091,9 +1115,128 @@ mod tests {
             StubCodec::<true>,
         );
 
+        conn.request(b"identify".to_vec()).await.unwrap();
         conn.request(b"poll".to_vec()).await.unwrap();
 
-        assert_eq!(*journal.0.lock().unwrap(), ["send:poll"]);
+        assert_eq!(
+            *journal.0.lock().unwrap(),
+            ["discard", "send:identify", "discard", "send:poll"]
+        );
+    }
+
+    /// Fails to decode a frame that starts with `garbled`, and takes a
+    /// reply as the answer to a command when it starts with the command's
+    /// letter in upper case: `A:` answers `a`. Keeps the default discard.
+    #[derive(Clone)]
+    struct Lettered;
+
+    impl Codec for Lettered {
+        type Command = u8;
+        type Response = Vec<u8>;
+        type Error = StubCodecError;
+
+        fn encode(&self, cmd: &Self::Command) -> Vec<u8> {
+            vec![*cmd, b'\n']
+        }
+
+        fn decode(&self, bytes: &[u8]) -> Result<Self::Response, Self::Error> {
+            if bytes.starts_with(b"garbled") {
+                Err(StubCodecError)
+            } else {
+                Ok(bytes.to_vec())
+            }
+        }
+
+        fn matches(&self, cmd: &Self::Command, resp: &Self::Response) -> bool {
+            resp.first() == Some(&cmd.to_ascii_uppercase())
+        }
+    }
+
+    /// [`Lettered`], keeping whatever waits on the line before a send.
+    #[derive(Clone)]
+    struct LetteredKeepsInput;
+
+    impl Codec for LetteredKeepsInput {
+        type Command = u8;
+        type Response = Vec<u8>;
+        type Error = StubCodecError;
+
+        fn encode(&self, cmd: &Self::Command) -> Vec<u8> {
+            Lettered.encode(cmd)
+        }
+
+        fn decode(&self, bytes: &[u8]) -> Result<Self::Response, Self::Error> {
+            Lettered.decode(bytes)
+        }
+
+        fn matches(&self, cmd: &Self::Command, resp: &Self::Response) -> bool {
+            Lettered.matches(cmd, resp)
+        }
+
+        fn discard_before_send(&self, _cmd: &Self::Command) -> bool {
+            false
+        }
+    }
+
+    /// A `\n`-framed stream whose device answers each command line with
+    /// the next of `replies`, each written in one piece, so that a reply
+    /// of two frames reaches the host's buffer whole.
+    fn answering(replies: Vec<&'static [u8]>) -> Box<dyn FrameTransport> {
+        let (server, client) = tokio::io::duplex(256);
+        tokio::spawn(async move {
+            let mut server = tokio::io::BufReader::new(server);
+            let mut line = Vec::new();
+            for reply in replies {
+                line.clear();
+                match tokio::io::AsyncBufReadExt::read_until(&mut server, b'\n', &mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                tokio::io::AsyncWriteExt::write_all(server.get_mut(), reply)
+                    .await
+                    .unwrap();
+            }
+        });
+        Box::new(crate::SerialFrameTransport::new(client, b'\n', 64))
+    }
+
+    /// The device answers `a` with a garbled frame and then a second,
+    /// stale one, before answering `b` and `a` in step.
+    const ONE_REPLY_AS_TWO_FRAMES: [&[u8]; 3] = [b"garbled\nA:stale\n", b"B:ok\n", b"A:ok\n"];
+
+    #[tokio::test]
+    async fn a_frame_a_failed_exchange_leaves_on_the_line_does_not_answer_the_next_request() {
+        let conn = Connection::new(answering(ONE_REPLY_AS_TWO_FRAMES.to_vec()), Lettered);
+
+        let err = conn.request(b'a').await.unwrap_err();
+        assert!(matches!(err, SessionError::Codec(_)), "got {err:?}");
+
+        assert_eq!(conn.request(b'b').await.unwrap(), b"B:ok\n");
+        assert_eq!(conn.request(b'a').await.unwrap(), b"A:ok\n");
+    }
+
+    #[tokio::test]
+    async fn a_codec_that_keeps_its_input_has_a_left_frame_answer_the_next_request() {
+        // What the discard prevents: the stale frame answers `b`, which
+        // fails it, and leaves `b`'s own reply to answer the `a` after.
+        let conn = Connection::new(
+            answering(ONE_REPLY_AS_TWO_FRAMES.to_vec()),
+            LetteredKeepsInput,
+        );
+
+        let err = conn.request(b'a').await.unwrap_err();
+        assert!(matches!(err, SessionError::Codec(_)), "got {err:?}");
+
+        let err = conn.request(b'b').await.unwrap_err();
+        assert!(
+            matches!(err, SessionError::SkipExhausted(1)),
+            "the stale `A:` frame read as `b`'s reply, got {err:?}"
+        );
+        let err = conn.request(b'a').await.unwrap_err();
+        assert!(
+            matches!(err, SessionError::SkipExhausted(1)),
+            "`b`'s reply read as `a`'s, got {err:?}"
+        );
     }
 
     /// Fails the discard, as a conduit that has gone away would.

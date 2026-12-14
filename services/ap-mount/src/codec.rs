@@ -3,11 +3,12 @@
 //! Each command's shape is the protocol crate's, mapped onto the
 //! transport's reply spec; `:MS#` is the one command whose silence
 //! answers, bounded by `transport.goto_silence` and settled for
-//! `transport.goto_settle`. The codec asks for the input discard before
-//! every command, since the controller sends nothing unasked and anything
-//! waiting is a late reply or a stray byte, and writes each command with
-//! the controller's buffer-clear `#` ahead of it, so a command a dropped
-//! link cut short is never read as the start of the next.
+//! `transport.goto_settle`. The codec keeps the shared transport's input
+//! discard before every command, since the controller sends nothing
+//! unasked and anything waiting is a late reply or a stray byte, and
+//! writes each command with the controller's buffer-clear `#` ahead of
+//! it, so a command a dropped link cut short is never read as the start
+//! of the next.
 
 use std::time::Duration;
 
@@ -91,10 +92,6 @@ impl Codec for GtoCodec {
 
     fn decode(&self, _bytes: &[u8]) -> Result<Reply, GtoError> {
         Err(GtoError::NoCommand)
-    }
-
-    fn discard_before_send(&self, _cmd: &Command) -> bool {
-        true
     }
 
     fn reply(&self, cmd: &Command) -> ReplySpec {

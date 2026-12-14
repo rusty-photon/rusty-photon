@@ -553,6 +553,8 @@ its first start.
 | `P#` answers `PPBA_OK` | The start fails, at boot or at a connect, with a message naming `ppba-driver` as the right service, which a connect's `NOT_CONNECTED` carries. The prefix check is the model guard. |
 | `PA` token count != 21 | `InvalidResponse` naming the count; cache untouched. |
 | Any field unparseable | `ParseError` naming the wire field; cache untouched. |
+| A reply that does not match its request (a set's echo for another command, a frame of another kind) | A communication error, `device returned non-matching response`; cache untouched. |
+| Any of the three rows above, followed by the next request | The next request reads its own reply: the shared transport discards whatever waits on the line before each command goes out, so a frame a garbled reply left behind never answers it ([A reply can arrive garbled](#what-the-wire-actually-does)). Nothing reconnects, and the frame that failed the request is logged with its bytes at `debug`. |
 | Write to an auto-dew-controlled channel | `NOT_IMPLEMENTED` naming the channel and the Pegasus software — the classification ASCOM requires of a switch whose `CanWrite` is false. |
 | Switch 7 written outside 3-12 | `INVALID_VALUE`; nothing sent to the device. |
 | `SetAsync`, `SetAsyncValue` or `StateChangeComplete` on a valid id | `NOT_IMPLEMENTED`; nothing sent to the device. Every switch reports `CanAsync = false`, and ISwitchV3 requires `MethodNotImplemented` from these members for such a switch. Use `SetSwitch` / `SetSwitchValue`. `DeviceState` therefore omits `StateChangeComplete{n}`; ConformU notes each omission as `INFO`. |
@@ -620,6 +622,18 @@ firmware's formatting rather than the table's.
 **Replies are CRLF-terminated**, though the table documents LF. The frame
 transport splits on `\n` and the codec trims, so the trailing `\r` costs
 nothing — but a future parser that compares untrimmed bytes would break.
+
+**A reply can arrive garbled, with a frame behind it.** rig2's box has
+answered a `PS` with boot flags of `13`, which do not parse, and with one
+frame more than it was asked for. The box sends nothing unasked, so
+anything waiting before a command is left over from an earlier reply, and
+the driver keeps the shared transport's discard of the input before every
+command
+([Codec contract](../crates/rusty-photon-shared-transport.md#codec-contract)).
+The garbled reply fails its own request and nothing after it. Without the
+discard, the frame left behind would answer the next request and every
+request after it would read the reply before its own, with a frame always
+waiting, so no read would time out to end it.
 
 **No DTR handshake is needed.** The box answers identically with DTR
 asserted and not, unlike the `dsd-fp2`, so the serial layer does not set it.

@@ -161,7 +161,10 @@ transport, and the one whose last-disconnect hook puts anything on the
 wire. None of the eight declares a reply other than one frame, sets a
 reply filler or a cold-start hook, or sends anything from its poll but
 inquiries, so nothing the crate holds for `ap-mount` changes what any
-of them does. `rusty-photon-driver` depends on the crate
+of them does. Every one keeps the [default](#codec-contract) input
+discard before each command, which on the GTi's UDP link is a no-op
+([Silence and late replies](#silence-and-late-replies)).
+`rusty-photon-driver` depends on the crate
 for `TransportError`, and `transport-doubles` for its test doubles
 ([Testing](#testing)).
 
@@ -451,10 +454,10 @@ caller still waits: the caller takes the lock, and the exchange runs on
 a task of its own that reads the reply and discards it if the caller
 has gone, as when an HTTP client hangs up. The protocols here carry no
 tag a later reader could match a reply by, so an exchange dropped with
-its caller would leave its reply to answer the next request, and every
-reply after it would be one late until a read timed out or the conduit
-reopened. The cost is that the next request waits one round trip, or
-one read timeout. An exchange whose silence is the answer runs on past
+its caller would leave its reply on its way to the next request, past
+that request's discard, which drops only what has arrived, and that
+request's own reply would be left to the one after. The cost is that
+the next request waits one round trip, or one read timeout. An exchange whose silence is the answer runs on past
 its bound until the line is quiet, for the same reason
 ([Silence and late replies](#silence-and-late-replies)). A request
 still queued for the lock sends nothing when its caller goes; a panic
@@ -485,16 +488,26 @@ shape until one decodes and matches or the skip budget runs out.
   moving focuser pushes. Both apply to a reply that was read; silence,
   a late reply and a command with no reply end the exchange as they
   are.
-- **`discard_before_send`** (default false) runs
+- **`discard_before_send`** (default true, for every command) runs
   `FrameTransport::discard_input` just before the command's frame goes
-  out, for a device that streams frames unasked; otherwise a frame that
-  landed first reads as the reply, and after a write shows the state
-  before it. A frame starting after the discard can still precede the
-  reply, and the skip budget covers it only where `matches` tells it
-  apart, so a driver confirms a readback that does not show its write.
-  On the Gemini hub, which streams a status frame every 3 s, a frame
-  starting some 65 ms after a set was measured showing the state before
-  it ([its design doc](../services/gemini-powerbox-adv3-driver.md)). A
+  out. Nothing waiting then can be the command's reply, since the
+  device has not yet seen the command. On a device that sends nothing
+  unasked, what waits is what an earlier exchange left on the line: the
+  second of two frames a garbled reply came as, or a reply that came
+  after its exchange had failed. Left there, it would answer the next
+  request, whose own reply would answer the one after, every exchange
+  one late with a frame always waiting, so no read ever timed out to
+  end it. On a device that streams frames unasked, what waits is a
+  frame that landed first, which would read as the reply and, after a
+  write, show the state before it. The discard never waits, so it costs
+  an exchange one read that finds nothing; a codec answers `false` for a
+  command that must read what waits. A frame
+  starting after the discard can still precede the reply, and the skip
+  budget covers it only where `matches` tells it apart, so a driver
+  confirms a readback that does not show its write. On the Gemini hub,
+  which streams a status frame every 3 s, a frame starting some 65 ms
+  after a set was measured showing the state before it
+  ([its design doc](../services/gemini-powerbox-adv3-driver.md)). A
   failed discard is a wire failure.
 - **`skip_undecodable`** (default false) skips, under the same budget,
   a frame that fails to decode while a command the codec names waits.
@@ -664,16 +677,28 @@ The stream resyncs on three levels:
   supervisor closes the conduit and opens a fresh one, whose stream is
   empty. That is the resync of last resort, the one every adopter has
   for a reply that never came.
-- **`discard_before_send`** drops whatever arrived between exchanges. A
-  codec for a device that sends nothing unasked can answer it for every
-  command: anything waiting before a send is then a late reply, a stray
-  line feed or noise, never a frame the device meant. The discard reads
-  the stream dry rather than flushing a tty queue, so it works on a
-  socket as on a port. INDI's LX200 and AP drivers flush with `tcflush`
-  after each reply, and INDI's `setCalenderDate` reads `:SC`'s second
-  frame rather than flushing it because the flush "doesn't seem to work
-  correctly on sockets" (`drivers/telescope/lx200driver.cpp` at
-  `a12061d2`).
+- **`discard_before_send`**, by default before every command, drops
+  whatever arrived between exchanges. On a device that sends nothing
+  unasked, anything waiting before a send is a late reply, a stray line
+  feed, noise or the rest of a garbled reply, never a frame the device
+  meant. It is what ends an exchange's failure at that exchange: a reply
+  that does not decode or does not match fails its own request, and
+  whatever it left on the line is gone before the next request goes
+  out, so that request reads its own reply. Codec errors and an
+  exhausted skip budget therefore raise no
+  [reconnect signal](#the-reconnect-signal), however many follow one
+  another: each is the device's answer to its own request, and a
+  reopened conduit would find the same empty line the discard leaves.
+  The discard reads the stream dry rather than flushing a tty queue, so
+  it works on a socket as on a port. INDI's LX200 and AP drivers flush
+  with `tcflush` after each reply, and INDI's `setCalenderDate` reads
+  `:SC`'s second frame rather than flushing it because the flush
+  "doesn't seem to work correctly on sockets"
+  (`drivers/telescope/lx200driver.cpp` at `a12061d2`). A datagram
+  transport has nothing to read dry: `UdpFrameTransport` keeps the
+  no-op `discard_input`, so on UDP a datagram that waits, a duplicate
+  or one that came after its read timed out, is read as the next
+  reply.
 - **The device's own buffer** is the codec's: a codec that prefixes
   each frame with its device's buffer-clear character, the GTO's `#`,
   which INDI's AP driver sends before most of its commands
@@ -716,7 +741,11 @@ Each frame is a `trace!` event under
 printable ASCII (and `\`) escaped as `\xNN` so a frame cannot drive a
 terminal, capped at 256 bytes, unredacted. A silence that answers is a
 `trace!` event naming its bound, and a late reply a `debug!` event with
-its bytes.
+its bytes. So is a reply that fails its request: one that does not
+decode, with the codec's error, and the last of the frames that do not
+match, the one that exhausts the skip budget. The error a driver logs
+names the field that failed, and the frame behind it is then at hand at
+`debug` without wire tracing.
 
 ## The no-client state
 
@@ -920,8 +949,11 @@ it builds. A request whose send, receive or discard fails on the wire
 counts a wire failure and fires it; one that found the conduit closed
 counts one without firing, a closed conduit being where a teardown
 leaves things; a codec error or an exhausted skip budget does neither,
-because the device answered and a reconnect cannot fix a protocol
-mismatch. A `ServiceLifetime` 1→0 whose stop did not land fires it too.
+because the device answered, and what such a reply leaves on the line
+the next exchange's discard drops
+([Silence and late replies](#silence-and-late-replies)), so a reopened
+conduit would have nothing to restore. A `ServiceLifetime` 1→0 whose
+stop did not land fires it too.
 In `LazyAcquire` nothing listens.
 
 `Notify` keeps one permit, so a wake raised before the supervisor waits
@@ -1162,7 +1194,10 @@ nobody and leaving a wait for the transport to serve unended, the outage counts,
 permit semantics, and `notify_waiters` waking a `Notified` that has not
 yet been polled; in
 `connection.rs` the exchange outliving its caller, the instants, the
-discard and the undecodable skip, that `Silent`, `Late` and `Nothing`
+discard, by default before every command, the undecodable skip, a frame
+a failed exchange left on a `tokio::io::duplex` stream dropped before
+the next request goes out (and answering it under a codec that keeps
+its input), that `Silent`, `Late` and `Nothing`
 count no wire failure and raise no signal, that the skip budget runs
 over replies read and never over silence, that a settle outlives its
 caller, and the instants of a reply that did not come; in
@@ -1183,7 +1218,7 @@ on a paused clock, as the retry ladder is.
 | `lifecycle.rs` | `start` and `shutdown`, `start_at_connect` (a start after a failed one, a refusal while reconnecting, two connects racing, the retirement a shutdown leaves in either order), the startup gate's two failures, promotion, the `ServiceLifetime` release, releasing the port with sessions alive, panicking hooks, the quiesce before a cold open, tolerated probes; the cold-start hook after the no-client assertion and before the publish, its two failures, the debt it leaves alone, and the paths that never run it: promotion, `acquire`, the lazy 0→1, a reconnect, a release and `shutdown()` |
 | `reconnect.rs` | The supervisor and `reconnect_now`: the cell swap, `Reconnecting`, recovery by signal and by tick, close-before-open, the no-client replay, the debt across reconnects and lazy opens, refused stops, the cadence floor, panics mid-attempt |
 | `serving.rs` | `is_serving()` from a start through a failed and a successful reconnect to `shutdown()`; a wait for the transport to serve that ends at once, at a cold start, at a lazy open and at the supervisor's recovery, each after a window where it must not end |
-| `tcp.rs` | `open_tcp_stream` and the stream transport against a local listener: `TCP_NODELAY` on what it returns, a refused connect as `Open`, a reset and an EOF waking the supervisor, a fresh connection after each, and a silence-bounded exchange and the filler on a live socket |
+| `tcp.rs` | `open_tcp_stream` and the stream transport against a local listener: `TCP_NODELAY` on what it returns, a refused connect as `Open`, a reset and an EOF waking the supervisor, a fresh connection after each, and a silence-bounded exchange and the filler on a live socket, under a codec that keeps its input so that the line feed after a reply reaches the next exchange |
 
 `tests/common/mod.rs` holds an echo codec and transport, a counting
 `ProgrammableFactory`, and an `ExclusiveFactory` that refuses to open

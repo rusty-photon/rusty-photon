@@ -3,11 +3,12 @@
 //! [`GeminiCodec`] is the zero-sized adapter that plugs into
 //! [`rusty_photon_shared_transport::SharedTransport`]. It owns the
 //! bytes↔typed translation, the [`matches`](Codec::matches) predicate that
-//! keeps a streamed frame from answering the wrong request, and the three
-//! knobs this device needs from the shared crate: a skip budget of 2, a
-//! discard of the input buffer before every command the hub's unsolicited
-//! `*G` stream could otherwise answer, and a skip of a frame that does not
-//! decode while the identity request waits.
+//! keeps a streamed frame from answering the wrong request, and the two
+//! knobs this device needs from the shared crate: a skip budget of 2, and
+//! a skip of a frame that does not decode while the identity request
+//! waits. It keeps the shared crate's discard of the input buffer before
+//! every command, which drops what the hub's unsolicited `*G` stream left
+//! there.
 //!
 //! Wire shape:
 //!
@@ -147,14 +148,6 @@ impl Codec for GeminiCodec {
 
     fn max_skip(&self) -> usize {
         MAX_SKIP
-    }
-
-    /// Everything that expects a `*G` frame back: the poll, and every set,
-    /// whose readback must be the frame the hub produced *after* acting on
-    /// it. `>H#` and `>V#` are not: their replies cannot be mistaken for a
-    /// streamed frame, and the skip budget covers one that arrives first.
-    fn discard_before_send(&self, cmd: &Self::Command) -> bool {
-        matches!(cmd, GeminiCommand::Status | GeminiCommand::Set(_))
     }
 
     /// `>H#` only: the first request after the port opens, which line noise
@@ -397,13 +390,14 @@ mod tests {
     }
 
     #[test]
-    fn the_input_is_discarded_before_a_poll_and_before_a_set_but_not_before_the_identity_or_firmware_query(
-    ) {
+    fn the_input_is_discarded_before_every_request() {
+        // A poll's and a set's readback must be the frame the hub produced
+        // after the request, not one it streamed before.
         assert!(GeminiCodec.discard_before_send(&GeminiCommand::Status));
         assert!(GeminiCodec
             .discard_before_send(&GeminiCommand::Set(SetCommand::Dc(DcOutput::Dc2, true))));
-        assert!(!GeminiCodec.discard_before_send(&GeminiCommand::Identity));
-        assert!(!GeminiCodec.discard_before_send(&GeminiCommand::Firmware));
+        assert!(GeminiCodec.discard_before_send(&GeminiCommand::Identity));
+        assert!(GeminiCodec.discard_before_send(&GeminiCommand::Firmware));
     }
 
     // ---- error conversion ------------------------------------------------
