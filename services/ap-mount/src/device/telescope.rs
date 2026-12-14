@@ -20,7 +20,8 @@ use ascom_alpaca::api::telescope::{
 };
 use ascom_alpaca::{ASCOMError, ASCOMResult};
 use async_trait::async_trait;
-use chrono::{NaiveDate, TimeDelta};
+use jiff::tz::Offset;
+use jiff::{civil, SignedDuration, Timestamp};
 
 use tracing::debug;
 
@@ -100,25 +101,30 @@ fn utc_of(c: &Controller) -> Result<SystemTime, ApMountError> {
         .utc_offset
         .value()
         .ok_or(ApMountError::NotRead("UTC offset"))?;
+    let not_a_date = || {
+        ApMountError::Unavailable(format!(
+            "the controller's date {} is not a date",
+            date.format()
+        ))
+    };
     let (year, month, day) = date.ymd();
-    let midnight = NaiveDate::from_ymd_opt(i32::from(year), u32::from(month), u32::from(day))
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .ok_or_else(|| {
-            ApMountError::Unavailable(format!(
-                "the controller's date {} is not a date",
-                date.format()
-            ))
-        })?;
+    let midnight = civil::Date::new(
+        i16::try_from(year).map_err(|_| not_a_date())?,
+        i8::try_from(month).map_err(|_| not_a_date())?,
+        i8::try_from(day).map_err(|_| not_a_date())?,
+    )
+    .and_then(|d| Offset::UTC.to_timestamp(d.to_datetime(civil::Time::midnight())))
+    .map_err(|_| not_a_date())?;
+    let out_of_range =
+        || ApMountError::Unavailable("the controller's clock is out of range".to_owned());
     let since_midnight =
-        TimeDelta::milliseconds(i64::from(local.centiseconds()).saturating_mul(10))
-            .checked_add(&TimeDelta::seconds(i64::from(offset.wire_seconds())))
-            .ok_or_else(|| {
-                ApMountError::Unavailable("the controller's clock is out of range".to_owned())
-            })?;
-    let utc = midnight.checked_add_signed(since_midnight).ok_or_else(|| {
-        ApMountError::Unavailable("the controller's clock is out of range".to_owned())
-    })?;
-    Ok(SystemTime::from(utc.and_utc()))
+        SignedDuration::from_millis(i64::from(local.centiseconds()).saturating_mul(10))
+            .checked_add(SignedDuration::from_secs(i64::from(offset.wire_seconds())))
+            .ok_or_else(out_of_range)?;
+    let utc: Timestamp = midnight
+        .checked_add(since_midnight)
+        .map_err(|_| out_of_range())?;
+    SystemTime::try_from(utc).map_err(|_| out_of_range())
 }
 
 fn guide_rate(c: &Controller) -> Result<f64, ApMountError> {
@@ -579,5 +585,32 @@ mod tests {
     fn test_destination_hour_angle_folds_across_zero_hours() {
         assert_eq!(destination_side(fold_hours(1.0 - 23.0)), PierSide::East);
         assert_eq!(destination_side(fold_hours(23.0 - 1.0)), PierSide::West);
+    }
+}
+
+/// The controller's clock read as UTC, served against the simulator in
+/// process.
+#[cfg(all(test, feature = "mock"))]
+mod served {
+    use std::time::{Duration, SystemTime};
+
+    use ascom_alpaca::api::Telescope;
+    use serde_json::json;
+
+    use super::super::test_rig::rig;
+    use crate::simulator::state::StatePatch;
+
+    /// The simulator's controller keeps 21:00 local on 2026-11-27 at UTC−6
+    /// from the moment it starts: 03:00 UTC on the next day.
+    #[tokio::test]
+    async fn test_utc_date_is_the_controllers_local_date_and_time_less_its_offset() {
+        let rig = rig(json!({}), &StatePatch::default()).await;
+        let utc = rig.device.utc_date().await.unwrap();
+        let three =
+            SystemTime::try_from("2026-11-28T03:00:00Z".parse::<jiff::Timestamp>().unwrap())
+                .unwrap();
+        let since = utc.duration_since(three).unwrap();
+        assert!(since < Duration::from_secs(5), "{since:?} after 03:00 UTC");
+        rig.shutdown().await;
     }
 }

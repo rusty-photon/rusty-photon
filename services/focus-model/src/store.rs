@@ -924,7 +924,7 @@ impl FocusStore {
 /// The stamp every write carries: RFC 3339, UTC, seconds.
 #[must_use]
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    format!("{:.0}", jiff::Timestamp::now())
 }
 
 fn open_and_init(path: &Path) -> Result<Database, StoreError> {
@@ -1093,6 +1093,14 @@ mod tests {
     async fn a_train_without_a_record_reads_as_none() {
         let (store, _dir) = open_temp().await;
         assert_eq!(store.get("main").await.unwrap(), None);
+    }
+
+    #[test]
+    fn the_stamp_is_rfc_3339_in_utc_to_the_second() {
+        let stamp = now_rfc3339();
+        assert_eq!(stamp.len(), "2026-12-14T04:01:51Z".len(), "{stamp}");
+        assert!(stamp.ends_with('Z'), "{stamp}");
+        stamp.parse::<jiff::Timestamp>().unwrap();
     }
 
     #[tokio::test]

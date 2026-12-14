@@ -43,7 +43,7 @@ axum = { workspace = true }
 # The recovery view on the mount's setup page, drawn as the shared pages are.
 maud = { workspace = true }
 erfars = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 tempfile = { workspace = true }
 
 # The in-tree conformu_integration test runs ConformU's full test set

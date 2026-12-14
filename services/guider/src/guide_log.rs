@@ -17,7 +17,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Days, FixedOffset, Local, NaiveDateTime, NaiveTime};
+use jiff::{civil, ZonedDateTime};
 use rp_guiding::{
     AxisOffset, Calibration, Direction, GuideRates, Leg, Offset, PierSide, Position, Pulse,
 };
@@ -43,7 +43,7 @@ const STAR_LOST_CODE: u32 = 5;
 const STAR_LOST: &str = "Too few guide stars usable";
 
 /// The local time now.
-pub type Clock = Box<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>;
+pub type Clock = Box<dyn Fn() -> ZonedDateTime + Send + Sync>;
 
 /// The guide log.
 pub struct GuideLog {
@@ -52,7 +52,7 @@ pub struct GuideLog {
     clock: Clock,
     file: Option<Open>,
     /// After a failure, the local time the next file may open.
-    off_until: Option<NaiveDateTime>,
+    off_until: Option<civil::DateTime>,
     /// Whether the service has closed the log, which opens no file after.
     closed: bool,
 }
@@ -63,7 +63,7 @@ struct Open {
     file: File,
     /// The first local noon after the file opened, from which the next
     /// calibration or guiding run opens a new file.
-    next_noon: NaiveDateTime,
+    next_noon: civil::DateTime,
     /// The calibrations passed, the runs ended and the seconds they guided.
     calibrations: u32,
     runs: u32,
@@ -175,7 +175,7 @@ impl GuideLog {
     /// The log in `state_dir`, on the local clock.
     #[must_use]
     pub fn new(state_dir: &Path, config: GuideLogConfig) -> Self {
-        Self::with_clock(state_dir, config, Box::new(|| Local::now().fixed_offset()))
+        Self::with_clock(state_dir, config, Box::new(ZonedDateTime::now))
     }
 
     /// The log in `state_dir` on `clock`.
@@ -480,7 +480,7 @@ impl GuideLog {
         let now = (self.clock)();
         // Local times, in the clock's offset now: the night turns at local
         // noon on a night the clocks change too.
-        let local = now.naive_local();
+        let local = now.datetime();
         if self
             .file
             .as_ref()
@@ -496,7 +496,7 @@ impl GuideLog {
             self.off_until = None;
         }
         if self.file.is_none() {
-            self.open_file(now);
+            self.open_file(&now);
         }
         self.file.is_some()
     }
@@ -528,14 +528,15 @@ impl GuideLog {
     }
 
     fn time(&self) -> String {
-        format_time((self.clock)())
+        format_time(&(self.clock)())
     }
 
-    fn open_file(&mut self, now: DateTime<FixedOffset>) {
+    fn open_file(&mut self, now: &ZonedDateTime) {
         self.remove_old(now);
-        let path = self
-            .dir
-            .join(format!("{PREFIX}{}{SUFFIX}", now.format("%Y-%m-%d_%H%M%S")));
+        let path = self.dir.join(format!(
+            "{PREFIX}{}{SUFFIX}",
+            now.strftime("%Y-%m-%d_%H%M%S")
+        ));
         let opened = std::fs::create_dir_all(&self.dir)
             .and_then(|()| OpenOptions::new().create(true).append(true).open(&path));
         match opened {
@@ -579,12 +580,13 @@ impl GuideLog {
     }
 
     /// Remove the files of the log's directory older than the retention.
-    fn remove_old(&self, now: DateTime<FixedOffset>) {
+    fn remove_old(&self, now: &ZonedDateTime) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
-        let cutoff = SystemTime::from(now)
-            .checked_sub(self.config.retention.get())
+        let cutoff = SystemTime::try_from(now.timestamp())
+            .ok()
+            .and_then(|now| now.checked_sub(self.config.retention.get()))
             .unwrap_or(SystemTime::UNIX_EPOCH);
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -628,7 +630,7 @@ impl GuideLog {
         let now = (self.clock)();
         warn!(path = %path.display(), %error, "the guide log could not be written; it is off until the next file");
         self.file = None;
-        self.off_until = Some(next_noon(now));
+        self.off_until = Some(next_noon(&now));
     }
 }
 
@@ -747,23 +749,20 @@ fn mount_angle(stars_deg: f64) -> f64 {
 }
 
 /// The first local noon after `now`.
-fn next_noon(now: DateTime<FixedOffset>) -> NaiveDateTime {
-    let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default();
-    let local = now.naive_local();
+fn next_noon(now: &ZonedDateTime) -> civil::DateTime {
+    let noon = civil::time(12, 0, 0, 0);
+    let local = now.datetime();
     let day = if local.time() < noon {
         local.date()
     } else {
-        local
-            .date()
-            .checked_add_days(Days::new(1))
-            .unwrap_or_else(|| local.date())
+        local.date().tomorrow().unwrap_or_else(|_| local.date())
     };
-    day.and_time(noon)
+    day.to_datetime(noon)
 }
 
 /// `YYYY-MM-DD HH:MM:SS`.
-fn format_time(time: DateTime<FixedOffset>) -> String {
-    time.format("%Y-%m-%d %H:%M:%S").to_string()
+fn format_time(time: &ZonedDateTime) -> String {
+    time.strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// The platform, as PHD2 names its own.
@@ -782,27 +781,29 @@ const fn platform() -> &'static str {
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> DateTime<FixedOffset> {
-        DateTime::parse_from_rfc3339(text).unwrap()
+    /// `text`, an RFC 3339 time, in its own offset.
+    fn at(text: &str) -> ZonedDateTime {
+        let offset = text.get(text.len() - "+01:00".len()..).unwrap();
+        format!("{text}[{offset}]").parse().unwrap()
     }
 
     /// The local time of `text`.
-    fn local(text: &str) -> NaiveDateTime {
-        at(text).naive_local()
+    fn local(text: &str) -> civil::DateTime {
+        at(text).datetime()
     }
 
     #[test]
     fn a_night_turns_at_the_first_local_noon_after_its_file_opened() {
         assert_eq!(
-            next_noon(at("2026-11-25T21:00:00+01:00")),
+            next_noon(&at("2026-11-25T21:00:00+01:00")),
             local("2026-11-26T12:00:00+01:00")
         );
         assert_eq!(
-            next_noon(at("2026-11-26T03:00:00+01:00")),
+            next_noon(&at("2026-11-26T03:00:00+01:00")),
             local("2026-11-26T12:00:00+01:00")
         );
         assert_eq!(
-            next_noon(at("2026-11-26T12:00:00+01:00")),
+            next_noon(&at("2026-11-26T12:00:00+01:00")),
             local("2026-11-27T12:00:00+01:00")
         );
     }
@@ -816,7 +817,7 @@ mod tests {
         let mut log = GuideLog::with_clock(
             state.path(),
             GuideLogConfig::default(),
-            Box::new(move || *clock.lock()),
+            Box::new(move || clock.lock().clone()),
         );
         assert!(log.ready());
         let first = log.path().unwrap().to_owned();
@@ -858,7 +859,7 @@ mod tests {
         let mut log = GuideLog::with_clock(
             state.path(),
             GuideLogConfig::default(),
-            Box::new(move || now),
+            Box::new(move || now.clone()),
         );
         log.file = Some(Open {
             path: PathBuf::from("/dev/full"),

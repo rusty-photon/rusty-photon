@@ -213,9 +213,10 @@ mod writer {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use chrono::{DateTime, FixedOffset, TimeZone as _};
     use guider::config::GuideLogConfig;
     use guider::guide_log::{CalibrationRow, Common, Control, GuideLog, GuideRow, Pointing, DIR};
+    use jiff::tz::{self, TimeZone};
+    use jiff::{Timestamp, ZonedDateTime};
     use rp_guiding::{
         Axis, AxisOffset, Calibration, CameraGeometry, DecAxis, Direction, GuideRates, Leg, Offset,
         PierSide, Position, Pulse, Setup,
@@ -225,17 +226,16 @@ mod writer {
 
     /// A clock that stands still until a test moves it, in an hour east of
     /// Greenwich.
-    fn clock(
-        start: &str,
-    ) -> (
-        Arc<AtomicI64>,
-        Box<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>,
-    ) {
-        let zone = FixedOffset::east_opt(3_600).unwrap();
-        let start = DateTime::parse_from_rfc3339(start).unwrap().timestamp();
+    fn clock(start: &str) -> (Arc<AtomicI64>, Box<dyn Fn() -> ZonedDateTime + Send + Sync>) {
+        let zone = TimeZone::fixed(tz::Offset::constant(1));
+        let start = start.parse::<Timestamp>().unwrap().as_second();
         let now = Arc::new(AtomicI64::new(start));
         let read = Arc::clone(&now);
-        let clock = Box::new(move || zone.timestamp_opt(read.load(Ordering::SeqCst), 0).unwrap());
+        let clock = Box::new(move || {
+            Timestamp::from_second(read.load(Ordering::SeqCst))
+                .unwrap()
+                .to_zoned_datetime(zone.clone())
+        });
         (now, clock)
     }
 

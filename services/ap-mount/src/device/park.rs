@@ -23,7 +23,7 @@
 //! Every one of them starts from a client's request or an operator's act,
 //! never from a start, a connect, a reconnect, a reload or the poll.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ap_gto_protocol::status::PemState;
 use ap_gto_protocol::{
@@ -31,7 +31,8 @@ use ap_gto_protocol::{
     SetReply, Setting, SiteLatitude, SiteLongitude, SlewReply, StatusString, Stop, Sync, SyncReply,
     Target, UtcOffset,
 };
-use chrono::{Datelike, Timelike};
+use jiff::tz::{Offset, TimeZone};
+use jiff::Timestamp;
 use rusty_photon_shared_transport::Session;
 use tokio::time::{sleep, Instant};
 use tracing::{debug, info, warn};
@@ -124,16 +125,25 @@ fn refused(message: impl Into<String>) -> ApMountError {
 /// second: the UTC offset, the local date and the local time. An offset
 /// beyond `:SG`'s ±12 h gives UTC with offset 0, the same UTC.
 fn host_clock() -> Result<(UtcOffset, CalendarDate, ClockTime), ApMountError> {
-    let now = chrono::Utc::now();
+    clock_at(Timestamp::now(), TimeZone::system())
+}
+
+/// [`host_clock`] at `now` in `zone`. The offset, the date and the time
+/// are all of the one rounded instant, so the date and time less the
+/// offset are always its UTC, whatever offset `zone` gives.
+fn clock_at(
+    now: Timestamp,
+    zone: TimeZone,
+) -> Result<(UtcOffset, CalendarDate, ClockTime), ApMountError> {
     let rounded = now
-        .timestamp()
-        .saturating_add(i64::from(now.timestamp_subsec_millis() >= 500));
-    let utc = chrono::DateTime::from_timestamp(rounded, 0)
-        .ok_or_else(|| refused("the host's clock is out of range"))?;
-    let local = utc.with_timezone(&chrono::Local);
-    let iso = local.offset().local_minus_utc();
-    let (offset, date, time) = if let Ok(offset) = UtcOffset::from_iso_seconds(iso) {
-        (offset, local.date_naive(), local.time())
+        .as_second()
+        .saturating_add(i64::from(now.subsec_nanosecond() >= 500_000_000));
+    let utc =
+        Timestamp::from_second(rounded).map_err(|_| refused("the host's clock is out of range"))?;
+    let local = utc.to_zoned_datetime(zone);
+    let iso = local.offset().seconds();
+    let (offset, civil) = if let Ok(offset) = UtcOffset::from_iso_seconds(iso) {
+        (offset, local.datetime())
     } else {
         info!(
             "the host's UTC offset ({iso} s east) is beyond the ±12 h :SG takes; the controller \
@@ -141,15 +151,15 @@ fn host_clock() -> Result<(UtcOffset, CalendarDate, ClockTime), ApMountError> {
         );
         let zero =
             UtcOffset::from_iso_seconds(0).map_err(|e| refused(format!("UTC offset: {e}")))?;
-        (zero, utc.date_naive(), utc.time())
+        (zero, Offset::UTC.to_datetime(utc))
     };
     let range = |e: &dyn std::fmt::Display| refused(format!("the host's clock: {e}"));
-    let year = u16::try_from(date.year()).map_err(|e| range(&e))?;
-    let month = u8::try_from(date.month()).map_err(|e| range(&e))?;
-    let day = u8::try_from(date.day()).map_err(|e| range(&e))?;
-    let hour = u8::try_from(time.hour()).map_err(|e| range(&e))?;
-    let minute = u8::try_from(time.minute()).map_err(|e| range(&e))?;
-    let second = u8::try_from(time.second()).map_err(|e| range(&e))?;
+    let year = u16::try_from(civil.year()).map_err(|e| range(&e))?;
+    let month = u8::try_from(civil.month()).map_err(|e| range(&e))?;
+    let day = u8::try_from(civil.day()).map_err(|e| range(&e))?;
+    let hour = u8::try_from(civil.hour()).map_err(|e| range(&e))?;
+    let minute = u8::try_from(civil.minute()).map_err(|e| range(&e))?;
+    let second = u8::try_from(civil.second()).map_err(|e| range(&e))?;
     Ok((
         offset,
         CalendarDate::from_ymd(year, month, day).map_err(|e| range(&e))?,
@@ -398,7 +408,7 @@ impl MountDevice {
                 self.manager
                     .controller()
                     .record()
-                    .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+                    .set_park_record(settings.holding_record(&reading, jiff::Timestamp::now()));
             }
         }
         debug!("the park in place parked the mount where it stands");
@@ -660,7 +670,7 @@ impl MountDevice {
             self.manager
                 .controller()
                 .record()
-                .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+                .set_park_record(settings.holding_record(&reading, jiff::Timestamp::now()));
         }
         self.motion.slot.end(id, SlewEnd::Ended);
         debug!(%pose, %reading, "the park ended at its pose");
@@ -940,7 +950,7 @@ impl MountDevice {
                 self.manager
                     .controller()
                     .record()
-                    .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+                    .set_park_record(settings.holding_record(&reading, jiff::Timestamp::now()));
             }
         }
         drop(motion_lock);
@@ -1101,6 +1111,91 @@ fn step_failed(what: &str, step: &str, e: &ApMountError) -> ApMountError {
 pub(super) async fn close(session: Session<GtoCodec>) {
     if let Err(e) = session.close().await {
         debug!("closing the driver's own session failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod clock {
+    use super::*;
+
+    /// The controller's UTC: the date and time it is given, less the
+    /// offset, in seconds since the epoch.
+    fn controllers_utc(offset: UtcOffset, date: CalendarDate, time: ClockTime) -> i64 {
+        let (year, month, day) = date.ymd();
+        let (hour, minute, second) = time.hms();
+        let local = jiff::civil::date(
+            i16::try_from(year).unwrap(),
+            i8::try_from(month).unwrap(),
+            i8::try_from(day).unwrap(),
+        )
+        .at(
+            i8::try_from(hour).unwrap(),
+            i8::try_from(minute).unwrap(),
+            i8::try_from(second).unwrap(),
+            0,
+        );
+        Offset::UTC.to_timestamp(local).unwrap().as_second() - i64::from(offset.iso_seconds())
+    }
+
+    /// US Central's rules, which a POSIX string carries without a time
+    /// zone database: clocks forward at 08:00 UTC on 2026-03-08, back at
+    /// 07:00 UTC on 2026-11-01.
+    fn central() -> TimeZone {
+        TimeZone::posix("CST6CDT,M3.2.0,M11.1.0").unwrap()
+    }
+
+    #[test]
+    fn the_date_and_time_less_the_offset_are_the_instants_utc_in_any_zone() {
+        let zones = [
+            central(),
+            TimeZone::fixed(Offset::from_seconds(19_800).unwrap()),
+            TimeZone::fixed(Offset::constant(14)),
+            TimeZone::UTC,
+        ];
+        // Either side of both of Central's changes, a rounding up onto the
+        // spring one, and a rounding up across a year's end.
+        let instants = [
+            ("2026-03-08T07:59:59Z", 1_772_956_799),
+            ("2026-03-08T07:59:59.6Z", 1_772_956_800),
+            ("2026-03-08T08:00:00Z", 1_772_956_800),
+            ("2026-11-01T06:59:59Z", 1_793_516_399),
+            ("2026-11-01T07:00:00Z", 1_793_516_400),
+            ("2026-12-31T23:59:59.5Z", 1_798_761_600),
+        ];
+        for zone in zones {
+            for (text, utc) in instants {
+                let (offset, date, time) = clock_at(text.parse().unwrap(), zone.clone()).unwrap();
+                assert_eq!(
+                    controllers_utc(offset, date, time),
+                    utc,
+                    "{text} in {zone:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_controller_is_given_the_local_offset_date_and_time() {
+        // 01:59:59 CST, then 03:00:00 CDT: the clocks go forward.
+        let before = clock_at("2026-03-08T07:59:59Z".parse().unwrap(), central()).unwrap();
+        assert_eq!(before.0.iso_seconds(), -6 * 3_600);
+        assert_eq!(before.1.ymd(), (2026, 3, 8));
+        assert_eq!(before.2.hms(), (1, 59, 59));
+        let after = clock_at("2026-03-08T08:00:00Z".parse().unwrap(), central()).unwrap();
+        assert_eq!(after.0.iso_seconds(), -5 * 3_600);
+        assert_eq!(after.2.hms(), (3, 0, 0));
+    }
+
+    #[test]
+    fn an_offset_beyond_twelve_hours_is_given_as_utc() {
+        let (offset, date, time) = clock_at(
+            "2026-12-14T11:00:00Z".parse().unwrap(),
+            TimeZone::fixed(Offset::constant(14)),
+        )
+        .unwrap();
+        assert_eq!(offset.iso_seconds(), 0);
+        assert_eq!(date.ymd(), (2026, 12, 14));
+        assert_eq!(time.hms(), (11, 0, 0));
     }
 }
 
@@ -1461,7 +1556,7 @@ mod served {
         rig.manager
             .controller()
             .record()
-            .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+            .set_park_record(settings.holding_record(&reading, jiff::Timestamp::now()));
         rig.device.unpark().await.unwrap();
         rig.sent_in_order(&[":SC", ":GC#", ":PO#"]);
         ticks_judge_after(&rig, Instant::now()).await;

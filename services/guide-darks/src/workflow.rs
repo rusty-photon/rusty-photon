@@ -705,7 +705,7 @@ async fn send(
     let documents: Vec<String> = darks.iter().map(|d| d.document_id.clone()).collect();
     let record = MasterRecord {
         exposure: exposure_text(exposure),
-        made_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        made_at: format!("{:.0}", jiff::Timestamp::now()),
         frames: plan.frames,
         noise_adu: master.noise_adu,
         camera: TakenWith {

@@ -359,7 +359,6 @@ mod tests {
 /// The Actions served against the simulator in process.
 #[cfg(all(test, feature = "mock"))]
 mod served {
-    use std::time::SystemTime;
 
     use ascom_alpaca::api::Device;
     use serde_json::json;
@@ -405,7 +404,7 @@ mod served {
         rig.manager
             .controller()
             .record()
-            .set_park_record(settings.holding_record(&reading, SystemTime::now()));
+            .set_park_record(settings.holding_record(&reading, jiff::Timestamp::now()));
     }
 
     #[tokio::test]
@@ -643,7 +642,7 @@ mod served {
                 declination_degrees: 89.98,
                 side: ap_gto_protocol::PierSide::West,
             },
-            SystemTime::now(),
+            jiff::Timestamp::now(),
         );
         record.pose = Some(ParkPosition::Park3);
         rig.manager.controller().record().set_park_record(record);

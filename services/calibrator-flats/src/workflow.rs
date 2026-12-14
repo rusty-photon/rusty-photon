@@ -944,7 +944,7 @@ async fn train_body(
                 readout_mode: settings.readout_mode.clone(),
                 max_adu: aim.max_adu,
                 camera_id: ctx.camera_id.clone(),
-                trained_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                trained_at: format!("{:.0}", jiff::Timestamp::now()),
             };
             store.put(record.clone()).await?;
             trained.push(record);
@@ -2396,7 +2396,15 @@ mod tests {
         assert_eq!(stored.camera_id, "main-cam");
         assert_eq!(stored.max_adu, 65_535);
         assert_eq!(stored.duration, Duration::from_secs(1));
+        // RFC 3339, UTC, whole seconds.
+        assert_eq!(
+            stored.trained_at.len(),
+            "2026-12-14T04:01:51Z".len(),
+            "{}",
+            stored.trained_at
+        );
         assert!(stored.trained_at.ends_with('Z'), "{}", stored.trained_at);
+        stored.trained_at.parse::<jiff::Timestamp>().unwrap();
     }
 
     #[tokio::test]
