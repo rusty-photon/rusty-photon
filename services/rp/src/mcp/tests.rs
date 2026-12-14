@@ -5913,6 +5913,50 @@ async fn get_camera_info_fails_loud_when_the_gain_read_errors() {
 }
 
 // -----------------------------------------------------------------------
+// get_camera_info — ccd_temperature_c
+// -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn get_camera_info_reports_the_sensor_temperature() {
+    let cam = MockCamera {
+        ccd_temperature: Some(-10.4),
+        ..Default::default()
+    };
+    let handler = test_handler(camera_registry(Arc::new(cam)));
+    let json = success_json(
+        handler
+            .get_camera_info(Parameters(CameraIdParams {
+                camera_id: "cam".into(),
+            }))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(json["ccd_temperature_c"], -10.4);
+}
+
+#[tokio::test]
+async fn get_camera_info_fails_on_a_temperature_no_sensor_can_have() {
+    // A failed read, as for capture: never the `null` that means the
+    // driver does not implement the property.
+    for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
+        let cam = MockCamera {
+            ccd_temperature: Some(reading),
+            ..Default::default()
+        };
+        let handler = test_handler(camera_registry(Arc::new(cam)));
+        let result = handler
+            .get_camera_info(Parameters(CameraIdParams {
+                camera_id: "cam".into(),
+            }))
+            .await;
+        assert_tool_error(
+            result,
+            &format!("failed to read CCDTemperature: answered {reading} °C, a temperature no sensor can have"),
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
 // get_camera_info — exposure_range fallback
 // -----------------------------------------------------------------------
 

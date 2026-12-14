@@ -34,6 +34,7 @@ use tokio::time::{timeout_at, Instant, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
 use crate::config::CoolingConfig;
+use crate::equipment::camera::reportable_temperature;
 use crate::equipment::trains::{TrainDeviceKind, TrainModel};
 use crate::equipment::{EquipmentRegistry, FocuserEntry};
 use crate::events::EventBus;
@@ -526,7 +527,10 @@ impl CoolingController {
     /// running though rp holds no record of cooling it:
     /// `SetCCDTemperature`, or `CCDTemperature` when the driver reports
     /// no setpoint. `None` when the cooler is not running, the camera is
-    /// not connected, or neither reads.
+    /// not connected, or neither reads a temperature a sensor can have
+    /// ([`reportable_temperature`]): a ramp from NaN sends no setpoint
+    /// and switches the cooler off at once, the thermal step the ramp
+    /// exists to prevent.
     async fn unrecorded_running_setpoint(&self, camera_id: &str) -> Option<f64> {
         let cam = self.device(camera_id)?;
         let cooler_on = cam.cooler_on().await.ok();
@@ -534,11 +538,11 @@ impl CoolingController {
         if cooler_running(cooler_on, cooler_power) != Some(true) {
             return None;
         }
-        let from_c = match cam.set_ccd_temperature().await {
+        let from_c = match reportable_temperature(cam.set_ccd_temperature().await) {
             Ok(setpoint) => setpoint,
             Err(e) => {
                 debug!(camera_id, error = %e, "no setpoint to warm from; using the sensor temperature");
-                match cam.ccd_temperature().await {
+                match reportable_temperature(cam.ccd_temperature().await) {
                     Ok(temperature) => temperature,
                     Err(e) => {
                         warn!(camera_id, error = %e, "cooler running with no record and no temperature to warm from; leaving it");
@@ -581,7 +585,7 @@ impl CoolingController {
         }
         // GET SetCCDTemperature — the setpoint the driver is currently
         // regulating at.
-        let setpoint = match cam.set_ccd_temperature().await {
+        let setpoint = match reportable_temperature(cam.set_ccd_temperature().await) {
             Ok(setpoint) => setpoint,
             Err(e) => {
                 debug!(camera_id, error = %e, "SetCCDTemperature read failed; nothing to adopt");
@@ -600,7 +604,7 @@ impl CoolingController {
         // At the rung, not merely commanded to it: the same "at the
         // rung" and power-headroom criteria the pass's stabilized
         // verdict applies, on a single sample.
-        let temp = match cam.ccd_temperature().await {
+        let temp = match reportable_temperature(cam.ccd_temperature().await) {
             Ok(temp) => temp,
             Err(e) => {
                 debug!(camera_id, error = %e, "CCDTemperature read failed; nothing to adopt");
@@ -725,13 +729,16 @@ impl CoolingController {
             tokio::time::sleep(self.config.poll_interval).await;
             let now = Instant::now();
             let timed_out = phase.timed_out(now);
-            let temp = match cam.ccd_temperature().await {
+            let temp = match reportable_temperature(cam.ccd_temperature().await) {
                 Ok(t) => t,
                 Err(e) => {
                     // Transient read failures skip a sample — but the
                     // backstop must still bound the rung: a camera whose
                     // temperature never reads can select nothing, and the
-                    // cooler must not be left commanded indefinitely.
+                    // cooler must not be left commanded indefinitely. A
+                    // reading no sensor can have is no sample either: it
+                    // says nothing of where the sensor stands, so it is
+                    // neither the rung reached nor tonight's floor.
                     debug!(camera_id, error = %e, "CCDTemperature read failed; skipping this sample");
                     if timed_out {
                         warn!(camera_id,
@@ -945,18 +952,16 @@ impl CoolingController {
     }
 
     /// Ramp the setpoint from `from_c` up to the warm target
-    /// (`HeatSinkTemperature` when readable, else the configured
-    /// endpoint) in +5 °C steps, each sent rounded to 0.01 °C, then
-    /// switch the cooler off.
+    /// (`HeatSinkTemperature` when it reads a temperature a sensor can
+    /// have, else the configured endpoint) in +5 °C steps, each sent
+    /// rounded to 0.01 °C, then switch the cooler off.
     async fn run_warmup(self: &Arc<Self>, camera_id: &str, from_c: f64) {
         let Some(cam) = self.device(camera_id) else {
             debug!(camera_id, "camera not connected; cannot warm up");
             self.clear_state(camera_id);
             return;
         };
-        let warm_target = cam
-            .heat_sink_temperature()
-            .await
+        let warm_target = reportable_temperature(cam.heat_sink_temperature().await)
             .unwrap_or(self.config.warm_target_c);
         info!(
             camera_id,
@@ -973,8 +978,9 @@ impl CoolingController {
             }),
         );
         // Each rung adds +5 °C and clamps to `warm_target`; the clamp lands
-        // the last rung exactly on the target, which ends the sequence. A
-        // NaN endpoint on either side yields no rungs. Only the setpoint
+        // the last rung exactly on the target, which ends the sequence.
+        // Both endpoints are temperatures a sensor can have: a NaN on
+        // either side would yield no rungs. Only the setpoint
         // sent is rounded: the sequence runs on the unrounded sums, so the
         // rounding cannot hold a rung short of the target. The ticker paces
         // the rungs on an absolute schedule, so late wakeups under load
@@ -1369,8 +1375,11 @@ mod tests {
     use super::*;
     use crate::equipment::test_support::spawn_stub;
 
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use ascom_alpaca::api::Device;
+    use ascom_alpaca::{ASCOMError, ASCOMResult};
     use serde_json::json;
 
     /// The stored task handle for a camera, taken out so a test can
@@ -2269,5 +2278,271 @@ mod tests {
             sim.lock().unwrap().setpoints_written,
             vec![-4.7, 0.3, 5.3, 10.0]
         );
+    }
+
+    // Readings no sensor can have. JSON has no NaN or infinity, so the
+    // Alpaca stub cannot answer one as a success; `ReadingCamera` is an
+    // in-process camera that can.
+
+    /// Readings a driver can answer as a success that no sensor can
+    /// have: not a number, infinite, or the −5005.8 °C a wedged
+    /// QHY178M's SDK reported (qhy-camera.md K2).
+    const READINGS_NO_SENSOR_CAN_HAVE: [f64; 4] =
+        [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5005.8];
+
+    /// A camera whose cooler can be set, answering `CCDTemperature` with
+    /// `reading` whatever its cooler does, `SetCCDTemperature` with
+    /// `setpoint` (an unset value when `None`) and `HeatSinkTemperature`
+    /// with `heat_sink` (not implemented when `None`).
+    #[derive(Debug)]
+    struct ReadingCamera {
+        reading: f64,
+        setpoint: Option<f64>,
+        heat_sink: Option<f64>,
+        cooler_on: AtomicBool,
+        /// Every `SetCCDTemperature` value written, in order.
+        setpoints_written: Mutex<Vec<f64>>,
+    }
+
+    impl ReadingCamera {
+        fn new(reading: f64, setpoint: Option<f64>, cooler_on: bool) -> Self {
+            Self {
+                reading,
+                setpoint,
+                heat_sink: None,
+                cooler_on: AtomicBool::new(cooler_on),
+                setpoints_written: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn setpoints_written(&self) -> Vec<f64> {
+            self.setpoints_written.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Device for ReadingCamera {
+        fn static_name(&self) -> &'static str {
+            "reading-camera"
+        }
+        fn unique_id(&self) -> &'static str {
+            "reading-camera-uid"
+        }
+        async fn connected(&self) -> ASCOMResult<bool> {
+            Ok(true)
+        }
+        async fn set_connected(&self, _: bool) -> ASCOMResult<()> {
+            Ok(())
+        }
+        async fn description(&self) -> ASCOMResult<String> {
+            Ok("reading-camera".into())
+        }
+        async fn driver_info(&self) -> ASCOMResult<String> {
+            Ok("reading-camera".into())
+        }
+        async fn driver_version(&self) -> ASCOMResult<String> {
+            Ok("0.0".into())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Camera for ReadingCamera {
+        async fn can_set_ccd_temperature(&self) -> ASCOMResult<bool> {
+            Ok(true)
+        }
+        async fn ccd_temperature(&self) -> ASCOMResult<f64> {
+            Ok(self.reading)
+        }
+        async fn set_ccd_temperature(&self) -> ASCOMResult<f64> {
+            self.setpoint.ok_or(ASCOMError::VALUE_NOT_SET)
+        }
+        async fn set_set_ccd_temperature(&self, setpoint: f64) -> ASCOMResult<()> {
+            self.setpoints_written.lock().unwrap().push(setpoint);
+            Ok(())
+        }
+        async fn cooler_on(&self) -> ASCOMResult<bool> {
+            Ok(self.cooler_on.load(Ordering::SeqCst))
+        }
+        async fn set_cooler_on(&self, on: bool) -> ASCOMResult<()> {
+            self.cooler_on.store(on, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn heat_sink_temperature(&self) -> ASCOMResult<f64> {
+            self.heat_sink.ok_or(ASCOMError::NOT_IMPLEMENTED)
+        }
+
+        // The cooling controller reads none of the properties below.
+        async fn exposure_max(&self) -> ASCOMResult<Duration> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn exposure_min(&self) -> ASCOMResult<Duration> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn exposure_resolution(&self) -> ASCOMResult<Duration> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn has_shutter(&self) -> ASCOMResult<bool> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn max_adu(&self) -> ASCOMResult<u32> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn pixel_size_x(&self) -> ASCOMResult<f64> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn pixel_size_y(&self) -> ASCOMResult<f64> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn start_x(&self) -> ASCOMResult<u32> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn set_start_x(&self, _: u32) -> ASCOMResult<()> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn start_y(&self) -> ASCOMResult<u32> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn set_start_y(&self, _: u32) -> ASCOMResult<()> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+        async fn start_exposure(&self, _: Duration, _: bool) -> ASCOMResult<()> {
+            Err(ASCOMError::NOT_IMPLEMENTED)
+        }
+    }
+
+    /// A controller over `cam` as `main-cam`, with `ladder` and the fast
+    /// timing profile, its `max_cooldown` cut so a pass with no sample
+    /// ends within a test.
+    fn controller_over(
+        cam: Arc<ReadingCamera>,
+        ladder: &[i32],
+    ) -> (
+        Arc<CoolingController>,
+        tokio::sync::broadcast::Receiver<crate::events::EventEnvelope>,
+    ) {
+        let config: crate::config::CameraConfig = serde_json::from_value(json!({
+            "id": "main-cam",
+            "alpaca_url": "http://localhost:1",
+            "cooler_targets_c": ladder,
+        }))
+        .unwrap();
+        let registry = EquipmentRegistry {
+            cameras: vec![crate::equipment::CameraEntry::new(
+                "main-cam".to_string(),
+                config,
+                crate::equipment::DeviceSession::connected_with(
+                    cam,
+                    crate::equipment::CameraInvariants::default(),
+                ),
+            )],
+            ..Default::default()
+        };
+        let bus = Arc::new(EventBus::from_config(&[], None).unwrap());
+        let rx = bus.subscribe();
+        let mut cooling = fast_config();
+        cooling.max_cooldown = Duration::from_millis(200);
+        let ctrl = Arc::new(CoolingController::new(Arc::new(registry), bus, cooling));
+        (ctrl, rx)
+    }
+
+    /// A cooler running with no record of rp's, no setpoint to report
+    /// and a sensor answering a temperature no sensor can have is left
+    /// as it is: a ramp from NaN would switch it off at once, and one
+    /// from −5005.8 °C would drive it to full power first.
+    #[tokio::test]
+    async fn an_unrecorded_running_cooler_with_no_temperature_to_warm_from_is_left_running() {
+        for reading in READINGS_NO_SENSOR_CAN_HAVE {
+            let cam = Arc::new(ReadingCamera::new(reading, None, true));
+            let (ctrl, mut rx) = controller_over(cam.clone(), &[-10, 5]);
+
+            assert!(ctrl.start_warmup().await.is_empty(), "{reading}");
+
+            assert_eq!(ctrl.running_task("main-cam"), None, "{reading}");
+            assert!(cam.cooler_on.load(Ordering::SeqCst), "{reading}");
+            assert_eq!(cam.setpoints_written(), Vec::<f64>::new(), "{reading}");
+            assert!(drain(&mut rx).is_empty(), "{reading}");
+        }
+    }
+
+    /// A setpoint no sensor can have is no setpoint: the ramp starts
+    /// from the sensor temperature, as it does when the driver reports
+    /// none.
+    #[tokio::test]
+    async fn an_unrecorded_running_cooler_reporting_a_setpoint_no_sensor_can_have_warms_from_its_sensor(
+    ) {
+        for setpoint in READINGS_NO_SENSOR_CAN_HAVE {
+            let cam = Arc::new(ReadingCamera::new(-9.6, Some(setpoint), true));
+            let (ctrl, mut rx) = controller_over(cam.clone(), &[-10, 5]);
+
+            assert_eq!(
+                ctrl.start_warmup().await,
+                vec!["main-cam".to_string()],
+                "{setpoint}"
+            );
+            take_task(&ctrl, "main-cam")
+                .expect("start_warmup must store the camera's ramp")
+                .await
+                .unwrap();
+
+            assert_eq!(
+                cam.setpoints_written(),
+                vec![-4.6, 0.4, 5.4, 10.0],
+                "{setpoint}"
+            );
+            assert!(!cam.cooler_on.load(Ordering::SeqCst), "{setpoint}");
+            let events = drain(&mut rx);
+            let started = events
+                .iter()
+                .find(|e| e.event == "cooler_warmup_started")
+                .unwrap_or_else(|| panic!("{setpoint}: no cooler_warmup_started: {events:?}"));
+            assert_eq!(started.payload["from_c"], json!(-9.6), "{setpoint}");
+        }
+    }
+
+    /// A heat sink answering a temperature no sensor can have is not
+    /// the warm target: the ramp runs to `cooling.warm_target_c`.
+    #[tokio::test]
+    async fn a_warmup_past_a_heat_sink_no_sensor_can_have_ramps_to_the_configured_target() {
+        for heat_sink in READINGS_NO_SENSOR_CAN_HAVE {
+            let cam = Arc::new(ReadingCamera {
+                heat_sink: Some(heat_sink),
+                ..ReadingCamera::new(-10.0, Some(-10.0), true)
+            });
+            let (ctrl, mut rx) = controller_over(cam.clone(), &[-10, 5]);
+
+            ctrl.run_warmup("main-cam", -10.0).await;
+
+            assert_eq!(
+                cam.setpoints_written(),
+                vec![-5.0, 0.0, 5.0, 10.0],
+                "{heat_sink}"
+            );
+            assert!(!cam.cooler_on.load(Ordering::SeqCst), "{heat_sink}");
+            let events = drain(&mut rx);
+            let started = events
+                .iter()
+                .find(|e| e.event == "cooler_warmup_started")
+                .unwrap_or_else(|| panic!("{heat_sink}: no cooler_warmup_started: {events:?}"));
+            assert_eq!(started.payload["target_c"], json!(10.0), "{heat_sink}");
+        }
+    }
+
+    /// A cooldown pass takes no reading no sensor can have as a sample:
+    /// nothing stabilizes and no floor is found, so the backstop
+    /// switches the cooler off with no rung snapped to and no event,
+    /// as for a temperature that does not read at all.
+    #[tokio::test]
+    async fn a_cooldown_pass_over_readings_no_sensor_can_have_hits_the_backstop_and_switches_off() {
+        for reading in READINGS_NO_SENSOR_CAN_HAVE {
+            let cam = Arc::new(ReadingCamera::new(reading, Some(0.0), false));
+            let (ctrl, mut rx) = controller_over(cam.clone(), &[-10, 5]);
+
+            ctrl.run_cooldown("main-cam", &[-10, 5]).await;
+
+            assert_eq!(cam.setpoints_written(), vec![-10.0], "{reading}");
+            assert!(!cam.cooler_on.load(Ordering::SeqCst), "{reading}");
+            assert_eq!(ctrl.rung_for("main-cam"), None, "{reading}");
+            assert!(drain(&mut rx).is_empty(), "{reading}");
+        }
     }
 }

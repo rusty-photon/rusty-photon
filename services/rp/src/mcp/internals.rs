@@ -26,7 +26,7 @@ use uuid::Uuid;
 use rp_vocabulary::{Binning, FrameType};
 
 use crate::config::naming_template;
-use crate::equipment::camera::{optional_read, CameraInvariants};
+use crate::equipment::camera::{optional_read, reportable_temperature, CameraInvariants};
 use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
@@ -734,29 +734,16 @@ enum SensorReading {
     NoSensor,
     /// Any other failure: the camera has a sensor, or may have one, and
     /// the read did not reach it or it could not report a value, or it
-    /// answered a temperature no sensor can have.
+    /// answered a temperature no sensor can have, which never names a
+    /// frame ([`reportable_temperature`]).
     Failed,
 }
 
-/// The temperatures, in °C, a camera sensor can report: none reads below
-/// absolute zero, and no working sensor reaches 100 °C. A reading outside
-/// them, or one that is not a number, is a failed read, so it never names
-/// a frame (rp.md § Capture Tool Details, *Sensor temperature*).
-const REPORTABLE_TEMPERATURE_C: std::ops::RangeInclusive<f64> = -273.15..=100.0;
-
 impl SensorReading {
     fn from_read(read: ascom_alpaca::ASCOMResult<f64>, camera_id: &str) -> Self {
-        match read {
-            Ok(celsius) if REPORTABLE_TEMPERATURE_C.contains(&celsius) => Self::Celsius(celsius),
-            Ok(celsius) => {
-                debug!(
-                    camera_id,
-                    celsius,
-                    "sensor temperature reading is one no sensor can have; the frame omits it, and a filename naming {{sensor_temp}} fails"
-                );
-                Self::Failed
-            }
-            Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => Self::NoSensor,
+        match reportable_temperature(read) {
+            Ok(celsius) => Self::Celsius(celsius),
+            Err(e) if e.is_not_implemented() => Self::NoSensor,
             Err(e) => {
                 debug!(
                     camera_id,
@@ -3732,7 +3719,7 @@ impl McpHandler {
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
-            reason = "a reading lies in REPORTABLE_TEMPERATURE_C, so its rounded value converts to i32 exactly"
+            reason = "a reading is one `reportable_temperature` passes, so its rounded value converts to i32 exactly"
         )]
         let sensor_temp = match ctx.sensor_temperature {
             SensorReading::Celsius(t) => {

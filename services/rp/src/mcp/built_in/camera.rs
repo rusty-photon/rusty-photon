@@ -16,6 +16,7 @@ use super::super::inflight::Cancel;
 use super::super::internals::CaptureRequest;
 use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{tool_error, tool_success};
+use crate::equipment::camera::reportable_temperature;
 use crate::persistence::LightSource;
 use crate::train_lease::{Reach, CAMERA};
 
@@ -379,7 +380,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Read camera capabilities and current settings: max_adu, exposure limits, sensor dimensions, current binning, the binning envelope (max_bin_x/max_bin_y/can_asymmetric_bin — what a capture may ask for; null when the connect-time read failed), gain and offset, readout_mode (the ReadoutMode index; null when the driver does not implement it) with its readout_mode_name and the camera's readout_modes list, and the cooler's cooler_on, cooler_power_pct and ccd_temperature_c (each null only when the driver does not implement the property; any other read failure is an error), with cooler_running: true when CoolerOn is true or CoolerPower is above 0, false when neither, null when the driver implements neither"
+        description = "Read camera capabilities and current settings: max_adu, exposure limits, sensor dimensions, current binning, the binning envelope (max_bin_x/max_bin_y/can_asymmetric_bin — what a capture may ask for; null when the connect-time read failed), gain and offset, readout_mode (the ReadoutMode index; null when the driver does not implement it) with its readout_mode_name and the camera's readout_modes list, and the cooler's cooler_on, cooler_power_pct and ccd_temperature_c (each null only when the driver does not implement the property; any other read failure is an error, a CCDTemperature no sensor can have — not a number, below absolute zero or above 100 °C — included), with cooler_running: true when CoolerOn is true or CoolerPower is above 0, false when neither, null when the driver implements neither"
     )]
     pub(crate) async fn get_camera_info(
         &self,
@@ -470,7 +471,8 @@ impl McpHandler {
         // The cooler's state, read on every call like gain: `null` only
         // for a driver without the property, any other failure an error,
         // so the night schedule never takes a cooler it could not read
-        // for a stopped one.
+        // for a stopped one. A temperature no sensor can have is a failed
+        // read, as it is for capture and the cooling controller.
         let cooler_on = match cam.cooler_on().await {
             Ok(on) => Some(on),
             Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => None,
@@ -481,9 +483,9 @@ impl McpHandler {
             Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => None,
             Err(e) => return Ok(tool_error!("failed to read CoolerPower: {}", e)),
         };
-        let ccd_temperature_c = match cam.ccd_temperature().await {
+        let ccd_temperature_c = match reportable_temperature(cam.ccd_temperature().await) {
             Ok(temperature) => Some(temperature),
-            Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => None,
+            Err(e) if e.is_not_implemented() => None,
             Err(e) => return Ok(tool_error!("failed to read CCDTemperature: {}", e)),
         };
 
