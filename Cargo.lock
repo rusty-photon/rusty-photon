@@ -218,7 +218,7 @@ dependencies = [
  "ndarray",
  "num_enum",
  "paste",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "serde",
  "serde-ndim",
@@ -1312,7 +1312,7 @@ dependencies = [
  "humantime",
  "instant-acme",
  "mockall",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rcgen",
  "reqwest",
  "rp-auth",
@@ -2035,7 +2035,7 @@ version = "0.1.0"
 dependencies = [
  "ndarray",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "thiserror 2.0.21",
 ]
 
@@ -2077,7 +2077,7 @@ dependencies = [
  "num-traits",
  "parking_lot 0.13.0",
  "png",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rp-auth",
  "rp-guiding",
@@ -4031,7 +4031,7 @@ dependencies = [
  "chacha20",
  "core_detect",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_xorshift",
  "regex-syntax",
  "rusty-fork",
@@ -4117,7 +4117,7 @@ version = "0.1.9"
 dependencies = [
  "libqhyccd-sys",
  "parking_lot 0.13.0",
- "rand 0.10.4",
+ "rand 0.10.5",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
@@ -4165,7 +4165,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -4226,9 +4226,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -4481,7 +4481,7 @@ dependencies = [
  "pastey",
  "percent-encoding",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rmcp-macros",
  "schemars",
@@ -4670,7 +4670,7 @@ dependencies = [
  "guide-simulator",
  "ndarray",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rp-image-analysis",
  "thiserror 2.0.21",
  "tracing",
@@ -5884,7 +5884,7 @@ name = "svbony-rs"
 version = "0.1.0"
 dependencies = [
  "libsvbony-sys",
- "rand 0.10.4",
+ "rand 0.10.5",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -7445,7 +7445,7 @@ version = "0.1.0"
 dependencies = [
  "libzwo-sys",
  "mockall",
- "rand 0.10.4",
+ "rand 0.10.5",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
