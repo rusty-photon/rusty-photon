@@ -1559,7 +1559,7 @@ Operators can move any tool across the line with `safety.gate`
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
 | `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), readout_mode (optional: an index into the camera's `ReadoutModes` or one of its names), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), answer_at (optional: `persisted`, the default, or `downloaded`), measure (optional `{min_area, max_area, threshold_sigma}`), solve (optional boolean, with a `Light`), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. With `answer_at: downloaded` the call answers once the frame is downloaded, and the file and the document are written after it (§ Capture Tool Details, Answering at download). With `measure`, the frame is measured as `measure_basic` measures it once it is written, and the result arrives on `frame_measured` (§ Capture Tool Details, Measuring the frame). With `solve`, the frame is plate-solved once it is written, and the result arrives on `frame_solved` (§ Capture Tool Details, Solving the frame). While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the readout mode, the gain and the offset when the call names them, the readout mode first. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared from its exposure to its frame's download (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
-| `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, readout_mode, readout_mode_name, readout_modes, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read at connect time with the other sensor properties, and again when a `capture` switches the camera's readout mode ([Capture Tool Details](#capture-tool-details), *Readout mode*), and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `readout_mode` (`ReadoutMode`, the index) is read on every call under the same rule, and `readout_mode_name` is its entry in `readout_modes`, the `ReadoutModes` list read at connect time (each `null` when unknown): a flat-timing record is only valid in the readout mode it was trained in. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) |
+| `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, readout_mode, readout_mode_name, readout_modes, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read at connect time with the other sensor properties, and again when a `capture` switches the camera's readout mode ([Capture Tool Details](#capture-tool-details), *Readout mode*), and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `readout_mode` (`ReadoutMode`, the index) is read on every call under the same rule, and `readout_mode_name` is its entry in `readout_modes`, the `ReadoutModes` list read at connect time (each `null` when unknown): a flat-timing record is only valid in the readout mode it was trained in. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. A `CCDTemperature` no sensor can have is a failed read, and so a tool error, never the `null` of a camera without a sensor ([Capture Tool Details](#capture-tool-details), *Sensor temperature*). `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) |
 | `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
 | `get_focuser_temperature` | Ungated | focuser_id | temperature_c | Read focuser temperature sensor. `temperature_c` is null for a focuser without a probe (its driver answers `Temperature` with `NOT_IMPLEMENTED`); any other failed read is a tool error. An id rp does not know is the tool error `focuser not found: <id>`, which focus-model reads as a mistyped stand-in sensor ([focus-model.md § The temperature source](focus-model.md#the-temperature-source)) |
@@ -2410,6 +2410,10 @@ zero (−273.15 °C) or above 100 °C, which no working sensor reaches —
 the range `qhy-camera` refuses ([qhy-camera.md K2](qhy-camera.md#cooling)).
 A driver can answer such a number as a success, and rendered it would
 file the frame under a temperature that looks real: `NaN` becomes `0C`.
+Every temperature `rp` reads from a camera passes the same test, so
+`get_camera_info` and the
+[cooling controller](#readings-no-sensor-can-have) refuse the same
+readings.
 The pattern is rp-wide, one for every camera, so an uncooled guide
 camera's frames carry the token as a cooled main camera's do. For a capture that renders no filename,
 a failed read only drops `sensor_temperature_c`.
@@ -6721,6 +6725,25 @@ threshold's wording puts it:
 | Start: the lowest rung at or above ambient − `ambient_margin_c` − `cooler_max_delta_c` + `regulation_margin_c` | The rung qualifies: −15 °C starts the pass at 18.7 °C ambient with a 34.7 °C ΔT and the default margins |
 | `temperature_changed`: moved by at least `temperature_event_delta_c` | Emits |
 
+### Readings no sensor can have
+
+The controller takes a temperature from a camera — `CCDTemperature`,
+`SetCCDTemperature` or `HeatSinkTemperature` — only when a sensor can
+have it: a reading that is not a number, or lies below absolute zero or
+above 100 °C, is a failed read, as it is for `capture`
+([Capture Tool Details](#capture-tool-details), *Sensor temperature*).
+So adoption finds nothing to adopt, a cooldown pass skips the sample (a
+camera that answers only such readings ends at the `max_cooldown`
+backstop with its cooler off and no event, as one whose temperature
+never reads does), and a warm-up ramp neither starts from such a reading
+nor runs to one. Taken as real, a `NaN` would end a pass in
+`cooler_unreachable`, which blames the cooler, and a warm-up from it
+would send no setpoint and switch the cooler off at once: the thermal
+step the ramp exists to prevent. A finite one, such as the −5005.8 °C a wedged
+QHY178M's SDK reported ([qhy-camera.md K2](qhy-camera.md#cooling)),
+would become tonight's floor, or start a ramp of a thousand +5 °C steps
+at full cooler power.
+
 ### Across an rp restart
 
 `rp` never touches a cooler on its own: not at startup, not on a
@@ -6753,12 +6776,13 @@ warms it all the same
 ([daily-power-cycle.md](../plans/daily-power-cycle.md#decisions),
 decision 15). For such a camera the ramp starts from the setpoint the
 driver reports (`SetCCDTemperature`), or from its sensor temperature
-when the driver reports none. The rung is
+when the driver reports none. When neither reads, the camera is left as
+it is, unlisted, with a `warn!`. The rung is
 cleared immediately (frames captured during the ramp are off the grid),
 `cooler_warmup_started` is emitted, the setpoint rises +5 °C every
 `cooling.warmup_step_interval` until it reaches the warm target
-(`HeatSinkTemperature` when the camera implements it, else
-`cooling.warm_target_c`), each setpoint sent rounded to 0.01 °C (a
+(`HeatSinkTemperature` when it reads, else `cooling.warm_target_c`),
+each setpoint sent rounded to 0.01 °C (a
 ramp from −9.7 °C sends −4.7, 0.3 and 5.3 °C, never the
 −4.699999999999999 a bare `f64` sum gives), then the cooler switches off and
 `cooler_warmup_complete` is emitted. The ramp avoids thermal shock and
@@ -9799,7 +9823,10 @@ services/rp/src/
                         routine over binding.rs, which reads the
                         properties fixed for a session once, at
                         connect, for the kinds that have them (camera,
-                        focuser, filter wheel, rotator)
+                        focuser, filter wheel, rotator). camera.rs also
+                        holds the test every temperature read from a
+                        camera passes (§ Capture Tool Details, Sensor
+                        temperature)
     trains.rs           TrainModel: the derived optical-train coupling
                         model (§ Optical Trains) — graph validation +
                         the derivation queries (focuser-for-camera,

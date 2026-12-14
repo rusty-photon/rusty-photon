@@ -18,12 +18,13 @@
 //! `docs/services/ap-mount.md` § The controller page.
 
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
 
 use ap_gto_protocol::status::{GuideRate, PemState, RaTracking};
 use ap_gto_protocol::{Command, ParkState, PierSide, Precision, Read, StatusString, Stop};
 use ascom_alpaca::{SetupRequest, SetupResponse};
 use axum::http::{Method, StatusCode};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{civil, SignedDuration, Timestamp, ZonedDateTime};
 use maud::{html, Markup};
 use rusty_photon_config::driver::FieldError;
 use rusty_photon_setup::{
@@ -152,7 +153,7 @@ impl PageResults {
 #[derive(Debug, Clone)]
 pub(super) struct Outcome {
     what: String,
-    at: SystemTime,
+    at: Timestamp,
     result: Result<(), String>,
 }
 
@@ -165,7 +166,7 @@ impl LastOutcome {
     pub(super) fn record<T>(&self, what: String, result: &Result<T, ApMountError>) {
         let outcome = Outcome {
             what,
-            at: SystemTime::now(),
+            at: Timestamp::now(),
             result: result.as_ref().map(|_| ()).map_err(ToString::to_string),
         };
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
@@ -629,18 +630,22 @@ impl MountDevice {
             (Some(date), Some(time), Some(offset)) => {
                 let utc = date.date().and_then(|d| {
                     let (y, m, day) = d.ymd();
-                    let midnight = chrono::NaiveDate::from_ymd_opt(
-                        i32::from(y),
-                        u32::from(m),
-                        u32::from(day),
-                    )?
-                    .and_hms_opt(0, 0, 0)?;
-                    let local = midnight.checked_add_signed(chrono::TimeDelta::milliseconds(
-                        i64::from(time.centiseconds()).saturating_mul(10),
-                    ))?;
-                    local.checked_sub_signed(chrono::TimeDelta::seconds(i64::from(
-                        offset.iso_seconds(),
-                    )))
+                    let midnight = civil::Date::new(
+                        i16::try_from(y).ok()?,
+                        i8::try_from(m).ok()?,
+                        i8::try_from(day).ok()?,
+                    )
+                    .ok()?
+                    .to_datetime(civil::Time::midnight());
+                    Offset::UTC
+                        .to_timestamp(midnight)
+                        .ok()?
+                        .checked_add(SignedDuration::from_millis(
+                            i64::from(time.centiseconds()).saturating_mul(10),
+                        ))
+                        .ok()?
+                        .checked_sub(SignedDuration::from_secs(i64::from(offset.iso_seconds())))
+                        .ok()
                 });
                 format!(
                     "{} {} at UTC{}, giving {}",
@@ -650,12 +655,15 @@ impl MountDevice {
                     ),
                     time.format(Precision::Long),
                     offset.format(),
-                    utc.map_or_else(|| "no UTC".to_owned(), |u| format!("{u} UTC"))
+                    utc.map_or_else(
+                        || "no UTC".to_owned(),
+                        |u| format!("{} UTC", u.strftime("%Y-%m-%d %H:%M:%S%.f"))
+                    )
                 )
             }
             _ => "not read".to_owned(),
         };
-        let host = chrono::Local::now();
+        let host = ZonedDateTime::now();
         vec![
             ("Controller's site", controller_site),
             (
@@ -670,9 +678,9 @@ impl MountDevice {
                 "Host's clock",
                 format!(
                     "{} at UTC{}, giving {} UTC",
-                    host.format("%Y-%m-%d %H:%M:%S"),
-                    host.format("%:z"),
-                    host.naive_utc().format("%Y-%m-%d %H:%M:%S")
+                    host.strftime("%Y-%m-%d %H:%M:%S"),
+                    host.strftime("%:z"),
+                    host.timestamp().strftime("%Y-%m-%d %H:%M:%S")
                 ),
             ),
         ]
@@ -682,8 +690,10 @@ impl MountDevice {
         match self.last_outcome.get() {
             None => html! { p { "None since the service started." } },
             Some(outcome) => {
-                let at = chrono::DateTime::<chrono::Local>::from(outcome.at)
-                    .format("%Y-%m-%d %H:%M:%S %:z")
+                let at = outcome
+                    .at
+                    .to_zoned_datetime(TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M:%S %:z")
                     .to_string();
                 let how = match &outcome.result {
                     Ok(()) => "completed".to_owned(),

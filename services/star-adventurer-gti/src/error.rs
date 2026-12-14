@@ -36,10 +36,12 @@ rusty_photon_driver::driver_error! {
         /// `IYV + 5`) is *not* this error; `Utctai` reports it as
         /// status `1` ("dubious") which the erfars binding maps to
         /// `Ok((value, 1))`, so the LST still computes normally for
-        /// any realistic future-shifted clock. The chrono-validated
-        /// `Dtf2d` calendar-component checks are unreachable in
-        /// practice but are folded into the same variant so the call
-        /// site stays a total function.
+        /// any realistic future-shifted clock. A host clock outside
+        /// `jiff::Timestamp`'s range is this error too. `Dtf2d`'s
+        /// calendar-component checks are unreachable in practice, since
+        /// the components come from a valid civil date-time, but are
+        /// folded into the same variant so the call site stays a total
+        /// function.
         #[error("timekeeping error: {0}")]
         Timekeeping(String),
 

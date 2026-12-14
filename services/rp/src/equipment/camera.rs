@@ -193,6 +193,49 @@ pub(crate) fn optional_read<T, E: std::fmt::Display>(
     }
 }
 
+/// The temperatures, in °C, a camera can report: none reads below
+/// absolute zero, and no working sensor reaches 100 °C — the range
+/// `qhy-camera` refuses (qhy-camera.md K2). A reading outside them, or one
+/// that is not a number, is a failed read (rp.md § Capture Tool Details,
+/// *Sensor temperature*).
+const REPORTABLE_TEMPERATURE_C: std::ops::RangeInclusive<f64> = -273.15..=100.0;
+
+/// Why a camera's temperature read gave rp no temperature.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TemperatureReadError {
+    /// The read itself failed.
+    #[error(transparent)]
+    Failed(ascom_alpaca::ASCOMError),
+    /// The read answered a temperature no sensor can have. A driver can
+    /// answer one as a success, and taken as real it files a frame under
+    /// a temperature that looks real, or starts a warm-up ramp from it.
+    #[error("answered {0} °C, a temperature no sensor can have")]
+    NoSensorCanHave(f64),
+}
+
+impl TemperatureReadError {
+    /// The camera does not implement the property (ASCOM
+    /// `NOT_IMPLEMENTED`), as opposed to a read that failed.
+    pub(crate) fn is_not_implemented(&self) -> bool {
+        matches!(self, Self::Failed(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// A camera's temperature read — `CCDTemperature`, `SetCCDTemperature`
+/// or `HeatSinkTemperature` — with a reading no sensor can have made a
+/// failed read. Every temperature rp takes from a camera passes through
+/// it, so capture, `get_camera_info` and the cooling controller refuse
+/// the same readings.
+pub(crate) fn reportable_temperature(
+    read: ascom_alpaca::ASCOMResult<f64>,
+) -> Result<f64, TemperatureReadError> {
+    match read {
+        Ok(celsius) if REPORTABLE_TEMPERATURE_C.contains(&celsius) => Ok(celsius),
+        Ok(celsius) => Err(TemperatureReadError::NoSensorCanHave(celsius)),
+        Err(e) => Err(TemperatureReadError::Failed(e)),
+    }
+}
+
 /// Locate the configured camera on its Alpaca server, switch it on, and
 /// read the invariant sensor metadata — the shared routine behind the
 /// startup connect and the reconnect supervisor's re-establish (rp.md
@@ -339,6 +382,41 @@ mod tests {
         routing::{get, put},
         Json, Router,
     };
+
+    #[test]
+    fn a_temperature_from_absolute_zero_to_100_c_is_a_reading() {
+        for celsius in [-273.15, -10.4, 0.0, 100.0] {
+            assert_eq!(reportable_temperature(Ok(celsius)).unwrap(), celsius);
+        }
+    }
+
+    #[test]
+    fn a_temperature_no_sensor_can_have_is_a_failed_read() {
+        for celsius in [-273.16, 100.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = reportable_temperature(Ok(celsius)).unwrap_err();
+            assert!(
+                matches!(error, TemperatureReadError::NoSensorCanHave(_)),
+                "{celsius}: {error:?}"
+            );
+            assert!(!error.is_not_implemented(), "{celsius}");
+        }
+    }
+
+    #[test]
+    fn a_property_the_camera_does_not_implement_is_not_implemented() {
+        let error =
+            reportable_temperature(Err(ascom_alpaca::ASCOMError::NOT_IMPLEMENTED)).unwrap_err();
+        assert!(error.is_not_implemented(), "{error:?}");
+    }
+
+    #[test]
+    fn a_failed_read_is_not_a_property_the_camera_does_not_implement() {
+        let error = reportable_temperature(Err(ascom_alpaca::ASCOMError::invalid_operation(
+            "no reading",
+        )))
+        .unwrap_err();
+        assert!(!error.is_not_implemented(), "{error:?}");
+    }
 
     fn camera_config_for(url: &str) -> config::CameraConfig {
         config::CameraConfig {

@@ -31,7 +31,7 @@ tokio-util = { workspace = true }
 # The flat-timing store (docs/services/calibrator-flats.md § Store).
 redb = { workspace = true }
 # `trained_at` stamps.
-chrono = { workspace = true }
+jiff = { workspace = true }
 # The MCP `Host` allowlist: hostname + interface addresses, as rp derives it.
 hostname = { workspace = true }
 if-addrs = { workspace = true }

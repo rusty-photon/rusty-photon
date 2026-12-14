@@ -31,9 +31,9 @@ ap-gto-protocol = { workspace = true }
 ascom-alpaca = { workspace = true, features = ["server", "telescope"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 humantime-serde = { workspace = true }
+jiff = { workspace = true }
 # The controller page, drawn as the shared setup pages are.
 maud = { workspace = true }
 rp-auth = { workspace = true }
