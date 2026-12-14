@@ -10,6 +10,7 @@ use tracing::debug;
 
 use rp_vocabulary::FrameType;
 
+use super::super::frame_writes::{AfterDownload, AnswerAt, MeasurePolicy};
 use super::super::handler::McpHandler;
 use super::super::inflight::Cancel;
 use super::super::internals::CaptureRequest;
@@ -93,6 +94,25 @@ pub struct CaptureParams {
     /// *Light source*.
     #[serde(default)]
     pub light_source: Option<LightSource>,
+    /// When the call answers: `persisted` (the default) once the frame's
+    /// FITS file and sidecar are written, `downloaded` as soon as the
+    /// frame is downloaded, with the same `image_path` and
+    /// `document_id`, the frame written after. A lookup of the frame
+    /// waits for its write, and the progress scan counts it from the
+    /// answer — see docs/services/rp.md § Capture Tool Details,
+    /// Answering at download.
+    #[serde(default)]
+    pub answer_at: AnswerAt,
+    /// Measure the frame once it is written, as `measure_basic` does,
+    /// under this policy (`min_area` and `max_area` required,
+    /// `threshold_sigma` default 5): the result is recorded as the
+    /// document's `image_analysis` section and arrives on
+    /// `frame_measured`. The measurement runs after the call has
+    /// answered; a frame written while the camera's previous frame is
+    /// still being measured is not measured — see docs/services/rp.md
+    /// § Capture Tool Details, Measuring the frame.
+    #[serde(default)]
+    pub measure: Option<MeasurePolicy>,
     /// A held train lease to capture under (docs/services/rp.md § Train
     /// Lease): the capture runs under the lease's slot for the camera,
     /// and is refused when the lease is not held or the camera is not
@@ -243,7 +263,13 @@ impl McpHandler {
                         frame. While conditions are unsafe only a Dark, a Bias or a \
                         light_source panel capture is taken; any other is refused with the \
                         SafetyUnsafe error, and is cancelled (\"cancelled: safety\") when \
-                        conditions turn unsafe while it exposes"
+                        conditions turn unsafe while it exposes. Optional answer_at \
+                        (persisted, the default, or downloaded) says when the call \
+                        answers: downloaded answers once the frame is downloaded and \
+                        writes it after, so the next exposure can start meanwhile. \
+                        Optional measure ({min_area, max_area, threshold_sigma}) has \
+                        the written frame measured as measure_basic does, the result \
+                        arriving on the frame_measured event"
     )]
     pub(crate) async fn capture(
         &self,
@@ -283,7 +309,7 @@ impl McpHandler {
             Err(e) => return Ok(*e),
         };
         match self
-            .do_capture(
+            .do_capture_then(
                 CaptureRequest {
                     camera_id: &camera_id,
                     duration: params.duration,
@@ -295,6 +321,10 @@ impl McpHandler {
                     frame_type: params.frame_type,
                     light_source: params.light_source,
                     lease_id: params.lease_id.as_deref(),
+                },
+                AfterDownload {
+                    answer_at: params.answer_at,
+                    measure: params.measure,
                 },
                 progress,
                 cancel,

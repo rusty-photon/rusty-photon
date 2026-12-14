@@ -1137,6 +1137,7 @@ impl McpHandler {
             self.naming_templates.as_deref(),
             target,
             thresholds,
+            self.image_cache.writing(),
         )
         .await
     }

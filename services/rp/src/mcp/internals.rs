@@ -39,6 +39,7 @@ use crate::persistence::{
 use crate::train_lease::{Admission, LeaseCall, Reach, CAMERA};
 
 use super::built_in::camera::ReadoutModeRequest;
+use super::frame_writes::{AfterDownload, AnswerAt, FrameKey, MeasurePolicy};
 use super::gate;
 use super::handler::McpHandler;
 use super::inflight::Cancel;
@@ -813,14 +814,16 @@ impl CaptureConditions {
 }
 
 /// What a capture knows about its frame once the image is downloaded:
-/// the inputs to its exposure document and FITS header.
-struct FrameRecord<'a> {
-    document_id: &'a str,
-    image_path: &'a str,
-    camera_id: &'a str,
+/// the inputs to its exposure document and FITS header. Owned, so a
+/// write that runs after the call has answered can keep it (rp.md
+/// § Capture Tool Details, Answering at download).
+struct FrameRecord {
+    document_id: String,
+    image_path: String,
+    camera_id: String,
     duration: Duration,
     binning: Binning,
-    invariants: &'a CameraInvariants,
+    invariants: CameraInvariants,
     conditions: CaptureConditions,
     mount: MountReading,
     rig: RigState,
@@ -1364,11 +1367,29 @@ const fn exposure_light(frame_type: Option<FrameType>) -> bool {
 /// One capture's `exposure` operation: the `operation_id` and start its
 /// started and ending envelopes share, and what the ending one names of
 /// the frame.
-struct ExposureOperation<'a> {
+struct ExposureOperation {
     id: String,
     started_at: DateTime<Utc>,
-    camera_id: &'a str,
+    camera_id: String,
     frame_type: Option<FrameType>,
+}
+
+/// A frame a capture has downloaded, with everything its write needs:
+/// the exposure operation whose ending event the write emits, and the
+/// frame's record and pixels.
+struct DownloadedFrame {
+    exposure: ExposureOperation,
+    record: FrameRecord,
+    image_array: ImageArray,
+}
+
+/// Whether the call a frame is written for has answered: a write that
+/// fails after it did reaches no caller, so it is reported otherwise
+/// (rp.md § Capture Tool Details, Answering at download).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    AfterTheWrite,
+    AtDownload,
 }
 
 /// Write the frame geometry every exposure runs with, and return the
@@ -1776,18 +1797,52 @@ fn derive_optics(
 /// Progress derivation): a plain `read_dir` scan per capture, scoped
 /// to `dir` (the frame's own rendered directory, e.g. one target's one
 /// observing night) rather than the whole data directory. `Ok(1)`
-/// when `dir` doesn't exist yet — this sub-spec's first frame here.
-/// Only `.fits` files count: a `.json` sidecar shares its FITS file's
-/// stem, so counting both would double-count.
-async fn next_frame_number(
+/// when `dir` doesn't exist yet and nothing is being written into it —
+/// this sub-spec's first frame here. Only `.fits` files count: a `.json`
+/// sidecar shares its FITS file's stem, so counting both would
+/// double-count. The frames being written into `dir` (`writing`) count
+/// too, each once, so a frame taken while the previous one is still
+/// being written takes the next number (rp.md § Capture Tool Details,
+/// Answering at download).
+pub(super) async fn next_frame_number(
     file_template: &naming_template::CompiledTemplate,
     dir: &std::path::Path,
     frame: &naming_template::TemplateFields,
+    writing: &persistence::FramesBeingWritten,
 ) -> std::result::Result<u32, String> {
     let carried = file_template.setting_tokens();
-    let mut entries = match tokio::fs::read_dir(dir).await {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(1),
+    let same_spec = |path: &std::path::Path| {
+        if path.extension().and_then(|e| e.to_str()) != Some("fits") {
+            return false;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        file_template.parse(stem).is_some_and(|parsed| {
+            parsed.filter == frame.filter
+                && parsed.binning == frame.binning
+                && parsed.exposure_duration == frame.exposure_duration
+                && (!carried.readout_mode || parsed.readout_mode == frame.readout_mode)
+                && (!carried.gain || parsed.gain == frame.gain)
+                && (!carried.offset || parsed.offset == frame.offset)
+        })
+    };
+    let mut on_disk = std::collections::HashSet::new();
+    let mut count: u32 = 0;
+    match tokio::fs::read_dir(dir).await {
+        Ok(mut entries) => {
+            while let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(|e| format!("capture: failed to scan '{}': {}", dir.display(), e))?
+            {
+                on_disk.insert(entry.file_name());
+                if same_spec(&entry.path()) {
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(format!(
                 "capture: failed to scan '{}': {}",
@@ -1795,30 +1850,10 @@ async fn next_frame_number(
                 e
             ))
         }
-    };
-    let mut count: u32 = 0;
-    while let Some(entry) = entries
-        .next_entry()
-        .await
-        .map_err(|e| format!("capture: failed to scan '{}': {}", dir.display(), e))?
-    {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("fits") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(parsed) = file_template.parse(stem) else {
-            continue;
-        };
-        if parsed.filter == frame.filter
-            && parsed.binning == frame.binning
-            && parsed.exposure_duration == frame.exposure_duration
-            && (!carried.readout_mode || parsed.readout_mode == frame.readout_mode)
-            && (!carried.gain || parsed.gain == frame.gain)
-            && (!carried.offset || parsed.offset == frame.offset)
-        {
+    }
+    for path in writing.paths_in(dir) {
+        let written = path.file_name().is_some_and(|name| on_disk.contains(name));
+        if !written && same_spec(&path) {
             count = count.saturating_add(1);
         }
     }
@@ -1855,6 +1890,12 @@ impl McpHandler {
         &self,
         path: &str,
     ) -> crate::error::Result<imaging::ImageStats> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         tokio::task::spawn_blocking(move || {
             let (mut pixels, _w, _h) = persistence::read_fits_pixels(&path_owned)?;
@@ -1900,6 +1941,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedParams,
     ) -> crate::error::Result<imaging::MeasureBasicResult> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let threshold = params.threshold_sigma;
         let min_a = params.min_area;
@@ -1938,6 +1985,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedClipParams,
     ) -> crate::error::Result<BackgroundOutcome> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let k = params.k;
         let max_iters = params.max_iters;
@@ -1980,6 +2033,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedDetectParams,
     ) -> crate::error::Result<DetectStarsOutcome> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let resolved = ResolvedDetectParams {
             threshold_sigma: params.threshold_sigma,
@@ -2023,6 +2082,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedMeasureStarsParams,
     ) -> crate::error::Result<imaging::MeasureStarsResult> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let params = params.clone();
         tokio::task::spawn_blocking(move || {
@@ -2067,6 +2132,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedDetectParams,
     ) -> crate::error::Result<imaging::SnrResult> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let threshold = params.threshold_sigma;
         let min_a = params.min_area;
@@ -2256,13 +2327,36 @@ impl McpHandler {
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
     ) -> std::result::Result<(String, String), String> {
+        self.do_capture_then(req, AfterDownload::default(), progress, cancel)
+            .await
+    }
+
+    /// [`Self::do_capture`], with what follows the download (rp.md
+    /// § Capture Tool Details, Answering at download and Measuring the
+    /// frame): `after.answer_at` says whether the call answers once the
+    /// frame is written or once it is downloaded, and `after.measure`
+    /// has the written frame measured in the camera's measurement lane.
+    pub(crate) async fn do_capture_then(
+        &self,
+        req: CaptureRequest<'_>,
+        after: AfterDownload,
+        progress: Option<&dyn ProgressEmitter>,
+        cancel: &Cancel,
+    ) -> std::result::Result<(String, String), String> {
         // Resolved before the camera is claimed: a bad target costs
         // no exposure (rp.md § Capture Tool Details, Target linkage).
         let target = self
             .resolve_capture_target(req.target, req.frame_type)
             .await?;
+        // A frame of this camera's that answered at download and was not
+        // saved fails the next capture to start through the camera,
+        // before it exposes: no call was left to answer it.
+        if let Some(failure) = self.frame_writes.take_failure(req.camera_id) {
+            debug!(camera_id = req.camera_id, %failure, "capture refused for an earlier frame not saved");
+            return Err(failure);
+        }
         let mut hold = CameraHold::default();
-        let outcome = self
+        let downloaded = self
             .capture_holding(req, target, &mut hold, progress, cancel)
             .await;
         // A capture that ends before its download still holds its
@@ -2271,7 +2365,221 @@ impl McpHandler {
         // nothing exposes under.
         hold.release();
         drop(hold);
-        outcome
+        let frame = downloaded?;
+
+        let answer = (
+            frame.record.image_path.clone(),
+            frame.record.document_id.clone(),
+        );
+        // Being written from its download: lookups of it wait, and the
+        // progress and frame-number scans count it.
+        let writing = self.image_cache.writing().begin(
+            &frame.record.document_id,
+            std::path::PathBuf::from(&frame.record.image_path),
+        );
+        // A camera writes its frames one at a time, in capture order.
+        let order = self.frame_writes.order(&frame.exposure.camera_id);
+        match after.answer_at {
+            AnswerAt::Persisted => {
+                self.write_frame(
+                    frame,
+                    writing,
+                    order.lock_owned().await,
+                    after.measure,
+                    Answered::AfterTheWrite,
+                )
+                .await?;
+            }
+            AnswerAt::Downloaded => {
+                let order = order.lock_owned().await;
+                let this = self.clone();
+                tokio::spawn(async move {
+                    // A failure here has no call to answer: `write_frame`
+                    // reports it on the event, in the log and to the
+                    // camera's next capture.
+                    let _ = this
+                        .write_frame(frame, writing, order, after.measure, Answered::AtDownload)
+                        .await;
+                });
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Write a downloaded frame, holding its place among the frames
+    /// being written (`writing`) and its camera's write order (`order`)
+    /// until the write ends, then emit the exposure's ending event and,
+    /// when the capture asked, start measuring the frame.
+    async fn write_frame(
+        &self,
+        frame: DownloadedFrame,
+        writing: persistence::WritingFrame,
+        order: tokio::sync::OwnedMutexGuard<()>,
+        measure: Option<MeasurePolicy>,
+        answered: Answered,
+    ) -> std::result::Result<(), String> {
+        let DownloadedFrame {
+            exposure,
+            record,
+            image_array,
+        } = frame;
+        let document_id = record.document_id.clone();
+        let image_path = record.image_path.clone();
+        let written = self.persist_frame(record, image_array).await;
+        // Out of the registry before the ending event, so a subscriber
+        // that looks the frame up on `exposure_complete` does not wait.
+        drop(writing);
+        drop(order);
+        let key = match written {
+            Ok(key) => {
+                self.emit_exposure_complete(&exposure, &document_id, &image_path);
+                key
+            }
+            Err(e) => {
+                if answered == Answered::AtDownload {
+                    warn!(
+                        camera_id = %exposure.camera_id,
+                        %document_id,
+                        file_path = %image_path,
+                        error = %e,
+                        "a frame whose capture answered at download was not saved"
+                    );
+                    self.emit_exposure_failed(
+                        &exposure,
+                        serde_json::json!({
+                            "error": e,
+                            "document_id": document_id,
+                            "file_path": image_path,
+                        }),
+                    );
+                    self.frame_writes.keep_failure(
+                        &exposure.camera_id,
+                        format!("frame {document_id} was not saved: {e}"),
+                    );
+                } else {
+                    self.emit_exposure_failed(&exposure, serde_json::json!({ "error": e }));
+                }
+                return Err(e);
+            }
+        };
+        if let Some(policy) = measure {
+            self.start_measuring(&exposure, &document_id, &image_path, &key, policy);
+        }
+        Ok(())
+    }
+
+    /// Measure a written frame in its camera's measurement lane and emit
+    /// `frame_measured` (rp.md § Capture Tool Details, Measuring the
+    /// frame). A frame written while the camera's previous frame is
+    /// still being measured is not measured. The measurement runs on a
+    /// task of its own, which nothing waits for, shutdown included.
+    fn start_measuring(
+        &self,
+        exposure: &ExposureOperation,
+        document_id: &str,
+        image_path: &str,
+        key: &FrameKey,
+        policy: MeasurePolicy,
+    ) {
+        let Some(lane) = self.frame_writes.start_measuring(&exposure.camera_id) else {
+            debug!(
+                camera_id = %exposure.camera_id,
+                document_id,
+                "frame not measured: the camera's previous frame is still being measured"
+            );
+            return;
+        };
+        let mut payload = serde_json::json!({
+            "document_id": document_id,
+            "file_path": image_path,
+            "train_id": self
+                .trains
+                .train_for_camera(&exposure.camera_id)
+                .map(|train| train.id.as_str()),
+            "frame_type": exposure.frame_type,
+            "frame": key,
+        });
+        let this = self.clone();
+        let document_id = document_id.to_owned();
+        tokio::spawn(async move {
+            let _lane = lane;
+            let result = match this.measure_written_frame(&document_id, &policy).await {
+                Ok(result) => {
+                    let section = serde_json::to_value(&result).unwrap_or(serde_json::Value::Null);
+                    if let Err(e) = this
+                        .image_cache
+                        .put_section(&document_id, "image_analysis", section)
+                        .await
+                    {
+                        warn!(error = %e, %document_id, "image_analysis section dropped: the sidecar write failed");
+                    }
+                    serde_json::json!({
+                        "hfr": result.hfr,
+                        "star_count": result.star_count,
+                        "saturated_star_count": result.saturated_star_count,
+                        "background_mean": result.background_mean,
+                        "background_stddev": result.background_stddev,
+                        "pixel_count": result.pixel_count,
+                        "error": null,
+                    })
+                }
+                Err(e) => {
+                    debug!(error = %e, %document_id, "a written frame could not be measured");
+                    serde_json::json!({
+                        "hfr": null,
+                        "star_count": null,
+                        "saturated_star_count": null,
+                        "background_mean": null,
+                        "background_stddev": null,
+                        "pixel_count": null,
+                        "error": e.to_string(),
+                    })
+                }
+            };
+            if let (Some(payload), serde_json::Value::Object(result)) =
+                (payload.as_object_mut(), result)
+            {
+                payload.extend(result);
+            }
+            this.event_bus.emit("frame_measured", payload);
+        });
+    }
+
+    /// `measure_basic`'s measurement of a written frame, off the async
+    /// workers: a frame of tens of megapixels takes seconds.
+    async fn measure_written_frame(
+        &self,
+        document_id: &str,
+        policy: &MeasurePolicy,
+    ) -> crate::error::Result<imaging::MeasureBasicResult> {
+        let params = ResolvedParams {
+            threshold_sigma: policy.threshold_sigma,
+            min_area: policy.min_area,
+            max_area: policy.max_area,
+        };
+        if let Some(cached) = self.image_cache.resolve(document_id).await {
+            return tokio::task::spawn_blocking(move || {
+                let max_adu = Some(cached.max_adu);
+                crate::dispatch_pixels!(&cached.pixels, |arr| imaging::measure_basic(
+                    &arr,
+                    params.threshold_sigma,
+                    params.min_area,
+                    params.max_area,
+                    max_adu,
+                ))
+            })
+            .await
+            .map_err(|e| crate::error::RpError::Imaging(format!("task join error: {e}")))?;
+        }
+        let resolved = self
+            .image_cache
+            .resolve_document(document_id)
+            .await
+            .ok_or_else(|| {
+                crate::error::RpError::Imaging(format!("document not found: {document_id}"))
+            })?;
+        self.measure_via_path(&resolved.fits_path.to_string_lossy(), &params)
+            .await
     }
 
     /// The body of `check_camera` (rp.md § Checking a camera for a
@@ -2371,7 +2679,7 @@ impl McpHandler {
         hold: &mut CameraHold,
         progress: Option<&dyn ProgressEmitter>,
         cancel: &Cancel,
-    ) -> std::result::Result<(String, String), String> {
+    ) -> std::result::Result<DownloadedFrame, String> {
         let camera_id = req.camera_id;
         let duration = req.duration;
         // One capture through a camera at a time (rp.md § Capture Tool
@@ -2432,17 +2740,17 @@ impl McpHandler {
         let exposure = ExposureOperation {
             id: Uuid::new_v4().to_string(),
             started_at: chrono::Utc::now(),
-            camera_id,
+            camera_id: camera_id.to_owned(),
             frame_type: req.frame_type,
         };
         self.emit_exposure_started(&exposure, duration, readout_time_estimate);
 
-        // Run the exposure body (start → poll → download → write FITS →
-        // persist) inside one future so the public method emits exactly
-        // one of `exposure_complete` / `exposure_failed` to mirror the
-        // `exposure_started` above, under a shared `operation_id`. `?`
+        // Run the exposure body (start → poll → download) inside one
+        // future, so a failure emits the `exposure_failed` that mirrors
+        // the `exposure_started` above under its `operation_id`; the
+        // write emits the ending event of a frame that got this far. `?`
         // and early `return Err` inside resolve to this block's Result.
-        let capture_result: std::result::Result<(), String> = async {
+        let downloaded: std::result::Result<(FrameRecord, ImageArray), String> = async {
             cam.start_exposure(duration, exposure_light(req.frame_type))
                 .await
                 .map_err(|e| format!("failed to start exposure: {e}"))?;
@@ -2495,15 +2803,19 @@ impl McpHandler {
             }
 
             let image_array = download_frame(&cam, hold).await?;
+            // Nothing after the download moves anything a motion could
+            // spoil: the gate goes back with the camera (rp.md § Mount
+            // Motion Gate).
+            drop(motion_permit.take());
 
-            self.persist_frame(
+            Ok((
                 FrameRecord {
-                    document_id: &document_id,
-                    image_path: &image_path,
-                    camera_id,
+                    document_id: document_id.clone(),
+                    image_path: image_path.clone(),
+                    camera_id: camera_id.to_owned(),
                     duration,
                     binning,
-                    invariants: &invariants,
+                    invariants: invariants.clone(),
                     conditions: reads.conditions,
                     mount: reads.mount,
                     rig: reads.rig,
@@ -2514,15 +2826,18 @@ impl McpHandler {
                     light_source: req.light_source,
                 },
                 image_array,
-            )
-            .await?;
-
-            Ok(())
+            ))
         }
         .await;
 
-        self.emit_exposure_outcome(&exposure, &capture_result, &document_id, &image_path);
-        capture_result.map(|()| (image_path, document_id))
+        let (record, image_array) = downloaded.inspect_err(|e| {
+            self.emit_exposure_failed(&exposure, serde_json::json!({ "error": e }));
+        })?;
+        Ok(DownloadedFrame {
+            exposure,
+            record,
+            image_array,
+        })
     }
 
     /// `resolved` stamps the document's `target`/`frame_type` fields
@@ -2579,9 +2894,9 @@ impl McpHandler {
     /// disk under that header, then the sidecar and the cache entry.
     async fn persist_frame(
         &self,
-        frame: FrameRecord<'_>,
+        frame: FrameRecord,
         image_array: ImageArray,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<FrameKey, String> {
         let (width, height, _planes) = image_array.dim();
         let (doc_width, doc_height) = sidecar_dims(width, height)?;
 
@@ -2600,12 +2915,12 @@ impl McpHandler {
         // insert.
         let captured_max_adu: Option<u32> = frame.conditions.max_adu;
 
-        let train = self.trains.train_for_camera(frame.camera_id);
+        let train = self.trains.train_for_camera(&frame.camera_id);
         let microns_per_step = train
             .and_then(crate::equipment::trains::Train::terminal_focuser)
             .and_then(|id| self.equipment.find_focuser(id))
             .and_then(crate::equipment::focuser::FocuserEntry::microns_per_step);
-        let optics = derive_optics(frame.camera_id, train, frame.invariants, microns_per_step);
+        let optics = derive_optics(&frame.camera_id, train, &frame.invariants, microns_per_step);
         let (filter, filter_position, filter_wavelength_nm, filter_wheel_name) = match frame
             .filter_read
         {
@@ -2623,15 +2938,15 @@ impl McpHandler {
         };
         let readout_mode_name = frame.conditions.readout_mode_name.clone();
         let doc = ExposureDocument {
-            id: frame.document_id.to_string(),
+            id: frame.document_id.clone(),
             captured_at: frame.conditions.captured_at.to_rfc3339(),
             exposure_started_at: Some(fits_header::document_timestamp(
                 frame.conditions.exposure_started_at,
             )),
-            file_path: frame.image_path.to_string(),
+            file_path: frame.image_path.clone(),
             width: doc_width,
             height: doc_height,
-            camera_id: Some(frame.camera_id.to_string()),
+            camera_id: Some(frame.camera_id.clone()),
             camera_name: frame.invariants.name.clone(),
             train_id: train.map(|train| train.id.clone()),
             telescope: train.and_then(|train| train.telescope.clone()),
@@ -2678,12 +2993,13 @@ impl McpHandler {
             sections: serde_json::Map::new(),
         };
         let header = fits_header::header_keywords(&doc);
+        let key = FrameKey::of(&doc);
 
         let cached_pixels = write_pixels(
-            frame.image_path,
+            &frame.image_path,
             image_array,
             (width, height),
-            frame.document_id,
+            &frame.document_id,
             &header,
             captured_max_adu,
         )
@@ -2691,7 +3007,7 @@ impl McpHandler {
 
         self.persist_capture_artifact(doc, cached_pixels, captured_max_adu)
             .await;
-        Ok(())
+        Ok(key)
     }
 
     /// The shared motion-gate permit an exposure through a train's
@@ -2717,7 +3033,7 @@ impl McpHandler {
     /// deadlines.
     fn emit_exposure_started(
         &self,
-        exposure: &ExposureOperation<'_>,
+        exposure: &ExposureOperation,
         duration: Duration,
         readout_time_estimate: Duration,
     ) {
@@ -2736,42 +3052,46 @@ impl McpHandler {
         );
     }
 
-    /// Mirror the `exposure` started envelope with exactly one of
-    /// `exposure_complete` / `exposure_failed` under the shared
-    /// `operation_id`. `exposure_complete` names the train the camera
-    /// ends (`null` for a camera outside every train) and the capture's
-    /// `frame_type` (`null` for an untyped capture), so a subscriber
-    /// tells a train's light frames from a focus sweep's, a centring
-    /// solve's or the guide camera's (rp.md § Events).
-    fn emit_exposure_outcome(
+    /// Mirror the `exposure` started envelope with `exposure_complete`
+    /// under the shared `operation_id`, once the frame is written. It
+    /// names the train the camera ends (`null` for a camera outside
+    /// every train) and the capture's `frame_type` (`null` for an
+    /// untyped capture), so a subscriber tells a train's light frames
+    /// from a focus sweep's, a centring solve's or the guide camera's
+    /// (rp.md § Events).
+    fn emit_exposure_complete(
         &self,
-        exposure: &ExposureOperation<'_>,
-        capture_result: &std::result::Result<(), String>,
+        exposure: &ExposureOperation,
         document_id: &str,
         image_path: &str,
     ) {
-        match capture_result {
-            Ok(()) => self.event_bus.emit_operation(EventEnvelope::complete(
-                "exposure",
-                &exposure.id,
-                exposure.started_at,
-                serde_json::json!({
-                    "document_id": document_id,
-                    "file_path": image_path,
-                    "train_id": self
-                        .trains
-                        .train_for_camera(exposure.camera_id)
-                        .map(|train| train.id.as_str()),
-                    "frame_type": exposure.frame_type,
-                }),
-            )),
-            Err(e) => self.event_bus.emit_operation(EventEnvelope::failed(
-                "exposure",
-                &exposure.id,
-                exposure.started_at,
-                e,
-            )),
-        }
+        self.event_bus.emit_operation(EventEnvelope::complete(
+            "exposure",
+            &exposure.id,
+            exposure.started_at,
+            serde_json::json!({
+                "document_id": document_id,
+                "file_path": image_path,
+                "train_id": self
+                    .trains
+                    .train_for_camera(&exposure.camera_id)
+                    .map(|train| train.id.as_str()),
+                "frame_type": exposure.frame_type,
+            }),
+        ));
+    }
+
+    /// Mirror the `exposure` started envelope with `exposure_failed`
+    /// under the shared `operation_id`: `{"error": …}`, and the frame's
+    /// `document_id` and `file_path` for a write that failed after its
+    /// capture answered (rp.md § Events).
+    fn emit_exposure_failed(&self, exposure: &ExposureOperation, payload: serde_json::Value) {
+        self.event_bus.emit_operation(EventEnvelope::failed_with(
+            "exposure",
+            &exposure.id,
+            exposure.started_at,
+            payload,
+        ));
     }
 
     /// Persist the `wcs` section of a solve into the sidecar beside the
@@ -3431,7 +3751,13 @@ impl McpHandler {
             .map_err(|e| format!("capture: failed to render session.directory_pattern: {e}"))?;
         let scan_dir =
             std::path::Path::new(&self.session_config.data_directory).join(&dir_relative);
-        let frame_number = next_frame_number(&templates.file, &scan_dir, &fields).await?;
+        let frame_number = next_frame_number(
+            &templates.file,
+            &scan_dir,
+            &fields,
+            self.image_cache.writing(),
+        )
+        .await?;
         fields.frame_number = Some(frame_number);
         // The suffix `render` appends after the last token — every
         // frame carries it, so the disk-fallback resolver can find this

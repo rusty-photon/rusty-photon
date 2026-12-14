@@ -218,6 +218,11 @@ pub struct ImageCache {
     /// template, 0 for the flat layout — so it reaches every frame
     /// `capture` writes (rp.md § Document Resolution).
     frame_directory_depth: usize,
+    /// The frames being written (rp.md § Capture Tool Details,
+    /// Answering at download): a lookup of one waits for its write to
+    /// end, so a caller holding a `document_id` from a capture that
+    /// answered at download finds the frame.
+    writing: super::writing::FramesBeingWritten,
 }
 
 struct CacheInner {
@@ -259,7 +264,15 @@ impl ImageCache {
             max_images,
             data_directory,
             frame_directory_depth,
+            writing: super::writing::FramesBeingWritten::default(),
         }
+    }
+
+    /// The frames being written (rp.md § Capture Tool Details,
+    /// Answering at download), which every lookup here waits for.
+    #[must_use]
+    pub const fn writing(&self) -> &super::writing::FramesBeingWritten {
+        &self.writing
     }
 
     /// Insert an image under `document_id`. Replaces any existing entry for
@@ -319,6 +332,7 @@ impl ImageCache {
     /// image whose pixel type is unknown — callers fall back to
     /// `resolve_document` + direct FITS read for that rare case).
     pub async fn resolve(&self, document_id: &str) -> Option<Arc<CachedImage>> {
+        self.writing.wait_for_document(document_id).await;
         if let Some(image) = self.get(document_id) {
             return Some(image);
         }
@@ -342,6 +356,7 @@ impl ImageCache {
     /// `max_adu == null`). Callers that need the raw FITS read
     /// [`ResolvedDocument::fits_path`].
     pub async fn resolve_document(&self, document_id: &str) -> Option<ResolvedDocument> {
+        self.writing.wait_for_document(document_id).await;
         if let Some(image) = self.get(document_id) {
             let document = image.document.read().await.clone();
             return Some(ResolvedDocument {
@@ -378,6 +393,7 @@ impl ImageCache {
     /// doesn't parse, or the sidecar holds another document's record.
     pub async fn resolve_document_by_path(&self, fits_path: &str) -> Option<ResolvedDocument> {
         let fits_path = PathBuf::from(fits_path);
+        self.writing.wait_for_path(&fits_path).await;
         let lookup = fits_path.clone();
         let document = tokio::task::spawn_blocking(move || confirm_pair(&lookup, None))
             .await
@@ -425,6 +441,7 @@ impl ImageCache {
         name: &str,
         value: serde_json::Value,
     ) -> crate::error::Result<()> {
+        self.writing.wait_for_document(document_id).await;
         if let Some(image) = self.get(document_id) {
             return self
                 .put_section_cached(image, document_id, name, value)

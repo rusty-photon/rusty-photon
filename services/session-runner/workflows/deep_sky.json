@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "deep-sky",
-  "description": "Classic multi-target deep-sky imaging session, addressed by optical train: open the imaging train's cover at every start, since rp's unsafe transition closes every cover and opens none again (get_train_info names the train's cover calibrator; open_cover, retried, unless get_cover_state reads it Open or NotPresent; a read of the train or the cover that fails gets one open_cover whose failure is logged, and the run goes on), unpark, start tracking and start cooling the camera to its dark-library setpoint (start_cooldown, idempotent — a resume adopts the rung the cooler already holds), then a dispatch loop that asks rp's planner for the best target after every frame — changing filter whenever the recommended one differs from the wheel's current (and, when focus is on and the pass keeps its target, focusing through the new filter with focus_train before the frame, since only a focus run applies focus-model's per-filter offset), acquiring on target change (stop guiding if active, slew, optional plate-solve centering, optional rotator move to the pass's effective position angle behind the rotate parameter, optional focus through focus-model's focus_train, optional start of guiding), capturing one frame per pass, reading its progress back via record_exposure (rp derives progress from the frames on disk, which is what rotates exposure plans, balances targets, and ends the session once every integration goal is met), and dithering every dither_every recorded frames — with reactive refocusing (after refocus_every frames, and on HFR degradation: a light frame whose measure_basic HFR exceeds refocus_hfr_factor times the baseline, the HFR of the first light frame after the last focus that succeeded or after a change of target, filter, exposure duration, binning or readout mode; both read off the exposure_complete of the imaging train's Light frames alone, so a focus sweep's, a centring solve's or the guide camera's frames wake neither; and on a temperature_changed from the imaging train's terminal focuser — learned once from get_train_info — that differs from the temperature the last focus recorded by refocus_temperature_delta or more), meridian-flip handling (acknowledge_meridian_flip on rp's meridian_flip_due, then, once get_meridian_status reports the flip's outcome under its operation_id, re-centring, restoring the rotator, focusing the imaging train when focus is on, since a flip can shift focus, and starting guiding again after a complete one, or unparking and acquiring the target again after one that failed; with rp's meridian flip watch off, a poll of get_meridian_status that finds the mount on pier West past the meridian acquires the target again, at most every 15 minutes, since that slew flips a mount whose driver splits by hour angle), and rp's guide_focus_degraded answered by focus_train on the event's guiding train, which sweeps that train's own focuser through the guide camera, stopping guiding before it and re-centring the target and starting guiding again after it (a failed call that leaves guiding stopped acquires the target again), put off when the flip is within focus_flip_clearance and run instead at the next start of guiding, the flip's or an acquisition's — every focus_train passing center, the target and the centering parameters, when centering is on — and rp's guide-run-watch events answered by a new selection of guide stars where the mount points (guide_star_lost, while get_guiding_stats still reports star_lost) or by acquiring the target again from the slew on (a guide_stopped of reason guider; the stop that follows three such re-acquisitions with no light frame recorded between them fails the session), ending at the frame budget or when the planner declares the session over (end_of_session), stopping guiding and optionally parking, and — in a finally, so it runs however the run ends — warming the camera back up (start_warmup). The single train_id parameter names the imaging train: rp resolves the camera, filter wheel, and focuser through it, and every focus of it is focus-model's focus_train (proxied by rp, so focus-model must be registered with rp), which sizes the sweep from the train's optics or its focus-model.json block. get_next_target supplies the recommended target's first incomplete goal as a nested exposure object (exposure.filter/exposure.duration_secs/exposure.binning, and exposure.readout_mode/gain/offset where the goal names them), whose binning and camera settings every light frame's capture passes on as they are (a setting the goal leaves unset as null, so the camera keeps it), with the exposure_duration/filter parameters as fallback for plan-less targets (exposure null: capture takes its 1x1 default and leaves the camera's settings alone), and — passed the train_id — the pass's effective position angle (position_angle_degrees: target value, else the train's configured default, else 0.0 north-up), which the rotate parameter turns into train-addressed move_rotator calls after centering and after a meridian flip — see docs/services/session-runner.md § deep_sky.json.",
+  "description": "Classic multi-target deep-sky imaging session, addressed by optical train: open the imaging train's cover at every start, since rp's unsafe transition closes every cover and opens none again (get_train_info names the train's cover calibrator; open_cover, retried, unless get_cover_state reads it Open or NotPresent; a read of the train or the cover that fails gets one open_cover whose failure is logged, and the run goes on), unpark, start tracking and start cooling the camera to its dark-library setpoint (start_cooldown, idempotent — a resume adopts the rung the cooler already holds), then a dispatch loop that asks rp's planner for the best target after every frame — changing filter whenever the recommended one differs from the wheel's current (and, when focus is on and the pass keeps its target, focusing through the new filter with focus_train before the frame, since only a focus run applies focus-model's per-filter offset), acquiring on target change (stop guiding if active, slew, optional plate-solve centering, optional rotator move to the pass's effective position angle behind the rotate parameter, optional focus through focus-model's focus_train, optional start of guiding), capturing one frame per pass, answered at download so the next exposure starts while rp writes the frame and, with the HFR rule on, measures it (capture's answer_at and measure), reading its progress back via record_exposure (rp derives progress from the frames on disk, which is what rotates exposure plans, balances targets, and ends the session once every integration goal is met), and dithering every dither_every recorded frames — with reactive refocusing (after refocus_every frames, and on HFR degradation: a light frame whose HFR, which rp reports on frame_measured, exceeds refocus_hfr_factor times the baseline, the HFR of the first light frame after the last focus that succeeded or of another target, filter, binning, readout mode, exposure or focuser position; the frame-count rule reads the exposure_complete and the HFR rules the frame_measured of the imaging train's Light frames alone, so a focus sweep's, a centring solve's or the guide camera's frames wake neither; and on a temperature_changed from the imaging train's terminal focuser — learned once from get_train_info — that differs from the temperature the last focus recorded by refocus_temperature_delta or more), meridian-flip handling (acknowledge_meridian_flip on rp's meridian_flip_due, then, once get_meridian_status reports the flip's outcome under its operation_id, re-centring, restoring the rotator, focusing the imaging train when focus is on, since a flip can shift focus, and starting guiding again after a complete one, or unparking and acquiring the target again after one that failed; with rp's meridian flip watch off, a poll of get_meridian_status that finds the mount on pier West past the meridian acquires the target again, at most every 15 minutes, since that slew flips a mount whose driver splits by hour angle), and rp's guide_focus_degraded answered by focus_train on the event's guiding train, which sweeps that train's own focuser through the guide camera, stopping guiding before it and re-centring the target and starting guiding again after it (a failed call that leaves guiding stopped acquires the target again), put off when the flip is within focus_flip_clearance and run instead at the next start of guiding, the flip's or an acquisition's — every focus_train passing center, the target and the centering parameters, when centering is on — and rp's guide-run-watch events answered by a new selection of guide stars where the mount points (guide_star_lost, while get_guiding_stats still reports star_lost) or by acquiring the target again from the slew on (a guide_stopped of reason guider; the stop that follows three such re-acquisitions with no light frame recorded between them fails the session), ending at the frame budget or when the planner declares the session over (end_of_session), stopping guiding and optionally parking, and — in a finally, so it runs however the run ends — warming the camera back up (start_warmup). The single train_id parameter names the imaging train: rp resolves the camera, filter wheel, and focuser through it, and every focus of it is focus-model's focus_train (proxied by rp, so focus-model must be registered with rp), which sizes the sweep from the train's optics or its focus-model.json block. get_next_target supplies the recommended target's first incomplete goal as a nested exposure object (exposure.filter/exposure.duration_secs/exposure.binning, and exposure.readout_mode/gain/offset where the goal names them), whose binning and camera settings every light frame's capture passes on as they are (a setting the goal leaves unset as null, so the camera keeps it), with the exposure_duration/filter parameters as fallback for plan-less targets (exposure null: capture takes its 1x1 default and leaves the camera's settings alone), and — passed the train_id — the pass's effective position angle (position_angle_degrees: target value, else the train's configured default, else 0.0 north-up), which the rotate parameter turns into train-addressed move_rotator calls after centering and after a meridian flip — see docs/services/session-runner.md § deep_sky.json.",
   "parameters": {
     "train_id": { "type": "string", "required": true },
     "exposure_duration": { "type": "duration", "default": "300s" },
@@ -28,28 +28,15 @@
   "triggers": [
     {
       "id": "record-hfr-baseline",
-      "on": { "event": "exposure_complete" },
-      "when": "params.focus == true && params.refocus_hfr_factor > 0 && event.train_id == params.train_id && event.frame_type == 'Light' && !(has(session.baseline_hfr) && session.baseline_frame == session.light_frame)",
+      "on": { "event": "frame_measured" },
+      "when": "params.focus == true && params.refocus_hfr_factor > 0 && event.train_id == params.train_id && event.frame_type == 'Light' && event.hfr != null && event.frame.focuser_position != null && !(has(session.baseline_hfr) && session.baseline_frame == event.frame)",
       "while": "session.imaging == true",
       "do": [
         {
-          "tool": "measure_basic",
-          "args": {
-            "document_id": { "$expr": "event.document_id" },
-            "min_area": { "$expr": "params.focus_min_area" },
-            "max_area": { "$expr": "params.focus_max_area" }
+          "set": {
+            "session.baseline_hfr": "event.hfr",
+            "session.baseline_frame": "event.frame"
           }
-        },
-        {
-          "if": "result.hfr != null",
-          "then": [
-            {
-              "set": {
-                "session.baseline_hfr": "result.hfr",
-                "session.baseline_frame": "session.light_frame"
-              }
-            }
-          ]
         }
       ]
     },
@@ -109,70 +96,57 @@
     },
     {
       "id": "refocus-on-hfr-degradation",
-      "on": { "event": "exposure_complete" },
-      "when": "params.focus == true && params.refocus_hfr_factor > 0 && event.train_id == params.train_id && event.frame_type == 'Light' && has(session.baseline_hfr) && session.baseline_frame == session.light_frame",
-      "while": "session.imaging == true && has(session.baseline_hfr) && session.baseline_frame == session.light_frame",
+      "on": { "event": "frame_measured" },
+      "when": "params.focus == true && params.refocus_hfr_factor > 0 && event.train_id == params.train_id && event.frame_type == 'Light' && event.hfr != null && has(session.baseline_hfr) && session.baseline_frame == event.frame && round(event.hfr * 1000) > round(session.baseline_hfr * params.refocus_hfr_factor * 1000)",
+      "while": "session.imaging == true && has(session.baseline_hfr) && session.baseline_frame == event.frame",
       "cooldown": "15m",
       "do": [
         {
-          "tool": "measure_basic",
-          "args": {
-            "document_id": { "$expr": "event.document_id" },
-            "min_area": { "$expr": "params.focus_min_area" },
-            "max_area": { "$expr": "params.focus_max_area" }
-          }
-        },
-        {
-          "if": "result.hfr != null && round(result.hfr * 1000) > round(session.baseline_hfr * params.refocus_hfr_factor * 1000)",
-          "then": [
+          "try": [
             {
-              "try": [
+              "if": "params.centering == true",
+              "then": [
                 {
-                  "if": "params.centering == true",
-                  "then": [
-                    {
-                      "tool": "focus_train",
-                      "args": {
-                        "train_id": { "$expr": "params.train_id" },
-                        "center": {
-                          "train_id": { "$expr": "params.train_id" },
-                          "ra": { "$expr": "session.target_ra" },
-                          "dec": { "$expr": "session.target_dec" },
-                          "duration": { "$expr": "params.centering_exposure_duration" },
-                          "tolerance_arcsec": { "$expr": "params.centering_tolerance_arcsec" },
-                          "max_attempts": { "$expr": "params.centering_max_attempts" }
-                        }
-                      }
+                  "tool": "focus_train",
+                  "args": {
+                    "train_id": { "$expr": "params.train_id" },
+                    "center": {
+                      "train_id": { "$expr": "params.train_id" },
+                      "ra": { "$expr": "session.target_ra" },
+                      "dec": { "$expr": "session.target_dec" },
+                      "duration": { "$expr": "params.centering_exposure_duration" },
+                      "tolerance_arcsec": { "$expr": "params.centering_tolerance_arcsec" },
+                      "max_attempts": { "$expr": "params.centering_max_attempts" }
                     }
-                  ],
-                  "else": [
-                    {
-                      "tool": "focus_train",
-                      "args": { "train_id": { "$expr": "params.train_id" } }
-                    }
-                  ]
-                },
-                {
-                  "set": {
-                    "session.last_focus_hfr": "result.hfr",
-                    "session.baseline_hfr": "null",
-                    "session.last_focus_temperature": "result.temperature_c != null ? result.temperature_c : session.last_focus_temperature"
                   }
                 }
               ],
-              "catch": [
+              "else": [
                 {
-                  "log": {
-                    "level": "info",
-                    "message": "HFR-triggered refocus failed; continuing at the current focus position",
-                    "values": { "error": "error.message" }
-                  }
+                  "tool": "focus_train",
+                  "args": { "train_id": { "$expr": "params.train_id" } }
                 }
               ]
             },
-            { "set": { "session.frames_since_focus": "0" } }
+            {
+              "set": {
+                "session.last_focus_hfr": "result.hfr",
+                "session.baseline_hfr": "null",
+                "session.last_focus_temperature": "result.temperature_c != null ? result.temperature_c : session.last_focus_temperature"
+              }
+            }
+          ],
+          "catch": [
+            {
+              "log": {
+                "level": "info",
+                "message": "HFR-triggered refocus failed; continuing at the current focus position",
+                "values": { "error": "error.message" }
+              }
+            }
           ]
-        }
+        },
+        { "set": { "session.frames_since_focus": "0" } }
       ]
     },
     {
@@ -1182,27 +1156,44 @@
                         "else": [{ "set": { "session.imaging": "true" } }]
                       },
                       {
-                        "set": {
-                          "session.light_frame.target": "session.target_name",
-                          "session.light_frame.filter": "session.current_filter",
-                          "session.light_frame.duration": "session.pass_duration",
-                          "session.light_frame.binning": "session.pass_binning",
-                          "session.light_frame.readout_mode": "session.pass_readout_mode"
-                        }
-                      },
-                      {
                         "id": "light-frame",
-                        "tool": "capture",
-                        "args": {
-                          "train_id": { "$expr": "params.train_id" },
-                          "duration": { "$expr": "session.pass_duration" },
-                          "binning": { "$expr": "session.pass_binning" },
-                          "readout_mode": { "$expr": "session.pass_readout_mode" },
-                          "gain": { "$expr": "session.pass_gain" },
-                          "offset": { "$expr": "session.pass_offset" },
-                          "target": { "$expr": "session.target_name" },
-                          "frame_type": "Light"
-                        }
+                        "if": "params.focus == true && params.refocus_hfr_factor > 0",
+                        "then": [
+                          {
+                            "tool": "capture",
+                            "args": {
+                              "train_id": { "$expr": "params.train_id" },
+                              "duration": { "$expr": "session.pass_duration" },
+                              "binning": { "$expr": "session.pass_binning" },
+                              "readout_mode": { "$expr": "session.pass_readout_mode" },
+                              "gain": { "$expr": "session.pass_gain" },
+                              "offset": { "$expr": "session.pass_offset" },
+                              "target": { "$expr": "session.target_name" },
+                              "frame_type": "Light",
+                              "answer_at": "downloaded",
+                              "measure": {
+                                "min_area": { "$expr": "params.focus_min_area" },
+                                "max_area": { "$expr": "params.focus_max_area" }
+                              }
+                            }
+                          }
+                        ],
+                        "else": [
+                          {
+                            "tool": "capture",
+                            "args": {
+                              "train_id": { "$expr": "params.train_id" },
+                              "duration": { "$expr": "session.pass_duration" },
+                              "binning": { "$expr": "session.pass_binning" },
+                              "readout_mode": { "$expr": "session.pass_readout_mode" },
+                              "gain": { "$expr": "session.pass_gain" },
+                              "offset": { "$expr": "session.pass_offset" },
+                              "target": { "$expr": "session.target_name" },
+                              "frame_type": "Light",
+                              "answer_at": "downloaded"
+                            }
+                          }
+                        ]
                       },
                       {
                         "id": "record-light-frame",

@@ -409,6 +409,42 @@ async fn event_emitted_before(world: &mut RpWorld, first: String, second: String
     );
 }
 
+/// One operation's start held against another's, by the RFC 3339
+/// `started_at` both envelopes carry. A capture gives the motion gate
+/// back at its download, before its write ends and `exposure_complete`
+/// is emitted, so a motion that waited for an exposure is told by when
+/// it started, not by which event came first.
+#[then(
+    expr = "the {string} event should have started at least {int} ms after the {string} event started"
+)]
+async fn event_started_after(world: &mut RpWorld, later: String, gap_ms: i64, earlier: String) {
+    for event_type in [&later, &earlier] {
+        assert!(
+            world.wait_for_events(event_type, 1).await,
+            "expected to receive '{event_type}' event within timeout"
+        );
+    }
+    let events = world.received_events.read().await;
+    let started = |event_type: &str| {
+        let event = events
+            .iter()
+            .find(|e| e.event_type == event_type)
+            .unwrap_or_else(|| panic!("no '{event_type}' event found"));
+        let at = event
+            .started_at
+            .as_deref()
+            .unwrap_or_else(|| panic!("the '{event_type}' event carries no started_at"));
+        chrono::DateTime::parse_from_rfc3339(at)
+            .unwrap_or_else(|e| panic!("'{event_type}' started_at {at:?}: {e}"))
+    };
+    let gap = started(&later) - started(&earlier);
+    assert!(
+        gap >= chrono::TimeDelta::milliseconds(gap_ms),
+        "expected '{later}' to start at least {gap_ms} ms after '{earlier}', it started {} ms after",
+        gap.num_milliseconds()
+    );
+}
+
 #[then(expr = "the last {string} event should have been emitted after the {string} event")]
 async fn last_event_emitted_after(world: &mut RpWorld, first: String, second: String) {
     let second_seq = first_seq_of(world, &second).await;

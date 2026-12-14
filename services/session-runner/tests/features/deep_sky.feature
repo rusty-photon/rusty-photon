@@ -205,7 +205,7 @@ Feature: Deep-sky workflow document
     # and continues on a failed sweep).
     And the SSE stream should show exactly 2 "focus_started" events
 
-  Scenario: The imaging train's light frames are measured for an HFR baseline, and frames of one star field refocus nothing
+  Scenario: The imaging train's light frames are measured by rp for the HFR rules, and frames of one star field refocus nothing
     Given a running Alpaca simulator
     And an observing site where it is astronomical night with one planner target
     And the simulated mount matches the site and points at the first target
@@ -220,18 +220,20 @@ Feature: Deep-sky workflow document
       | park_on_finish            | false |
     And an SSE client is watching rp's event stream
     When a run is started
-    # The first light frame is measured whether or not the acquisition's
-    # sweep, which reads the simulator's frames as starless, fits.
-    # Whether measure_basic finds a star in a simulator frame at the
-    # detector's default threshold is a coin flip (testing.md section
-    # 5.13): a frame with none records no baseline, and the frames with
-    # some, all of the simulator's one star field, measure alike. Either
-    # way nothing refocuses. A steady HFR held against its baseline, and
-    # a degraded one, are pinned by the engine exec tests against
-    # scripted measurements.
-    And the blackboard records a firing of the "record-hfr-baseline" trigger
+    # Each light frame's capture answers at download and names the HFR
+    # rules' measurement policy, so rp measures the frame as it writes
+    # it and emits frame_measured; the sweep's frames name no policy and
+    # are not measured. rp measures the run's last frame after the run
+    # has ended. Whether rp's measurement finds a star in a simulator
+    # frame is a coin flip (testing.md section 5.13): a frame with none
+    # records no baseline, and the frames with some, all of the
+    # simulator's one star field at one focuser position, measure
+    # alike. Either way nothing refocuses. A steady HFR held against its
+    # baseline, a degraded one and a measurement that comes a frame late
+    # are pinned by the engine exec tests against scripted measurements.
     Then the run ends within 180 seconds
     And the run should report "complete"
+    And the SSE stream should show exactly 3 "frame_measured" events
     # The acquisition's sweep alone: rp's focus bracket emits
     # focus_started whether or not the fit succeeds.
     And the SSE stream should show exactly 1 "focus_started" event
@@ -279,7 +281,7 @@ Feature: Deep-sky workflow document
     Then the run ends within 240 seconds
     And the run should report "complete"
     And the SSE stream should show exactly 1 "meridian_flip_complete" event
-    And no "meridian_flip_started" event should fall between an "exposure_started" and its "exposure_complete"
+    And no "meridian_flip_started" operation should start while a frame is exposing
     And at least 1 "exposure_complete" event should follow the first "meridian_flip_complete" on the stream
     And the simulated mount should report pier East
 
@@ -364,7 +366,7 @@ Feature: Deep-sky workflow document
     And the SSE stream should show exactly 1 "dither_settled" event
     And the SSE stream should show exactly 1 "guide_stopped" event
     And the SSE stream should show exactly 1 "park_complete" event
-    And no "dither_settled" event should fall between an "exposure_started" and its "exposure_complete"
+    And no "dither_settled" operation should start while a frame is exposing
     And the stub guider should have received exactly 1 "/guiding/start" request
     And the stub guider should have received exactly 1 "/dither" request
     And the stub guider should have received exactly 1 "/guiding/stop" request

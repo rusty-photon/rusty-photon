@@ -16,6 +16,7 @@ pub mod cache;
 pub mod document;
 pub mod fits;
 pub mod fits_header;
+pub mod writing;
 
 pub use cache::{CachedImage, CachedPixels, ImageCache, ResolvedDocument};
 pub use document::{
@@ -26,3 +27,4 @@ pub use document::{
 pub use fits::{
     read_fits_array, read_fits_doc_id, read_fits_pixels, write_fits_i32, write_fits_u16,
 };
+pub use writing::{FramesBeingWritten, WritingFrame};

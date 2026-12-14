@@ -147,6 +147,12 @@ pub struct McpHandler {
     /// `get_meridian_status` reports. `None` when no mount is configured
     /// or the watch is off — and in tests that do not wire it.
     pub meridian_flip: Option<Arc<crate::meridian_flip::MeridianFlip>>,
+    /// The per-camera work after a download (rp.md § Capture Tool
+    /// Details, Answering at download and Measuring the frame): the
+    /// order a camera's frames are written in, the failed write its
+    /// next capture reports, and its measurement lane. Behind an `Arc`
+    /// so every clone of the handler shares them.
+    pub(crate) frame_writes: Arc<super::frame_writes::FrameWrites>,
 }
 
 impl McpHandler {
@@ -190,6 +196,7 @@ impl McpHandler {
             classes: Arc::new(ClassTable::default()),
             safety: Arc::new(SafetyStatus::default()),
             meridian_flip: None,
+            frame_writes: Arc::default(),
         }
     }
 
