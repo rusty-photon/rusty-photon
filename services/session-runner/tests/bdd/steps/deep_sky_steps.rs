@@ -27,7 +27,7 @@ use cucumber::{given, then, when};
 
 use bdd_infra::rp_harness::{
     AlpacaDeviceStub, CannedWcs, ComputedSky, IcrsCoord, OmniSimHandle, OpticalTrainConfig,
-    PlateSolverConfig, PlateSolverStub, StubBehavior, StubDevice,
+    PlateSolverConfig, PlateSolverStub, StubBehavior, StubDevice, StubResponse,
 };
 
 use crate::steps::infrastructure::{
@@ -351,21 +351,85 @@ fn add_guide_camera(world: &mut SessionRunnerWorld) {
 
 #[given("a stub plate solver echoing the first target")]
 async fn stub_plate_solver_echoing_first_target(world: &mut SessionRunnerWorld) {
+    // Solved center == target center (WCS is degrees on the wire), so
+    // center_on_target converges on its first iteration.
+    let on_target = first_target_solution(world, 0.0);
+    start_plate_solver_stub(world, StubBehavior::Canned(on_target)).await;
+}
+
+#[given(
+    expr = "a stub plate solver that solves the first light frame {int} arcseconds from the \
+            first target and the rest on it"
+)]
+async fn stub_plate_solver_first_light_frame_off(world: &mut SessionRunnerWorld, arcsec: u32) {
+    let off = first_target_solution(world, f64::from(arcsec));
+    let on_target = first_target_solution(world, 0.0);
+    start_plate_solver_stub(
+        world,
+        light_frames_apart(
+            vec![StubResponse::Wcs(off), StubResponse::Wcs(on_target.clone())],
+            on_target,
+        ),
+    )
+    .await;
+}
+
+#[given(
+    expr = "a stub plate solver that solves every light frame {int} arcseconds from the first target"
+)]
+async fn stub_plate_solver_every_light_frame_off(world: &mut SessionRunnerWorld, arcsec: u32) {
+    let off = first_target_solution(world, f64::from(arcsec));
+    let on_target = first_target_solution(world, 0.0);
+    start_plate_solver_stub(
+        world,
+        light_frames_apart(vec![StubResponse::Wcs(off)], on_target),
+    )
+    .await;
+}
+
+#[given("a stub plate solver that solves no light frame")]
+async fn stub_plate_solver_solves_no_light_frame(world: &mut SessionRunnerWorld) {
+    let on_target = first_target_solution(world, 0.0);
+    let unsolved = StubResponse::Error {
+        code: "solve_failed".to_string(),
+        message: "no star pattern matched (a trailed frame)".to_string(),
+    };
+    start_plate_solver_stub(world, light_frames_apart(vec![unsolved], on_target)).await;
+}
+
+/// A solution `north_arcsec` north of the first planner target: RA the
+/// target's, Dec moved along its meridian, so the great-circle offset
+/// is exactly `north_arcsec`.
+fn first_target_solution(world: &SessionRunnerWorld, north_arcsec: f64) -> CannedWcs {
     let first = *world
         .night_targets
         .first()
         .expect("compute the planner targets before starting the plate-solver stub");
-    // Solved center == target center (WCS is degrees on the wire), so
-    // center_on_target converges on its first iteration.
-    let stub = PlateSolverStub::start(StubBehavior::Canned(CannedWcs {
+    CannedWcs {
         ra_center: first.ra_hours * 15.0,
-        dec_center: first.dec_degrees,
+        dec_center: first.dec_degrees + north_arcsec / 3600.0,
         pixel_scale_arcsec: 1.05,
         rotation_deg: 0.0,
         solver: "stub-astap-1.0".to_string(),
         wcs_matrix: None,
-    }))
-    .await;
+    }
+}
+
+/// Light frames answered from `light` in turn, every other solve with
+/// `centring`. rp files a light frame under its target's
+/// `{target}/{night_date}/Light` directory and a centring frame flat,
+/// so the two are told apart by path, whichever order rp's background
+/// solves and `center_on_target`'s solves reach the stub in.
+fn light_frames_apart(light: Vec<StubResponse>, centring: CannedWcs) -> StubBehavior {
+    StubBehavior::ByPathComponent {
+        component: "Light".to_string(),
+        matching: light,
+        other: StubResponse::Wcs(centring),
+    }
+}
+
+async fn start_plate_solver_stub(world: &mut SessionRunnerWorld, behavior: StubBehavior) {
+    let stub = PlateSolverStub::start(behavior).await;
     world.plate_solver = Some(PlateSolverConfig {
         url: stub.url.clone(),
         timeout: None,
@@ -607,6 +671,39 @@ async fn events_follow(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+#[then(expr = "every {string} event on the stream should carry an error")]
+async fn every_event_carries_an_error(world: &mut SessionRunnerWorld, event_type: String) {
+    let errors = event_errors(world, &event_type).await;
+    assert!(
+        !errors.is_empty() && errors.iter().all(Option::is_some),
+        "expected every '{event_type}' event to carry an error, saw {errors:?}"
+    );
+}
+
+#[then(expr = "no {string} event on the stream should carry an error")]
+async fn no_event_carries_an_error(world: &mut SessionRunnerWorld, event_type: String) {
+    let errors = event_errors(world, &event_type).await;
+    assert!(
+        errors.iter().all(Option::is_none),
+        "expected no '{event_type}' event to carry an error, saw {errors:?}"
+    );
+}
+
+/// The `error` of every `event_type` frame on the stream, in stream
+/// order: `None` where it is absent or `null`.
+async fn event_errors(world: &SessionRunnerWorld, event_type: &str) -> Vec<Option<String>> {
+    world
+        .sse_client
+        .as_ref()
+        .expect("no SSE client — add the 'an SSE client is watching' step")
+        .frames()
+        .await
+        .iter()
+        .filter(|frame| frame.event_type().as_deref() == Some(event_type))
+        .map(|frame| frame.json()["payload"]["error"].as_str().map(str::to_owned))
+        .collect()
 }
 
 #[then(expr = "the SSE stream should show at least {int} {string} events")]

@@ -2332,10 +2332,12 @@ impl McpHandler {
     }
 
     /// [`Self::do_capture`], with what follows the download (rp.md
-    /// § Capture Tool Details, Answering at download and Measuring the
-    /// frame): `after.answer_at` says whether the call answers once the
-    /// frame is written or once it is downloaded, and `after.measure`
-    /// has the written frame measured in the camera's measurement lane.
+    /// § Capture Tool Details, Answering at download, Measuring the
+    /// frame and Solving the frame): `after.answer_at` says whether the
+    /// call answers once the frame is written or once it is downloaded,
+    /// `after.measure` has the written frame measured in the camera's
+    /// measurement lane, and `after.solve` has it plate-solved in the
+    /// camera's solve lane.
     pub(crate) async fn do_capture_then(
         &self,
         req: CaptureRequest<'_>,
@@ -2385,7 +2387,7 @@ impl McpHandler {
                     frame,
                     writing,
                     order.lock_owned().await,
-                    after.measure,
+                    after,
                     Answered::AfterTheWrite,
                 )
                 .await?;
@@ -2398,7 +2400,7 @@ impl McpHandler {
                     // reports it on the event, in the log and to the
                     // camera's next capture.
                     let _ = this
-                        .write_frame(frame, writing, order, after.measure, Answered::AtDownload)
+                        .write_frame(frame, writing, order, after, Answered::AtDownload)
                         .await;
                 });
             }
@@ -2409,13 +2411,13 @@ impl McpHandler {
     /// Write a downloaded frame, holding its place among the frames
     /// being written (`writing`) and its camera's write order (`order`)
     /// until the write ends, then emit the exposure's ending event and,
-    /// when the capture asked, start measuring the frame.
+    /// when the capture asked, start measuring and solving the frame.
     async fn write_frame(
         &self,
         frame: DownloadedFrame,
         writing: persistence::WritingFrame,
         order: tokio::sync::OwnedMutexGuard<()>,
-        measure: Option<MeasurePolicy>,
+        after: AfterDownload,
         answered: Answered,
     ) -> std::result::Result<(), String> {
         let DownloadedFrame {
@@ -2462,8 +2464,17 @@ impl McpHandler {
                 return Err(e);
             }
         };
-        if let Some(policy) = measure {
+        if let Some(policy) = after.measure {
             self.start_measuring(&exposure, &document_id, &image_path, &key, policy);
+        }
+        if after.solve {
+            self.start_solving(
+                &exposure.camera_id,
+                exposure.frame_type,
+                &document_id,
+                &image_path,
+                &key,
+            );
         }
         Ok(())
     }
@@ -4852,8 +4863,11 @@ impl McpHandler {
 
     /// Inner body of [`do_plate_solve`]. Split out so the public method
     /// wraps it in the `plate_solve_started` / `plate_solve_complete` /
-    /// `plate_solve_failed` triple under one `operation_id`.
-    async fn do_plate_solve_inner(
+    /// `plate_solve_failed` triple under one `operation_id`, and so the
+    /// solve of a frame captured with `solve` can report on
+    /// `frame_solved` instead (rp.md § Capture Tool Details, Solving the
+    /// frame).
+    pub(crate) async fn do_plate_solve_inner(
         &self,
         input: DoPlateSolveInput<'_>,
     ) -> Result<DoPlateSolveOutput, SolveFailure> {

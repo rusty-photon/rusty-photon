@@ -1,9 +1,9 @@
 //! A capture's work after its download.
 //!
 //! When the call answers, the order a camera's frames are written in,
-//! the failed write a later capture reports, and the lane that measures
-//! written frames (rp.md § Capture Tool Details, Answering at download
-//! and Measuring the frame).
+//! the failed write a later capture reports, and the lanes that measure
+//! and solve written frames (rp.md § Capture Tool Details, Answering at
+//! download, Measuring the frame and Solving the frame).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -53,6 +53,9 @@ const fn default_threshold_sigma() -> f64 {
 pub(crate) struct AfterDownload {
     pub(crate) answer_at: AnswerAt,
     pub(crate) measure: Option<MeasurePolicy>,
+    /// Plate-solve the written frame in the camera's solve lane (rp.md
+    /// § Capture Tool Details, Solving the frame).
+    pub(crate) solve: bool,
 }
 
 /// What a frame was taken as: the target, filter, binning, readout mode
@@ -98,6 +101,8 @@ pub(crate) struct FrameWrites {
     failed: Mutex<HashMap<String, String>>,
     /// The cameras with a measurement running.
     measuring: Arc<Mutex<HashSet<String>>>,
+    /// The cameras with a solve running.
+    solving: Arc<Mutex<HashSet<String>>>,
 }
 
 impl FrameWrites {
@@ -132,30 +137,44 @@ impl FrameWrites {
 
     /// The camera's measurement lane, or `None` while a measurement
     /// through it is running.
-    pub(crate) fn start_measuring(&self, camera_id: &str) -> Option<MeasureLane> {
-        let started = self
-            .measuring
+    pub(crate) fn start_measuring(&self, camera_id: &str) -> Option<Lane> {
+        Lane::start(&self.measuring, camera_id)
+    }
+
+    /// The camera's solve lane, or `None` while a solve of one of its
+    /// frames is running. A solve can run to the solver's timeout, so it
+    /// has a lane apart from the measurement's.
+    pub(crate) fn start_solving(&self, camera_id: &str) -> Option<Lane> {
+        Lane::start(&self.solving, camera_id)
+    }
+}
+
+/// A camera's lane for one kind of work on its written frames —
+/// measuring or solving — held while one of its frames is worked on;
+/// dropping it frees the lane.
+#[must_use = "dropping it frees the camera's lane"]
+pub(crate) struct Lane {
+    busy: Arc<Mutex<HashSet<String>>>,
+    camera_id: String,
+}
+
+impl Lane {
+    /// Take `camera_id`'s place in `busy`, or `None` while it is taken.
+    fn start(busy: &Arc<Mutex<HashSet<String>>>, camera_id: &str) -> Option<Self> {
+        let started = busy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(camera_id.to_owned());
-        started.then(|| MeasureLane {
-            measuring: Arc::clone(&self.measuring),
+        started.then(|| Self {
+            busy: Arc::clone(busy),
             camera_id: camera_id.to_owned(),
         })
     }
 }
 
-/// A camera's measurement lane, held while one of its frames is
-/// measured; dropping it frees the lane.
-#[must_use = "dropping it frees the camera's measurement lane"]
-pub(crate) struct MeasureLane {
-    measuring: Arc<Mutex<HashSet<String>>>,
-    camera_id: String,
-}
-
-impl Drop for MeasureLane {
+impl Drop for Lane {
     fn drop(&mut self) {
-        self.measuring
+        self.busy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.camera_id);
@@ -204,6 +223,17 @@ mod tests {
         assert!(writes.start_measuring("other").is_some());
         drop(lane);
         assert!(writes.start_measuring("cam").is_some());
+    }
+
+    #[test]
+    fn a_camera_solves_one_frame_at_a_time_apart_from_its_measurements() {
+        let writes = FrameWrites::default();
+        let _measuring = writes.start_measuring("cam").unwrap();
+        let lane = writes.start_solving("cam").unwrap();
+        assert!(writes.start_solving("cam").is_none());
+        assert!(writes.start_solving("other").is_some());
+        drop(lane);
+        assert!(writes.start_solving("cam").is_some());
     }
 
     #[tokio::test]

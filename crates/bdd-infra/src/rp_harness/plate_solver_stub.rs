@@ -84,6 +84,20 @@ pub enum StubBehavior {
     /// scenario can place a frame that does not solve between frames
     /// that do. `responses` must be non-empty.
     Sequence(Vec<StubResponse>),
+    /// Answer a solve whose `fits_path` has a path component equal to
+    /// `component` from `matching`, walked one entry per such call and
+    /// clamped at its last entry as [`Sequence`](StubBehavior::Sequence)
+    /// is, and every other solve with `other`. rp files a typed frame
+    /// under the directory pattern (`{target}/{night_date}/{frame_type}`
+    /// by default) and an untyped one flat, so `component: "Light"`
+    /// tells a light frame's background solve from a centring frame's
+    /// solve, whichever order the two arrive in. `matching` must be
+    /// non-empty.
+    ByPathComponent {
+        component: String,
+        matching: Vec<StubResponse>,
+        other: StubResponse,
+    },
     /// Read the request's `fits_path`, parse `CRVAL1` / `CRVAL2` from
     /// the FITS primary header, and return them as the solved
     /// `ra_center` / `dec_center`. The CRVAL round-trip models what
@@ -188,9 +202,10 @@ pub struct PlateSolverStub {
 struct StubState {
     behavior: StubBehavior,
     requests: Arc<RwLock<Vec<Value>>>,
-    /// Cursor into `Sequence` behavior's response queue — incremented
-    /// per call, clamped to the last entry once exhausted. Unused for
-    /// the other variants. `Arc<...>` so cloning the State (axum does
+    /// Cursor into `Sequence` behavior's response queue, or into
+    /// `ByPathComponent`'s `matching` queue — incremented per call it
+    /// answers from the queue, clamped to the last entry once
+    /// exhausted. Unused for the other variants. `Arc<...>` so cloning the State (axum does
     /// it once per request) shares the cursor across handlers.
     sequence_cursor: Arc<std::sync::atomic::AtomicUsize>,
     /// Receiver half of the `Hang` release signal (see
@@ -205,13 +220,20 @@ impl PlateSolverStub {
     /// # Panics
     ///
     /// Panics if `behavior` is a [`StubBehavior::Sequence`] with no
-    /// responses, or if the stub cannot bind a loopback port or read
-    /// back the address it bound.
+    /// responses or a [`StubBehavior::ByPathComponent`] with no
+    /// matching responses, or if the stub cannot bind a loopback port
+    /// or read back the address it bound.
     pub async fn start(behavior: StubBehavior) -> Self {
         if let StubBehavior::Sequence(responses) = &behavior {
             assert!(
                 !responses.is_empty(),
                 "PlateSolverStub::start: Sequence must have at least one response"
+            );
+        }
+        if let StubBehavior::ByPathComponent { matching, .. } = &behavior {
+            assert!(
+                !matching.is_empty(),
+                "PlateSolverStub::start: ByPathComponent must have at least one matching response"
             );
         }
         let requests: Arc<RwLock<Vec<Value>>> = Arc::new(RwLock::new(Vec::new()));
@@ -280,7 +302,8 @@ async fn solve_handler(
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     // Extract `fits_path` *before* moving `body` into the request log
-    // — only the `EchoFitsCenter` branch needs it, but borrowing
+    // — only the `EchoFitsCenter` and `ByPathComponent` branches need
+    // it, but borrowing
     // here avoids cloning the whole `Value` for every request shape.
     let fits_path_owned = body
         .get("fits_path")
@@ -306,6 +329,33 @@ async fn solve_handler(
                 None => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Sequence behavior with an empty response queue",
+                )
+                    .into_response(),
+            }
+        }
+        StubBehavior::ByPathComponent {
+            ref component,
+            ref matching,
+            ref other,
+        } => {
+            let path = fits_path_owned.as_deref().unwrap_or("");
+            let matches = std::path::Path::new(path)
+                .components()
+                .any(|part| part.as_os_str() == component.as_str());
+            let response = if matches {
+                let idx = state
+                    .sequence_cursor
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                matching.get(idx).or_else(|| matching.last())
+            } else {
+                Some(other)
+            };
+            match response {
+                Some(StubResponse::Wcs(wcs)) => canned_response(wcs),
+                Some(StubResponse::Error { code, message }) => error_response(code, message),
+                None => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ByPathComponent behavior with an empty matching queue",
                 )
                     .into_response(),
             }
@@ -535,6 +585,54 @@ mod tests {
         let body: Value = resp.json().await.unwrap();
         assert_eq!(body["error"], "solve_failed");
         assert!(body["message"].as_str().unwrap().contains("CRVAL"));
+    }
+
+    fn wcs_at(ra_center: f64) -> StubResponse {
+        StubResponse::Wcs(CannedWcs {
+            ra_center,
+            ..template()
+        })
+    }
+
+    async fn solve_path(stub: &PlateSolverStub, fits_path: &str) -> Value {
+        reqwest::Client::new()
+            .post(format!("{}/api/v1/solve", stub.url))
+            .json(&serde_json::json!({ "fits_path": fits_path }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn by_path_component_walks_its_queue_for_matching_paths_alone() {
+        let stub = PlateSolverStub::start(StubBehavior::ByPathComponent {
+            component: "Light".to_string(),
+            matching: vec![wcs_at(1.0), wcs_at(2.0)],
+            other: wcs_at(9.0),
+        })
+        .await;
+
+        let light = std::path::Path::new("data")
+            .join("m31")
+            .join("2026-12-11")
+            .join("Light")
+            .join("m31_0001.fits");
+        let light = light.to_string_lossy();
+        let first = solve_path(&stub, &light).await;
+        let flat = solve_path(&stub, "data/abcd1234.fits").await;
+        let second = solve_path(&stub, &light).await;
+        // A file whose name merely contains the component is not under it.
+        let lookalike = solve_path(&stub, "data/Light_abcd1234.fits").await;
+        let clamped = solve_path(&stub, &light).await;
+
+        assert_eq!(first["ra_center"], 1.0, "{first}");
+        assert_eq!(flat["ra_center"], 9.0, "{flat}");
+        assert_eq!(second["ra_center"], 2.0, "{second}");
+        assert_eq!(lookalike["ra_center"], 9.0, "{lookalike}");
+        assert_eq!(clamped["ra_center"], 2.0, "{clamped}");
     }
 
     #[tokio::test]

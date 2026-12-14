@@ -104,7 +104,7 @@ async fn rp_running_with_the_simulated_camera_and_templates(world: &mut RpWorld)
 // When
 // ---------------------------------------------------------------------------
 
-async fn call_capture(world: &mut RpWorld, args: serde_json::Value) {
+pub async fn call_capture(world: &mut RpWorld, args: serde_json::Value) {
     ensure_mcp_client(world).await;
     let result = world.mcp().call_tool("capture", args).await;
     if let Ok(ref v) = result {
