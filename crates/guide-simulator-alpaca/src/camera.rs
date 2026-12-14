@@ -10,7 +10,7 @@ use ascom_alpaca::{ASCOMError, ASCOMResult};
 use guide_simulator::{SensorType as SimSensor, SimTime};
 use tracing::debug;
 
-use crate::config::{ExposureRecord, FrameFault};
+use crate::config::{CameraDeviceConfig, ExposureRecord, FrameFault};
 use crate::rig::{self, Exposure, Rig, State};
 
 /// The shortest exposure the camera takes.
@@ -94,12 +94,13 @@ fn check_setting(name: &str, value: i32) -> ASCOMResult<()> {
 }
 
 /// Connects or disconnects the camera. A connect from disconnected
-/// starts at the full frame at bin 1 with no frame, and a disconnect
-/// drops the frame.
+/// starts at the full frame at bin 1 in readout mode 0 with no frame,
+/// and a disconnect drops the frame.
 pub fn connect(state: &mut State, connected: bool) {
     if connected && !state.camera.connected {
         state.camera.bin = 1;
         state.camera.region = state.full_region(1);
+        state.camera.readout_mode = 0;
     }
     if connected != state.camera.connected {
         state.camera.exposure = None;
@@ -113,7 +114,7 @@ fn start(
     now: SimTime,
     duration: Duration,
     light: bool,
-    readout: Duration,
+    config: &CameraDeviceConfig,
 ) -> ASCOMResult<()> {
     if !(EXPOSURE_MIN..=EXPOSURE_MAX).contains(&duration) {
         return Err(ASCOMError::invalid_value(format!(
@@ -155,7 +156,7 @@ fn start(
     let end = at.after(duration);
     state.camera.exposure = Some(Exposure {
         end,
-        ready: (fault != Some(FrameFault::NeverReady)).then(|| end.after(readout)),
+        ready: (fault != Some(FrameFault::NeverReady)).then(|| end.after(config.readout)),
         image: rig::cut(&binned, region, narrower),
     });
     state.exposures.push(ExposureRecord {
@@ -165,6 +166,7 @@ fn start(
         region,
         gain: state.camera.gain,
         offset: state.camera.offset,
+        readout_mode: (!config.readout_modes.is_empty()).then_some(state.camera.readout_mode),
         light,
         truth: frame.truth,
     });
@@ -373,6 +375,39 @@ impl Camera for SimCamera {
         self.when_connected(SETTING_MAX)
     }
 
+    async fn readout_modes(&self) -> ASCOMResult<Vec<String>> {
+        let modes = &self.rig.camera.readout_modes;
+        if modes.is_empty() {
+            return self.session(|_, _| Err(ASCOMError::NOT_IMPLEMENTED));
+        }
+        self.when_connected(modes.clone())
+    }
+
+    async fn readout_mode(&self) -> ASCOMResult<usize> {
+        if self.rig.camera.readout_modes.is_empty() {
+            return self.session(|_, _| Err(ASCOMError::NOT_IMPLEMENTED));
+        }
+        self.session(|state, _| Ok(state.camera.readout_mode))
+    }
+
+    async fn set_readout_mode(&self, readout_mode: usize) -> ASCOMResult<()> {
+        let count = self.rig.camera.readout_modes.len();
+        if count == 0 {
+            return self.session(|_, _| Err(ASCOMError::NOT_IMPLEMENTED));
+        }
+        self.session(|state, _| {
+            if readout_mode >= count {
+                return Err(ASCOMError::invalid_value(format!(
+                    "ReadoutMode {readout_mode} is outside 0 to {}",
+                    count.saturating_sub(1)
+                )));
+            }
+            state.camera.readout_mode = readout_mode;
+            debug!(readout_mode, "simulated camera ReadoutMode set");
+            Ok(())
+        })
+    }
+
     async fn exposure_min(&self) -> ASCOMResult<Duration> {
         self.when_connected(EXPOSURE_MIN)
     }
@@ -401,8 +436,7 @@ impl Camera for SimCamera {
         // `Light` is recorded and otherwise ignored, as ASCOM has a camera
         // whose `HasShutter` is false ignore it: only a covered camera
         // takes a dark.
-        let readout = self.rig.camera.readout;
-        self.session(|state, now| start(state, now, duration, light, readout))
+        self.session(|state, now| start(state, now, duration, light, &self.rig.camera))
     }
 
     async fn abort_exposure(&self) -> ASCOMResult<()> {

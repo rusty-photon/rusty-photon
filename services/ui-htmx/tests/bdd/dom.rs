@@ -75,6 +75,15 @@ pub fn text_contains(html: &str, css: &str, needle: &str) -> bool {
         .any(|el| el.text().collect::<String>().contains(needle))
 }
 
+/// The trimmed text content of every element matching `css`, in document
+/// order — for an assertion on the whole text rather than a substring.
+pub fn texts(html: &str, css: &str) -> Vec<String> {
+    let doc = Html::parse_document(html);
+    doc.select(&selector(css))
+        .map(|el| el.text().collect::<String>().trim().to_owned())
+        .collect()
+}
+
 /// Whether a `div.field` flagged `invalid` that contains `input[name=field]`
 /// shows an error (`.error`) whose text contains `message`. This ties the
 /// `invalid` styling, the offending field, and the message together — the

@@ -71,6 +71,19 @@ async fn night_sky_with_one_goal_target(world: &mut SessionRunnerWorld, count: u
 
 #[given(
     expr = "an observing site where it is astronomical night with one planner target whose \
+            integration goal is {int} unfiltered {int}-second frames binned {string}"
+)]
+async fn night_sky_with_one_binned_goal_target(
+    world: &mut SessionRunnerWorld,
+    count: u32,
+    seconds: u64,
+    binning: String,
+) {
+    push_one_night_target(world, vec![binned_goal("", &binning, seconds, count)]);
+}
+
+#[given(
+    expr = "an observing site where it is astronomical night with one planner target whose \
             integration goals are {int} {string} then {int} {string} {int}-second frames"
 )]
 async fn night_sky_with_one_two_filter_target(
@@ -95,12 +108,18 @@ fn unfiltered_goal(seconds: u64, desired_count: u32) -> serde_json::Value {
     goal("", seconds, desired_count)
 }
 
-/// One goal through `filter` at `desired_count` × `seconds`s, in the JSON
-/// shape `add_target` accepts for its `goals[]` parameter.
+/// One unbinned goal through `filter` at `desired_count` × `seconds`s.
 fn goal(filter: &str, seconds: u64, desired_count: u32) -> serde_json::Value {
+    binned_goal(filter, "1x1", seconds, desired_count)
+}
+
+/// One goal through `filter` at `binning` and `desired_count` ×
+/// `seconds`s, in the JSON shape `add_target` accepts for its `goals[]`
+/// parameter.
+fn binned_goal(filter: &str, binning: &str, seconds: u64, desired_count: u32) -> serde_json::Value {
     serde_json::json!({
         "filter": filter,
-        "binning": "1x1",
+        "binning": binning,
         "exposure_duration": format!("{seconds}s"),
         "desired_count": desired_count
     })

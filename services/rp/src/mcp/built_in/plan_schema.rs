@@ -98,6 +98,7 @@ impl McpHandler {
                     &target,
                     &self.target_store_defaults.default_goals,
                     &self.equipment,
+                    self.setting_tokens(),
                 ),
                 Err(e) => vec![deserialize_error("target", &e)],
             },
@@ -108,6 +109,7 @@ impl McpHandler {
                     Ok(goals) => plan_validation::validate_goals(
                         &goals,
                         &plan_validation::filter_roster(&self.equipment),
+                        self.setting_tokens(),
                         "goals",
                     )
                     .err()

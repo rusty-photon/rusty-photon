@@ -11,9 +11,11 @@ Feature: Target progress derivation
   `rp` walks the night directories under the target's slug using the
   configured `directory_pattern` and `file_naming_pattern`, so it finds
   exactly the layout `capture` writes. Frames are bucketed by the
-  `(filter, binning, exposure_duration)` triple, which is precisely an
-  `AcquisitionGoal`'s identity, and accumulate across every night — a
-  target's plan spans however many nights it takes to reach its goals.
+  `(filter, binning, exposure_duration)` triple and the camera settings
+  their names carry, and a goal counts every bucket that matches its
+  sub-spec (`target_store_goal_settings.feature`). They accumulate
+  across every night — a target's plan spans however many nights it
+  takes to reach its goals.
 
   `good` counts every frame that is not demonstrably rejected: a frame
   is rejected only when its sidecar's `grading` section carries a metric
@@ -225,8 +227,8 @@ Feature: Target progress derivation
       | Luminance | 1x1     | 5m       | 2    | 2     | 40      |
 
   # A goal's sub-spec is its identity, and the store rejects a goal set
-  # that repeats one ("duplicate goal key"), so a bucket always belongs
-  # to exactly one goal. Over-shooting is still possible, and reports
+  # in which two goals could count the same frame ("overlapping goals"),
+  # so a bucket always belongs to at most one goal. Over-shooting is still possible, and reports
   # the true count rather than clamping at desired_count.
   Scenario: An over-shot goal reports every frame captured against it
     Given rp is running with a target store, filter roster "Luminance", and frame naming configured

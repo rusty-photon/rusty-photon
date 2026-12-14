@@ -6,6 +6,7 @@
 //! page renders is what rp actually wrote — never a fixture. Stored-state
 //! assertions read back through `get_target` the same way.
 
+use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::json;
 
@@ -32,6 +33,11 @@ async fn rp_with_imaging_train(world: &mut UiWorld, angle: f64) {
 #[given(expr = "a running rp orchestrator whose filter roster is {string} and {string}")]
 async fn rp_with_filter_roster(world: &mut UiWorld, first: String, second: String) {
     world.start_rp_with_filters(&[first, second]).await;
+}
+
+#[given(expr = "a running rp orchestrator whose file naming pattern is {string}")]
+async fn rp_with_file_naming_pattern(world: &mut UiWorld, pattern: String) {
+    world.start_rp_with_file_naming_pattern(&pattern).await;
 }
 
 #[given(expr = "rp restarts with a filter roster of only {string}")]
@@ -155,6 +161,36 @@ async fn save_with_goal(
         .await;
 }
 
+/// The goal-row input each column of a goal table fills.
+fn goal_field(column: &str) -> &'static str {
+    match column {
+        "filter" => "goal_filter",
+        "binning" => "goal_binning",
+        "exposure" => "goal_exposure",
+        "frames" => "goal_count",
+        "readout mode" => "goal_readout_mode",
+        "gain" => "goal_gain",
+        "offset" => "goal_offset",
+        other => panic!("no goal-row input for the column {other:?}"),
+    }
+}
+
+/// Fill one goal row from a table of a header row and one row of
+/// values, a blank cell leaving its input empty.
+#[when("I save the review form with this goal:")]
+async fn save_with_goal_table(world: &mut UiWorld, step: &Step) {
+    let table = step.table.as_ref().expect("a table of goal columns");
+    let [header, values] = table.rows.as_slice() else {
+        panic!("a header row and one goal row, got {:?}", table.rows);
+    };
+    let changes: Vec<(&str, &str)> = header
+        .iter()
+        .zip(values)
+        .map(|(column, value)| (goal_field(column), value.as_str()))
+        .collect();
+    world.submit_rendered_form(&changes).await;
+}
+
 #[when(expr = "I press the activate button of {string}")]
 async fn press_activate(world: &mut UiWorld, slug: String) {
     press_row_button(world, "#inbox", &slug, "activate").await;
@@ -254,6 +290,17 @@ fn goal_flag_mentions(world: &mut UiWorld, slug: String, needle: String) {
     );
 }
 
+#[then(expr = "the goal summary of {string} reads {string}")]
+fn goal_summary_reads(world: &mut UiWorld, slug: String, expected: String) {
+    let css = format!(r#".target-row[data-slug="{slug}"] .goal"#);
+    assert_eq!(
+        dom::texts(&world.last_body, &css),
+        vec![expected],
+        "goal summaries of {slug} in:\n{}",
+        world.last_body
+    );
+}
+
 #[then("no goal flag is rendered")]
 fn no_goal_flag(world: &mut UiWorld) {
     assert!(
@@ -333,6 +380,40 @@ fn review_lists_goal(world: &mut UiWorld, filter: String) {
     );
 }
 
+#[then(expr = "the goal editor shows readout mode {string}, gain {string} and offset {string}")]
+fn goal_editor_shows_settings(
+    world: &mut UiWorld,
+    readout_mode: String,
+    gain: String,
+    offset: String,
+) {
+    // One goal row, so each setting's first input is that row's.
+    assert_eq!(
+        dom::count(&world.last_body, ".goal-row"),
+        1,
+        "goal rows in:\n{}",
+        world.last_body
+    );
+    for (name, expected) in [
+        ("goal_readout_mode", readout_mode),
+        ("goal_gain", gain),
+        ("goal_offset", offset),
+    ] {
+        let input = dom::input(&world.last_body, name)
+            .unwrap_or_else(|| panic!("no {name} field:\n{}", world.last_body));
+        assert_eq!(input.value, expected, "{name} field");
+    }
+}
+
+#[then(expr = "the goal gain field has an error mentioning {string}")]
+fn goal_gain_field_error(world: &mut UiWorld, needle: String) {
+    assert!(
+        dom::field_error(&world.last_body, "goal_gain", &needle),
+        "no goal gain field error mentioning {needle:?}:\n{}",
+        world.last_body
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Then: the store, read back through rp's own tools
 // ---------------------------------------------------------------------------
@@ -379,6 +460,35 @@ async fn stored_goal_shape(
     let goal = &target["goals"][index];
     assert_eq!(goal["filter"].as_str(), Some(filter.as_str()), "{target}");
     assert_eq!(goal["desired_count"].as_u64(), Some(count), "{target}");
+}
+
+#[then(
+    expr = "the stored goal {int} of {string} names readout mode {string}, gain {int} and offset {int}"
+)]
+async fn stored_goal_settings(
+    world: &mut UiWorld,
+    index: usize,
+    slug: String,
+    readout_mode: String,
+    gain: i64,
+    offset: i64,
+) {
+    let target = world.target_via_mcp(&slug).await.unwrap();
+    let goal = &target["goals"][index];
+    assert_eq!(
+        goal["readout_mode"].as_str(),
+        Some(readout_mode.as_str()),
+        "{target}"
+    );
+    assert_eq!(goal["gain"].as_i64(), Some(gain), "{target}");
+    assert_eq!(goal["offset"].as_i64(), Some(offset), "{target}");
+}
+
+#[then(expr = "the store holds no goals for {string}")]
+async fn stored_goals_none(world: &mut UiWorld, slug: String) {
+    let target = world.target_via_mcp(&slug).await.unwrap();
+    let goals = target["goals"].as_array().unwrap();
+    assert!(goals.is_empty(), "goals of {slug}: {target}");
 }
 
 #[then(expr = "the stored target {string} is active")]

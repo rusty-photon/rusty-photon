@@ -31,13 +31,16 @@ pub struct CameraDeviceConfig {
     pub can_abort_exposure: bool,
     /// How long after an exposure's end `ImageReady` turns true.
     pub readout: Duration,
+    /// `ReadoutModes`. Empty for a camera without readout modes, whose
+    /// `ReadoutModes` and `ReadoutMode` answer `NOT_IMPLEMENTED`.
+    pub readout_modes: Vec<String>,
 }
 
 impl Default for CameraDeviceConfig {
     /// 2 µm pixels, which at a focal length of 206.265 mm span the
     /// simulated sensor's default 2″; a 16-bit `MaxADU`; binning up to 2;
-    /// an exposure that can be aborted, and an image ready at the
-    /// exposure's end.
+    /// an exposure that can be aborted, an image ready at the exposure's
+    /// end, and no readout modes.
     fn default() -> Self {
         Self {
             unique_id: "guide-simulator-camera".to_owned(),
@@ -46,6 +49,7 @@ impl Default for CameraDeviceConfig {
             max_bin: 2,
             can_abort_exposure: true,
             readout: Duration::ZERO,
+            readout_modes: Vec::new(),
         }
     }
 }
@@ -147,6 +151,9 @@ pub struct ExposureRecord {
     pub gain: i32,
     /// `Offset` when it started.
     pub offset: i32,
+    /// `ReadoutMode` when it started; `None` for a camera without
+    /// readout modes.
+    pub readout_mode: Option<usize>,
     /// The `Light` it was started with. The camera has no shutter and
     /// renders the frame the same either way.
     pub light: bool,

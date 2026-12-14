@@ -5,8 +5,9 @@
 //! `capture` already wrote, so every read walks the night directories
 //! under the target's slug, parses each filename back through the
 //! configured naming templates, and buckets frames by the
-//! `(filter, binning, exposure_duration)` triple — which is exactly an
-//! [`AcquisitionGoal`]'s identity. Because the same two compiled
+//! `(filter, binning, exposure_duration)` triple and the camera settings
+//! the file pattern carries; each [`AcquisitionGoal`] then takes every
+//! bucket it matches. Because the same two compiled
 //! templates drive `capture`'s writes and this module's reads, the scan
 //! finds whatever layout the operator configured rather than a hard-coded
 //! one.
@@ -24,11 +25,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rp_targets::{AcquisitionGoal, Binning, GradingThresholds, Target};
+use rp_targets::{readout_mode_filename_form, AcquisitionGoal, Binning, GradingThresholds, Target};
 use rp_vocabulary::FrameType;
 use tracing::debug;
 
-use crate::config::naming_template::{NamingTemplates, TemplateFields};
+use crate::config::naming_template::{CameraSetting, NamingTemplates, TemplateFields};
 
 /// The literal `{filter}` value `capture` renders for a train with no
 /// filter wheel (rp.md § Capture Tool Details). The scan maps it back to
@@ -43,36 +44,60 @@ pub struct GoalProgress {
     pub total: u32,
 }
 
-/// A bucket key: the `(filter, binning, exposure_duration)` triple that
-/// identifies an [`AcquisitionGoal`]. The filter is normalized — the
-/// unfiltered slot is the empty string, whether it arrived as `""` from
-/// a goal or as `"NA"` from a filename.
+/// A bucket key: a frame's `(filter, binning, exposure_duration)`
+/// triple and the camera settings its name carries. The filter is
+/// normalized — the unfiltered slot is the empty string, whether it
+/// arrived as `""` from a goal or as `"NA"` from a filename. A setting is
+/// `None` when the file pattern carries no token for it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SubSpec {
     filter: String,
     binning: Binning,
     exposure_duration: Duration,
+    readout_mode: Option<CameraSetting<String>>,
+    gain: Option<CameraSetting<i32>>,
+    offset: Option<CameraSetting<i32>>,
 }
 
 impl SubSpec {
-    fn from_goal(goal: &AcquisitionGoal) -> Self {
-        Self {
-            filter: normalize_filter(&goal.filter),
-            binning: goal.binning,
-            exposure_duration: goal.exposure_duration,
-        }
-    }
-
     /// The sub-spec a parsed frame belongs to, or `None` when the
-    /// filename didn't yield all three parts. Every one of them is a
-    /// required token of `file_naming_pattern`, so `None` here means the
-    /// filename didn't match the pattern in the first place.
+    /// filename didn't yield all three parts of the triple. Every one of
+    /// them is a required token of `file_naming_pattern`, so `None` here
+    /// means the filename didn't match the pattern in the first place.
     fn from_fields(fields: &TemplateFields) -> Option<Self> {
         Some(Self {
             filter: normalize_filter(fields.filter.as_deref()?),
             binning: fields.binning?,
             exposure_duration: fields.exposure_duration?,
+            readout_mode: fields.readout_mode.clone(),
+            gain: fields.gain.clone(),
+            offset: fields.offset.clone(),
         })
+    }
+
+    /// Whether `goal` counts this bucket's frames (rp.md § Progress
+    /// derivation, "Buckets to goals"): the triple is the goal's, and
+    /// each camera setting the goal names is the one the frames' names
+    /// carry. A setting the goal leaves unset matches any value; one it
+    /// names matches neither `NA` nor a pattern that carries no token for
+    /// it.
+    fn counts_toward(&self, goal: &AcquisitionGoal) -> bool {
+        fn carries<T: PartialEq>(frame: Option<&CameraSetting<T>>, wanted: &T) -> bool {
+            matches!(frame, Some(CameraSetting::Known(value)) if value == wanted)
+        }
+        self.filter == normalize_filter(&goal.filter)
+            && self.binning == goal.binning
+            && self.exposure_duration == goal.exposure_duration
+            && goal.readout_mode.as_deref().is_none_or(|name| {
+                readout_mode_filename_form(name)
+                    .is_some_and(|form| carries(self.readout_mode.as_ref(), &form))
+            })
+            && goal
+                .gain
+                .is_none_or(|gain| carries(self.gain.as_ref(), &gain))
+            && goal
+                .offset
+                .is_none_or(|offset| carries(self.offset.as_ref(), &offset))
     }
 }
 
@@ -362,15 +387,13 @@ async fn is_rejected(frame: &Path, thresholds: &GradingThresholds) -> bool {
     }
 }
 
-/// Pair each goal with the bucket its sub-spec keys.
+/// Sum, for each goal, the buckets it counts.
 ///
-/// One-to-one by construction: `rp-targets`' `validate_goals` rejects a
-/// goal set that repeats a `(filter, binning, exposure_duration)`
-/// triple, so no two goals can key the same bucket and no frame is ever
-/// claimed twice. Counts are reported as found — a goal that has been
-/// over-shot says so rather than clamping at `desired_count`, and the
-/// planner does its own clamping when it turns counts into a completion
-/// fraction.
+/// No frame is claimed twice: `rp-targets`' `validate_goals` rejects a
+/// goal set with two overlapping goals, so no bucket counts toward two.
+/// Counts are reported as found — a goal that has been over-shot says
+/// so rather than clamping at `desired_count`, and the planner does its
+/// own clamping when it turns counts into a completion fraction.
 fn allocate(
     goals: &[AcquisitionGoal],
     buckets: &HashMap<SubSpec, GoalProgress>,
@@ -379,9 +402,12 @@ fn allocate(
         .iter()
         .map(|goal| {
             buckets
-                .get(&SubSpec::from_goal(goal))
-                .copied()
-                .unwrap_or_default()
+                .iter()
+                .filter(|(spec, _)| spec.counts_toward(goal))
+                .fold(GoalProgress::default(), |sum, (_, counts)| GoalProgress {
+                    good: sum.good.saturating_add(counts.good),
+                    total: sum.total.saturating_add(counts.total),
+                })
         })
         .collect()
 }
@@ -498,10 +524,7 @@ mod tests {
     fn a_goal_with_no_matching_frames_reports_zero() {
         let goals = vec![goal("L", 4), goal("R", 4)];
         let mut buckets = HashMap::new();
-        buckets.insert(
-            SubSpec::from_goal(&goals[0]),
-            GoalProgress { good: 1, total: 1 },
-        );
+        buckets.insert(frames_of(&goals[0]), GoalProgress { good: 1, total: 1 });
         let progress = allocate(&goals, &buckets);
         assert_eq!(progress[0], GoalProgress { good: 1, total: 1 });
         assert_eq!(progress[1], GoalProgress::default());
@@ -514,10 +537,7 @@ mod tests {
         // what is actually on disk.
         let goals = vec![goal("L", 2)];
         let mut buckets = HashMap::new();
-        buckets.insert(
-            SubSpec::from_goal(&goals[0]),
-            GoalProgress { good: 5, total: 5 },
-        );
+        buckets.insert(frames_of(&goals[0]), GoalProgress { good: 5, total: 5 });
         let progress = allocate(&goals, &buckets);
         assert_eq!(progress[0], GoalProgress { good: 5, total: 5 });
     }
@@ -526,10 +546,7 @@ mod tests {
     fn rejected_frames_keep_total_above_good() {
         let goals = vec![goal("L", 4)];
         let mut buckets = HashMap::new();
-        buckets.insert(
-            SubSpec::from_goal(&goals[0]),
-            GoalProgress { good: 1, total: 3 },
-        );
+        buckets.insert(frames_of(&goals[0]), GoalProgress { good: 1, total: 3 });
         let progress = allocate(&goals, &buckets);
         assert_eq!(progress[0], GoalProgress { good: 1, total: 3 });
     }
@@ -540,7 +557,117 @@ mod tests {
             binning: Binning { x: 1, y: 1 },
             exposure_duration: Duration::from_mins(5),
             desired_count,
+            readout_mode: None,
+            gain: None,
+            offset: None,
         }
+    }
+
+    /// The bucket of frames named under a pattern with no camera-setting
+    /// token, at `goal`'s triple.
+    fn frames_of(goal: &AcquisitionGoal) -> SubSpec {
+        SubSpec {
+            filter: normalize_filter(&goal.filter),
+            binning: goal.binning,
+            exposure_duration: goal.exposure_duration,
+            readout_mode: None,
+            gain: None,
+            offset: None,
+        }
+    }
+
+    /// Ha 5m frames whose names carry `readout_mode` and `gain`.
+    fn ha_frames(readout_mode: CameraSetting<&str>, gain: CameraSetting<i32>) -> SubSpec {
+        SubSpec {
+            readout_mode: Some(match readout_mode {
+                CameraSetting::Known(form) => CameraSetting::Known(form.to_string()),
+                CameraSetting::Unknown => CameraSetting::Unknown,
+            }),
+            gain: Some(gain),
+            ..frames_of(&goal("Ha", 1))
+        }
+    }
+
+    fn ha_goal_in(readout_mode: Option<&str>, gain: Option<i32>) -> AcquisitionGoal {
+        AcquisitionGoal {
+            readout_mode: readout_mode.map(str::to_string),
+            gain,
+            ..goal("Ha", 5)
+        }
+    }
+
+    #[test]
+    fn a_goal_naming_a_readout_mode_counts_frames_named_in_its_filename_form() {
+        let frames = ha_frames(
+            CameraSetting::Known("HighGainMode16BIT"),
+            CameraSetting::Known(30),
+        );
+        assert!(frames.counts_toward(&ha_goal_in(Some("High Gain Mode 16BIT"), None)));
+        assert!(!frames.counts_toward(&ha_goal_in(Some("PhotoGraphic DSO 16BIT"), None)));
+    }
+
+    #[test]
+    fn a_goal_naming_a_gain_counts_only_frames_at_that_gain() {
+        let frames = ha_frames(CameraSetting::Known("Default"), CameraSetting::Known(30));
+        assert!(frames.counts_toward(&ha_goal_in(None, Some(30))));
+        assert!(!frames.counts_toward(&ha_goal_in(None, Some(0))));
+    }
+
+    #[test]
+    fn a_goal_naming_no_setting_counts_frames_at_any_setting() {
+        let goal = ha_goal_in(None, None);
+        assert!(ha_frames(CameraSetting::Unknown, CameraSetting::Unknown).counts_toward(&goal));
+        assert!(
+            ha_frames(CameraSetting::Known("Default"), CameraSetting::Known(5))
+                .counts_toward(&goal)
+        );
+        assert!(frames_of(&goal).counts_toward(&goal));
+    }
+
+    #[test]
+    fn a_frame_whose_setting_is_unknown_counts_toward_no_goal_naming_it() {
+        let frames = ha_frames(CameraSetting::Unknown, CameraSetting::Unknown);
+        assert!(!frames.counts_toward(&ha_goal_in(Some("Default"), None)));
+        assert!(!frames.counts_toward(&ha_goal_in(None, Some(30))));
+    }
+
+    #[test]
+    fn a_frame_named_without_a_setting_token_counts_toward_no_goal_naming_it() {
+        let frames = frames_of(&goal("Ha", 1));
+        assert!(!frames.counts_toward(&ha_goal_in(Some("Default"), None)));
+    }
+
+    #[test]
+    fn each_goal_sums_the_buckets_it_counts() {
+        let goals = vec![
+            ha_goal_in(Some("High Gain Mode 16BIT"), None),
+            ha_goal_in(Some("PhotoGraphic DSO 16BIT"), None),
+        ];
+        let mut buckets = HashMap::new();
+        buckets.insert(
+            ha_frames(
+                CameraSetting::Known("HighGainMode16BIT"),
+                CameraSetting::Known(30),
+            ),
+            GoalProgress { good: 2, total: 2 },
+        );
+        buckets.insert(
+            ha_frames(
+                CameraSetting::Known("HighGainMode16BIT"),
+                CameraSetting::Known(0),
+            ),
+            GoalProgress { good: 1, total: 3 },
+        );
+        buckets.insert(
+            ha_frames(
+                CameraSetting::Known("PhotoGraphicDSO16BIT"),
+                CameraSetting::Known(30),
+            ),
+            GoalProgress { good: 4, total: 4 },
+        );
+        let progress = allocate(&goals, &buckets);
+        assert_eq!(progress[0], GoalProgress { good: 3, total: 5 });
+        assert_eq!(progress[1], GoalProgress { good: 4, total: 4 });
     }
 
     fn sample_target() -> Target {

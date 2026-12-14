@@ -130,6 +130,10 @@ mod tests {
         ExposureSpec {
             filter: filter.map(String::from),
             duration_secs: 60.0,
+            binning: rp_targets::Binning { x: 1, y: 1 },
+            readout_mode: None,
+            gain: None,
+            offset: None,
             count,
         }
     }
