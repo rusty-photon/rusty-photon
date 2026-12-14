@@ -635,13 +635,12 @@ write-then-readback guarantee. A streamed frame sitting in the kernel
 buffer would otherwise be taken as the answer to a `>G#` sent seconds
 later, and after a write it would show the state *before* the write.
 
-So every request that expects a `*G` frame is preceded by a **discard of
-the input buffer**: the codec's `discard_before_send` answers `true` for
-`>G#` and for every set command, and the shared crate then drops what
-is buffered on the input side right before the command goes out
+So every request, and with it every one that expects a `*G` frame, is
+preceded by a **discard of the input buffer**: the codec keeps the shared
+crate's `discard_before_send`, which answers `true` for every command, and
+the crate drops what is buffered on the input side right before the
+command goes out
 ([The command lock](../crates/rusty-photon-shared-transport.md#the-command-lock)).
-`>H#` and `>V#` go out without one: neither reply can be mistaken for a
-streamed frame, and the skip budget covers a frame that arrives first.
 The BDD mock's discard drops its queued unsolicited frames.
 
 What can still precede the real reply after a discard: the tail of a frame

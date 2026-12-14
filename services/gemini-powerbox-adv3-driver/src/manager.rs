@@ -27,8 +27,10 @@
 //!
 //! The hub streams a frame every 3 s once asked. The poll does not consume
 //! that stream; it discards it and asks for a fresh frame
-//! ([`GeminiCodec::discard_before_send`](crate::codec::GeminiCodec#method.discard_before_send)),
-//! so a frame that sat in the buffer never answers a later request.
+//! ([`Codec::discard_before_send`](rusty_photon_shared_transport::Codec::discard_before_send),
+//! which [`GeminiCodec`](crate::codec::GeminiCodec) keeps for every
+//! request), so a frame that sat in the buffer never answers a later
+//! request.
 
 use std::sync::Arc;
 use std::time::Duration;

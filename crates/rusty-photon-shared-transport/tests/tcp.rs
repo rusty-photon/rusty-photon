@@ -76,6 +76,12 @@ impl Codec for Gto {
         Ok(bytes.to_vec())
     }
 
+    /// Keeps what waits on the line, so the line feed after a reply
+    /// reaches the next exchange and the reply filler is what drops it.
+    fn discard_before_send(&self, _cmd: &Self::Command) -> bool {
+        false
+    }
+
     fn reply(&self, cmd: &Self::Command) -> ReplySpec {
         if cmd.starts_with(b"slew") {
             ReplySpec::Expect {

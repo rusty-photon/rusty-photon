@@ -114,14 +114,18 @@ pub trait FrameTransport: Send {
     /// this call.
     ///
     /// The connection calls it right before `send_frame` when the codec's
-    /// [`discard_before_send`](crate::Codec::discard_before_send) says so:
-    /// a device that streams frames unasked would otherwise have one that
-    /// arrived before the command answer it. It must return without
-    /// waiting for the device — an empty input is the common case — and
-    /// within the same bound every other operation here honours.
+    /// [`discard_before_send`](crate::Codec::discard_before_send) says so,
+    /// which by default is before every command: a frame waiting there,
+    /// one an earlier exchange left on the line or one a device sent
+    /// unasked, would otherwise answer the command. It must return
+    /// without waiting for the device — an empty input is the common
+    /// case — and within the same bound every other operation here
+    /// honours.
     ///
-    /// Default: a no-op, right for a request/reply device and for a
-    /// transport whose peer never speaks first.
+    /// Default: a no-op, which a test double that scripts its replies
+    /// keeps, and so does [`UdpFrameTransport`]: on UDP a datagram that
+    /// waits is read as the next reply. A byte-stream transport
+    /// overrides it, as [`SerialFrameTransport`] does.
     async fn discard_input(&mut self) -> Result<(), TransportError> {
         Ok(())
     }

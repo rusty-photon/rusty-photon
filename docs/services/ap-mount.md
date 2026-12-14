@@ -155,9 +155,9 @@ follows, and does not restate their mechanics.
   [§ A goto's reply](#a-gotos-reply) says how a silence is confirmed as
   a refusal. Over TCP the transport drops the line feed the controller
   adds after a reply.
-- **The codec's choices.** It asks for the input discard before every
-  command, since the controller sends nothing unasked and anything
-  waiting is a late reply or a stray byte. It writes each command with
+- **The codec's choices.** It keeps the shared crate's input discard
+  before every command, since the controller sends nothing unasked and
+  anything waiting is a late reply or a stray byte. It writes each command with
   the controller's buffer-clear `#` ahead of it, as INDI's AP driver
   does (`lx200apdriver.cpp`), so a command cut short by a dropped link
   is never read as the start of the next.
