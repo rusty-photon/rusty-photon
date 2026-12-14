@@ -2363,15 +2363,27 @@ fn sky_flat_tools(medians: Vec<u32>) -> MockTools {
 
 /// [`sky_flat_tools`] for a camera whose `max_adu` is `max_adu`.
 fn sky_flat_tools_with_max_adu(max_adu: u32, medians: Vec<u32>) -> MockTools {
+    sky_flat_tools_with_camera(json!({ "max_adu": max_adu }), medians)
+}
+
+/// [`sky_flat_tools`] for a camera whose `get_camera_info` reports
+/// `camera`'s fields over a 65535 `max_adu` and its exposure limits — a
+/// camera with no `readout_modes`, `gain` or `offset` unless `camera`
+/// names them.
+fn sky_flat_tools_with_camera(camera: Value, medians: Vec<u32>) -> MockTools {
+    let mut camera_info = json!({
+        "camera_id": "cam",
+        "max_adu": 65535,
+        "exposure_min": "1ms",
+        "exposure_max": "60s"
+    });
+    for (key, value) in camera.as_object().expect("camera fields are an object") {
+        camera_info[key] = value.clone();
+    }
     let medians = Mutex::new(VecDeque::from(medians));
     MockTools::new(move |_, tool, _| match tool {
         "get_train_info" => Ok(json!({ "train_id": "main", "camera_id": "cam" })),
-        "get_camera_info" => Ok(json!({
-            "camera_id": "cam",
-            "max_adu": max_adu,
-            "exposure_min": "1ms",
-            "exposure_max": "60s"
-        })),
+        "get_camera_info" => Ok(camera_info.clone()),
         "get_local_sidereal_time" => Ok(json!({ "lst_hours": 23.75 })),
         "capture" => Ok(json!({ "image_path": "/tmp/flat.fits", "document_id": "doc-1" })),
         "compute_image_stats" => Ok(json!({
@@ -2790,7 +2802,14 @@ async fn test_golden_sky_flat_captures_every_flat_at_the_runs_binning_and_camera
         "offset": 10
     });
     let params = sky_flat_params(&doc, settings.clone());
-    let tools = sky_flat_tools(vec![32767, 32767, 32767]);
+    let tools = sky_flat_tools_with_camera(
+        json!({
+            "readout_modes": ["Standard Mode", "High Gain Mode 16BIT"],
+            "gain": 0,
+            "offset": 0
+        }),
+        vec![32767, 32767, 32767],
+    );
     let dir = tempfile::tempdir().unwrap();
     let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
 
@@ -2801,7 +2820,8 @@ async fn test_golden_sky_flat_captures_every_flat_at_the_runs_binning_and_camera
 #[tokio::test]
 async fn test_golden_sky_flat_passes_a_camera_setting_the_run_names_null_as_null() {
     // `null` says the camera has no such property: the capture carries
-    // it as null, which rp takes for "leave the camera's own".
+    // it as null, which rp takes for "leave the camera's own". The camera
+    // is the simulator's: one readout mode, no Gain and no Offset.
     let doc = make_doc(crate::document::corpus::golden_sky_flat());
     let params = sky_flat_params(
         &doc,
@@ -2813,7 +2833,10 @@ async fn test_golden_sky_flat_passes_a_camera_setting_the_run_names_null_as_null
             "offset": null
         }),
     );
-    let tools = sky_flat_tools(vec![32767]);
+    let tools = sky_flat_tools_with_camera(
+        json!({ "readout_modes": ["Default"], "gain": null, "offset": null }),
+        vec![32767],
+    );
     let dir = tempfile::tempdir().unwrap();
     let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
 
@@ -2821,6 +2844,84 @@ async fn test_golden_sky_flat_passes_a_camera_setting_the_run_names_null_as_null
     assert_eq!(
         capture_settings(&tools),
         vec![json!({ "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null })]
+    );
+}
+
+/// Run the shipped sky-flat document for one L flat at `settings` (over
+/// [`sky_flat_params`]' `1x1` and three nulls) against a camera whose
+/// `get_camera_info` reports `camera`'s fields.
+async fn run_sky_flat_against_camera(camera: Value, settings: Value) -> (RunOutcome, MockTools) {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let mut overrides = json!({ "filters": [{ "name": "L", "count": 1 }] });
+    for (key, value) in settings.as_object().expect("settings are an object") {
+        overrides[key] = value.clone();
+    }
+    let params = sky_flat_params(&doc, overrides);
+    let tools = sky_flat_tools_with_camera(camera, vec![32767]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+    (outcome, tools)
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_fails_before_anything_moves_on_a_null_gain_for_a_camera_with_a_gain()
+{
+    // A null gain on a camera that has one would take the flats at
+    // whatever gain the camera was left at.
+    let (outcome, tools) =
+        run_sky_flat_against_camera(json!({ "gain": 0 }), json!({ "gain": null })).await;
+
+    let error = failure(outcome);
+    assert!(
+        error
+            .message
+            .contains("the camera has a Gain — name the gain its flats are taken at"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_train_info", "get_camera_info"],
+        "no cover, unpark or slew"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_fails_before_anything_moves_on_a_readout_mode_named_for_a_camera_without_readout_modes(
+) {
+    let (outcome, tools) = run_sky_flat_against_camera(
+        json!({ "readout_modes": null }),
+        json!({ "readout_mode": "Default" }),
+    )
+    .await;
+
+    let error = failure(outcome);
+    assert!(
+        error
+            .message
+            .contains("the camera has no readout modes — pass readout_mode null"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_train_info", "get_camera_info"],
+        "no cover, unpark or slew"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_null_settings_pass_for_a_camera_without_the_properties() {
+    let (outcome, tools) = run_sky_flat_against_camera(
+        json!({ "readout_modes": null, "gain": null, "offset": null }),
+        json!({ "readout_mode": null, "gain": null, "offset": null }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        capture_settings(&tools),
+        vec![json!({ "binning": "1x1", "readout_mode": null, "gain": null, "offset": null })]
     );
 }
 
@@ -2846,6 +2947,7 @@ async fn test_golden_sky_flat_judges_the_first_frame_against_the_max_adu_read_af
                 .unwrap()
                 .pop_front()
                 .expect("unexpected get_camera_info call"),
+            "readout_modes": ["16BIT", "12BIT"],
             "exposure_min": "1ms",
             "exposure_max": "60s"
         })),

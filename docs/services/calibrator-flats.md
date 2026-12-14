@@ -347,7 +347,9 @@ reads are the ones the flats are taken at.
    binning and its settings. After the run's first flat has put the
    camera in the call's settings, a record whose `max_adu` was not
    compared before is compared then; one that differs ends the run,
-   after cleanup, naming the field.
+   after cleanup, naming the field and that first flat, which was taken
+   at a duration trained for another `max_adu` and is not a valid
+   flat.
 4. Turns the panel off; reopens the cover only if it started open;
    releases a lease of its own.
 
@@ -418,7 +420,7 @@ Tool errors (`isError: true`, one text block) name the cause:
 | `count` of 0 | `count must be at least 1` |
 | A setting `null` for a property the camera has, named for one it lacks, or a readout mode it does not list ([Binning and camera settings](#binning-and-camera-settings)) | `camera 'main-cam' has a Gain; name the gain its flats are taken at` / `camera 'main-cam' has readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT); name the readout mode its flats are taken at` / `camera 'main-cam' has no Offset; pass offset null` / `readout mode 'High Gain' is not one of camera 'main-cam''s readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT)`; nothing has moved |
 | `take_flats` on untrained or stale filters | `train 'x' is not ready for take_flats at 1x1, readout mode High Gain Mode 16BIT, gain 30, offset 10: Luminance untrained; Red stale (max_adu changed from 65535 to 4095) — run train_flats first` |
-| A record whose `max_adu` differs once the run's first flat has switched the camera into its readout mode | `train 'x' is not ready for take_flats at …: Red stale (max_adu changed from 65535 to 255) — run train_flats first`, after cleanup |
+| A record whose `max_adu` differs once the run's first flat has switched the camera into its readout mode | `train 'x' is not ready for take_flats at …: Red stale (max_adu changed from 65535 to 255) — run train_flats first; the flat taken before the camera's max_adu could be read in the call's readout mode, <image_path>, is not a valid flat`, after cleanup |
 | Another workflow's lease holds a device of the train when the run takes its own ([The train lease](#the-train-lease)) | `rp`'s refusal, naming that lease; nothing has moved |
 | The run's lease ended and the run cannot go on: an operator released it, it was the caller's, or the re-acquire was refused | the refused call's error, which carries `lease '<lease_id>' is not held: <why>`, or `rp`'s refusal of the re-acquire, after cleanup |
 | A `binning` the camera cannot do ([Binning and camera settings](#binning-and-camera-settings)) | `rp`'s refusal of the first capture, `capture: invalid binning 5x5: this camera bins at most 4 on x`, after cleanup |
@@ -569,7 +571,11 @@ open a file written by a newer build.
   and the settings are not compared: they are the record's key, and a
   call reads only the records for the binning and settings it names.
   The readout mode is a name, as `rp` reports it, since an index means
-  nothing once a camera SDK lists a mode more or less.
+  nothing once a camera SDK lists a mode more or less. A record that
+  names no readout mode, on a camera that has modes, is stale too
+  (`readout_mode changed from none to …`): every call on that camera
+  names a mode, so none reads the record, and `get_flat_training` says
+  so rather than listing it as trained.
 - **Schema version 2.** A store written at version 1 keyed its records
   by train and filter alone. Opening it re-keys every record by the
   binning and settings it stamped and records version 2, in one

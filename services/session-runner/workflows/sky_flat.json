@@ -37,6 +37,48 @@
         "args": { "camera_id": { "$expr": "session.camera_id" } }
       },
       {
+        "id": "readout-mode-named-guard",
+        "if": "params.readout_mode == null && result.readout_modes != null",
+        "then": [
+          { "fail": { "message": "'the camera has readout modes — name the readout mode its flats are taken at'" } }
+        ]
+      },
+      {
+        "id": "readout-mode-absent-guard",
+        "if": "params.readout_mode != null && result.readout_modes == null",
+        "then": [
+          { "fail": { "message": "'the camera has no readout modes — pass readout_mode null'" } }
+        ]
+      },
+      {
+        "id": "gain-named-guard",
+        "if": "params.gain == null && result.gain != null",
+        "then": [
+          { "fail": { "message": "'the camera has a Gain — name the gain its flats are taken at'" } }
+        ]
+      },
+      {
+        "id": "gain-absent-guard",
+        "if": "params.gain != null && result.gain == null",
+        "then": [
+          { "fail": { "message": "'the camera has no Gain — pass gain null'" } }
+        ]
+      },
+      {
+        "id": "offset-named-guard",
+        "if": "params.offset == null && result.offset != null",
+        "then": [
+          { "fail": { "message": "'the camera has an Offset — name the offset its flats are taken at'" } }
+        ]
+      },
+      {
+        "id": "offset-absent-guard",
+        "if": "params.offset != null && result.offset == null",
+        "then": [
+          { "fail": { "message": "'the camera has no Offset — pass offset null'" } }
+        ]
+      },
+      {
         "set": {
           "session.exp_min": "max(seconds(params.min_exposure_duration), seconds(result.exposure_min))",
           "session.exp_max": "min(seconds(params.max_exposure_duration), seconds(result.exposure_max))",

@@ -1072,10 +1072,14 @@ fn not_ready(
     settings: &CaptureSettings,
     problems: &[String],
 ) -> CalibratorFlatsError {
-    CalibratorFlatsError::Workflow(format!(
+    CalibratorFlatsError::Workflow(not_ready_message(train_id, settings, problems))
+}
+
+fn not_ready_message(train_id: &str, settings: &CaptureSettings, problems: &[String]) -> String {
+    format!(
         "train '{train_id}' is not ready for take_flats at {settings}: {} — run train_flats first",
         problems.join("; ")
-    ))
+    )
 }
 
 /// The knobs of one `take_flats` run that its capture loop needs.
@@ -1090,12 +1094,15 @@ struct TakeRun<'a> {
 }
 
 /// Judge every planned record's `max_adu` against the camera's, now that
-/// the run's first flat has put the camera in the call's readout mode.
+/// the run's first flat, `first`, has put the camera in the call's
+/// readout mode. A mismatch names that flat: it was taken at a duration
+/// trained for another `max_adu`, and the caller discards it.
 async fn judge_max_adu(
     rig: &dyn FlatsRig,
     ctx: &TrainContext,
     plan: &[(Option<String>, FlatRecord)],
     settings: &CaptureSettings,
+    first: &CaptureResult,
 ) -> Result<()> {
     let camera = rig.get_camera_info(&ctx.camera_id).await?;
     debug!(camera_id = %ctx.camera_id, max_adu = camera.max_adu, "judging the records' max_adu in the call's readout mode");
@@ -1109,7 +1116,12 @@ async fn judge_max_adu(
     if problems.is_empty() {
         Ok(())
     } else {
-        Err(not_ready(&ctx.train_id, settings, &problems))
+        Err(CalibratorFlatsError::Workflow(format!(
+            "{}; the flat taken before the camera's max_adu could be read in the call's readout \
+             mode, {}, is not a valid flat",
+            not_ready_message(&ctx.train_id, settings, &problems),
+            first.image_path
+        )))
     }
 }
 
@@ -1174,7 +1186,7 @@ async fn take_body(
                 None => capture.await?,
             };
             if std::mem::take(&mut max_adu_unjudged) {
-                judge_max_adu(rig, ctx, plan, settings).await?;
+                judge_max_adu(rig, ctx, plan, settings, &captured).await?;
             }
             done = done.saturating_add(1);
             progress
@@ -2915,7 +2927,7 @@ mod tests {
         .await;
         assert_eq!(
             outcome.unwrap_err().tool_message(),
-            "train 'main' is not ready for take_flats at 1x1, readout mode PhotoGraphic DSO 16BIT, gain 100, offset 10: Red stale (max_adu changed from 65535 to 255) — run train_flats first"
+            "train 'main' is not ready for take_flats at 1x1, readout mode PhotoGraphic DSO 16BIT, gain 100, offset 10: Red stale (max_adu changed from 65535 to 255) — run train_flats first; the flat taken before the camera's max_adu could be read in the call's readout mode, /flats/0.fits, is not a valid flat"
         );
         assert_eq!(captures, 1, "the run ends at its first flat");
     }

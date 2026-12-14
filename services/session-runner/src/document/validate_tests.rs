@@ -230,22 +230,35 @@ fn test_golden_document_builds_the_expected_tree() {
     let InstructionKind::Sequence(steps) = &doc.root.kind else {
         panic!("root is {:?}", doc.root.kind);
     };
-    assert_eq!(steps.len(), 8);
+    assert_eq!(steps.len(), 14);
 
     // The train-info tool, the camera id's set, the camera-info tool,
-    // two sets, the two fail-fast guards, then the try.
+    // the six camera-settings guards, two sets, the two fail-fast
+    // guards, then the try.
     assert_eq!(steps[0].id.as_deref(), Some("train-info"));
     assert_eq!(steps[2].id.as_deref(), Some("camera-info"));
-    assert_eq!(steps[5].id.as_deref(), Some("target-fraction-guard"));
-    assert_eq!(steps[6].id.as_deref(), Some("exposure-window-guard"));
-    assert_eq!(steps[7].id.as_deref(), Some("flats"));
+    let settings_guards: Vec<Option<&str>> = steps[3..9].iter().map(|s| s.id.as_deref()).collect();
+    assert_eq!(
+        settings_guards,
+        [
+            Some("readout-mode-named-guard"),
+            Some("readout-mode-absent-guard"),
+            Some("gain-named-guard"),
+            Some("gain-absent-guard"),
+            Some("offset-named-guard"),
+            Some("offset-absent-guard"),
+        ]
+    );
+    assert_eq!(steps[11].id.as_deref(), Some("target-fraction-guard"));
+    assert_eq!(steps[12].id.as_deref(), Some("exposure-window-guard"));
+    assert_eq!(steps[13].id.as_deref(), Some("flats"));
     let InstructionKind::Try {
         body,
         catch,
         finally,
-    } = &steps[7].kind
+    } = &steps[13].kind
     else {
-        panic!("eighth step is {:?}", steps[7].kind);
+        panic!("the last step is {:?}", steps[13].kind);
     };
     assert!(catch.is_none());
     // start_warmup, however the run ended, a failed start included.

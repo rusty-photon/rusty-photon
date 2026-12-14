@@ -211,6 +211,16 @@ impl FlatRecord {
         if self.readout_mode == facts.readout_mode {
             stale.extend(self.max_adu_change(facts.max_adu));
         }
+        // A record that names no readout mode, for a camera that has
+        // modes, is one no call reads: every call on such a camera names
+        // a mode.
+        if let (None, Some(current)) = (&self.readout_mode, &facts.readout_mode) {
+            stale.push(StaleField {
+                field: "readout_mode",
+                recorded: "none".to_owned(),
+                current: current.clone(),
+            });
+        }
         stale
     }
 
@@ -1099,6 +1109,24 @@ mod tests {
         assert_eq!(
             record.stale_fields(&facts)[0].to_string(),
             "max_adu changed from 65535 to 4095"
+        );
+    }
+
+    #[test]
+    fn a_record_naming_no_readout_mode_is_stale_on_a_camera_that_has_modes() {
+        let mut record = record("main", Some("L"));
+        record.readout_mode = None;
+        let stale: Vec<String> = record
+            .stale_fields(&facts())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            stale,
+            [format!(
+                "readout_mode changed from none to {}",
+                facts().readout_mode.unwrap()
+            )]
         );
     }
 
