@@ -15,7 +15,10 @@ Feature: Camera info tool
   cooler_power_pct (CoolerPower) and ccd_temperature_c (CCDTemperature),
   each null only when the driver does not implement it, and
   cooler_running, true when CoolerOn is true or CoolerPower is above 0,
-  false when neither, null when the driver implements neither.
+  false when neither, null when the driver implements neither. A
+  CCDTemperature no sensor can have (not a number, below absolute zero or
+  above 100 degrees C) is a failed read, so a tool error. The Alpaca
+  simulator cannot answer one, so rp's unit tests pin that case.
 
   Scenario: The cooler's state reads beside the camera's capabilities
     Given a running Alpaca simulator
