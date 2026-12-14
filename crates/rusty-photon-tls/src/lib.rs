@@ -70,3 +70,22 @@ pub fn install_default_crypto_provider() {
         }
     });
 }
+
+/// The process-wide rustls `CryptoProvider`, installed first by
+/// [`install_default_crypto_provider`].
+///
+/// Every rustls config and key the workspace builds names this provider
+/// explicitly — rustls offers no supported builder that picks the process
+/// default on its own.
+///
+/// # Errors
+///
+/// Returns [`error::TlsError::Other`] if no provider is installed.
+pub fn crypto_provider() -> error::Result<std::sync::Arc<rustls::crypto::CryptoProvider>> {
+    install_default_crypto_provider();
+    rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or_else(|| {
+            error::TlsError::Other("no default rustls CryptoProvider installed".to_string())
+        })
+}

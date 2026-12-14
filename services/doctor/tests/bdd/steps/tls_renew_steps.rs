@@ -148,15 +148,18 @@ pub async fn https_get_capturing_peer(
     addr: std::net::SocketAddr,
     ca_path: &Path,
 ) -> (u16, Vec<u8>) {
-    rusty_photon_tls::install_default_crypto_provider();
     let ca_pem = std::fs::read_to_string(ca_path).expect("CA pem");
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_pemfile::certs(&mut ca_pem.as_bytes()) {
         roots.add(cert.expect("CA cert parses")).expect("CA added");
     }
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(
+        rusty_photon_tls::crypto_provider().expect("rustls crypto provider"),
+    )
+    .with_safe_default_protocol_versions()
+    .expect("default protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
 
     let started = std::time::Instant::now();
@@ -289,7 +292,8 @@ async fn start_hot_reload_server(world: &mut DoctorWorld, service: String) {
     // Zero interval: every handshake re-stats the pair, so the scenario
     // needs no sleeps around the renewal.
     .with_check_interval(std::time::Duration::ZERO);
-    let acceptor = rusty_photon_tls::server::acceptor_from_resolver(resolver);
+    let acceptor =
+        rusty_photon_tls::server::acceptor_from_resolver(resolver).expect("TLS acceptor");
 
     let addr: std::net::SocketAddr = "127.0.0.1:0".parse().expect("addr");
     let listener = rusty_photon_tls::server::bind_dual_stack_tokio(addr)
