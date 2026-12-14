@@ -54,10 +54,14 @@ pub enum OnUnsafe {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParameterDecl {
     pub ty: ParameterType,
+    /// Whether JSON `null` is a value of the parameter as well as its
+    /// type's values. A required nullable parameter must still be
+    /// supplied: `null` counts as supplied, absence does not.
+    pub nullable: bool,
     /// `None` = the parameter is required; `Some` = optional with this
-    /// default. A `duration` default is kept as its humantime string —
-    /// expressions read duration parameters as strings (`seconds()`
-    /// converts).
+    /// default (`Some(Value::Null)` only for a nullable parameter). A
+    /// `duration` default is kept as its humantime string — expressions
+    /// read duration parameters as strings (`seconds()` converts).
     pub default: Option<Value>,
 }
 

@@ -21,7 +21,9 @@ Feature: The flats tools under rp's train lease
   with a tool error that carries rp's refusal.
 
   A scenario's tool arguments name the lease the scenario took for a
-  caller as the string "the held lease". Fifty simulator flats take well
+  caller as the string "the held lease", and the simulator camera's
+  settings: its one readout mode, "Default", and gain and offset null,
+  since it has neither. Fifty simulator flats take well
   over a minute, so a run of twenty is still taking flats seconds after
   its panel lights.
 
@@ -30,9 +32,9 @@ Feature: The flats tools under rp's train lease
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
-    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 10, "filters": ["Luminance"]} in the background
+    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 10, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null} in the background
     Then rp lists a train lease held by "calibrator-flats" on train "main", claiming no mount, within 20 seconds
     When the background run answers
     Then the tool call should succeed
@@ -46,7 +48,7 @@ Feature: The flats tools under rp's train lease
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
     And the workflow "guide-darks" holds rp's train lease on train "main"
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
     And the error message should contain "is held by lease"
     And the error message should contain "(guide-darks)"
@@ -60,7 +62,7 @@ Feature: The flats tools under rp's train lease
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
     And the workflow "night" holds rp's train lease on train "main"
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "lease_id": "the held lease"}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null, "lease_id": "the held lease"}
     Then the tool call should succeed
     And the tool result "/trained" should have 1 entries
     And rp lists a train lease held by "night" on train "main", claiming no mount, within 5 seconds
@@ -72,9 +74,9 @@ Feature: The flats tools under rp's train lease
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
-    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 20, "filters": ["Luminance"]} in the background
+    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 20, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null} in the background
     And the calibrator panel is lit
     And the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds
@@ -89,10 +91,10 @@ Feature: The flats tools under rp's train lease
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     Given the workflow "night" holds rp's train lease on train "main"
-    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 20, "filters": ["Luminance"], "lease_id": "the held lease"} in the background
+    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 20, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null, "lease_id": "the held lease"} in the background
     And the calibrator panel is lit
     And the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds

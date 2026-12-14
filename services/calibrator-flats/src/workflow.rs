@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use crate::config::Config;
 use crate::error::{CalibratorFlatsError, Result};
-use crate::store::{CameraFacts, FlatRecord, FlatStore};
+use crate::store::{record_key, CameraFacts, CaptureSettings, FlatRecord, FlatStore};
 
 // ---------------------------------------------------------------------------
 // What the workflow needs from rp
@@ -49,12 +49,12 @@ pub struct TrainInfo {
     pub calibrator_id: Option<String>,
 }
 
-/// What `get_camera_info` reports: the search bounds and the facts a
-/// record is only valid at.
+/// What `get_camera_info` reports: the search bounds, the facts a record
+/// is only valid at, and the settings the camera has and is at.
 ///
 /// Not its `bin_x`/`bin_y`: those are what the last capture left, and
 /// every capture here names its own binning
-/// (docs/services/calibrator-flats.md § Binning).
+/// (docs/services/calibrator-flats.md § Binning and camera settings).
 #[derive(Debug, Clone, Deserialize)]
 pub struct CameraInfo {
     pub max_adu: u32,
@@ -67,10 +67,18 @@ pub struct CameraInfo {
     #[serde(default)]
     pub offset: Option<i32>,
     /// The name of the camera's current readout mode; `None` when `rp`
-    /// reports none. A record is judged by the name, never by the mode's
-    /// index, which shifts when a camera SDK lists a mode more or less.
+    /// reports none. A record names its mode, never the mode's index,
+    /// which shifts when a camera SDK lists a mode more or less.
     #[serde(default)]
     pub readout_mode_name: Option<String>,
+    /// The index of the camera's current readout mode; `None` for a
+    /// camera without readout modes.
+    #[serde(default)]
+    pub readout_mode: Option<u32>,
+    /// The names of the camera's readout modes; `None` for a camera
+    /// without them.
+    #[serde(default)]
+    pub readout_modes: Option<Vec<String>>,
 }
 
 /// Result from the `capture` tool.
@@ -103,13 +111,13 @@ pub trait FlatsRig: Send + Sync {
     async fn calibrator_on(&self, calibrator_id: &str, brightness: Option<u32>) -> Result<u32>;
     async fn calibrator_off(&self, calibrator_id: &str) -> Result<()>;
     async fn set_filter(&self, filter_wheel_id: &str, filter: &str) -> Result<()>;
-    /// Capture at `binning`, which `rp` writes to the camera before the
+    /// Capture at `settings`, which `rp` sets on the camera before the
     /// exposure.
     async fn capture(
         &self,
         camera_id: &str,
         duration: Duration,
-        binning: Binning,
+        settings: &CaptureSettings,
         frame: Frame,
     ) -> Result<CaptureResult>;
     async fn compute_image_stats(&self, image_path: &str, document_id: &str) -> Result<ImageStats>;
@@ -144,27 +152,25 @@ pub struct Rig<'a> {
 // ---------------------------------------------------------------------------
 
 /// `train_flats` arguments.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct TrainFlatsParams {
     pub train_id: String,
     pub filters: Option<Vec<String>>,
     pub brightness: Option<u32>,
-    /// The binning every probe is taken at; `None` is 1x1.
-    pub binning: Option<Binning>,
+    /// The binning and settings every probe is taken at and every record
+    /// is keyed and stamped with.
+    pub settings: CaptureSettings,
 }
 
-/// The binning `train_flats` trains at when its call names none.
-const DEFAULT_BINNING: Binning = Binning { x: 1, y: 1 };
-
 /// `take_flats` arguments.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct TakeFlatsParams {
     pub train_id: String,
     pub count: u32,
     pub filters: Option<Vec<String>>,
-    /// The binning the flats must be at; a filter trained at another is
-    /// refused. `None` takes each filter at its record's binning.
-    pub binning: Option<Binning>,
+    /// The binning and settings every flat is taken at, and the records
+    /// read are those trained at them.
+    pub settings: CaptureSettings,
 }
 
 /// One filter `train_flats` could not converge; nothing was written.
@@ -200,7 +206,7 @@ pub struct FilterFlats {
     #[serde(with = "humantime_serde")]
     pub duration: Duration,
     pub brightness: u32,
-    /// The binning the flats were taken at: the record's.
+    /// The binning the flats were taken at: the call's.
     pub binning: Binning,
     pub frames: u32,
     pub out_of_range: Vec<OutOfRange>,
@@ -210,6 +216,9 @@ pub struct FilterFlats {
 #[derive(Debug, Clone, Serialize)]
 pub struct TakeFlatsOutcome {
     pub train_id: String,
+    /// The call's binning and settings, which every flat was taken at.
+    #[serde(flatten)]
+    pub settings: CaptureSettings,
     pub filters: Vec<FilterFlats>,
     pub total_frames: u32,
     pub cover_restored: bool,
@@ -273,6 +282,101 @@ impl TrainContext {
                 self.train_id
             ))
         })
+    }
+
+    /// Check a call's settings against what the camera has
+    /// (docs/services/calibrator-flats.md § Binning and camera settings):
+    /// `null` only for a property the camera does not have, a value only
+    /// for one it has, and a readout mode the camera lists, matched
+    /// exactly as `capture` matches it. The binning is `rp`'s to check,
+    /// when it captures.
+    ///
+    /// # Errors
+    ///
+    /// [`CalibratorFlatsError::Workflow`] naming the first setting that
+    /// fails.
+    pub fn check_settings(&self, settings: &CaptureSettings) -> Result<()> {
+        let camera = &self.camera_id;
+        let refuse = |message: String| Err(CalibratorFlatsError::Workflow(message));
+        let modes = self
+            .camera
+            .readout_modes
+            .as_deref()
+            .filter(|modes| !modes.is_empty());
+        // A camera in a readout mode whose list rp could not read at
+        // connect has modes the run cannot name: neither a name nor a
+        // null would say what its flats are taken at.
+        if modes.is_none() && self.camera.readout_mode.is_some() {
+            return refuse(format!(
+                "camera '{camera}' is in a readout mode, but rp could not read its readout modes \
+                 when it connected; reconnect the camera"
+            ));
+        }
+        match (modes, settings.readout_mode.as_deref()) {
+            (None, Some(_)) => {
+                return refuse(format!(
+                    "camera '{camera}' has no readout modes; pass readout_mode null"
+                ));
+            }
+            (Some(modes), None) => {
+                return refuse(format!(
+                    "camera '{camera}' has readout modes ({}); name the readout mode its flats are taken at",
+                    modes.join(", ")
+                ));
+            }
+            (Some(modes), Some(mode)) if !modes.iter().any(|listed| listed == mode) => {
+                return refuse(format!(
+                    "readout mode '{mode}' is not one of camera '{camera}''s readout modes ({})",
+                    modes.join(", ")
+                ));
+            }
+            _ => {}
+        }
+        for (property, article, argument, has, named) in [
+            (
+                "Gain",
+                "a",
+                "gain",
+                self.camera.gain.is_some(),
+                settings.gain.is_some(),
+            ),
+            (
+                "Offset",
+                "an",
+                "offset",
+                self.camera.offset.is_some(),
+                settings.offset.is_some(),
+            ),
+        ] {
+            match (has, named) {
+                (true, false) => {
+                    return refuse(format!(
+                        "camera '{camera}' has {article} {property}; name the {argument} its flats are taken at"
+                    ));
+                }
+                (false, true) => {
+                    return refuse(format!(
+                        "camera '{camera}' has no {property}; pass {argument} null"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        debug!(camera_id = %camera, %settings, "the call's settings are the camera's");
+        Ok(())
+    }
+
+    /// Refuse, before anything moves, a filter the store could not key a
+    /// record for at `settings`.
+    ///
+    /// # Errors
+    ///
+    /// The store's [`crate::store::StoreError::InvalidKey`].
+    fn check_keys(&self, settings: &CaptureSettings) -> Result<()> {
+        for filter in &self.filters {
+            record_key(&self.train_id, filter.as_deref(), settings)?;
+        }
+        Ok(())
     }
 }
 
@@ -401,6 +505,35 @@ fn deviation(target_adu: u32, median: u32) -> f64 {
     (f64::from(median) - f64::from(target_adu)).abs() / f64::from(target_adu)
 }
 
+/// What a run's search aims at and its records stamp: the camera's
+/// `max_adu` and its 50 % target, read once the run's first probe has
+/// put the camera in the call's settings, since a readout mode can change
+/// the `MaxADU` (docs/services/calibrator-flats.md § Binning and camera
+/// settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Aim {
+    max_adu: u32,
+    target: u32,
+}
+
+impl Aim {
+    /// Read the aim off the camera as it is now.
+    async fn read(rig: &dyn FlatsRig, camera_id: &str) -> Result<Self> {
+        let camera = rig.get_camera_info(camera_id).await?;
+        let aim = Self {
+            max_adu: camera.max_adu,
+            target: target_adu(camera.max_adu)?,
+        };
+        debug!(
+            camera_id,
+            max_adu = aim.max_adu,
+            target_adu = aim.target,
+            "read the camera facts in the call's settings"
+        );
+        Ok(aim)
+    }
+}
+
 /// One pass of the search, at one brightness level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SearchOutcome {
@@ -418,6 +551,8 @@ struct SearchOutcome {
     refused: Option<String>,
 }
 
+/// One pass of the search. `aim` is read after the pass's first probe
+/// when the run has none yet, and that probe is judged against it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the search bounds are distinct facts (config floor, camera ceiling, pass start) and a struct would only rename them"
@@ -425,9 +560,9 @@ struct SearchOutcome {
 async fn search_pass(
     rig: &dyn FlatsRig,
     camera_id: &str,
-    binning: Binning,
+    settings: &CaptureSettings,
     config: &Config,
-    target: u32,
+    aim: &mut Option<Aim>,
     floor: Duration,
     ceiling: Duration,
     start: Duration,
@@ -440,8 +575,12 @@ async fn search_pass(
 
     for iteration in 1..=config.max_iterations {
         let captured = rig
-            .capture(camera_id, duration, binning, Frame::Probe)
+            .capture(camera_id, duration, settings, Frame::Probe)
             .await?;
+        let target = match *aim {
+            Some(known) => known.target,
+            None => aim.insert(Aim::read(rig, camera_id).await?).target,
+        };
         let stats = rig
             .compute_image_stats(&captured.image_path, &captured.document_id)
             .await?;
@@ -504,7 +643,7 @@ async fn search_pass(
         median: last_median,
         iterations: config.max_iterations,
         converged: false,
-        over_bright: last_median > target,
+        over_bright: aim.is_some_and(|aim| last_median > aim.target),
         refused: None,
     })
 }
@@ -525,9 +664,9 @@ const ASCOM_INVALID_VALUE: u16 = 0x401;
 async fn search_with_ladder(
     rig: &dyn FlatsRig,
     ctx: &TrainContext,
-    binning: Binning,
+    settings: &CaptureSettings,
     config: &Config,
-    target: u32,
+    aim: &mut Option<Aim>,
     brightness: &mut u32,
     progress: &dyn Progress,
     ticks: &mut u32,
@@ -543,9 +682,9 @@ async fn search_with_ladder(
         let mut pass = search_pass(
             rig,
             &ctx.camera_id,
-            binning,
+            settings,
             config,
-            target,
+            aim,
             floor,
             ceiling,
             start,
@@ -568,7 +707,7 @@ async fn search_with_ladder(
             filter = %label,
             brightness = halved,
             median_adu = pass.median,
-            target_adu = target,
+            target_adu = ?aim.map(|aim| aim.target),
             "panel over-bright, stepping brightness down"
         );
         let applied = match rig.calibrator_on(ctx.calibrator()?, Some(halved)).await {
@@ -709,13 +848,12 @@ pub async fn train_flats(
 ) -> Result<TrainFlatsOutcome> {
     let ctx = resolve_train(rig.active, &params.train_id, params.filters.as_deref()).await?;
     let calibrator_id = ctx.calibrator()?.to_owned();
-    let target = target_adu(ctx.camera.max_adu)?;
-    let binning = params.binning.unwrap_or(DEFAULT_BINNING);
+    ctx.check_settings(&params.settings)?;
+    ctx.check_keys(&params.settings)?;
     info!(
         train_id = %ctx.train_id,
         camera_id = %ctx.camera_id,
-        %binning,
-        target_adu = target,
+        settings = %params.settings,
         groups = ctx.filters.len(),
         "training flats"
     );
@@ -728,8 +866,7 @@ pub async fn train_flats(
             store,
             config,
             &ctx,
-            binning,
-            target,
+            &params.settings,
             &mut brightness,
             progress,
         )
@@ -749,17 +886,14 @@ pub async fn train_flats(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the training loop's inputs are the resolved train with its binning and target, the store, the config and the brightness the ladder carries across filters; bundling them adds a struct for one call site"
-)]
+/// The training loop. The camera facts the records stamp, and the target
+/// the search aims at, are read after the run's first probe.
 async fn train_body(
     rig: &dyn FlatsRig,
     store: &FlatStore,
     config: &Config,
     ctx: &TrainContext,
-    binning: Binning,
-    target: u32,
+    settings: &CaptureSettings,
     brightness: &mut u32,
     progress: &dyn Progress,
 ) -> Result<(Vec<FlatRecord>, Vec<Unconverged>, Vec<String>)> {
@@ -767,7 +901,7 @@ async fn train_body(
     let mut unconverged = Vec::new();
     let mut warnings = Vec::new();
     let mut ticks = 0u32;
-    let facts = ctx.camera_facts();
+    let mut aim: Option<Aim> = None;
 
     for filter in &ctx.filters {
         if let (Some(wheel), Some(name)) = (&ctx.filter_wheel_id, filter) {
@@ -777,9 +911,9 @@ async fn train_body(
         let pass = search_with_ladder(
             rig,
             ctx,
-            binning,
+            settings,
             config,
-            target,
+            &mut aim,
             brightness,
             progress,
             &mut ticks,
@@ -787,7 +921,8 @@ async fn train_body(
         )
         .await?;
         let label = filter_label(filter.as_deref());
-        if pass.converged {
+        // A pass converges only on a probe it judged, so its aim is read.
+        if let (true, Some(aim)) = (pass.converged, aim) {
             info!(
                 filter = %label,
                 duration = %humantime::format_duration(pass.duration),
@@ -802,13 +937,13 @@ async fn train_body(
                 duration: pass.duration,
                 brightness: *brightness,
                 median_adu: pass.median,
-                bin_x: binning.x,
-                bin_y: binning.y,
-                max_adu: facts.max_adu,
-                gain: facts.gain,
-                offset: facts.offset,
-                readout_mode: facts.readout_mode.clone(),
-                camera_id: facts.camera_id.clone(),
+                bin_x: settings.binning.x,
+                bin_y: settings.binning.y,
+                gain: settings.gain,
+                offset: settings.offset,
+                readout_mode: settings.readout_mode.clone(),
+                max_adu: aim.max_adu,
+                camera_id: ctx.camera_id.clone(),
                 trained_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             };
             store.put(record.clone()).await?;
@@ -844,9 +979,11 @@ async fn train_body(
 ///
 /// Returns the resolution errors of [`resolve_train`], a
 /// [`CalibratorFlatsError::Workflow`] for a zero `count`, a train without
-/// a calibrator, or any untrained, stale or other-binning filter — all
-/// before anything is actuated — and, after cleanup, any `rp` or cancellation error of
-/// the run itself.
+/// a calibrator, settings the camera does not have, or any filter
+/// untrained or stale at the call's settings — all before anything is
+/// actuated — and, after cleanup, a record whose `max_adu` differs once
+/// the first flat has put the camera in the call's readout mode, and any
+/// `rp` or cancellation error of the run itself.
 pub async fn take_flats(
     rig: Rig<'_>,
     store: &FlatStore,
@@ -861,41 +998,34 @@ pub async fn take_flats(
     }
     let ctx = resolve_train(rig.active, &params.train_id, params.filters.as_deref()).await?;
     let calibrator_id = ctx.calibrator()?.to_owned();
-    let target = target_adu(ctx.camera.max_adu)?;
+    let settings = &params.settings;
+    ctx.check_settings(settings)?;
 
-    // Pre-flight: every filter trained, current and at the binning the
-    // call names, or nothing moves.
+    // Pre-flight: every filter trained at the call's settings and
+    // current, or nothing moves. A record's max_adu is judged now only
+    // while the camera is in the call's readout mode.
     let facts = ctx.camera_facts();
+    let in_mode = facts.readout_mode == settings.readout_mode;
     let mut plan: Vec<(Option<String>, FlatRecord)> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     for filter in &ctx.filters {
         let label = filter_label(filter.as_deref());
-        let Some(record) = store.get(&ctx.train_id, filter.as_deref()).await? else {
+        let Some(record) = store
+            .get(&ctx.train_id, filter.as_deref(), settings)
+            .await?
+        else {
             problems.push(format!("{label} untrained"));
             continue;
         };
         let stale = record.stale_fields(&facts);
-        let other_binning = params.binning.filter(|wanted| *wanted != record.binning());
-        if !stale.is_empty() {
-            let changes: Vec<String> = stale.iter().map(ToString::to_string).collect();
-            problems.push(format!("{label} stale ({})", changes.join("; ")));
-        }
-        if let Some(wanted) = other_binning {
-            problems.push(format!(
-                "{label} trained at {}, not {wanted}",
-                record.binning()
-            ));
-        }
-        if stale.is_empty() && other_binning.is_none() {
+        if stale.is_empty() {
             plan.push((filter.clone(), record));
+        } else {
+            problems.push(stale_problem(&label, &stale));
         }
     }
     if !problems.is_empty() {
-        return Err(CalibratorFlatsError::Workflow(format!(
-            "train '{}' is not ready for take_flats: {} — run train_flats first",
-            ctx.train_id,
-            problems.join("; ")
-        )));
+        return Err(not_ready(&ctx.train_id, settings, &problems));
     }
     let total = params
         .count
@@ -903,6 +1033,7 @@ pub async fn take_flats(
     info!(
         train_id = %ctx.train_id,
         camera_id = %ctx.camera_id,
+        settings = %settings,
         count = params.count,
         groups = plan.len(),
         "taking flats"
@@ -914,11 +1045,14 @@ pub async fn take_flats(
         config,
         &ctx,
         &plan,
-        params.count,
-        target,
+        TakeRun {
+            settings,
+            count: params.count,
+            total,
+            max_adu_unjudged: !in_mode,
+        },
         &session,
         progress,
-        total,
     )
     .await;
     let cleanup = session.finish(rig.cleanup).await;
@@ -931,6 +1065,7 @@ pub async fn take_flats(
         .fold(0u32, u32::saturating_add);
     Ok(TakeFlatsOutcome {
         train_id: ctx.train_id,
+        settings: settings.clone(),
         filters,
         total_frames,
         cover_restored: cleanup.cover_restored,
@@ -938,27 +1073,95 @@ pub async fn take_flats(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the capture loop's inputs are the resolved train, the plan and the caller's knobs; bundling them adds a struct for one call site"
-)]
+/// A stale filter as the refusal names it.
+fn stale_problem(label: &str, stale: &[crate::store::StaleField]) -> String {
+    let changes: Vec<String> = stale.iter().map(ToString::to_string).collect();
+    format!("{label} stale ({})", changes.join("; "))
+}
+
+/// `take_flats`'s refusal of untrained or stale filters at `settings`.
+fn not_ready(
+    train_id: &str,
+    settings: &CaptureSettings,
+    problems: &[String],
+) -> CalibratorFlatsError {
+    CalibratorFlatsError::Workflow(not_ready_message(train_id, settings, problems))
+}
+
+fn not_ready_message(train_id: &str, settings: &CaptureSettings, problems: &[String]) -> String {
+    format!(
+        "train '{train_id}' is not ready for take_flats at {settings}: {} — run train_flats first",
+        problems.join("; ")
+    )
+}
+
+/// The knobs of one `take_flats` run that its capture loop needs.
+struct TakeRun<'a> {
+    settings: &'a CaptureSettings,
+    count: u32,
+    /// `count` × the number of filters, the progress total.
+    total: u32,
+    /// The camera was in another readout mode at the pre-flight, so the
+    /// records' `max_adu` is judged after the first flat.
+    max_adu_unjudged: bool,
+}
+
+/// Judge every planned record's `max_adu` against the camera's, now that
+/// the run's first flat, `first`, has put the camera in the call's
+/// readout mode. A mismatch names that flat: it was taken at a duration
+/// trained for another `max_adu`, and the caller discards it.
+async fn judge_max_adu(
+    rig: &dyn FlatsRig,
+    ctx: &TrainContext,
+    plan: &[(Option<String>, FlatRecord)],
+    settings: &CaptureSettings,
+    first: &CaptureResult,
+) -> Result<()> {
+    let camera = rig.get_camera_info(&ctx.camera_id).await?;
+    debug!(camera_id = %ctx.camera_id, max_adu = camera.max_adu, "judging the records' max_adu in the call's readout mode");
+    let problems: Vec<String> = plan
+        .iter()
+        .filter_map(|(filter, record)| {
+            let change = record.max_adu_change(camera.max_adu)?;
+            Some(stale_problem(&filter_label(filter.as_deref()), &[change]))
+        })
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(CalibratorFlatsError::Workflow(format!(
+            "{}; the flat taken before the camera's max_adu could be read in the call's readout \
+             mode, {}, is not a valid flat",
+            not_ready_message(&ctx.train_id, settings, &problems),
+            first.image_path
+        )))
+    }
+}
+
 async fn take_body(
     rig: &dyn FlatsRig,
     config: &Config,
     ctx: &TrainContext,
     plan: &[(Option<String>, FlatRecord)],
-    count: u32,
-    target: u32,
+    run: TakeRun<'_>,
     session: &PanelSession,
     progress: &dyn Progress,
-    total: u32,
 ) -> Result<(Vec<FilterFlats>, Vec<String>)> {
+    let TakeRun {
+        settings,
+        count,
+        total,
+        mut max_adu_unjudged,
+    } = run;
     let mut filters = Vec::new();
     let mut warnings = Vec::new();
     let mut done = 0u32;
 
     for (filter, record) in plan {
         let label = filter_label(filter.as_deref());
+        // The record's max_adu is the camera's in the call's readout
+        // mode: judged at the pre-flight, or after the first flat.
+        let target = target_adu(record.max_adu)?;
         if let (Some(wheel), Some(name)) = (&ctx.filter_wheel_id, filter) {
             debug!(filter = %name, "switching filter");
             rig.set_filter(wheel, name).await?;
@@ -976,12 +1179,7 @@ async fn take_body(
         let mut pending: Option<CaptureResult> = None;
         for index in 1..=count {
             debug!(filter = %label, frame = index, total = count, "capturing flat");
-            let capture = rig.capture(
-                &ctx.camera_id,
-                record.duration,
-                record.binning(),
-                Frame::Flat,
-            );
+            let capture = rig.capture(&ctx.camera_id, record.duration, settings, Frame::Flat);
             let captured = match pending.take() {
                 Some(previous) => {
                     let (captured, stats) = tokio::join!(
@@ -1000,6 +1198,9 @@ async fn take_body(
                 }
                 None => capture.await?,
             };
+            if std::mem::take(&mut max_adu_unjudged) {
+                judge_max_adu(rig, ctx, plan, settings, &captured).await?;
+            }
             done = done.saturating_add(1);
             progress
                 .tick(
@@ -1028,7 +1229,7 @@ async fn take_body(
             filter: filter.clone(),
             duration: record.duration,
             brightness: record.brightness,
-            binning: record.binning(),
+            binning: settings.binning,
             frames: count,
             out_of_range,
         });
@@ -1085,7 +1286,8 @@ fn verify_frame(
 // ---------------------------------------------------------------------------
 
 /// The `get_flat_training` body: the train's records (or one filter's),
-/// each judged against the live camera. Reads only.
+/// at every binning and set of settings, each judged against the live
+/// camera as `take_flats` judges it before anything moves. Reads only.
 ///
 /// # Errors
 ///
@@ -1100,14 +1302,10 @@ pub async fn get_flat_training(
 ) -> Result<TrainingOutcome> {
     let ctx = resolve_train(rig, train_id, None).await?;
     let facts = ctx.camera_facts();
-    let records = match filter {
-        Some(filter) => store
-            .get(train_id, Some(filter))
-            .await?
-            .into_iter()
-            .collect(),
-        None => store.list(train_id).await?,
-    };
+    let mut records = store.list(train_id).await?;
+    if let Some(filter) = filter {
+        records.retain(|record| record.filter.as_deref() == Some(filter));
+    }
     let records = records
         .into_iter()
         .map(|record| {
@@ -1134,6 +1332,7 @@ pub async fn get_flat_training(
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -1145,7 +1344,14 @@ mod tests {
     const ONE_BY_ONE: Binning = Binning { x: 1, y: 1 };
     const TWO_BY_TWO: Binning = Binning { x: 2, y: 2 };
     const MODE: &str = "PhotoGraphic DSO 16BIT";
+    const HIGH_GAIN: &str = "High Gain Mode 16BIT";
+    /// The aim of a 16-bit camera.
+    const AIM: Aim = Aim {
+        max_adu: 65_535,
+        target: TARGET,
+    };
 
+    /// A camera with readout modes, a gain and an offset, in [`MODE`].
     fn camera() -> CameraInfo {
         CameraInfo {
             max_adu: 65_535,
@@ -1154,6 +1360,60 @@ mod tests {
             gain: Some(100),
             offset: Some(10),
             readout_mode_name: Some(MODE.into()),
+            readout_mode: Some(0),
+            readout_modes: Some(vec![MODE.into(), HIGH_GAIN.into()]),
+        }
+    }
+
+    /// [`camera`] in [`HIGH_GAIN`], an 8-bit mode.
+    fn camera_in_high_gain() -> CameraInfo {
+        CameraInfo {
+            max_adu: 255,
+            readout_mode_name: Some(HIGH_GAIN.into()),
+            readout_mode: Some(1),
+            ..camera()
+        }
+    }
+
+    /// The settings [`record`] is trained at, which [`camera`] is in.
+    fn settings() -> CaptureSettings {
+        CaptureSettings {
+            binning: ONE_BY_ONE,
+            readout_mode: Some(MODE.into()),
+            gain: Some(100),
+            offset: Some(10),
+        }
+    }
+
+    /// Settings other than [`settings`] in every part.
+    fn high_gain_settings() -> CaptureSettings {
+        CaptureSettings {
+            binning: TWO_BY_TWO,
+            readout_mode: Some(HIGH_GAIN.into()),
+            gain: Some(30),
+            offset: Some(20),
+        }
+    }
+
+    fn train_params(filters: Option<Vec<&str>>, settings: CaptureSettings) -> TrainFlatsParams {
+        TrainFlatsParams {
+            train_id: "main".into(),
+            filters: filters.map(|list| list.into_iter().map(str::to_owned).collect()),
+            brightness: None,
+            settings,
+        }
+    }
+
+    fn take_params(
+        count: u32,
+        filters: Option<Vec<&str>>,
+        settings: CaptureSettings,
+    ) -> TakeFlatsParams {
+        TakeFlatsParams {
+            train_id: "main".into(),
+            count,
+            filters: filters.map(|list| list.into_iter().map(str::to_owned).collect()),
+            settings,
         }
     }
 
@@ -1183,6 +1443,11 @@ mod tests {
 
     /// A rig that resolves `main` to `info` and answers the camera.
     fn rig_resolving(info: TrainInfo) -> MockFlatsRig {
+        rig_resolving_to(info, camera())
+    }
+
+    /// A rig that resolves `main` to `info` and answers `camera`.
+    fn rig_resolving_to(info: TrainInfo, camera: CameraInfo) -> MockFlatsRig {
         let mut rig = MockFlatsRig::new();
         rig.expect_get_train_info()
             .withf(|id| id == "main")
@@ -1190,31 +1455,65 @@ mod tests {
                 let info = info.clone();
                 Box::pin(async move { Ok(info) })
             });
-        rig.expect_get_camera_info()
-            .returning(|_| Box::pin(async { Ok(camera()) }));
+        rig.expect_get_camera_info().returning(move |_| {
+            let camera = camera.clone();
+            Box::pin(async move { Ok(camera) })
+        });
         rig
+    }
+
+    /// A rig that resolves `main` to `info` and answers `before` until
+    /// its first capture, `after` from then on; the returned count is the
+    /// `get_camera_info` calls made.
+    fn rig_switching_modes(
+        info: TrainInfo,
+        before: CameraInfo,
+        after: CameraInfo,
+    ) -> (MockFlatsRig, Arc<AtomicBool>, Arc<AtomicUsize>) {
+        let mut rig = MockFlatsRig::new();
+        rig.expect_get_train_info().returning(move |_| {
+            let info = info.clone();
+            Box::pin(async move { Ok(info) })
+        });
+        let captured = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (seen, counted) = (Arc::clone(&captured), Arc::clone(&reads));
+        rig.expect_get_camera_info().returning(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let camera = if seen.load(Ordering::SeqCst) {
+                after.clone()
+            } else {
+                before.clone()
+            };
+            Box::pin(async move { Ok(camera) })
+        });
+        (rig, captured, reads)
     }
 
     /// Answer the search's captures and statistics from a queue of
     /// medians (the last one repeats).
     fn expect_measurements(rig: &mut MockFlatsRig, medians: &[u32]) -> Arc<Mutex<Vec<Duration>>> {
-        expect_measurements_at(rig, None, medians)
+        expect_measurements_at(rig, None, None, medians)
     }
 
-    /// [`expect_measurements`], with every capture at `binning` when it
-    /// is given: a capture at another binning matches no expectation and
-    /// panics the mock.
+    /// [`expect_measurements`], with every capture at `settings` when it
+    /// is given: a capture at other settings matches no expectation and
+    /// panics the mock. `captured` is set at the first capture.
     fn expect_measurements_at(
         rig: &mut MockFlatsRig,
-        binning: Option<Binning>,
+        settings: Option<CaptureSettings>,
+        captured: Option<Arc<AtomicBool>>,
         medians: &[u32],
     ) -> Arc<Mutex<Vec<Duration>>> {
         let durations = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&durations);
         rig.expect_capture()
-            .withf(move |_, _, at, _| binning.is_none_or(|want| *at == want))
+            .withf(move |_, _, at, _| settings.as_ref().is_none_or(|want| at == want))
             .returning(move |_, duration, _, _| {
                 seen.lock().unwrap().push(duration);
+                if let Some(captured) = &captured {
+                    captured.store(true, Ordering::SeqCst);
+                }
                 Box::pin(async move {
                     Ok(CaptureResult {
                         image_path: format!("/tmp/{}.fits", duration.as_millis()),
@@ -1257,6 +1556,7 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(()) }));
     }
 
+    /// A record trained at [`settings`] on [`camera`].
     fn record(filter: Option<&str>) -> FlatRecord {
         FlatRecord {
             train_id: "main".into(),
@@ -1272,6 +1572,24 @@ mod tests {
             readout_mode: Some(MODE.into()),
             camera_id: "main-cam".into(),
             trained_at: "2026-09-05T19:02:11Z".into(),
+        }
+    }
+
+    /// What a mocked `capture` answers.
+    type CaptureAnswer =
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<CaptureResult>> + Send>>;
+
+    /// Answer every capture with the next numbered flat.
+    fn numbered_flats() -> impl FnMut(&str, Duration, &CaptureSettings, Frame) -> CaptureAnswer {
+        let next = AtomicU32::new(0);
+        move |_, _, _, _| {
+            let n = next.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(CaptureResult {
+                    image_path: format!("/flats/{n}.fits"),
+                    document_id: format!("doc-{n}"),
+                })
+            })
         }
     }
 
@@ -1478,9 +1796,9 @@ mod tests {
         search_pass(
             rig,
             "main-cam",
-            ONE_BY_ONE,
+            &settings(),
             cfg,
-            TARGET,
+            &mut Some(AIM),
             floor,
             MAX,
             start,
@@ -1645,9 +1963,9 @@ mod tests {
         search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1674,9 +1992,9 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1706,9 +2024,9 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1729,9 +2047,9 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1758,9 +2076,9 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1795,9 +2113,9 @@ mod tests {
         let pass = search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1828,9 +2146,9 @@ mod tests {
         let err = search_with_ladder(
             &rig,
             &ctx,
-            ONE_BY_ONE,
+            &settings(),
             &cfg,
-            TARGET,
+            &mut Some(AIM),
             &mut brightness,
             &NoProgress,
             &mut ticks,
@@ -1841,6 +2159,134 @@ mod tests {
         assert!(
             matches!(err, CalibratorFlatsError::Device { code: 0x40B, .. }),
             "got {err:?}"
+        );
+    }
+
+    // --- the settings check ------------------------------------------
+
+    async fn resolved(camera: CameraInfo) -> TrainContext {
+        let rig = rig_resolving_to(train_info(true, true), camera);
+        resolve_train(&rig, "main", None).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn settings_the_camera_has_pass_the_check() {
+        let ctx = resolved(camera()).await;
+        ctx.check_settings(&settings()).unwrap();
+        ctx.check_settings(&high_gain_settings()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn null_settings_pass_the_check_for_a_camera_without_the_properties() {
+        let ctx = resolved(CameraInfo {
+            gain: None,
+            offset: None,
+            readout_mode_name: None,
+            readout_mode: None,
+            readout_modes: None,
+            ..camera()
+        })
+        .await;
+        ctx.check_settings(&CaptureSettings {
+            binning: ONE_BY_ONE,
+            readout_mode: None,
+            gain: None,
+            offset: None,
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_camera_in_a_readout_mode_whose_list_rp_could_not_read_is_refused() {
+        let ctx = resolved(CameraInfo {
+            readout_mode_name: None,
+            readout_modes: None,
+            ..camera()
+        })
+        .await;
+        let unnamed = CaptureSettings {
+            readout_mode: None,
+            ..settings()
+        };
+        assert_eq!(
+            ctx.check_settings(&unnamed).unwrap_err().tool_message(),
+            "camera 'main-cam' is in a readout mode, but rp could not read its readout modes when it connected; reconnect the camera"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_null_setting_for_a_property_the_camera_has_is_refused_naming_it() {
+        let ctx = resolved(camera()).await;
+        let refusal = |change: fn(&mut CaptureSettings)| {
+            let mut settings = settings();
+            change(&mut settings);
+            ctx.check_settings(&settings).unwrap_err().tool_message()
+        };
+        assert_eq!(
+            refusal(|s| s.readout_mode = None),
+            "camera 'main-cam' has readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT); name the readout mode its flats are taken at"
+        );
+        assert_eq!(
+            refusal(|s| s.gain = None),
+            "camera 'main-cam' has a Gain; name the gain its flats are taken at"
+        );
+        assert_eq!(
+            refusal(|s| s.offset = None),
+            "camera 'main-cam' has an Offset; name the offset its flats are taken at"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_setting_for_a_property_the_camera_lacks_is_refused_naming_it() {
+        let ctx = resolved(CameraInfo {
+            gain: None,
+            offset: None,
+            readout_mode_name: None,
+            readout_mode: None,
+            readout_modes: None,
+            ..camera()
+        })
+        .await;
+        let refusal =
+            |settings: CaptureSettings| ctx.check_settings(&settings).unwrap_err().tool_message();
+        let unset = CaptureSettings {
+            binning: ONE_BY_ONE,
+            readout_mode: None,
+            gain: None,
+            offset: None,
+        };
+        assert_eq!(
+            refusal(CaptureSettings {
+                readout_mode: Some(MODE.into()),
+                ..unset
+            }),
+            "camera 'main-cam' has no readout modes; pass readout_mode null"
+        );
+        assert_eq!(
+            refusal(CaptureSettings {
+                gain: Some(30),
+                ..unset.clone()
+            }),
+            "camera 'main-cam' has no Gain; pass gain null"
+        );
+        assert_eq!(
+            refusal(CaptureSettings {
+                offset: Some(10),
+                ..unset
+            }),
+            "camera 'main-cam' has no Offset; pass offset null"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readout_mode_the_camera_does_not_list_is_refused_naming_its_modes() {
+        let ctx = resolved(camera()).await;
+        let mut settings = settings();
+        // Matched exactly, as capture matches it.
+        settings.readout_mode = Some("High Gain".into());
+        assert_eq!(
+            ctx.check_settings(&settings).unwrap_err().tool_message(),
+            "readout mode 'High Gain' is not one of camera 'main-cam''s readout modes (PhotoGraphic DSO 16BIT, High Gain Mode 16BIT)"
         );
     }
 
@@ -1874,6 +2320,8 @@ mod tests {
         expect_measurements(&mut active, &[65_535, TARGET]);
         let cleanup = cleanup_rig(false);
 
+        let mut params = train_params(Some(vec!["Luminance", "Red"]), settings());
+        params.brightness = Some(255);
         let outcome = train_flats(
             Rig {
                 active: &active,
@@ -1881,12 +2329,7 @@ mod tests {
             },
             &store,
             &config(r#"{"max_iterations": 1}"#),
-            &TrainFlatsParams {
-                train_id: "main".into(),
-                filters: Some(vec!["Luminance".into(), "Red".into()]),
-                brightness: Some(255),
-                binning: None,
-            },
+            &params,
             &NoProgress,
         )
         .await
@@ -1909,8 +2352,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn train_flats_records_a_converged_filter_at_1x1_with_the_camera_facts_and_restores_the_cover(
-    ) {
+    async fn train_flats_records_a_converged_filter_with_the_camera_facts_and_restores_the_cover() {
         let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Open");
@@ -1924,15 +2366,9 @@ mod tests {
             .times(1)
             .withf(|wheel, f| wheel == "main-fw" && f == "Red")
             .returning(|_, _| Box::pin(async { Ok(()) }));
-        expect_measurements_at(&mut active, Some(ONE_BY_ONE), &[TARGET]);
+        expect_measurements_at(&mut active, Some(settings()), None, &[TARGET]);
         let cleanup = cleanup_rig(true);
 
-        let params = TrainFlatsParams {
-            train_id: "main".into(),
-            filters: Some(vec!["Red".into()]),
-            brightness: None,
-            binning: None,
-        };
         let outcome = train_flats(
             Rig {
                 active: &active,
@@ -1940,7 +2376,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &params,
+            &train_params(Some(vec!["Red"]), settings()),
             &NoProgress,
         )
         .await
@@ -1950,19 +2386,22 @@ mod tests {
         assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
         assert!(outcome.unconverged.is_empty(), "{:?}", outcome.unconverged);
         assert_eq!(outcome.trained.len(), 1);
-        let stored = store.get("main", Some("Red")).await.unwrap().unwrap();
+        let stored = store
+            .get("main", Some("Red"), &settings())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(stored, outcome.trained[0]);
         assert_eq!(stored.brightness, 255);
-        assert_eq!(stored.binning(), ONE_BY_ONE);
         assert_eq!(stored.camera_id, "main-cam");
-        assert_eq!(stored.gain, Some(100));
-        assert_eq!(stored.readout_mode.as_deref(), Some(MODE));
+        assert_eq!(stored.max_adu, 65_535);
         assert_eq!(stored.duration, Duration::from_secs(1));
         assert!(stored.trained_at.ends_with('Z'), "{}", stored.trained_at);
     }
 
     #[tokio::test]
-    async fn train_flats_probes_at_the_binning_it_is_given_and_stamps_the_record_with_it() {
+    async fn train_flats_probes_at_the_settings_it_names_and_keys_and_stamps_the_record_with_them()
+    {
         let store = FlatStore::in_memory();
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Closed");
@@ -1972,17 +2411,16 @@ mod tests {
         active
             .expect_set_filter()
             .returning(|_, _| Box::pin(async { Ok(()) }));
-        // Two probes, both at 2x2.
-        let durations =
-            expect_measurements_at(&mut active, Some(TWO_BY_TWO), &[TARGET / 2, TARGET]);
+        // Two probes, both at the call's settings, though the camera
+        // reads the record's mode only once it has been switched.
+        let durations = expect_measurements_at(
+            &mut active,
+            Some(high_gain_settings()),
+            None,
+            &[TARGET / 2, TARGET],
+        );
         let cleanup = cleanup_rig(false);
 
-        let params = TrainFlatsParams {
-            train_id: "main".into(),
-            filters: Some(vec!["Red".into()]),
-            brightness: None,
-            binning: Some(TWO_BY_TWO),
-        };
         let outcome = train_flats(
             Rig {
                 active: &active,
@@ -1990,7 +2428,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &params,
+            &train_params(Some(vec!["Red"]), high_gain_settings()),
             &NoProgress,
         )
         .await
@@ -1998,9 +2436,124 @@ mod tests {
 
         assert_eq!(durations.lock().unwrap().len(), 2);
         assert_eq!(outcome.trained.len(), 1);
-        assert_eq!((outcome.trained[0].bin_x, outcome.trained[0].bin_y), (2, 2));
-        let stored = store.get("main", Some("Red")).await.unwrap().unwrap();
-        assert_eq!(stored.binning(), TWO_BY_TWO);
+        assert_eq!(outcome.trained[0].settings(), high_gain_settings());
+        assert!(store
+            .get("main", Some("Red"), &high_gain_settings())
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            store.get("main", Some("Red"), &settings()).await.unwrap(),
+            None,
+            "nothing is kept at the settings the camera was in"
+        );
+    }
+
+    #[tokio::test]
+    async fn train_flats_stamps_and_aims_at_the_max_adu_read_after_its_first_probe() {
+        // The camera is in the 8-bit mode until the first probe switches
+        // it to the call's 16-bit one. The first probe's median is the
+        // 16-bit target, which converges only when judged against the
+        // facts read after it.
+        let store = FlatStore::in_memory();
+        let (mut active, captured, reads) =
+            rig_switching_modes(train_info(true, true), camera_in_high_gain(), camera());
+        expect_guard(&mut active, "Closed");
+        active
+            .expect_calibrator_on()
+            .returning(|_, _| Box::pin(async { Ok(255) }));
+        active
+            .expect_set_filter()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        let durations =
+            expect_measurements_at(&mut active, Some(settings()), Some(captured), &[TARGET]);
+        let cleanup = cleanup_rig(false);
+
+        let outcome = train_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &train_params(Some(vec!["Luminance", "Red"]), settings()),
+            &NoProgress,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.trained.len(), 2, "{:?}", outcome.unconverged);
+        assert_eq!(durations.lock().unwrap().len(), 2, "one probe per filter");
+        assert!(outcome
+            .trained
+            .iter()
+            .all(|record| record.max_adu == 65_535));
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "read at resolution and once after the run's first probe"
+        );
+    }
+
+    #[tokio::test]
+    async fn train_flats_refuses_settings_the_camera_does_not_have_before_touching_anything() {
+        let store = FlatStore::in_memory();
+        // No cover, panel, wheel or capture expectations: any actuation
+        // panics the mock.
+        let active = rig_resolving(train_info(true, true));
+        let cleanup = MockFlatsRig::new();
+        let mut no_gain = settings();
+        no_gain.gain = None;
+
+        let err = train_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &train_params(None, no_gain),
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.tool_message(),
+            "camera 'main-cam' has a Gain; name the gain its flats are taken at"
+        );
+    }
+
+    #[tokio::test]
+    async fn train_flats_refuses_a_readout_mode_the_store_cannot_key_before_touching_anything() {
+        let store = FlatStore::in_memory();
+        let active = rig_resolving_to(
+            train_info(true, true),
+            CameraInfo {
+                readout_modes: Some(vec![String::new()]),
+                ..camera()
+            },
+        );
+        let cleanup = MockFlatsRig::new();
+        let mut unnamed = settings();
+        unnamed.readout_mode = Some(String::new());
+
+        let err = train_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &train_params(None, unnamed),
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.tool_message().contains("readout_mode \"\" is empty"),
+            "{}",
+            err.tool_message()
+        );
     }
 
     #[tokio::test]
@@ -2018,12 +2571,8 @@ mod tests {
         expect_measurements(&mut active, &[1_000]);
         let cleanup = cleanup_rig(false);
 
-        let params = TrainFlatsParams {
-            train_id: "main".into(),
-            filters: Some(vec!["Red".into()]),
-            brightness: Some(255),
-            binning: None,
-        };
+        let mut params = train_params(Some(vec!["Red"]), settings());
+        params.brightness = Some(255);
         let outcome = train_flats(
             Rig {
                 active: &active,
@@ -2046,7 +2595,7 @@ mod tests {
         assert_eq!(outcome.unconverged[0].filter.as_deref(), Some("Red"));
         assert_eq!(outcome.unconverged[0].median_adu, 1_000);
         assert_eq!(
-            store.get("main", Some("Red")).await.unwrap(),
+            store.get("main", Some("Red"), &settings()).await.unwrap(),
             Some(record(Some("Red"))),
             "the earlier record is untouched"
         );
@@ -2076,10 +2625,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TrainFlatsParams {
-                train_id: "main".into(),
-                ..Default::default()
-            },
+            &train_params(None, settings()),
             &NoProgress,
         )
         .await
@@ -2100,10 +2646,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TrainFlatsParams {
-                train_id: "main".into(),
-                ..Default::default()
-            },
+            &train_params(None, settings()),
             &NoProgress,
         )
         .await
@@ -2117,7 +2660,8 @@ mod tests {
     async fn take_flats_refuses_untrained_and_stale_filters_before_actuating() {
         let store = FlatStore::in_memory();
         let mut stale = record(Some("Red"));
-        stale.gain = Some(50);
+        stale.camera_id = "old-cam".into();
+        stale.max_adu = 4095;
         store.put(stale).await.unwrap();
         // No cover, panel, wheel or capture expectations: any actuation
         // panics the mock.
@@ -2131,65 +2675,21 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 3,
-                filters: None,
-                binning: None,
-            },
+            &take_params(3, None, settings()),
             &NoProgress,
         )
         .await
         .unwrap_err();
         assert_eq!(
             err.tool_message(),
-            "train 'main' is not ready for take_flats: Luminance untrained; Red stale (gain changed from 50 to 100) — run train_flats first"
+            "train 'main' is not ready for take_flats at 1x1, readout mode PhotoGraphic DSO 16BIT, gain 100, offset 10: Luminance untrained; Red stale (camera_id changed from old-cam to main-cam; max_adu changed from 4095 to 65535) — run train_flats first"
         );
     }
 
     #[tokio::test]
-    async fn take_flats_refuses_a_record_trained_in_another_readout_mode_before_actuating() {
-        let store = FlatStore::in_memory();
-        let mut other_mode = record(Some("Red"));
-        other_mode.readout_mode = Some("High Gain Mode".into());
-        store.put(other_mode).await.unwrap();
-        // No cover, panel, wheel or capture expectations: any actuation
-        // panics the mock.
-        let active = rig_resolving(train_info(true, true));
-        let cleanup = MockFlatsRig::new();
-
-        let err = take_flats(
-            Rig {
-                active: &active,
-                cleanup: &cleanup,
-            },
-            &store,
-            &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 1,
-                filters: Some(vec!["Red".into()]),
-                binning: None,
-            },
-            &NoProgress,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            err.tool_message(),
-            "train 'main' is not ready for take_flats: Red stale (readout_mode changed from High Gain Mode to PhotoGraphic DSO 16BIT) — run train_flats first"
-        );
-    }
-
-    #[tokio::test]
-    async fn take_flats_refuses_a_filter_trained_at_another_binning_than_it_names_before_actuating()
-    {
+    async fn take_flats_refuses_a_filter_trained_only_at_other_settings_before_actuating() {
         let store = FlatStore::in_memory();
         store.put(record(Some("Luminance"))).await.unwrap();
-        let mut binned = record(Some("Red"));
-        binned.bin_x = 2;
-        binned.bin_y = 2;
-        store.put(binned).await.unwrap();
         // No cover, panel, wheel or capture expectations: any actuation
         // panics the mock.
         let active = rig_resolving(train_info(true, true));
@@ -2202,30 +2702,25 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 1,
-                filters: None,
-                binning: Some(TWO_BY_TWO),
-            },
+            &take_params(1, Some(vec!["Luminance"]), high_gain_settings()),
             &NoProgress,
         )
         .await
         .unwrap_err();
         assert_eq!(
             err.tool_message(),
-            "train 'main' is not ready for take_flats: Luminance trained at 1x1, not 2x2 — run train_flats first"
+            "train 'main' is not ready for take_flats at 2x2, readout mode High Gain Mode 16BIT, gain 30, offset 20: Luminance untrained — run train_flats first"
         );
     }
 
     #[tokio::test]
-    async fn a_stale_record_at_another_binning_is_named_for_both() {
+    async fn take_flats_refuses_settings_the_camera_does_not_have_before_actuating() {
         let store = FlatStore::in_memory();
-        let mut record = record(Some("Red"));
-        record.gain = Some(50);
-        store.put(record).await.unwrap();
+        store.put(record(Some("Luminance"))).await.unwrap();
         let active = rig_resolving(train_info(true, true));
         let cleanup = MockFlatsRig::new();
+        let mut unlisted = settings();
+        unlisted.readout_mode = Some("Turbo".into());
 
         let err = take_flats(
             Rig {
@@ -2234,19 +2729,17 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 1,
-                filters: Some(vec!["Red".into()]),
-                binning: Some(TWO_BY_TWO),
-            },
+            &take_params(1, Some(vec!["Luminance"]), unlisted),
             &NoProgress,
         )
         .await
         .unwrap_err();
-        assert_eq!(
-            err.tool_message(),
-            "train 'main' is not ready for take_flats: Red stale (gain changed from 50 to 100); Red trained at 1x1, not 2x2 — run train_flats first"
+        assert!(
+            err.tool_message().starts_with(
+                "readout mode 'Turbo' is not one of camera 'main-cam''s readout modes"
+            ),
+            "{}",
+            err.tool_message()
         );
     }
 
@@ -2262,12 +2755,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 0,
-                filters: None,
-                binning: None,
-            },
+            &take_params(0, None, settings()),
             &NoProgress,
         )
         .await
@@ -2288,12 +2776,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn take_flats_captures_at_the_trained_timing_and_binning_and_flags_out_of_range_frames() {
+    async fn take_flats_captures_at_the_trained_timing_and_the_calls_settings_and_flags_out_of_range_frames(
+    ) {
         let store = FlatStore::in_memory();
         let mut trained = record(Some("Red"));
         trained.bin_x = 2;
         trained.bin_y = 2;
         store.put(trained).await.unwrap();
+        let wanted = CaptureSettings {
+            binning: TWO_BY_TWO,
+            ..settings()
+        };
         let mut active = rig_resolving(train_info(true, true));
         expect_guard(&mut active, "Open");
         active
@@ -2305,24 +2798,14 @@ mod tests {
             .times(1)
             .withf(|_, b| *b == Some(127))
             .returning(|_, b| Box::pin(async move { Ok(b.unwrap()) }));
+        let at = wanted.clone();
         active
             .expect_capture()
             .times(3)
-            .withf(|_, duration, binning, frame| {
-                *duration == Duration::from_millis(800)
-                    && *binning == TWO_BY_TWO
-                    && *frame == Frame::Flat
+            .withf(move |_, duration, settings, frame| {
+                *duration == Duration::from_millis(800) && *settings == at && *frame == Frame::Flat
             })
-            .returning(|_, _, _, _| {
-                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Box::pin(async move {
-                    Ok(CaptureResult {
-                        image_path: format!("/flats/{n}.fits"),
-                        document_id: format!("doc-{n}"),
-                    })
-                })
-            });
+            .returning(numbered_flats());
         // Frame 1 on target, frame 2 far off, frame 3 unmeasurable.
         active.expect_compute_image_stats().returning(|path, _| {
             let path = path.to_owned();
@@ -2344,17 +2827,13 @@ mod tests {
             },
             &store,
             &config(r#"{"flat_warn_tolerance": 0.1}"#),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 3,
-                filters: Some(vec!["Red".into()]),
-                binning: Some(TWO_BY_TWO),
-            },
+            &take_params(3, Some(vec!["Red"]), wanted.clone()),
             &progress,
         )
         .await
         .unwrap();
 
+        assert_eq!(outcome.settings, wanted);
         assert_eq!(outcome.total_frames, 3);
         assert!(outcome.cover_restored);
         assert_eq!(outcome.filters.len(), 1);
@@ -2378,8 +2857,148 @@ mod tests {
         assert!(outcome.warnings[1].contains("/flats/2.fits: could not verify"));
         assert_eq!(*progress.0.lock().unwrap(), (3, Some(3.0)));
         assert!(
-            store.get("main", Some("Red")).await.unwrap().is_some(),
+            store
+                .get("main", Some("Red"), &wanted)
+                .await
+                .unwrap()
+                .is_some(),
             "take_flats never writes"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_result_names_the_calls_settings_at_its_top_level() {
+        let outcome = TakeFlatsOutcome {
+            train_id: "main".into(),
+            settings: high_gain_settings(),
+            filters: Vec::new(),
+            total_frames: 0,
+            cover_restored: false,
+            warnings: Vec::new(),
+        };
+        let json = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(json["binning"], "2x2", "{json}");
+        assert_eq!(json["readout_mode"], HIGH_GAIN, "{json}");
+        assert_eq!(json["gain"], 30, "{json}");
+        assert_eq!(json["offset"], 20, "{json}");
+    }
+
+    /// A `take_flats` of Red whose camera starts in the 8-bit mode, with
+    /// Red trained in the 16-bit one; `after` is the camera once the
+    /// first flat has switched it. Returns the outcome, the captures made
+    /// and the `get_camera_info` reads.
+    async fn take_red_switching_modes(
+        after: CameraInfo,
+        count: u32,
+    ) -> (Result<TakeFlatsOutcome>, usize, usize) {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+        let (mut active, switched, reads) =
+            rig_switching_modes(train_info(true, true), camera_in_high_gain(), after);
+        expect_guard(&mut active, "Open");
+        active
+            .expect_set_filter()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        active
+            .expect_calibrator_on()
+            .returning(|_, b| Box::pin(async move { Ok(b.unwrap()) }));
+        let captures = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&captures);
+        let mut flats = numbered_flats();
+        active
+            .expect_capture()
+            .withf(|_, _, at, _| *at == settings())
+            .returning(move |camera, duration, settings, frame| {
+                switched.store(true, Ordering::SeqCst);
+                counted.fetch_add(1, Ordering::SeqCst);
+                flats(camera, duration, settings, frame)
+            });
+        active
+            .expect_compute_image_stats()
+            .returning(|_, _| Box::pin(async { Ok(ImageStats { median_adu: TARGET }) }));
+        let mut cleanup = cleanup_rig(true);
+
+        let outcome = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &take_params(count, Some(vec!["Red"]), settings()),
+            &NoProgress,
+        )
+        .await;
+        cleanup.checkpoint();
+        (
+            outcome,
+            captures.load(Ordering::SeqCst),
+            reads.load(Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_record_not_in_the_cameras_mode_at_the_pre_flight_is_judged_after_the_first_flat() {
+        let (outcome, captures, reads) = take_red_switching_modes(camera(), 3).await;
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.total_frames, 3);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        assert_eq!(captures, 3);
+        assert_eq!(
+            reads, 2,
+            "read at the pre-flight and once after the first flat"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_max_adu_that_differs_after_the_first_flat_ends_the_run_after_cleanup() {
+        let (outcome, captures, _) = take_red_switching_modes(
+            CameraInfo {
+                max_adu: 255,
+                ..camera()
+            },
+            3,
+        )
+        .await;
+        assert_eq!(
+            outcome.unwrap_err().tool_message(),
+            "train 'main' is not ready for take_flats at 1x1, readout mode PhotoGraphic DSO 16BIT, gain 100, offset 10: Red stale (max_adu changed from 65535 to 255) — run train_flats first; the flat taken before the camera's max_adu could be read in the call's readout mode, /flats/0.fits, is not a valid flat"
+        );
+        assert_eq!(captures, 1, "the run ends at its first flat");
+    }
+
+    #[tokio::test]
+    async fn a_camera_in_the_records_mode_has_its_max_adu_judged_before_anything_moves() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+        // No cover, panel, wheel or capture expectations: any actuation
+        // panics the mock.
+        let active = rig_resolving_to(
+            train_info(true, true),
+            CameraInfo {
+                max_adu: 4095,
+                ..camera()
+            },
+        );
+        let cleanup = MockFlatsRig::new();
+
+        let err = take_flats(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config("{}"),
+            &take_params(1, Some(vec!["Red"]), settings()),
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.tool_message()
+                .contains("Red stale (max_adu changed from 65535 to 4095)"),
+            "{}",
+            err.tool_message()
         );
     }
 
@@ -2412,12 +3031,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 5,
-                filters: None,
-                binning: None,
-            },
+            &take_params(5, None, settings()),
             &NoProgress,
         )
         .await
@@ -2470,12 +3084,7 @@ mod tests {
             },
             &store,
             &config("{}"),
-            &TakeFlatsParams {
-                train_id: "main".into(),
-                count: 1,
-                filters: None,
-                binning: None,
-            },
+            &take_params(1, None, settings()),
             &NoProgress,
         )
         .await
@@ -2528,7 +3137,7 @@ mod tests {
         store.put(record(Some("Luminance"))).await.unwrap();
         let mut stale = record(Some("Red"));
         stale.camera_id = "old-cam".into();
-        stale.gain = Some(50);
+        stale.max_adu = 4095;
         store.put(stale).await.unwrap();
         let rig = rig_resolving(train_info(true, true));
 
@@ -2546,7 +3155,7 @@ mod tests {
             outcome.records[1].stale,
             vec![
                 "camera_id changed from old-cam to main-cam",
-                "gain changed from 50 to 100"
+                "max_adu changed from 4095 to 65535"
             ]
         );
 
@@ -2563,6 +3172,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_flat_training_lists_a_filters_records_at_every_setting_judging_max_adu_in_its_own_mode(
+    ) {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Red"))).await.unwrap();
+        // Trained in the 8-bit mode the camera is not in: its max_adu is
+        // not the camera's now, and is not judged.
+        let mut high_gain = record(Some("Red"));
+        high_gain.bin_x = 2;
+        high_gain.bin_y = 2;
+        high_gain.readout_mode = Some(HIGH_GAIN.into());
+        high_gain.max_adu = 255;
+        store.put(high_gain).await.unwrap();
+        let rig = rig_resolving(train_info(true, true));
+
+        let outcome = get_flat_training(&rig, &store, "main", Some("Red"))
+            .await
+            .unwrap();
+        let listed: Vec<(Binning, &str)> = outcome
+            .records
+            .iter()
+            .map(|view| (view.record.settings().binning, view.status))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(ONE_BY_ONE, "trained"), (TWO_BY_TWO, "trained")]
+        );
+    }
+
+    #[tokio::test]
     async fn get_flat_training_reports_the_cameras_readout_mode() {
         let store = FlatStore::in_memory();
         let rig = rig_resolving(train_info(true, true));
@@ -2575,21 +3213,25 @@ mod tests {
     // --- get_camera_info ---------------------------------------------
 
     #[test]
-    fn camera_info_reads_the_readout_mode_by_its_name() {
+    fn camera_info_reads_the_readout_mode_by_its_name_and_the_modes_listed() {
         let info: CameraInfo = serde_json::from_value(serde_json::json!({
             "camera_id": "main-cam", "max_adu": 65_535,
             "exposure_min": "10us", "exposure_max": "1h",
             "gain": 100, "offset": 10,
             "readout_mode": 1,
             "readout_mode_name": MODE,
-            "readout_modes": ["High Gain Mode", MODE]
+            "readout_modes": [HIGH_GAIN, MODE]
         }))
         .unwrap();
         assert_eq!(info.readout_mode_name.as_deref(), Some(MODE));
+        assert_eq!(
+            info.readout_modes,
+            Some(vec![HIGH_GAIN.to_owned(), MODE.to_owned()])
+        );
     }
 
     #[test]
-    fn camera_info_without_a_readout_mode_name_reads_none() {
+    fn camera_info_without_readout_modes_reads_none() {
         let info: CameraInfo = serde_json::from_value(serde_json::json!({
             "camera_id": "main-cam", "max_adu": 65_535,
             "exposure_min": "10us", "exposure_max": "1h",
@@ -2598,5 +3240,6 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(info.readout_mode_name, None);
+        assert_eq!(info.readout_modes, None);
     }
 }

@@ -224,26 +224,42 @@ fn test_golden_document_builds_the_expected_tree() {
     let doc = parse(corpus::golden_sky_flat());
     assert_eq!(doc.version, 1);
     assert_eq!(doc.name, "sky-flat");
-    assert_eq!(doc.parameters.len(), 12);
+    assert_eq!(doc.parameters.len(), 16);
     assert_eq!(doc.triggers, Vec::<crate::document::model::Trigger>::new());
 
     let InstructionKind::Sequence(steps) = &doc.root.kind else {
         panic!("root is {:?}", doc.root.kind);
     };
-    assert_eq!(steps.len(), 7);
+    assert_eq!(steps.len(), 15);
 
-    // train-info and camera-info tools, two sets, the two fail-fast
+    // The train-info tool, the camera id's set, the camera-info tool,
+    // the seven camera-settings guards, two sets, the two fail-fast
     // guards, then the try.
-    assert_eq!(steps[4].id.as_deref(), Some("target-adu-guard"));
-    assert_eq!(steps[5].id.as_deref(), Some("exposure-window-guard"));
-    assert_eq!(steps[6].id.as_deref(), Some("flats"));
+    assert_eq!(steps[0].id.as_deref(), Some("train-info"));
+    assert_eq!(steps[2].id.as_deref(), Some("camera-info"));
+    let settings_guards: Vec<Option<&str>> = steps[3..10].iter().map(|s| s.id.as_deref()).collect();
+    assert_eq!(
+        settings_guards,
+        [
+            Some("readout-modes-unread-guard"),
+            Some("readout-mode-named-guard"),
+            Some("readout-mode-absent-guard"),
+            Some("gain-named-guard"),
+            Some("gain-absent-guard"),
+            Some("offset-named-guard"),
+            Some("offset-absent-guard"),
+        ]
+    );
+    assert_eq!(steps[12].id.as_deref(), Some("target-fraction-guard"));
+    assert_eq!(steps[13].id.as_deref(), Some("exposure-window-guard"));
+    assert_eq!(steps[14].id.as_deref(), Some("flats"));
     let InstructionKind::Try {
         body,
         catch,
         finally,
-    } = &steps[6].kind
+    } = &steps[14].kind
     else {
-        panic!("seventh step is {:?}", steps[6].kind);
+        panic!("the last step is {:?}", steps[14].kind);
     };
     assert!(catch.is_none());
     // start_warmup, however the run ended, a failed start included.
@@ -300,10 +316,17 @@ fn test_golden_document_builds_the_expected_tree() {
         e.source(),
         "params.filters[session.filter_index].count + params.max_extra_attempts"
     );
+    // The target and the band are computed on the run's first frame,
+    // after its capture and its median, before the band check.
+    assert_eq!(repeat.body.len(), 8);
+    assert_eq!(
+        repeat.body[3].id.as_deref(),
+        Some("target-from-first-frame")
+    );
 
     // Tool args: `$expr` wrappers and literals are told apart.
-    let InstructionKind::Tool(get_info) = &steps[1].kind else {
-        panic!("second step is {:?}", steps[1].kind);
+    let InstructionKind::Tool(get_info) = &steps[2].kind else {
+        panic!("third step is {:?}", steps[2].kind);
     };
     assert_eq!(get_info.tool, "get_camera_info");
     assert!(matches!(get_info.args["camera_id"], ArgValue::Expr(_)));
@@ -361,6 +384,17 @@ fn test_parameter_declarations_capture_type_and_default() {
     let filters = &doc.parameters["filters"];
     assert_eq!(filters.ty, ParameterType::Array);
     assert!(filters.default.is_none());
+    assert!(!filters.nullable);
+
+    // The camera settings are required and nullable: a run states
+    // `null` for a setting its camera does not have.
+    let gain = &doc.parameters["gain"];
+    assert_eq!(gain.ty, ParameterType::Integer);
+    assert!(gain.nullable);
+    assert!(gain.default.is_none());
+    let binning = &doc.parameters["binning"];
+    assert_eq!(binning.ty, ParameterType::String);
+    assert!(!binning.nullable);
 }
 
 #[test]

@@ -10,6 +10,8 @@
 //! completion whether or not the transport is still waiting for the
 //! answer.
 
+use std::borrow::Cow;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -32,7 +34,7 @@ use rp_vocabulary::Binning;
 use crate::config::Config;
 use crate::error::Result as FlatsResult;
 use crate::mcp_client::McpClient;
-use crate::store::FlatStore;
+use crate::store::{CaptureSettings, FlatStore};
 use crate::workflow::{self, NoProgress, Progress, Rig, TakeFlatsParams, TrainFlatsParams};
 
 /// The rmcp handler: the config, the store and the tool router. rmcp
@@ -65,11 +67,53 @@ impl FlatsHandler {
     }
 }
 
+/// The schema of an argument that is required and may be `null`: `T`'s
+/// schema with `null` allowed, listed under `required`. schemars leaves an
+/// `Option` field out of `required`, so such a field takes this schema
+/// through `#[schemars(with = ...)]`, and is read with
+/// `Option::deserialize`, so that serde refuses it missing rather than
+/// reading it as `None`.
+struct Nullable<T>(PhantomData<T>);
+
+impl<T: JsonSchema> JsonSchema for Nullable<T> {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        <Option<T>>::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        <Option<T>>::json_schema(generator)
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TrainFlatsArgs {
     /// An `equipment.optical_trains[]` id; its cover calibrator must be
     /// the first device.
     pub train_id: String,
+    /// The binning every probe is taken at and every record is keyed and
+    /// stamped with, as `"AxB"`: the binning of the lights the flats
+    /// calibrate.
+    pub binning: Binning,
+    /// The name of the camera's readout mode to train in, one of
+    /// `get_camera_info`'s `readout_modes`; `null` only for a camera
+    /// without readout modes.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<String>")]
+    pub readout_mode: Option<String>,
+    /// The camera's `Gain` to train at, as its driver takes it; `null`
+    /// only for a camera without one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<i32>")]
+    pub gain: Option<i32>,
+    /// The camera's `Offset` to train at; `null` only for a camera
+    /// without one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<i32>")]
+    pub offset: Option<i32>,
     /// Wheel filter names to train, in this order. Default: every name
     /// the wheel reports. Must be absent on a filterless train.
     #[serde(default)]
@@ -78,11 +122,6 @@ pub struct TrainFlatsArgs {
     /// maximum.
     #[serde(default)]
     pub brightness: Option<u32>,
-    /// The binning every probe is taken at and every record is stamped
-    /// with, as `"AxB"`; `take_flats` takes the flats at it. Default
-    /// `"1x1"`.
-    #[serde(default)]
-    pub binning: Option<Binning>,
     /// The caller's train lease, which the run makes its calls on the
     /// train under. Without one the run takes a lease of its own.
     #[serde(default)]
@@ -96,15 +135,30 @@ pub struct TakeFlatsArgs {
     pub train_id: String,
     /// Flats per filter; at least 1.
     pub count: u32,
+    /// The binning every flat is taken at, as `"AxB"`: the lights'. A
+    /// filter with no record at it and the settings is refused before
+    /// anything moves.
+    pub binning: Binning,
+    /// The name of the camera's readout mode the lights were taken in,
+    /// one of `get_camera_info`'s `readout_modes`; `null` only for a
+    /// camera without readout modes.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<String>")]
+    pub readout_mode: Option<String>,
+    /// The camera's `Gain` the lights were taken at, as its driver takes
+    /// it; `null` only for a camera without one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<i32>")]
+    pub gain: Option<i32>,
+    /// The camera's `Offset` the lights were taken at; `null` only for a
+    /// camera without one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(with = "Nullable<i32>")]
+    pub offset: Option<i32>,
     /// Wheel filter names to take, in this order. Default: every name
     /// the wheel reports. Must be absent on a filterless train.
     #[serde(default)]
     pub filters: Option<Vec<String>>,
-    /// The binning the flats must be at, as `"AxB"`: the lights'. A
-    /// filter trained at another binning is refused before anything
-    /// moves. Default: each filter at the binning it was trained at.
-    #[serde(default)]
-    pub binning: Option<Binning>,
     /// The caller's train lease, which the run makes its calls on the
     /// train under. Without one the run takes a lease of its own.
     #[serde(default)]
@@ -265,7 +319,7 @@ where
 #[tool_router]
 impl FlatsHandler {
     #[tool(
-        description = "Learn the flat timing for an optical train: closes the cover, lights the panel and, per filter, runs the proportional exposure search (with the brightness ladder) at `binning` (default 1x1) until the median hits 50 % of max_adu, writing a record per converged filter keyed by train and filter and stamped with that binning, which replaces the filter's earlier record. Reports `trained`, `unconverged` (a normal result, nothing written for those), `cover_restored` and `warnings`. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated: the optics are never exposed by this tool."
+        description = "Learn the flat timing for an optical train at one binning and set of camera settings, the lights': `binning`, `readout_mode` (a name from get_camera_info's readout_modes), `gain` and `offset` are required, each null only for a camera without that property, and checked against get_camera_info before anything moves. Closes the cover, lights the panel and, per filter, runs the proportional exposure search (with the brightness ladder), every probe at the call's binning and settings, until the median hits 50 % of max_adu (read once the first probe has put the camera in the call's settings), writing a record per converged filter keyed by train, filter, binning, readout mode, gain and offset, which replaces only the record at those settings. Reports `trained`, `unconverged` (a normal result, nothing written for those), `cover_restored` and `warnings`. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated: the optics are never exposed by this tool."
     )]
     async fn train_flats(
         &self,
@@ -277,7 +331,12 @@ impl FlatsHandler {
             train_id: args.train_id,
             filters: args.filters,
             brightness: args.brightness,
-            binning: args.binning,
+            settings: CaptureSettings {
+                binning: args.binning,
+                readout_mode: args.readout_mode,
+                gain: args.gain,
+                offset: args.offset,
+            },
         };
         detached("train_flats", async move {
             let (active, cleanup) = match run.connect_leased(&params.train_id, args.lease_id).await
@@ -297,7 +356,7 @@ impl FlatsHandler {
     }
 
     #[tool(
-        description = "Capture `count` flats per filter of an optical train at the timing train_flats learned: checks every requested filter against the store before touching anything (an untrained or stale record — camera_id, max_adu, gain, offset or readout_mode changed — or, when `binning` is named, a record trained at another binning, fails the call naming the filter and the field, and nothing moves), then closes the cover, lights the panel at the trained brightness and captures at the record's binning as frame_type Flat, light_source panel; each filter's result names its binning. Every frame's median is verified after the fact; one outside 50 % ± flat_warn_tolerance is listed in `out_of_range` and `warnings`, never a failure. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated."
+        description = "Capture `count` flats per filter of an optical train at the timing train_flats learned, at the binning and camera settings of the lights they calibrate: `binning`, `readout_mode` (a name from get_camera_info's readout_modes), `gain` and `offset` are required, each null only for a camera without that property. Checks the settings against get_camera_info and every requested filter against the store before touching anything: a filter with no record at the call's binning and settings, or a stale one (camera_id changed, or max_adu changed while the camera is in the record's readout mode), fails the call naming the filter, the settings and the field, and nothing moves. Then closes the cover, lights the panel at the trained brightness and captures at the call's binning and settings as frame_type Flat, light_source panel; a record whose max_adu was not judged before is judged after the first flat and ends the run, after cleanup, when it differs. The result names the binning and settings. Every frame's median is verified after the fact; one outside 50 % ± flat_warn_tolerance is listed in `out_of_range` and `warnings`, never a failure. Restores the cover only if it started open. Runs under a train lease on the train: the caller's lease_id, or one of its own (holder calibrator-flats, no mount claim), which another workflow's lease on the train refuses before anything moves. Ungated."
     )]
     async fn take_flats(
         &self,
@@ -309,7 +368,12 @@ impl FlatsHandler {
             train_id: args.train_id,
             count: args.count,
             filters: args.filters,
-            binning: args.binning,
+            settings: CaptureSettings {
+                binning: args.binning,
+                readout_mode: args.readout_mode,
+                gain: args.gain,
+                offset: args.offset,
+            },
         };
         detached("take_flats", async move {
             let (active, cleanup) = match run.connect_leased(&params.train_id, args.lease_id).await
@@ -329,7 +393,7 @@ impl FlatsHandler {
     }
 
     #[tool(
-        description = "The flat-timing records of an optical train (or of one filter), each judged against the train's live camera the way take_flats judges it: `trained`, or `stale` with every changed field named. Touches no device. Ungated."
+        description = "The flat-timing records of an optical train (or of one filter), at every binning and set of camera settings each is trained at, each judged against the train's live camera the way take_flats judges it before anything moves: `trained`, or `stale` with every changed field named (camera_id, and max_adu while the camera is in the record's readout mode). Touches no device. Ungated."
     )]
     async fn get_flat_training(
         &self,
@@ -373,8 +437,10 @@ impl rmcp::handler::server::ServerHandler for FlatsHandler {
         info.server_info = Implementation::new("calibrator-flats", env!("CARGO_PKG_VERSION"));
         info.instructions = Some(
             "Flat-field tool provider for rp: train_flats learns the exposure and panel \
-             brightness per optical train and filter, take_flats captures at that timing, \
-             get_flat_training reads the records. Address every tool by rp's train_id."
+             brightness per optical train, filter, binning and camera settings, take_flats \
+             captures at that timing, get_flat_training reads the records. Address every \
+             tool by rp's train_id; name the binning, readout mode, gain and offset of the \
+             lights the flats calibrate."
                 .to_owned(),
         );
         info
@@ -421,21 +487,112 @@ mod tests {
         }
     }
 
+    /// The four settings every call of `tool` must name.
+    const SETTINGS: [&str; 4] = ["binning", "readout_mode", "gain", "offset"];
+
+    fn schema_of(tool: &str) -> serde_json::Value {
+        let handler = handler();
+        let tool = handler
+            .tool_router
+            .list_all()
+            .into_iter()
+            .find(|t| t.name == tool)
+            .unwrap();
+        serde_json::Value::Object((*tool.input_schema).clone())
+    }
+
+    #[tokio::test]
+    async fn train_flats_and_take_flats_require_the_binning_and_the_three_settings() {
+        for tool in ["train_flats", "take_flats"] {
+            let schema = schema_of(tool);
+            let required = schema["required"].as_array().unwrap();
+            for setting in SETTINGS {
+                assert!(
+                    required.iter().any(|r| r == setting),
+                    "{tool}: {setting} is not required: {schema}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_three_settings_take_null_and_the_binning_does_not() {
+        for tool in ["train_flats", "take_flats"] {
+            let schema = schema_of(tool);
+            for (setting, kind) in [
+                ("readout_mode", "string"),
+                ("gain", "integer"),
+                ("offset", "integer"),
+            ] {
+                assert_eq!(
+                    schema["properties"][setting]["type"],
+                    serde_json::json!([kind, "null"]),
+                    "{tool}: {schema}"
+                );
+            }
+            assert_eq!(
+                schema["properties"]["binning"]["$ref"], "#/$defs/Binning",
+                "{schema}"
+            );
+            assert_eq!(schema["$defs"]["Binning"]["type"], "string", "{schema}");
+        }
+    }
+
+    fn take_args(without: &str) -> serde_json::Value {
+        let mut args = serde_json::json!({
+            "train_id": "main", "count": 1, "binning": "1x1",
+            "readout_mode": "High Gain Mode 16BIT", "gain": 30, "offset": 10
+        });
+        args.as_object_mut().unwrap().remove(without);
+        args
+    }
+
     #[test]
-    fn train_flats_takes_its_binning_as_axb_and_defaults_to_none() {
-        let args: TrainFlatsArgs =
-            serde_json::from_value(serde_json::json!({ "train_id": "main", "binning": "2x2" }))
-                .unwrap();
-        assert_eq!(args.binning, Some(Binning { x: 2, y: 2 }));
+    fn a_call_missing_any_setting_is_refused() {
+        for setting in SETTINGS {
+            let err = serde_json::from_value::<TakeFlatsArgs>(take_args(setting)).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("missing field `{setting}`")),
+                "{err}"
+            );
+            let mut train = take_args(setting);
+            train.as_object_mut().unwrap().remove("count");
+            let err = serde_json::from_value::<TrainFlatsArgs>(train).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("missing field `{setting}`")),
+                "{err}"
+            );
+        }
+    }
 
-        let args: TrainFlatsArgs =
-            serde_json::from_value(serde_json::json!({ "train_id": "main" })).unwrap();
-        assert_eq!(args.binning, None);
+    #[test]
+    fn a_null_setting_reads_as_none() {
+        let mut args = take_args("");
+        for setting in ["readout_mode", "gain", "offset"] {
+            args[setting] = serde_json::Value::Null;
+        }
+        let parsed: TakeFlatsArgs = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.readout_mode, None);
+        assert_eq!(parsed.gain, None);
+        assert_eq!(parsed.offset, None);
+    }
 
-        let err = serde_json::from_value::<TrainFlatsArgs>(
-            serde_json::json!({ "train_id": "main", "binning": "half" }),
-        )
-        .unwrap_err();
+    #[test]
+    fn the_settings_read_as_named() {
+        let parsed: TakeFlatsArgs = serde_json::from_value(take_args("")).unwrap();
+        assert_eq!(parsed.binning, Binning { x: 1, y: 1 });
+        assert_eq!(parsed.readout_mode.as_deref(), Some("High Gain Mode 16BIT"));
+        assert_eq!(parsed.gain, Some(30));
+        assert_eq!(parsed.offset, Some(10));
+    }
+
+    #[test]
+    fn a_binning_not_spelled_axb_is_refused() {
+        let mut args = take_args("");
+        args["binning"] = serde_json::json!("half");
+        let err = serde_json::from_value::<TakeFlatsArgs>(args).unwrap_err();
         assert!(err.to_string().contains("invalid binning"), "{err}");
     }
 

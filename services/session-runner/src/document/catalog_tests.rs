@@ -352,6 +352,10 @@ fn test_golden_sky_flat_passes_against_a_matching_catalog() {
             object_schema(
                 json!({ "train_id": { "type": "string" },
                          "duration": { "type": "string" },
+                         "binning": { "type": ["string", "null"] },
+                         "readout_mode": { "type": ["integer", "string", "null"] },
+                         "gain": { "type": ["integer", "null"] },
+                         "offset": { "type": ["integer", "null"] },
                          "light_source": { "type": "string", "enum": ["panel", "sky"] } }),
                 &["train_id", "duration"],
             ),

@@ -84,14 +84,15 @@ different session types are different requests, not different services.
 
 Every input your document takes is declared up front. Each parameter has a
 `type` — `string`, `integer`, `number`, `boolean`, `duration`, or `array` —
-and either `required: true` or a `default`:
+and either `required: true` or a `default`, and may say `nullable: true`:
 
 ```jsonc
 "parameters": {
   "train_id":   { "type": "string", "required": true },
   "exposure_duration": { "type": "duration", "default": "300s" },
   "max_frames": { "type": "integer", "default": 0 },
-  "filters":    { "type": "array", "required": true }   // e.g. [ { "name": "L", "count": 20 }, … ]
+  "filters":    { "type": "array", "required": true },  // e.g. [ { "name": "L", "count": 20 }, … ]
+  "gain":       { "type": "integer", "required": true, "nullable": true }
 }
 ```
 
@@ -106,6 +107,13 @@ and either `required: true` or a `default`:
 - Supplied values (the `POST /runs` body's `params`) are type-checked at
   the start; unknown or missing
   required parameters fail the session before anything moves.
+- `nullable: true` makes JSON `null` a value of the parameter as well as
+  its type's values; without it, `null` fails the type check. A required
+  nullable parameter must still be supplied — `null` counts as supplied,
+  leaving it out does not — so a run says `null` on purpose. A nullable
+  parameter's `default` may be `null`. `sky_flat.json`'s camera settings
+  are required and nullable: `null` names a property the camera does not
+  have, and passes to `capture` as `null`, which leaves the camera's own.
 - Names beginning with `_` are reserved for the engine (`params._recovery.*`
   arrives on a resume).
 - An `array` parameter is opaque — element shapes are not declared, so a
@@ -626,8 +634,15 @@ dims. Demonstrates:
 
 - computed pointing (`get_local_sidereal_time` → the mod-24 idiom →
   `slew`);
+- flats taken as the lights were: required `binning`, `readout_mode`,
+  `gain` and `offset` parameters, the last three nullable, passed to
+  every `capture`;
 - operator bounds intersected with device limits (`max(…)` / `min(…)` on
   `get_camera_info`'s humantime limits);
+- a value computed once, on the run's first frame, under a `has()` gate:
+  the target and the band come from the `max_adu` `get_camera_info`
+  reports after that frame has put the camera in the run's readout mode,
+  and a resumed run keeps them;
 - rescale-always adaptation with in-band accept/discard — the loop shape
   for a light source that will not hold still;
 - the twilight-window state machine at the clamp rails (dusk waits for a

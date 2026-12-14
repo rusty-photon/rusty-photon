@@ -27,7 +27,6 @@ use async_trait::async_trait;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rp_mcp_client::lease::{Call, Carry, Met, RunLease, RENEW_EVERY};
 use rp_mcp_client::{ProxyCallError, RpMcpClient, SAFETY_UNSAFE_CODE};
-use rp_vocabulary::Binning;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -35,6 +34,7 @@ use tracing::{debug, warn};
 
 use crate::config::Config;
 use crate::error::{CalibratorFlatsError, Result};
+use crate::store::CaptureSettings;
 use crate::workflow::{CameraInfo, CaptureResult, FlatsRig, Frame, ImageStats, TrainInfo};
 
 /// The reason sent to `rp` with `notifications/cancelled`, and carried
@@ -362,26 +362,39 @@ impl FlatsRig for McpClient {
         &self,
         camera_id: &str,
         duration: Duration,
-        binning: Binning,
+        settings: &CaptureSettings,
         frame: Frame,
     ) -> Result<CaptureResult> {
         // Every frame here is lit by the panel behind the closed cover,
         // which is what lets rp take it while conditions are unsafe
-        // (rp.md § Capture Tool Details, *Light source*). The binning is
-        // always named: rp writes 1x1 for a call that names none, and
-        // the flats' binning is the record's
-        // (docs/services/calibrator-flats.md § Binning).
+        // (rp.md § Capture Tool Details, *Light source*). The binning and
+        // the settings are always named, so rp sets them on the camera
+        // rather than the frame inheriting what the last capture left
+        // (docs/services/calibrator-flats.md § Binning and camera
+        // settings); a setting the camera does not have is left out, as
+        // rp leaves the camera alone for one a call does not name.
         let mut args = serde_json::json!({
             "camera_id": camera_id,
             "duration": humantime::format_duration(duration).to_string(),
-            "binning": binning,
+            "binning": settings.binning,
             "light_source": "panel",
         });
-        if let (Frame::Flat, Some(map)) = (frame, args.as_object_mut()) {
-            // rp files the frame under the flats directory and stamps
-            // the document (rp.md § Capture Tool Details); a probe
-            // exposure of the search stays a plain, unfiled capture.
-            map.insert("frame_type".to_owned(), serde_json::json!("Flat"));
+        if let Some(map) = args.as_object_mut() {
+            if let Some(mode) = &settings.readout_mode {
+                map.insert("readout_mode".to_owned(), serde_json::json!(mode));
+            }
+            if let Some(gain) = settings.gain {
+                map.insert("gain".to_owned(), serde_json::json!(gain));
+            }
+            if let Some(offset) = settings.offset {
+                map.insert("offset".to_owned(), serde_json::json!(offset));
+            }
+            if frame == Frame::Flat {
+                // rp files the frame under the flats directory and stamps
+                // the document (rp.md § Capture Tool Details); a probe
+                // exposure of the search stays a plain, unfiled capture.
+                map.insert("frame_type".to_owned(), serde_json::json!("Flat"));
+            }
         }
         self.call("capture", args).await
     }

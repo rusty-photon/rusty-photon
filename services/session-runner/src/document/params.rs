@@ -11,11 +11,14 @@ use super::duration;
 use super::model::{ParameterDecl, ParameterType};
 use super::ValidationIssue;
 
-/// Whether `v` inhabits the declared parameter type. Shared by
-/// declaration-default checking (layer 1) and invocation binding
-/// (layer 3). The error is a message fragment; callers attach the
-/// JSON Pointer.
-pub(super) fn type_check(ty: ParameterType, v: &Value) -> Result<(), String> {
+/// Whether `v` inhabits the declared parameter type, `null` included
+/// when the parameter is `nullable`. Shared by declaration-default
+/// checking (layer 1) and invocation binding (layer 3). The error is a
+/// message fragment; callers attach the JSON Pointer.
+pub(super) fn type_check(ty: ParameterType, nullable: bool, v: &Value) -> Result<(), String> {
+    if nullable && v.is_null() {
+        return Ok(());
+    }
     let ok = match ty {
         ParameterType::String => v.is_string(),
         // Stricter than JSON Schema's `integer` (which admits 3.0): a
@@ -37,7 +40,8 @@ pub(super) fn type_check(ty: ParameterType, v: &Value) -> Result<(), String> {
         } else {
             "a"
         };
-        Err(format!("expected {article} `{}` value", ty.name()))
+        let or_null = if nullable { " or `null`" } else { "" };
+        Err(format!("expected {article} `{}` value{or_null}", ty.name()))
     }
 }
 
@@ -89,7 +93,7 @@ pub fn bind_parameters(
     let mut bound = Map::new();
     for (name, decl) in decls {
         match supplied.get(name) {
-            Some(v) => match type_check(decl.ty, v) {
+            Some(v) => match type_check(decl.ty, decl.nullable, v) {
                 Ok(()) => {
                     bound.insert(name.clone(), v.clone());
                 }
@@ -104,8 +108,9 @@ pub fn bind_parameters(
                 None => issues.push(issue(
                     "/parameters",
                     format!(
-                        "missing required parameter `{name}` (type `{}`)",
-                        decl.ty.name()
+                        "missing required parameter `{name}` (type `{}`{})",
+                        decl.ty.name(),
+                        if decl.nullable { " or `null`" } else { "" }
                     ),
                 )),
             },
