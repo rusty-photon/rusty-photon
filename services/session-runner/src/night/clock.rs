@@ -1,23 +1,25 @@
 //! The night's clock: dusk and dawn from `rp`'s civil twilight and the
 //! configured offsets (design § Night Schedule → A night).
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 use serde_json::Value;
 
 use super::config::SignedDuration;
+use jiff::civil::Date;
 
 /// One night's dusk and dawn, offsets applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NightWindow {
     /// The date `get_twilight` reads the night for.
-    pub night: NaiveDate,
-    pub dusk: DateTime<Utc>,
-    pub dawn: DateTime<Utc>,
+    pub night: Date,
+    pub dusk: Timestamp,
+    pub dawn: Timestamp,
 }
 
 /// A night's two civil-twilight ends: the evening end, then the morning
 /// end.
-pub type CivilEnds = (DateTime<Utc>, DateTime<Utc>);
+pub type CivilEnds = (Timestamp, Timestamp);
 
 /// The two ends of a `get_twilight` answer: the evening end
 /// (`begin_utc`) and the morning end (`end_utc`). `None` when the window
@@ -28,11 +30,12 @@ pub type CivilEnds = (DateTime<Utc>, DateTime<Utc>);
 /// A message when the answer carries no such fields or a time that does
 /// not parse.
 pub fn civil_ends(answer: &Value) -> Result<Option<CivilEnds>, String> {
-    let end = |key: &str| -> Result<Option<DateTime<Utc>>, String> {
+    let end = |key: &str| -> Result<Option<Timestamp>, String> {
         match answer.get(key) {
             Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) => DateTime::parse_from_rfc3339(text)
-                .map(|t| Some(t.with_timezone(&Utc)))
+            Some(Value::String(text)) => text
+                .parse()
+                .map(Some)
                 .map_err(|e| format!("get_twilight's {key} `{text}` is not a time: {e}")),
             _ => Err(format!("get_twilight answered without {key}: {answer}")),
         }
@@ -41,18 +44,18 @@ pub fn civil_ends(answer: &Value) -> Result<Option<CivilEnds>, String> {
 }
 
 /// The night's window: dusk and dawn are the civil ends plus their
-/// offsets. `None` only past chrono's date range.
+/// offsets. `None` only past jiff's range of years -9999 to 9999.
 #[must_use]
 pub fn window(
-    night: NaiveDate,
+    night: Date,
     (evening, morning): CivilEnds,
     dusk_offset: SignedDuration,
     dawn_offset: SignedDuration,
 ) -> Option<NightWindow> {
     Some(NightWindow {
         night,
-        dusk: evening.checked_add_signed(dusk_offset.0)?,
-        dawn: morning.checked_add_signed(dawn_offset.0)?,
+        dusk: evening.checked_add(dusk_offset.0).ok()?,
+        dawn: morning.checked_add(dawn_offset.0).ok()?,
     })
 }
 
@@ -64,19 +67,19 @@ pub fn window(
 /// end by at most 6 h, so the night whose dawn is the first still ahead
 /// is among these five.
 #[must_use]
-pub fn candidate_nights(now: DateTime<Utc>) -> Vec<NaiveDate> {
-    let today = now.date_naive();
-    let Some(first) = today.checked_sub_days(Days::new(2)) else {
+pub fn candidate_nights(now: Timestamp) -> Vec<Date> {
+    let today = Offset::UTC.to_datetime(now).date();
+    let Ok(first) = today.checked_sub(Span::new().days(2)) else {
         return Vec::new();
     };
-    first.iter_days().take(5).collect()
+    first.series(Span::new().days(1)).take(5).collect()
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use chrono::{TimeDelta, TimeZone};
+    use crate::test_time::utc;
     use serde_json::json;
 
     #[test]
@@ -89,10 +92,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             ends,
-            Some((
-                Utc.with_ymd_and_hms(2026, 11, 24, 1, 28, 0).unwrap(),
-                Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap()
-            ))
+            Some((utc(2026, 11, 24, 1, 28, 0), utc(2026, 11, 24, 14, 31, 0)))
         );
     }
 
@@ -114,24 +114,24 @@ mod tests {
 
     #[test]
     fn the_offsets_move_dusk_and_dawn() {
-        let night = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
-        let evening = Utc.with_ymd_and_hms(2026, 11, 24, 1, 28, 0).unwrap();
-        let morning = Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap();
+        let night = jiff::civil::date(2026, 11, 23);
+        let evening = utc(2026, 11, 24, 1, 28, 0);
+        let morning = utc(2026, 11, 24, 14, 31, 0);
         let w = window(
             night,
             (evening, morning),
-            SignedDuration(TimeDelta::minutes(-30)),
-            SignedDuration(TimeDelta::minutes(10)),
+            SignedDuration(jiff::SignedDuration::from_mins(-30)),
+            SignedDuration(jiff::SignedDuration::from_mins(10)),
         )
         .unwrap();
         assert_eq!(w.night, night);
-        assert_eq!(w.dusk, evening - TimeDelta::minutes(30));
-        assert_eq!(w.dawn, morning + TimeDelta::minutes(10));
+        assert_eq!(w.dusk, evening - jiff::SignedDuration::from_mins(30));
+        assert_eq!(w.dawn, morning + jiff::SignedDuration::from_mins(10));
     }
 
     #[test]
     fn five_nights_around_now_are_read() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap();
+        let now = utc(2026, 11, 24, 3, 0, 0);
         let nights: Vec<String> = candidate_nights(now)
             .iter()
             .map(ToString::to_string)

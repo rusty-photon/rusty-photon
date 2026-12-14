@@ -7,8 +7,8 @@ use std::time::Duration;
 use bdd_infra::rp_harness::{
     ComputedSky, McpTestClient, OmniSimHandle, PowerBoxStub, SwitchConfig,
 };
-use chrono::{DateTime, TimeDelta, Utc};
 use cucumber::{given, then, when};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{json, Value};
 
 use crate::steps::infrastructure::{
@@ -27,7 +27,7 @@ async fn running_without_night(world: &mut SessionRunnerWorld) {
 
 #[given("rp is running with no devices at a site whose dawn has passed")]
 async fn rp_bare_at_morning_site(world: &mut SessionRunnerWorld) {
-    let sky = ComputedSky::morning_at(Utc::now());
+    let sky = ComputedSky::morning_at(Timestamp::now());
     world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
     start_rp_service(world).await;
 }
@@ -64,8 +64,8 @@ async fn read_night_ahead(world: &mut SessionRunnerWorld) {
         // night it ends.
         let dawn_ahead = report["dawn"]
             .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .is_some_and(|t| t.with_timezone(&Utc) > Utc::now());
+            .and_then(|t| t.parse::<Timestamp>().ok())
+            .is_some_and(|t| t > Timestamp::now());
         if dawn_ahead {
             world.night_report = Some(report);
             return;
@@ -96,7 +96,7 @@ async fn dusk_is_begin_moved(world: &mut SessionRunnerWorld, minutes: i64) {
     let (begin, _) = civil_twilight(world).await;
     assert_eq!(
         reported_time(world, "dusk"),
-        begin + TimeDelta::minutes(minutes)
+        begin + SignedDuration::from_mins(minutes)
     );
 }
 
@@ -109,7 +109,7 @@ async fn dawn_is_end(world: &mut SessionRunnerWorld) {
 #[then("the night schedule's dawn should be in the future")]
 fn dawn_ahead(world: &mut SessionRunnerWorld) {
     let dawn = reported_time(world, "dawn");
-    assert!(dawn > Utc::now(), "dawn {dawn} has passed");
+    assert!(dawn > Timestamp::now(), "dawn {dawn} has passed");
 }
 
 #[then("night.json should name the night, dusk and dawn the schedule reports")]
@@ -160,17 +160,16 @@ const fn report(world: &SessionRunnerWorld) -> &Value {
         .expect("the night schedule's place was read")
 }
 
-fn reported_time(world: &SessionRunnerWorld, field: &str) -> DateTime<Utc> {
+fn reported_time(world: &SessionRunnerWorld, field: &str) -> Timestamp {
     let text = report(world)[field]
         .as_str()
         .unwrap_or_else(|| panic!("{field} is not a time: {}", report(world)));
-    DateTime::parse_from_rfc3339(text)
+    text.parse()
         .unwrap_or_else(|e| panic!("{field} `{text}` does not parse: {e}"))
-        .with_timezone(&Utc)
 }
 
 /// The reported night's civil twilight, as rp answers it.
-async fn civil_twilight(world: &SessionRunnerWorld) -> (DateTime<Utc>, DateTime<Utc>) {
+async fn civil_twilight(world: &SessionRunnerWorld) -> (Timestamp, Timestamp) {
     let night = report(world)["night"].clone();
     let mcp = McpTestClient::connect(&format!("{}/mcp", world.rp_url()))
         .await
@@ -179,10 +178,12 @@ async fn civil_twilight(world: &SessionRunnerWorld) -> (DateTime<Utc>, DateTime<
         .call_tool("get_twilight", json!({ "date": night, "kind": "civil" }))
         .await
         .expect("get_twilight answers");
-    let end = |key: &str| {
-        DateTime::parse_from_rfc3339(answer[key].as_str().expect("a civil end at this site"))
+    let end = |key: &str| -> Timestamp {
+        answer[key]
+            .as_str()
+            .expect("a civil end at this site")
+            .parse()
             .expect("a civil end parses")
-            .with_timezone(&Utc)
     };
     (end("begin_utc"), end("end_utc"))
 }
@@ -223,12 +224,12 @@ async fn power_box_feeding_camera_off(world: &mut SessionRunnerWorld, output: St
 
 #[given("rp is running at an observing site whose dawn has passed")]
 async fn rp_at_morning_site(world: &mut SessionRunnerWorld) {
-    rp_at_observing_site(world, &ComputedSky::morning_at(Utc::now())).await;
+    rp_at_observing_site(world, &ComputedSky::morning_at(Timestamp::now())).await;
 }
 
 #[given("rp is running at an observing site whose dusk has passed")]
 async fn rp_at_night_site(world: &mut SessionRunnerWorld) {
-    rp_at_observing_site(world, &ComputedSky::night_at(Utc::now())).await;
+    rp_at_observing_site(world, &ComputedSky::night_at(Timestamp::now())).await;
 }
 
 /// rp at `sky`'s site, with the simulated mount moved there.
@@ -262,7 +263,7 @@ async fn run_left_by_previous_process(world: &mut SessionRunnerWorld, workflow: 
         "session_id": session_id,
         "workflow": workflow,
         "params": {},
-        "started_at": Utc::now(),
+        "started_at": Timestamp::now(),
     });
     std::fs::write(
         state_dir.path().join(format!("{session_id}.run.json")),
@@ -487,8 +488,8 @@ async fn on_night_ahead(world: &mut SessionRunnerWorld, phase: String) {
         let report = get_night(world).await;
         let dusk_ahead = report["dusk"]
             .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .is_some_and(|t| t.with_timezone(&Utc) > Utc::now());
+            .and_then(|t| t.parse::<Timestamp>().ok())
+            .is_some_and(|t| t > Timestamp::now());
         if report["phase"] == json!(phase) && dusk_ahead {
             assert_eq!(report["outputs_left_on"], json!([]), "{report}");
             return;

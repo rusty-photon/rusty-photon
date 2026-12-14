@@ -180,6 +180,8 @@ pub fn check(config: &Config) -> Result<()> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     fn write_config(dir: &tempfile::TempDir, body: &str) -> PathBuf {
@@ -219,7 +221,7 @@ mod tests {
                  "night": { "dusk_offset": "-30m", "warmup_timeout": "1h" } }"#,
         );
         let night = load_config(&path).unwrap().night.unwrap();
-        assert_eq!(night.dusk_offset.0, chrono::TimeDelta::minutes(-30));
+        assert_eq!(night.dusk_offset.0, SignedDuration::from_mins(-30));
         assert_eq!(night.warmup_timeout, Duration::from_hours(1));
     }
 

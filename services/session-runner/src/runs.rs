@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -102,8 +102,8 @@ pub struct RunRecord {
     pub paused_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused_detail: Option<String>,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
     /// The completion payload once the run has ended.
     pub outcome: Option<Value>,
     #[serde(skip)]
@@ -158,7 +158,7 @@ impl RunRegistry {
         run_id: &str,
         session_id: &str,
         workflow: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<CancellationToken, SlotTaken> {
         self.reserve(run_id, session_id, workflow, started_at, false)
     }
@@ -175,7 +175,7 @@ impl RunRegistry {
         run_id: &str,
         session_id: &str,
         workflow: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<CancellationToken, SlotTaken> {
         self.reserve(run_id, session_id, workflow, started_at, true)
     }
@@ -185,7 +185,7 @@ impl RunRegistry {
         run_id: &str,
         session_id: &str,
         workflow: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         from_night: bool,
     ) -> Result<CancellationToken, SlotTaken> {
         let mut runs = self.lock();
@@ -282,7 +282,7 @@ impl RunRegistry {
         });
     }
 
-    pub fn mark_ended(&self, run_id: &str, state: RunState, outcome: Value, at: DateTime<Utc>) {
+    pub fn mark_ended(&self, run_id: &str, state: RunState, outcome: Value, at: Timestamp) {
         self.update(run_id, |r| {
             r.state = state;
             r.paused_reason = None;
@@ -351,7 +351,7 @@ pub struct RunManifest {
     /// The raw `params` object of the request — re-bound (and
     /// re-validated) on every resume.
     pub params: Value,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// The id of the run's own train lease, written before its acquire
     /// is sent (design § The run's lease). A run of the night's has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,11 +457,11 @@ pub fn mint_run_id() -> String {
 /// A fresh session id: the UTC start time plus a short suffix, so two
 /// runs started in the same second cannot share a blackboard.
 #[must_use]
-pub fn mint_session_id(now: DateTime<Utc>) -> String {
+pub fn mint_session_id(now: Timestamp) -> String {
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     format!(
         "session-{}-{}",
-        now.format("%Y%m%d-%H%M%S"),
+        now.strftime("%Y%m%d-%H%M%S"),
         suffix.get(..4).unwrap_or("0000")
     )
 }
@@ -632,7 +632,7 @@ pub async fn start_run(
         return Err(invalid("catalog validation failed", issues));
     }
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let run_id = mint_run_id();
     let reserved = if from_night {
         state
@@ -660,7 +660,7 @@ pub async fn start_run(
             &run_id,
             RunState::Failed,
             completion_result(&manifest.workflow, "failed", Some(&message), None),
-            Utc::now(),
+            Timestamp::now(),
         );
         return Err(StartRefused::NotRecorded { message, run_id });
     }
@@ -683,7 +683,7 @@ pub async fn start_run(
                     &run_id,
                     RunState::Failed,
                     completion_result(&manifest.workflow, "failed", Some(&message), None),
-                    Utc::now(),
+                    Timestamp::now(),
                 );
                 return Err(refused);
             }
@@ -1470,7 +1470,7 @@ async fn end(state: &AppState, manifest: &RunManifest, run_state: RunState, outc
     .await;
     state
         .runs
-        .mark_ended(&manifest.run_id, run_state, outcome, Utc::now());
+        .mark_ended(&manifest.run_id, run_state, outcome, Timestamp::now());
 }
 
 /// Self-resume on startup (design § Runs): every manifest in `state_dir`
@@ -1508,12 +1508,14 @@ pub async fn resume_on_start(state: Arc<AppState>) {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
     fn the_registry_admits_one_active_run_at_a_time() {
         let registry = RunRegistry::default();
-        let now = Utc::now();
+        let now = Timestamp::now();
         registry.start("run-1", "s-1", "flats", now).unwrap();
         assert_eq!(
             registry.start("run-2", "s-2", "flats", now).unwrap_err(),
@@ -1535,7 +1537,7 @@ mod tests {
     #[test]
     fn the_night_holds_the_slot_only_while_no_run_is_active() {
         let registry = RunRegistry::default();
-        let now = Utc::now();
+        let now = Timestamp::now();
         assert!(registry.hold_for_night());
         assert!(registry.held_for_night());
         assert_eq!(
@@ -1552,7 +1554,7 @@ mod tests {
     #[test]
     fn the_night_hands_its_hold_to_the_run_it_starts() {
         let registry = RunRegistry::default();
-        let now = Utc::now();
+        let now = Timestamp::now();
         assert!(registry.hold_for_night());
         assert_eq!(
             registry.start("run-1", "s-1", "flats", now).unwrap_err(),
@@ -1577,7 +1579,7 @@ mod tests {
     fn a_pause_and_a_resume_are_reported_on_the_record() {
         let registry = RunRegistry::default();
         registry
-            .start("run-1", "s-1", "deep-sky", Utc::now())
+            .start("run-1", "s-1", "deep-sky", Timestamp::now())
             .unwrap();
         registry.mark_paused("run-1", "rp_outage", "connection refused");
         let record = registry.get("run-1").unwrap();
@@ -1597,11 +1599,13 @@ mod tests {
     #[test]
     fn stopping_fires_the_token_once_and_refuses_ended_runs() {
         let registry = RunRegistry::default();
-        let token = registry.start("run-1", "s-1", "flats", Utc::now()).unwrap();
+        let token = registry
+            .start("run-1", "s-1", "flats", Timestamp::now())
+            .unwrap();
         assert_eq!(registry.stop("run-9").unwrap_err(), StopError::NotFound);
         registry.stop("run-1").unwrap();
         assert!(token.is_cancelled());
-        registry.mark_ended("run-1", RunState::Stopped, json!({}), Utc::now());
+        registry.mark_ended("run-1", RunState::Stopped, json!({}), Timestamp::now());
         assert_eq!(
             registry.stop("run-1").unwrap_err(),
             StopError::AlreadyEnded(RunState::Stopped)
@@ -1616,7 +1620,7 @@ mod tests {
             session_id: "s-a".into(),
             workflow: "flats".into(),
             params: json!({ "camera_id": "main-cam" }),
-            started_at: Utc::now() - chrono::Duration::minutes(5),
+            started_at: Timestamp::now() - SignedDuration::from_mins(5),
             lease_id: None,
             night: false,
         };
@@ -1625,7 +1629,7 @@ mod tests {
             session_id: "s-b".into(),
             workflow: "deep_sky".into(),
             params: json!({}),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             lease_id: None,
             night: false,
         };
@@ -1647,13 +1651,46 @@ mod tests {
         );
     }
 
+    /// A rig's manifest carries its start to the microsecond, as its
+    /// writer had it, and resumes at the instant it names.
+    #[test]
+    fn a_manifest_with_a_fractional_start_reads_as_written() {
+        let manifest: RunManifest = serde_json::from_str(
+            r#"{
+  "run_id": "run-1",
+  "session_id": "sess-1",
+  "workflow": "deep_sky",
+  "params": {
+    "target": "M31"
+  },
+  "started_at": "2026-11-24T00:30:15.500001Z",
+  "night": true
+}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.started_at,
+            crate::test_time::utc(2026, 11, 24, 0, 30, 15) + SignedDuration::from_micros(500_001)
+        );
+        assert!(manifest.night);
+        assert_eq!(
+            serde_json::to_value(&manifest).unwrap()["started_at"],
+            "2026-11-24T00:30:15.500001Z"
+        );
+    }
+
     #[test]
     fn minted_ids_are_distinct_and_path_safe() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let a = mint_session_id(now);
         let b = mint_session_id(now);
         assert_ne!(a, b);
         assert!(a.starts_with("session-"), "{a}");
+        // The UTC start, to the second, names the blackboard file.
+        let at = "2026-11-24T00:30:15.9-06:00".parse().unwrap();
+        let named = mint_session_id(at);
+        assert!(named.starts_with("session-20261124-063015-"), "{named}");
+        assert_eq!(named.len(), "session-20261124-063015-0000".len(), "{named}");
         assert!(valid_session_id(&a));
         assert!(mint_run_id().starts_with("run-"));
         assert_ne!(mint_run_id(), mint_run_id());
@@ -1685,7 +1722,7 @@ mod tests {
             session_id: "s-1".into(),
             workflow: "flats".into(),
             params: json!({}),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             lease_id: None,
             night: false,
         };
@@ -1697,7 +1734,7 @@ mod tests {
         .unwrap();
         state
             .runs
-            .start("run-1", "s-1", "flats", Utc::now())
+            .start("run-1", "s-1", "flats", Timestamp::now())
             .unwrap();
 
         end_stopped(&state, &manifest, None).await;

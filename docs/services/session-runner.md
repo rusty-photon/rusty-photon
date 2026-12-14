@@ -638,12 +638,15 @@ offending namespace root within the expression.
   `humantime(n)` requires a non-negative in-range number;
   `seconds_until(s)` requires an RFC 3339 string and is measured against
   the engine clock injected into the evaluation context (never the wall
-  clock directly), so evaluation stays deterministic and testable.
+  clock directly), so evaluation stays deterministic and testable. It
+  also reads the ISO 8601 forms jiff's parser takes beyond RFC 3339
+  (seconds left off, an hour-only offset, a `[zone]` annotation, the
+  basic `20260703T040500Z`), each as the instant it names.
 
 The implementation (`src/expr/`) is a **hand-rolled lexer + Pratt parser
 with a hand-written evaluator** — the parser is dependency-free; the
 evaluator sits on the workspace's `serde_json` (values), `humantime`
-(`seconds`/`humantime`), and `chrono` (`seconds_until`). A parser crate
+(`seconds`/`humantime`), and `jiff` (`seconds_until`). A parser crate
 does not replace it: the `cel` crate's parser (0.14) collapses a run of
 identical unary operators into one (`- -x` → `-x`, a silent sign flip)
 and its AST has no parenthesis nodes, so the non-chaining comparison

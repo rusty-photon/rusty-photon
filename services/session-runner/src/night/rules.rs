@@ -11,9 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::state::OutputRef;
+use jiff::SignedDuration;
 
 /// When the rules run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,9 +80,9 @@ pub struct Readings {
 #[derive(Clone, Debug)]
 pub struct Context<'a> {
     pub when: When,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     /// When dawn called `start_warmup`.
-    pub warmup_started_at: Option<DateTime<Utc>>,
+    pub warmup_started_at: Option<Timestamp>,
     pub warmup_timeout: Duration,
     /// The daily outputs that did not read on before dusk's first
     /// `power_up`; a wedge retry treats them as powered up this dusk.
@@ -136,9 +137,9 @@ fn camera_hold(camera: &str, reading: Option<&CameraReading>, ctx: &Context<'_>)
             // warm once it is up; at a wedge retry no warm-up has run.
             let warmed = ctx.when != When::WedgeRetry
                 && ctx.warmup_started_at.is_some_and(|started| {
-                    chrono::TimeDelta::from_std(ctx.warmup_timeout)
+                    SignedDuration::try_from(ctx.warmup_timeout)
                         .ok()
-                        .and_then(|timeout| started.checked_add_signed(timeout))
+                        .and_then(|timeout| started.checked_add(timeout).ok())
                         .is_some_and(|up| ctx.now >= up)
                 });
             (!warmed).then(|| format!("{camera} cannot be read"))
@@ -178,7 +179,6 @@ fn cover_hold(calibrator: &str, reading: Option<&CoverReading>) -> Option<String
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn output(name: &str, devices: &[(&str, &str)]) -> MappedOutput {
         MappedOutput {
@@ -196,8 +196,8 @@ mod tests {
         }
     }
 
-    fn dawn_time() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap()
+    fn dawn_time() -> Timestamp {
+        crate::test_time::utc(2026, 11, 24, 14, 31, 0)
     }
 
     fn ctx(when: When, off_before_dusk: &BTreeSet<OutputRef>) -> Context<'_> {
@@ -269,13 +269,13 @@ mod tests {
         let out = output("Quad", &[("main-cam", "camera")]);
         let readings = cameras(&[("main-cam", CameraReading::Unreadable)]);
         let mut early = ctx(When::AfterDawn, NONE);
-        early.now = dawn_time() + chrono::TimeDelta::minutes(44);
+        early.now = dawn_time() + SignedDuration::from_mins(44);
         assert_eq!(
             hold_reason(&out, &readings, &early).as_deref(),
             Some("main-cam cannot be read")
         );
         let mut late = ctx(When::AfterDawn, NONE);
-        late.now = dawn_time() + chrono::TimeDelta::minutes(45);
+        late.now = dawn_time() + SignedDuration::from_mins(45);
         assert_eq!(hold_reason(&out, &readings, &late), None);
     }
 
@@ -294,7 +294,7 @@ mod tests {
         let readings = cameras(&[("main-cam", CameraReading::Unreadable)]);
         let mut no_warmup = ctx(When::Dawn, NONE);
         no_warmup.warmup_started_at = None;
-        no_warmup.now = dawn_time() + chrono::TimeDelta::hours(3);
+        no_warmup.now = dawn_time() + SignedDuration::from_hours(3);
         assert!(hold_reason(&out, &readings, &no_warmup).is_some());
     }
 
@@ -434,7 +434,7 @@ mod tests {
         let out = output("Quad", &[("guide-cam", "camera")]);
         let readings = cameras(&[("guide-cam", CameraReading::Unreadable)]);
         let mut retry = ctx(When::WedgeRetry, NONE);
-        retry.now = dawn_time() + chrono::TimeDelta::hours(5);
+        retry.now = dawn_time() + SignedDuration::from_hours(5);
         assert_eq!(
             hold_reason(&out, &readings, &retry).as_deref(),
             Some("guide-cam cannot be read")

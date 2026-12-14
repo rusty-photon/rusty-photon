@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::blackboard::Blackboard;
 use crate::document::{bind_parameters, Document};
+use jiff::SignedDuration;
 
 // --- test doubles ---------------------------------------------------------
 
@@ -89,14 +90,14 @@ impl ToolClient for MockTools {
 /// A deterministic clock: `sleep` advances `now` instantly and records the
 /// requested duration.
 struct MockClock {
-    now: Mutex<DateTime<Utc>>,
+    now: Mutex<Timestamp>,
     sleeps: Mutex<Vec<Duration>>,
 }
 
 impl MockClock {
     fn new() -> Self {
         Self {
-            now: Mutex::new(Utc.with_ymd_and_hms(2026, 7, 1, 22, 0, 0).unwrap()),
+            now: Mutex::new(crate::test_time::utc(2026, 7, 1, 22, 0, 0)),
             sleeps: Mutex::new(Vec::new()),
         }
     }
@@ -107,7 +108,7 @@ impl MockClock {
 
     /// What `sleep` does, from code that cannot await.
     fn advance(&self, duration: Duration) {
-        let delta = chrono::Duration::from_std(duration).unwrap();
+        let delta = SignedDuration::try_from(duration).unwrap();
         {
             let mut now = self.now.lock().unwrap();
             *now += delta;
@@ -117,7 +118,7 @@ impl MockClock {
 }
 
 impl Clock for MockClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.now.lock().unwrap()
     }
 
@@ -881,26 +882,26 @@ async fn test_wait_until_timeout_raises_after_a_final_check() {
 /// A clock whose wall time leaps an hour forward across every sleep — the
 /// NTP-step scenario a wall-clock-based timeout would misread.
 struct SteppingClock {
-    now: Mutex<DateTime<Utc>>,
+    now: Mutex<Timestamp>,
     sleeps: Mutex<Vec<Duration>>,
 }
 
 impl SteppingClock {
     fn new() -> Self {
         Self {
-            now: Mutex::new(Utc.with_ymd_and_hms(2026, 7, 1, 22, 0, 0).unwrap()),
+            now: Mutex::new(crate::test_time::utc(2026, 7, 1, 22, 0, 0)),
             sleeps: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl Clock for SteppingClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.now.lock().unwrap()
     }
 
     async fn sleep(&self, duration: Duration) {
-        let step = chrono::Duration::from_std(duration).unwrap() + chrono::Duration::hours(1);
+        let step = SignedDuration::try_from(duration).unwrap() + SignedDuration::from_hours(1);
         {
             let mut now = self.now.lock().unwrap();
             *now += step;
@@ -1220,8 +1221,8 @@ async fn test_blackboard_reflects_every_completed_set_at_a_pause() {
 struct FrozenClock;
 
 impl Clock for FrozenClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 7, 1, 22, 0, 0).unwrap()
+    fn now(&self) -> Timestamp {
+        crate::test_time::utc(2026, 7, 1, 22, 0, 0)
     }
 
     async fn sleep(&self, _duration: Duration) {
@@ -4550,7 +4551,7 @@ async fn test_golden_deep_sky_watch_triggers_stay_silent_without_guide() {
 struct SharedClock(std::sync::Arc<MockClock>);
 
 impl Clock for SharedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         self.0.now()
     }
 

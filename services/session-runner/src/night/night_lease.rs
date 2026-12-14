@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
 use serde_json::json;
 use tracing::{debug, info, warn};
 
@@ -17,6 +17,7 @@ use super::schedule::{until, RunSlot, Schedule};
 use super::state::NightState;
 use crate::engine::{Clock, ToolCallError, ToolClient};
 use crate::lease::{self, HeldLease, LeaseTerms, Renewed, Unheld};
+use jiff::civil::Date;
 
 /// How often an acquire `rp` refused is tried again.
 pub(super) const ACQUIRE_RETRY: Duration = Duration::from_mins(1);
@@ -28,7 +29,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// holds it, and is released otherwise. Whether the night goes on:
     /// `true` once the lease is held, or on a rig with no train or a
     /// schedule that holds no lease; `false` at `deadline`.
-    pub(super) async fn take_lease(&mut self, night: NaiveDate, deadline: DateTime<Utc>) -> bool {
+    pub(super) async fn take_lease(&mut self, night: Date, deadline: Timestamp) -> bool {
         let Some(held) = self.lease else {
             return true;
         };
@@ -63,8 +64,8 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     async fn try_lease(
         &mut self,
         held: &HeldLease,
-        night: NaiveDate,
-        deadline: DateTime<Utc>,
+        night: Date,
+        deadline: Timestamp,
     ) -> Result<(), String> {
         if held.id().is_some() {
             match held.renew(self.rp).await {
@@ -95,7 +96,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// again with a fresh id once it has ended, or take it as dusk does
     /// when there is none. Whether the night goes on: `false` once the
     /// lease ended for good, or at `deadline` without it.
-    pub(super) async fn hold_lease(&mut self, night: NaiveDate, deadline: DateTime<Utc>) -> bool {
+    pub(super) async fn hold_lease(&mut self, night: Date, deadline: Timestamp) -> bool {
         let Some(held) = self.lease else {
             return true;
         };
@@ -155,7 +156,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// ended, waiting while another workflow holds a train, until
     /// `deadline`. The end goes on at `deadline` either way: its warm-up,
     /// park and cover closing pass every lease.
-    pub(super) async fn lease_for_end(&mut self, night: NaiveDate, deadline: DateTime<Utc>) {
+    pub(super) async fn lease_for_end(&mut self, night: Date, deadline: Timestamp) {
         let Some(held) = self.lease else {
             return;
         };
@@ -184,6 +185,8 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::atomic::Ordering;
+
+    use jiff::SignedDuration;
 
     use serde_json::json;
 
@@ -234,7 +237,7 @@ mod tests {
                 .map(|a| a["lease_id"].as_str().unwrap().to_owned())
                 .collect();
         assert_eq!(ids.len(), 3, "each attempt under a fresh id");
-        assert_eq!(h.clock.now(), at(24, 1) + chrono::TimeDelta::minutes(2));
+        assert_eq!(h.clock.now(), at(24, 1) + SignedDuration::from_mins(2));
     }
 
     #[tokio::test]

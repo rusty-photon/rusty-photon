@@ -150,7 +150,7 @@ fn night_target_args(
 }
 
 fn push_one_night_target(world: &mut SessionRunnerWorld, goals: Vec<serde_json::Value>) {
-    let sky = ComputedSky::night_at(chrono::Utc::now());
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
     // Half an hour past transit: ≈ 82.5° altitude and sinking, next
     // meridian crossing ≈ 23.5 sidereal hours away — no flip pressure,
     // viable for hours against the planner-wide 20° floor.
@@ -167,7 +167,7 @@ fn push_one_night_target(world: &mut SessionRunnerWorld, goals: Vec<serde_json::
             seconds east of the meridian"
 )]
 async fn night_sky_with_target_before_meridian(world: &mut SessionRunnerWorld, seconds: u32) {
-    let sky = ComputedSky::night_at(chrono::Utc::now());
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
     // Just east of the meridian, near the zenith of the equatorial
     // site: the acquisition lands on pier West, and the target crosses
     // the meridian `seconds` from now, while the run images it.
@@ -209,7 +209,7 @@ async fn simulated_mount_reports_pier_east(_world: &mut SessionRunnerWorld) {
             targets sinks below its floor after {int} seconds"
 )]
 async fn night_sky_with_sinking_target(world: &mut SessionRunnerWorld, seconds: i64) {
-    let sky = ComputedSky::night_at(chrono::Utc::now());
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
     // Both targets descend in the west near 45° altitude, 0.05 h of
     // hour angle (0.75° of sky) apart so the switch slew is quick. They
     // fall inside the transit tie band, so the planner breaks the tie by
@@ -240,7 +240,7 @@ async fn night_sky_with_sinking_target(world: &mut SessionRunnerWorld, seconds: 
      its floor"
 )]
 async fn morning_sky_with_one_unviable_target(world: &mut SessionRunnerWorld) {
-    let sky = ComputedSky::morning_at(chrono::Utc::now());
+    let sky = ComputedSky::morning_at(jiff::Timestamp::now());
     // High in the sky (so the mount can sync onto it) but pinned below
     // its own floor: no altitude reaches 90°, so the planner never
     // recommends it and must fall through to the sky gating — a bright

@@ -12,7 +12,7 @@ use std::future::Future;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
@@ -73,7 +73,7 @@ pub trait ToolClient {
 /// backoff), and "how long did that take" (the monotonic reading that
 /// measures `wait` timeout budgets).
 pub trait Clock {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
     /// A monotonic reading for measuring elapsed waits. Only differences
     /// are meaningful; the reference point is arbitrary but fixed for the
@@ -82,14 +82,14 @@ pub trait Clock {
     fn monotonic(&self) -> Duration;
 }
 
-/// The production clock: `chrono::Utc::now` + `tokio::time::sleep` +
+/// The production clock: `jiff::Timestamp::now` + `tokio::time::sleep` +
 /// `std::time::Instant` against a process-lifetime epoch.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     async fn sleep(&self, duration: Duration) {

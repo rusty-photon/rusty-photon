@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Map, Value};
 
 use super::config::{NightConfig, NightRun};
@@ -23,13 +23,22 @@ use super::{NightStatus, Signals};
 use crate::engine::{Clock, ToolCallError, ToolClient};
 use crate::lease::{HeldLease, LeaseTerms};
 use crate::runs::{SlotTaken, StartRefused};
+use crate::test_time::utc;
+use jiff::civil::Date;
 
-pub fn date(day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 11, day).unwrap()
+pub fn date(day: u32) -> Date {
+    jiff::civil::date(2026, 11, i8::try_from(day).unwrap())
 }
 
-pub fn at(day: u32, hour: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap()
+pub fn at(day: u32, hour: u32) -> Timestamp {
+    utc(
+        2026,
+        11,
+        i8::try_from(day).unwrap(),
+        i8::try_from(hour).unwrap(),
+        0,
+        0,
+    )
 }
 
 /// Civil darkness from 01:28 to 14:31 UTC after the night's date, as at
@@ -47,25 +56,24 @@ pub fn dark(day: u32) -> Value {
 pub fn done_up_to(night: u32) -> NightState {
     NightState::ahead(
         date(night),
-        Utc.with_ymd_and_hms(2026, 11, night + 1, 0, 58, 0).unwrap(),
-        Utc.with_ymd_and_hms(2026, 11, night + 1, 14, 31, 0)
-            .unwrap(),
+        utc(2026, 11, i8::try_from(night + 1).unwrap(), 0, 58, 0),
+        utc(2026, 11, i8::try_from(night + 1).unwrap(), 14, 31, 0),
     )
 }
 
 /// A clock whose `sleep` moves `now` on at once.
 pub struct TestClock {
-    now: Mutex<DateTime<Utc>>,
+    now: Mutex<Timestamp>,
 }
 
 impl Clock for TestClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         *self.now.lock().unwrap()
     }
 
     async fn sleep(&self, duration: Duration) {
         let mut now = self.now.lock().unwrap();
-        *now += TimeDelta::from_std(duration).unwrap();
+        *now += duration;
     }
 
     fn monotonic(&self) -> Duration {
@@ -212,7 +220,7 @@ impl Rig {
 
 /// `rp` as the schedule sees it.
 pub struct FakeRp {
-    pub nights: BTreeMap<NaiveDate, Value>,
+    pub nights: BTreeMap<Date, Value>,
     pub rig: Mutex<Rig>,
     pub calls: Mutex<Vec<(String, Value)>>,
 }
@@ -293,7 +301,7 @@ impl FakeRp {
             }
             "get_twilight" => {
                 drop(rig);
-                let night: NaiveDate = args["date"].as_str().unwrap().parse().unwrap();
+                let night: Date = args["date"].as_str().unwrap().parse().unwrap();
                 self.nights
                     .get(&night)
                     .cloned()
@@ -646,7 +654,7 @@ pub struct Harness {
 impl Harness {
     /// The default rig at `now`, with civil darkness every night from the
     /// 18th to the 30th, a `-30m` dusk offset and one configured run.
-    pub fn new(now: DateTime<Utc>) -> Self {
+    pub fn new(now: Timestamp) -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
             rp: FakeRp {
@@ -685,7 +693,7 @@ impl Harness {
 
     /// The day after night 23, rig in its daytime state, with runs of
     /// `workflows` configured.
-    pub fn with_runs(now: DateTime<Utc>, workflows: &[&str]) -> Self {
+    pub fn with_runs(now: Timestamp, workflows: &[&str]) -> Self {
         let mut h = Self::new(now);
         h.rp.rig = Mutex::new(Rig::daytime());
         h.night.runs = workflows
