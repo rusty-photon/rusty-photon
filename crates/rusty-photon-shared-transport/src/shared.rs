@@ -1922,13 +1922,17 @@ impl<C: Codec> SharedTransport<C> {
     /// device that owns the session, and the driver's serve future
     /// drops all three before this is called.
     ///
-    /// Sends nothing and closes nothing in `LazyAcquire` mode, where it
-    /// only retires the transport, as it does in either mode: a later
+    /// In either mode it retires the transport: a later
     /// [`start_at_connect`](Self::start_at_connect) refuses, so a
-    /// connect's start that comes after the shutdown opens nothing.
-    /// After a `shutdown()` the slot is empty and `acquire` refuses; a
-    /// fresh [`start`](Self::start) cold-starts the transport and lifts
-    /// the retirement.
+    /// connect's start that comes after the shutdown opens nothing. A
+    /// [`start`](Self::start) that publishes lifts the retirement.
+    ///
+    /// After the shutdown of a `ServiceLifetime` transport the slot is
+    /// empty and `acquire` refuses; a fresh [`start`](Self::start)
+    /// cold-starts it. In `LazyAcquire` mode it sends nothing and closes
+    /// nothing: a conduit a client opened lazily stays open for the
+    /// sessions that hold it, and `acquire` still opens one on a 0→1,
+    /// as it did before the shutdown.
     ///
     /// # Errors
     ///
