@@ -10019,7 +10019,9 @@ Behavioral specifications for `rp`'s responsibilities:
   taken as, its focuser position included, and its measurement is
   recorded as its `image_analysis` section; a `measure` without
   `max_area` is refused before the exposure starts. The frames being
-  written counted by the progress and frame-number scans, a capture
+  written counted by the progress and frame-number scans, their
+  directories not yet on disk included, an image tool's read by path
+  waiting for a frame being written there, a capture
   waiting to answer for its camera's previous write, a failed write
   after a download answer, and a frame written while its camera
   measures another are unit tests (`persistence/writing.rs`,

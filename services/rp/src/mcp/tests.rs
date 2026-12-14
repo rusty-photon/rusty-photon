@@ -3007,6 +3007,53 @@ async fn a_frame_whose_write_ended_counts_once_toward_the_next_frame_number() {
 }
 
 #[tokio::test]
+async fn an_image_tool_reading_a_frame_being_written_by_path_waits_for_its_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = writing_handler(temp.path());
+    // A frame already on disk, copied into place when the write "ends".
+    let written = success_json(
+        handler
+            .capture_inner(plain_capture_params(), None, &Cancel::never())
+            .await
+            .unwrap(),
+    );
+    let source = std::path::PathBuf::from(written["image_path"].as_str().unwrap());
+    let path = temp.path().join("being-written.fits");
+    let writing = handler
+        .image_cache
+        .writing()
+        .begin("being-written", path.clone());
+    let read = {
+        let handler = handler.clone();
+        let path = path.to_string_lossy().into_owned();
+        tokio::spawn(async move {
+            handler
+                .measure_basic(Parameters(MeasureBasicParams {
+                    document_id: None,
+                    image_path: Some(path),
+                    threshold_sigma: 5.0,
+                    min_area: Some(5),
+                    max_area: Some(500),
+                }))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !read.is_finished(),
+        "the read did not wait for the frame's write"
+    );
+    std::fs::copy(&source, &path).unwrap();
+    drop(writing);
+    let result = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    success_json(result);
+}
+
+#[tokio::test]
 async fn a_failed_write_after_a_download_answer_is_reported_and_fails_the_next_capture() {
     // An existing file as the data directory: creating the frame inside
     // it fails on every OS.

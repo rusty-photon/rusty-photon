@@ -1760,6 +1760,12 @@ impl McpHandler {
         &self,
         path: &str,
     ) -> crate::error::Result<imaging::ImageStats> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         tokio::task::spawn_blocking(move || {
             let (mut pixels, _w, _h) = persistence::read_fits_pixels(&path_owned)?;
@@ -1805,6 +1811,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedParams,
     ) -> crate::error::Result<imaging::MeasureBasicResult> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let threshold = params.threshold_sigma;
         let min_a = params.min_area;
@@ -1843,6 +1855,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedClipParams,
     ) -> crate::error::Result<BackgroundOutcome> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let k = params.k;
         let max_iters = params.max_iters;
@@ -1885,6 +1903,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedDetectParams,
     ) -> crate::error::Result<DetectStarsOutcome> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let resolved = ResolvedDetectParams {
             threshold_sigma: params.threshold_sigma,
@@ -1928,6 +1952,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedMeasureStarsParams,
     ) -> crate::error::Result<imaging::MeasureStarsResult> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let params = params.clone();
         tokio::task::spawn_blocking(move || {
@@ -1972,6 +2002,12 @@ impl McpHandler {
         path: &str,
         params: &ResolvedDetectParams,
     ) -> crate::error::Result<imaging::SnrResult> {
+        // A frame being written to this path is read once it is on disk
+        // (rp.md § Capture Tool Details, Answering at download).
+        self.image_cache
+            .writing()
+            .wait_for_path(std::path::Path::new(path))
+            .await;
         let path_owned = path.to_string();
         let threshold = params.threshold_sigma;
         let min_a = params.min_area;

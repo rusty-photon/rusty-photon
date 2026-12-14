@@ -187,7 +187,15 @@ pub async fn scan_target(
         thresholds,
     };
     let mut buckets: HashMap<SubSpec, GoalProgress> = HashMap::new();
-    for dir in candidate_directories(data_directory, templates, target.slug.as_str()).await {
+    let mut dirs = candidate_directories(data_directory, templates, target.slug.as_str()).await;
+    // A frame being written may be the first into its directory, which
+    // its write creates: the scan walks that directory too.
+    for dir in writing_directories(data_directory, templates, target.slug.as_str(), writing) {
+        if !dirs.iter().any(|known| known.path == dir.path) {
+            dirs.push(dir);
+        }
+    }
+    for dir in dirs {
         scan.collect_frames(&dir.path, &dir.fields, writing, &mut buckets)
             .await;
     }
@@ -265,24 +273,69 @@ async fn candidate_directories(
 
     frontier
         .into_iter()
-        .filter_map(|(path, components)| {
-            let relative = components.join("/");
-            let Some(fields) = templates.directory.parse(&relative) else {
-                debug!(path = %path.display(), "progress scan: directory does not match directory_pattern");
-                return None;
-            };
-            // A directory whose target token names someone else is a
-            // different target's frames — skip without opening it.
-            if fields
-                .target
-                .as_ref()
-                .is_some_and(|parsed| parsed.as_str() != slug)
-            {
-                return None;
-            }
-            Some(CandidateDir { path, fields })
-        })
+        .filter_map(|(path, components)| candidate_dir(path, &components, templates, slug))
         .collect()
+}
+
+/// The directories of the frames being written whose path the directory
+/// template parses as this target's, whether or not their write has
+/// created them yet.
+fn writing_directories(
+    data_directory: &Path,
+    templates: &NamingTemplates,
+    slug: &str,
+    writing: &FramesBeingWritten,
+) -> Vec<CandidateDir> {
+    let depth = templates.directory.path_component_count();
+    let mut dirs: Vec<CandidateDir> = Vec::new();
+    for path in writing.paths() {
+        let Some(dir) = path.parent() else {
+            continue;
+        };
+        let Ok(relative) = dir.strip_prefix(data_directory) else {
+            continue;
+        };
+        let Some(components) = relative
+            .components()
+            .map(|component| component.as_os_str().to_str().map(String::from))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        if components.len() != depth || dirs.iter().any(|known| known.path == dir) {
+            continue;
+        }
+        if let Some(candidate) = candidate_dir(dir.to_path_buf(), &components, templates, slug) {
+            dirs.push(candidate);
+        }
+    }
+    dirs
+}
+
+/// A directory, given by its components below the data directory, when
+/// the directory template parses it as this target's (or as no target's
+/// in particular).
+fn candidate_dir(
+    path: PathBuf,
+    components: &[String],
+    templates: &NamingTemplates,
+    slug: &str,
+) -> Option<CandidateDir> {
+    let relative = components.join("/");
+    let Some(fields) = templates.directory.parse(&relative) else {
+        debug!(path = %path.display(), "progress scan: directory does not match directory_pattern");
+        return None;
+    };
+    // A directory whose target token names someone else is a different
+    // target's frames — skip without opening it.
+    if fields
+        .target
+        .as_ref()
+        .is_some_and(|parsed| parsed.as_str() != slug)
+    {
+        return None;
+    }
+    Some(CandidateDir { path, fields })
 }
 
 impl Scan<'_> {
@@ -631,6 +684,23 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         let writing = FramesBeingWritten::default();
         let _frame = writing.begin("a", path);
+        let progress = scan_target(
+            data.path(),
+            Some(&templates()),
+            &sample_target(),
+            GradingThresholds::default(),
+            &writing,
+        )
+        .await;
+        assert_eq!(progress, vec![GoalProgress { good: 1, total: 1 }]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_being_written_into_a_directory_its_write_has_not_created_counts() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("m31").join("Light");
+        let writing = FramesBeingWritten::default();
+        let _frame = writing.begin("b", dir.join("m31_L_1x1_0001_5m_bbbbbbbb.fits"));
         let progress = scan_target(
             data.path(),
             Some(&templates()),

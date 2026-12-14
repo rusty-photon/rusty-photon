@@ -126,6 +126,17 @@ impl FramesBeingWritten {
         }
     }
 
+    /// The paths of every frame being written.
+    #[must_use]
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|writing| writing.path.clone())
+            .collect()
+    }
+
     /// The paths of the frames being written into `dir`.
     #[must_use]
     pub fn paths_in(&self, dir: &Path) -> Vec<PathBuf> {
