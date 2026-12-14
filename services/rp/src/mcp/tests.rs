@@ -123,6 +123,11 @@ struct MockCamera {
     /// When set, `gain()` fails with a non-`NOT_IMPLEMENTED` error —
     /// a transport blip on a camera that does have the property.
     fail_gain: bool,
+    /// When set, every `gain()` after the first fails as `fail_gain`
+    /// does: a capture's read-back succeeds and its read once the frame
+    /// is ready does not.
+    fail_gain_after_first_read: bool,
+    gain_reads: std::sync::atomic::AtomicU32,
     /// What `set_gain` / `set_offset` last wrote, which `gain()` /
     /// `offset()` answer from then on. A camera whose `gain` or `offset`
     /// is `None` refuses the write with `NOT_IMPLEMENTED`, as it does
@@ -148,6 +153,11 @@ struct MockCamera {
     /// When set, `readout_mode()` keeps answering the configured mode
     /// after a write: a driver that does not take the mode.
     readout_mode_ignores_writes: bool,
+    /// When set, every `readout_mode()` after the first fails: a
+    /// capture's own read succeeds and its read once the frame is ready
+    /// does not.
+    fail_readout_mode_after_first_read: bool,
+    readout_mode_reads: std::sync::atomic::AtomicU32,
     /// When set, `set_readout_mode` switches the camera and then fails,
     /// as a driver whose switch fails part-way.
     readout_mode_switch_fails_part_way: bool,
@@ -472,7 +482,10 @@ impl ascom_alpaca::api::Camera for MockCamera {
     }
 
     async fn gain(&self) -> ascom_alpaca::ASCOMResult<i32> {
-        if self.fail_gain {
+        let earlier_reads = self
+            .gain_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_gain || (self.fail_gain_after_first_read && earlier_reads > 0) {
             return Err(ASCOMError::invalid_operation("device unreachable"));
         }
         let configured = self.gain.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
@@ -518,6 +531,12 @@ impl ascom_alpaca::api::Camera for MockCamera {
 
     async fn readout_mode(&self) -> ascom_alpaca::ASCOMResult<usize> {
         let configured = self.readout_mode.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
+        let earlier_reads = self
+            .readout_mode_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_readout_mode_after_first_read && earlier_reads > 0 {
+            return Err(ASCOMError::invalid_operation("device unreachable"));
+        }
         if self.readout_mode_ignores_writes {
             return Ok(configured);
         }
@@ -1480,6 +1499,7 @@ struct CachedCameraMeta {
     bayer_offset_x: Option<u8>,
     bayer_offset_y: Option<u8>,
     readout_modes: Option<&'static [&'static str]>,
+    facts_readout_mode: Option<usize>,
     can_get_cooler_power: Option<bool>,
 }
 
@@ -1497,6 +1517,7 @@ impl Default for CachedCameraMeta {
             bayer_offset_x: None,
             bayer_offset_y: None,
             readout_modes: None,
+            facts_readout_mode: None,
             can_get_cooler_power: Some(false),
         }
     }
@@ -1559,6 +1580,7 @@ fn camera_registry_with_meta(
                     readout_modes: meta
                         .readout_modes
                         .map(|modes| modes.iter().map(ToString::to_string).collect()),
+                    facts_readout_mode: meta.facts_readout_mode,
                     can_get_cooler_power: meta.can_get_cooler_power,
                 },
             ),
@@ -10914,6 +10936,8 @@ async fn capture_in_mode(
         Arc::clone(cam) as Arc<dyn ascom_alpaca::api::Camera>,
         CachedCameraMeta {
             readout_modes: modes,
+            // Connect read the facts in the mode the camera starts in.
+            facts_readout_mode: cam.readout_mode,
             ..CachedCameraMeta::default()
         },
     ))
@@ -11184,6 +11208,85 @@ async fn a_switch_of_readout_mode_re_reads_the_sensor_the_mode_describes() {
         optics.pixel_size_x_um,
         Some(MOCK_CAMERA_PIXEL_SIZE_UM * 2.0)
     );
+}
+
+#[tokio::test]
+async fn a_camera_another_client_switched_has_its_sensor_re_read_with_nothing_written() {
+    // The camera is in mode 1, but the cached facts were read in mode 0.
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(1),
+        sensor_follows_readout_mode: true,
+        ..Default::default()
+    });
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>,
+        CachedCameraMeta {
+            readout_modes: Some(TWO_MODES),
+            facts_readout_mode: Some(0),
+            ..CachedCameraMeta::default()
+        },
+    ))
+    .with_trains(cam_trains(1000.0));
+    let doc = captured_document(
+        &handler,
+        capture_with_mode(&handler, Some(ReadoutModeRequest::Index(1))).await,
+    )
+    .await;
+
+    let half = MOCK_CAMERA_SENSOR_PX / 2;
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|w| w.starts_with("ReadoutMode")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert!(
+        cam.geometry_writes().contains(&format!("NumX={half}")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!(doc.optics.unwrap().sensor_width_px, Some(half));
+}
+
+#[tokio::test]
+async fn a_named_setting_whose_read_after_the_frame_fails_is_recorded_as_named() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        fail_gain_after_first_read: true,
+        ..Default::default()
+    });
+    let (handler, result) = capture_at_settings(&cam, Some(30), None).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert_eq!(doc.gain, Some(30));
+}
+
+#[tokio::test]
+async fn a_named_readout_mode_whose_read_after_the_frame_fails_is_recorded_as_named() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(1),
+        fail_readout_mode_after_first_read: true,
+        ..Default::default()
+    });
+    // The camera is in the mode and its facts were read in it, so the
+    // capture's one read is its check; the read once the frame is ready
+    // is the one that fails.
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>,
+        CachedCameraMeta {
+            readout_modes: Some(TWO_MODES),
+            facts_readout_mode: Some(1),
+            ..CachedCameraMeta::default()
+        },
+    ));
+    let doc = captured_document(
+        &handler,
+        capture_with_mode(&handler, Some(ReadoutModeRequest::Name("High Gain".into()))).await,
+    )
+    .await;
+    assert_eq!(doc.readout_mode, Some(1));
+    assert_eq!(doc.readout_mode_name.as_deref(), Some("High Gain"));
 }
 
 #[tokio::test]

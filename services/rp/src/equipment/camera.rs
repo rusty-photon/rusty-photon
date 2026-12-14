@@ -65,6 +65,9 @@ pub struct CameraInvariants {
     /// `ReadoutModes` — the names a capture's `ReadoutMode` index is
     /// looked up in for the sidecar's `readout_mode_name`.
     pub readout_modes: Option<Vec<String>>,
+    /// The `ReadoutMode` the facts a mode can change ([`ModeFacts`]) were
+    /// read in; `None` when that read failed or the driver has none.
+    pub facts_readout_mode: Option<usize>,
     /// `CanGetCoolerPower` — whether a capture reads `CoolerPower`. A
     /// driver that cannot report power may still answer that read, so
     /// `None` (the connect-time read failed) skips it as `false` does.
@@ -229,6 +232,7 @@ pub(super) async fn establish_camera(
         max_bin_x: None,
         max_bin_y: None,
         can_asymmetric_bin: None,
+        facts_readout_mode: None,
         sensor_type,
         bayer_offset_x,
         bayer_offset_y,
@@ -247,6 +251,8 @@ pub(super) async fn establish_camera(
 /// leaves its fact unknown, never describing a mode the camera has left.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ModeFacts {
+    /// The mode the facts below were read in.
+    readout_mode: Option<usize>,
     pixel_size_x_um: Option<f64>,
     pixel_size_y_um: Option<f64>,
     sensor_width_px: Option<u32>,
@@ -260,6 +266,7 @@ impl ModeFacts {
     /// Read the facts from `cam`, in the mode it is in now.
     pub(crate) async fn read(cam: &Arc<dyn Camera>, camera_id: &str) -> Self {
         Self {
+            readout_mode: optional_read(cam.readout_mode().await, camera_id, "readout_mode unavailable; a capture that names one re-reads the facts a mode can change"),
             pixel_size_x_um: optional_read(cam.pixel_size_x().await, camera_id, "pixel_size_x unavailable; captures will record no x pixel size, pixel scale or FOV width, nor XPIXSZ"),
             pixel_size_y_um: optional_read(cam.pixel_size_y().await, camera_id, "pixel_size_y unavailable; captures will record no y pixel size, pixel scale or FOV height, nor YPIXSZ"),
             sensor_width_px: optional_read(cam.camera_x_size().await, camera_id, "camera_x_size unavailable; captures will record no sensor width or FOV width"),
@@ -272,6 +279,7 @@ impl ModeFacts {
 
     /// Replace these facts in `invariants`.
     pub(crate) const fn apply_to(self, invariants: &mut CameraInvariants) {
+        invariants.facts_readout_mode = self.readout_mode;
         invariants.pixel_size_x_um = self.pixel_size_x_um;
         invariants.pixel_size_y_um = self.pixel_size_y_um;
         invariants.sensor_width_px = self.sensor_width_px;

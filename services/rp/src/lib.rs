@@ -161,6 +161,7 @@ impl ServerBuilder {
         if let Some(warning) = crate::config::progress_derivation_warning(&config.session) {
             tracing::warn!("{}", warning);
         }
+        warn_about_uncounted_goals(target_store.as_ref(), naming_templates.as_deref()).await;
 
         let guiding_config = config
             .equipment
@@ -534,6 +535,26 @@ fn build_site(config: &Config) -> Result<Option<rp_ephemeris::Site>> {
             Ok(site)
         })
         .transpose()
+}
+
+/// Warn about each stored goal naming a camera setting the file naming
+/// pattern cannot carry (rp.md § Goal camera settings). A store that
+/// cannot be listed is left to the tools that read it.
+async fn warn_about_uncounted_goals(
+    store: &dyn rp_targets::TargetStore,
+    templates: Option<&crate::config::naming_template::NamingTemplates>,
+) {
+    let targets = match store.list_targets().await {
+        Ok(targets) => targets,
+        Err(e) => {
+            debug!(error = %e, "could not list the target store to check its goals against the naming pattern");
+            return;
+        }
+    };
+    let settings = crate::config::naming_template::SettingTokens::of(templates);
+    for warning in settings.uncounted_goals(&targets) {
+        tracing::warn!("{}", warning);
+    }
 }
 
 /// Open the target store, at `target_store.db_path` or

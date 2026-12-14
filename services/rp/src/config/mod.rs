@@ -754,18 +754,6 @@ impl ToolProviderRegistration {
     }
 }
 
-/// A callback URL must be an `http://` or `https://` URL rp can actually
-/// POST to. Rejected at load for the same reason `server.advertised_url`
-/// is: a bad scheme or a non-URL is a permanent configuration fault, and
-/// left to first use it would only surface as a failed delivery in the
-/// middle of the night. Mirrors [`server::AdvertisedUrl`]'s rule rather
-/// than inventing a second one, plus one rule of its own — see the
-/// userinfo branch.
-///
-/// Returns the accepted URL so a caller that needs the string — the
-/// [`EventSubscription`] parse — takes it from the check rather than
-/// re-reading the `Value` and having to handle a "not a string" case
-/// this function has already ruled out.
 /// `target_store.default_goals` under the rules `add_target` applies to
 /// the goals it is given (rp.md § Goal camera settings): no two goals
 /// overlap, and a goal names only the camera settings
@@ -810,6 +798,18 @@ fn default_goal_errors(config: &Config) -> Vec<FieldError> {
     errors
 }
 
+/// A callback URL must be an `http://` or `https://` URL rp can actually
+/// POST to. Rejected at load for the same reason `server.advertised_url`
+/// is: a bad scheme or a non-URL is a permanent configuration fault, and
+/// left to first use it would only surface as a failed delivery in the
+/// middle of the night. Mirrors [`server::AdvertisedUrl`]'s rule rather
+/// than inventing a second one, plus one rule of its own — see the
+/// userinfo branch.
+///
+/// Returns the accepted URL so a caller that needs the string — the
+/// [`EventSubscription`] parse — takes it from the check rather than
+/// re-reading the `Value` and having to handle a "not a string" case
+/// this function has already ruled out.
 fn validate_callback_url(value: &Value) -> std::result::Result<&str, String> {
     let Some(url) = value.as_str() else {
         return Err(format!("must be a string, got {value}"));

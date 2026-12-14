@@ -441,7 +441,11 @@ sidecar is the record ([Ground rules](#ground-rules)).
   `LastExposureStartTime`'s included, has its own 3 s bound, so a slow
   property costs only its own field. Recorded as the driver reports them:
   for a driver in ASCOM's gain-index mode that is the index into its
-  `Gains` list, which still keeps frames at different gains apart.
+  `Gains` list, which still keeps frames at different gains apart. A
+  value the capture named was read back before the exposure
+  ([Capture Tool Details](#capture-tool-details)), so when its read
+  once the frame is ready fails, the value named is recorded; the same
+  holds for `readout_mode`.
 - `pointing` — where the mount was pointing: `ra_hours`/`dec_degrees`
   exactly as the mount reports them, in the mount's own equatorial
   system (often JNow; `rp` does not convert). Read once, right after
@@ -1926,7 +1930,10 @@ re-reads the facts a mode can change —
 `CameraXSize`, `CameraYSize`, `PixelSizeX`, `PixelSizeY`, `MaxBinX`,
 `MaxBinY` and `CanAsymmetricBin` — and replaces them in the session's
 cache, under the connect-time rule: a read that fails leaves its fact
-unknown, never describing the mode the camera has left. This capture's
+unknown, never describing the mode the camera has left. It re-reads
+them as well, with nothing written, for a camera already in the mode
+asked for whose cached facts were read in another mode: another client
+switched it. This capture's
 binning check, subframe and `optics` block, and every later capture's
 through the session, then describe the mode the camera is in. The
 session's next connect reads them all afresh.
@@ -2411,7 +2418,8 @@ settings](#goal-camera-settings)), `HighGainMode16BIT` for
 rig, and a name's spaces and punctuation cannot sit in a filename
 token. A value that is not known — the driver does not implement the
 property, its read failed, or the mode has no name in the camera's
-`ReadoutModes` — renders the literal `NA`. Unlike `{sensor_temp}`, a
+`ReadoutModes` — renders the literal `NA`; a setting the capture
+named is known from its read-back before the exposure. Unlike `{sensor_temp}`, a
 failed read does not fail the capture: a frame named `NA` counts only
 toward a goal that leaves that setting unset, so it is never counted
 toward a goal it may not have been taken for. These tokens are how a
@@ -8014,7 +8022,10 @@ a rig with no pattern — is refused when written (`add_target`,
 `set_goals` and `validate_plan` alike), and a
 `target_store.default_goals` entry naming one fails the config load:
 its frames could never be counted, so the planner would recommend it
-forever. Adding a token to the pattern renames every frame `capture`
+forever. A pattern edited after such goals were stored leaves them in
+the store, and `rp` warns at startup about each stored goal naming a
+setting the pattern cannot carry, naming the target and the token.
+Adding a token to the pattern renames every frame `capture`
 writes from then on, and frames named under the old pattern no longer
 parse, so they stop counting. An operator who adds one renames the
 earlier frames to the new pattern, or accepts that their goals' counts

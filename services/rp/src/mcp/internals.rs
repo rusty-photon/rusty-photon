@@ -778,6 +778,25 @@ struct CaptureConditions {
     max_adu: Option<u32>,
 }
 
+impl CaptureConditions {
+    /// A setting the capture named was read back before the exposure, so
+    /// it stands for a read once the frame is ready that failed (rp.md §
+    /// Core Fields, `gain`): a frame is never filed as `NA` for a value
+    /// the capture set and confirmed.
+    fn fill_named(&mut self, req: &CaptureRequest<'_>, readout_modes: Option<&[String]>) {
+        self.gain = self.gain.or(req.gain);
+        self.offset = self.offset.or(req.offset);
+        if self.readout_mode.is_none() {
+            self.readout_mode = req
+                .readout_mode
+                .as_ref()
+                .and_then(|requested| resolve_readout_mode(requested, readout_modes).ok())
+                .and_then(|index| u32::try_from(index).ok());
+            self.readout_mode_name = readout_mode_name(self.readout_mode, readout_modes);
+        }
+    }
+}
+
 /// What a capture knows about its frame once the image is downloaded:
 /// the inputs to its exposure document and FITS header.
 struct FrameRecord<'a> {
@@ -2099,23 +2118,6 @@ impl McpHandler {
         }
     }
 
-    /// Run the full capture pipeline against the named camera and return
-    /// `(image_path, document_id)`. Shared body of the `capture` MCP tool
-    /// and the `center_on_target` compound tool's per-iteration capture —
-    /// both want the same exposure / FITS-write / cache-insert / event
-    /// flow.
-    ///
-    /// When `progress` is `Some`, the poll loop emits
-    /// `notifications/progress` every [`PROGRESS_INTERVAL`] so a
-    /// watching client sees a long exposure (`duration` plus
-    /// `CAPTURE_READOUT_GRACE`) advance. `cancel` aborts the exposure
-    /// and ends the call (rp.md § In-Flight Tool Calls). The
-    /// emitted `progress` is the elapsed fraction of the total
-    /// `duration + CAPTURE_READOUT_GRACE` budget; the message reads
-    /// `"exposing"` until `duration` has passed and `"reading_out"`
-    /// after it.
-    /// `None` (unit tests, MCP clients that omitted `progressToken`)
-    /// makes the emission a no-op.
     /// A capture's first step once it holds its camera: the readout mode
     /// the call names, if any (rp.md § Capture Tool Details, *Readout
     /// mode*). It comes first since a mode can change the sensor the
@@ -2148,9 +2150,11 @@ impl McpHandler {
     /// return the invariants this capture runs with (rp.md § Capture
     /// Tool Details, *Readout mode*). A camera already in the mode is not
     /// written to. Once switched, the mode is read back, and the facts a
-    /// mode can change are re-read and replaced both in the returned
-    /// invariants and in the session's cache, so later captures —
-    /// those naming no mode included — describe the mode the camera is in.
+    /// mode can change are re-read — as they are for a camera already in
+    /// the mode whose facts were read in another — and replaced both in
+    /// the returned invariants and in the session's cache, so later
+    /// captures, those naming no mode included, describe the mode the
+    /// camera is in.
     async fn apply_readout_mode(
         &self,
         camera_id: &str,
@@ -2167,7 +2171,7 @@ impl McpHandler {
             .readout_mode()
             .await
             .map_err(|e| readout_mode_error("read the readout mode", &e))?;
-        if current == index {
+        if current == index && invariants.facts_readout_mode == Some(index) {
             debug!(
                 camera_id,
                 readout_mode = index,
@@ -2175,8 +2179,14 @@ impl McpHandler {
             );
             return Ok(invariants);
         }
-        let written = cam.set_readout_mode(index).await;
-        let read_back = cam.readout_mode().await;
+        // A camera already in the mode whose cached facts were read in
+        // another was switched by another client: its facts are re-read as
+        // after a switch, with nothing written.
+        let (written, read_back) = if current == index {
+            (Ok(()), Ok(current))
+        } else {
+            (cam.set_readout_mode(index).await, cam.readout_mode().await)
+        };
         // The facts are re-read whatever the write and the read-back say:
         // once a mode write is sent the camera may have left the mode they
         // describe, since a driver can fail a switch part-way (qhy-camera
@@ -2208,6 +2218,23 @@ impl McpHandler {
         Ok(invariants)
     }
 
+    /// Run the full capture pipeline against the named camera and return
+    /// `(image_path, document_id)`. Shared body of the `capture` MCP tool
+    /// and the `center_on_target` compound tool's per-iteration capture —
+    /// both want the same exposure / FITS-write / cache-insert / event
+    /// flow.
+    ///
+    /// When `progress` is `Some`, the poll loop emits
+    /// `notifications/progress` every [`PROGRESS_INTERVAL`] so a
+    /// watching client sees a long exposure (`duration` plus
+    /// `CAPTURE_READOUT_GRACE`) advance. `cancel` aborts the exposure
+    /// and ends the call (rp.md § In-Flight Tool Calls). The
+    /// emitted `progress` is the elapsed fraction of the total
+    /// `duration + CAPTURE_READOUT_GRACE` budget; the message reads
+    /// `"exposing"` until `duration` has passed and `"reading_out"`
+    /// after it.
+    /// `None` (unit tests, MCP clients that omitted `progressToken`)
+    /// makes the emission a no-op.
     pub(crate) async fn do_capture(
         &self,
         req: CaptureRequest<'_>,
@@ -2929,6 +2956,8 @@ impl McpHandler {
             self.capture_filter(req.camera_id, req.frame_type, deadline),
             self.read_rig_state(req.camera_id, start_reads.guiding, deadline),
         );
+        let mut conditions = conditions;
+        conditions.fill_named(req, invariants.readout_modes.as_deref());
         ReadyReads {
             mount: mount.unwrap_or_default(),
             conditions,

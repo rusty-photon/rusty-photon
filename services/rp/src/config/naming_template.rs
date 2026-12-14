@@ -706,6 +706,41 @@ impl SettingTokens {
         templates.map_or_else(Self::default, |templates| templates.file.setting_tokens())
     }
 
+    /// A line for each stored goal naming a camera setting whose token the
+    /// pattern lacks (rp.md § Goal camera settings). A pattern edited
+    /// after such goals were written leaves goals no frame can count
+    /// toward, so the planner would recommend them forever; `rp` warns
+    /// about each at startup.
+    #[must_use]
+    pub fn uncounted_goals(self, targets: &[rp_targets::Target]) -> Vec<String> {
+        targets
+            .iter()
+            .flat_map(|target| {
+                target
+                    .goals
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(index, goal)| {
+                        self.uncounted(
+                            goal.readout_mode.is_some(),
+                            goal.gain.is_some(),
+                            goal.offset.is_some(),
+                        )
+                        .map(move |(field, _)| {
+                            format!(
+                                "target {:?} goal {index} names {field}, but \
+                             session.file_naming_pattern carries no {{{field}}} token: no \
+                             frame can count toward the goal, so the planner recommends it \
+                             until it is changed. See docs/services/rp.md § Goal camera \
+                             settings.",
+                                target.slug.as_str()
+                            )
+                        })
+                    })
+            })
+            .collect()
+    }
+
     /// Of the settings a goal names, each whose token the pattern lacks:
     /// the goal field's name and the message a validator reports for it.
     pub fn uncounted(
@@ -1496,6 +1531,52 @@ mod tests {
             .unwrap()
             .setting_tokens();
         assert_eq!(none, SettingTokens::default());
+    }
+
+    #[test]
+    fn a_stored_goal_naming_a_setting_the_pattern_lacks_is_named() {
+        let goal = |gain: Option<i32>| rp_targets::AcquisitionGoal {
+            filter: "Ha".to_string(),
+            binning: Binning { x: 1, y: 1 },
+            exposure_duration: Duration::from_mins(5),
+            desired_count: 5,
+            readout_mode: None,
+            gain,
+            offset: None,
+        };
+        let target = rp_targets::Target {
+            slug: TargetSlug::new("m31").unwrap(),
+            display_name: "M31".to_string(),
+            coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
+            catalog_ref: None,
+            object_type: None,
+            magnitude: None,
+            size_arcmin: None,
+            position_angle_degrees: None,
+            active: true,
+            goals: vec![goal(None), goal(Some(30))],
+            scheduling: None,
+            grading: None,
+            notes: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            created_by: String::new(),
+            updated_by: String::new(),
+        };
+        let none_carried = SettingTokens::default().uncounted_goals(std::slice::from_ref(&target));
+        assert_eq!(none_carried.len(), 1, "{none_carried:?}");
+        assert!(
+            none_carried[0].starts_with("target \"m31\" goal 1 names gain"),
+            "{none_carried:?}"
+        );
+        let gain_carried = SettingTokens {
+            gain: true,
+            ..SettingTokens::default()
+        };
+        assert_eq!(
+            gain_carried.uncounted_goals(&[target]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
