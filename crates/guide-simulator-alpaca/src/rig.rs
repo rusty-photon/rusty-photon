@@ -42,6 +42,8 @@ pub struct CameraSession {
     pub region: Region,
     pub gain: i32,
     pub offset: i32,
+    /// `ReadoutMode`: an index into `camera.readout_modes`.
+    pub readout_mode: usize,
     pub exposure: Option<Exposure>,
     pub faults: Faults,
 }
@@ -146,6 +148,7 @@ impl Rig {
                     region: full,
                     gain: 0,
                     offset: 0,
+                    readout_mode: 0,
                     exposure: None,
                     faults: Faults::default(),
                 },

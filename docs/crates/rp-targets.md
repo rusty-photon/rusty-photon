@@ -22,7 +22,8 @@ file:
 - **Targets** — a named pointing with denormalized coordinates, an
   active flag, and optional per-target overrides.
 - **Acquisition goals** — the desired frame count per
-  `(filter, binning, exposure_duration)` sub-spec, owned by a target.
+  `(filter, binning, exposure_duration)` sub-spec, optionally in a named
+  readout mode, gain and offset, owned by a target.
 - **Override storage** — per-target grading thresholds and scheduling
   constraints (the global defaults live in `rp` config; this crate
   stores only the deltas).
@@ -146,15 +147,25 @@ pub struct Target {
 }
 
 /// Desired frame count for one acquisition sub-spec. The
-/// `(filter, binning, exposure_duration)` triple is exactly the quota key
-/// from the filename scheme (frame type is always Light for goals; gain is
-/// not a sub-spec dimension — it is a fixed per-setup camera setting).
+/// `(filter, binning, exposure_duration)` triple and the camera settings
+/// the goal names are the quota key from the filename scheme (frame type
+/// is always Light for goals). A setting the goal leaves unset matches
+/// a frame taken at any value of it.
 pub struct AcquisitionGoal {
     pub filter: String,          // "Ha", "L", "R", ...
     pub binning: Binning,        // rp_vocabulary::Binning, serde = "1x1"
     #[serde(with = "humantime_serde")]
     pub exposure_duration: std::time::Duration,
     pub desired_count: u32,
+    /// The camera's readout mode, by its `ReadoutModes` name
+    /// ("High Gain Mode 16BIT"). The three settings are
+    /// `#[serde(default, skip_serializing_if = "Option::is_none")]`: a
+    /// row written without them reads as unset, with no schema-version
+    /// step, and a goal that leaves one unset omits it on the wire.
+    pub readout_mode: Option<String>,
+    /// The camera's `Gain` and `Offset`, as the driver takes them.
+    pub gain: Option<i32>,
+    pub offset: Option<i32>,
 }
 
 // Binning and IcrsCoord are the shared plan value types from
@@ -320,9 +331,13 @@ single `list_targets` call answers all-target progress with no N+1 fetch.
 `list_targets` is sorted by slug (deterministic; the planner re-sorts by
 its own policy). `delete_target` returns `false` for an absent slug;
 `set_goals` on an absent slug returns `TargetStoreError::NotFound`, and
-rejects a goal set that contains duplicate
-`(filter, binning, exposure_duration)` keys or a zero
-`desired_count`/`exposure_duration`.
+rejects a goal set that contains two overlapping goals or a zero
+`desired_count`/`exposure_duration`. Two goals overlap when one frame
+could count toward both: they share `(filter, binning,
+exposure_duration)`, and each of `readout_mode`, `gain` and `offset` is
+the same in both or unset in at least one (readout modes compared in
+their filename form, § File-naming template). A `readout_mode` with no
+filename form is rejected too.
 
 **Upsert precedence.** `upsert_target` writes the whole value (including
 `goals`) atomically. On upsert of an existing slug the stored
@@ -563,6 +578,9 @@ regex with named captures — never a naive `split('_')`, which the
 | `{sensor_temp}` | `-?\d+C\|NA` | measured at capture; `NA` from a camera with no temperature sensor |
 | `{night_date}` | `\d{4}-\d{2}-\d{2}` | observing-night date |
 | `{frame_type}` | `Light\|Dark\|Flat\|Bias` | capture intent |
+| `{readout_mode}` | `[A-Za-z0-9]+` | the readout mode's name in its filename form (`HighGainMode16BIT`); `NA` when unknown |
+| `{gain}` | `-?\d+\|NA` | `Gain` read at capture; `NA` when unknown |
+| `{offset}` | `-?\d+\|NA` | `Offset` read at capture; `NA` when unknown |
 
 (The `_<uuid8>` suffix, shape `[0-9a-f]{8}`, is appended to every
 rendered `file_naming_pattern` and is not in this table on purpose:
@@ -578,6 +596,18 @@ whole-second form would truncate a sub-second calibration exposure (a
 renders zero-padded to width 4. `{frame_type}` names all capture intents,
 but only `FrameType=Light` frames bucket against `AcquisitionGoal` quotas
 (Dark/Flat/Bias live under their own dirs).
+
+`{readout_mode}`, `{gain}` and `{offset}` carry a frame's camera
+settings, so a goal that names one can find its frames (rp.md § Goal
+camera settings). They are optional tokens: a pattern without them
+names frames as before, and only a goal naming a setting needs its
+token. A readout mode's **filename form** is its name folded to ASCII
+(`rp_vocabulary::fold_to_ascii`) with every character but an ASCII
+letter or digit removed (`High Gain Mode 16BIT` → `HighGainMode16BIT`);
+`rp_targets::readout_mode_filename_form` is the one implementation, which
+`capture`'s render, the progress scan and `validate_goals` all call. A
+name with no letter or digit has none. A value that is not known renders
+`NA` and matches no goal that names that setting.
 
 **Config-load validation (parse-don't-validate)**
 (`rp::config::naming_template`). Both patterns are parsed and checked
@@ -611,8 +641,9 @@ is rejected. Unknown tokens are rejected with the offending token named.
 1. **Total per sub-spec** — walk the night directories under the
    target's slug (the layout `directory_pattern` defines, e.g.
    `<data_directory>/<slug>/<night>/Light/`), parse each filename via
-   the template, bucket by `(filter, binning, exposure_duration)`.
-   Cheap: `readdir` + regex, no file
+   the template, bucket by `(filter, binning, exposure_duration)` and
+   the `{readout_mode}` / `{gain}` / `{offset}` values the pattern
+   carries. Cheap: `readdir` + regex, no file
    opens. Filenames that don't match the compiled template are skipped
    (`debug!`-logged with the path) — they count toward neither total nor
    any sub-spec and never fail the scan. An absent or empty slug
@@ -638,9 +669,12 @@ is rejected. Unknown tokens are rejected with the offending token named.
    never authoritative on disk and stays fully reversible (consistent
    with the no-fixed-verdict rule).
 3. **Progress** — compare good-count to `AcquisitionGoal.desired_count`
-   per sub-spec. The mapping is one-to-one: `validate_goals` rejects a
-   goal set that repeats a `(filter, binning, exposure_duration)`
-   triple, so no two goals can claim the same frames. The planner judges
+   per goal. A goal takes every bucket with its triple whose camera
+   settings match the ones it names (a setting it leaves unset matches
+   any value, `NA` and an absent token included; one it names matches
+   only an equal value). No bucket matches two goals: `validate_goals`
+   rejects a goal set with two overlapping goals, so no two goals can
+   claim the same frames. The planner judges
    a goal met on `good`, not `total`, so rejected frames keep a target
    in the rotation instead of retiring it.
 
@@ -679,11 +713,13 @@ derivation above (actuals).
 **Progress is keyed by the full sub-spec.** Progress keyed by filter
 alone (`{"Luminance": {completed, goal}}`) would collapse two goals
 that share a filter (e.g. Ha@2m and Ha@5m). Because an
-`AcquisitionGoal` is keyed by the full
-`(filter, binning, exposure_duration)` triple, the progress shape on
-every progress surface is, per target, a list of
-`{filter, binning, exposure_duration, desired_count, good, total}` (the JSON
-key is `exposure_duration` on the wire; rp.md § Progress derivation).
+`AcquisitionGoal` is keyed by the full sub-spec — the
+`(filter, binning, exposure_duration)` triple and the camera settings it
+names — the progress shape on every progress surface is, per target, a
+list of `{filter, binning, exposure_duration, desired_count, good, total}`
+carrying the goal's `readout_mode` / `gain` / `offset` where it names
+them (the JSON key is `exposure_duration` on the wire; rp.md § Progress
+derivation).
 
 ### Constraint evaluation
 

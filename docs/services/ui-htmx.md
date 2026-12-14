@@ -260,7 +260,9 @@ Behavioral contract:
   `updated_at`" — plus the target's `notes`, which for imports is rp's
   human-readable "Imported via … from … at …" line), the position angle
   (the explicit value, or "inherit"), and a per-goal summary
-  ("12 × 5m Ha 1x1"). Affordances: **Review** (→ `/targets/{slug}`),
+  ("12 × 5m Ha 1x1", with the goal's readout mode, gain and offset
+  appended where it names them: "5 × 5m Ha 1x1 · High Gain Mode 16BIT ·
+  gain 30 · offset 30"). Affordances: **Review** (→ `/targets/{slug}`),
   **Activate** (pending rows) / **Pause** (active rows) as `hx-post`
   buttons, and **Discard** (pending rows only, `hx-confirm`-guarded).
   Discard is deliberately not offered on active rows — retiring a
@@ -348,14 +350,25 @@ One row per `AcquisitionGoal`, matching the tool wire shape
 the roster union — free text stays possible, so a stale name remains
 visible and editable, badge attached), `binning` (`AxB` text, e.g.
 `1x1`), `exposure_duration` (humantime text, e.g. `5m` or `120s`),
-`desired_count` (number). **Add goal** appends a blank row
+`desired_count` (number), and the goal's optional camera settings
+(rp.md § Goal camera settings): `readout_mode` (the name of one of the
+camera's readout modes), `gain` and `offset` (integers), each a text
+input so that the BFF sees what was typed, as for the frame count. A blank
+setting is left out of the goal, which then leaves the camera's own
+value alone. The editor carries every field of a goal because
+`set_goals` replaces the whole set: a setting the form did not carry
+would be dropped from the goal on every save. **Add goal** appends a blank row
 (`hx-get /targets/goal-row`); each row's **Remove** button swaps the row
 away via the same route's empty-body response (`hx-target="closest
 …"`, `hx-swap="outerHTML"`) — core htmx, no bespoke JavaScript. Rows
 with every field empty are dropped on submit as belt-and-braces. The
 BFF passes the strings through — `binning`/`exposure_duration`
-validation is rp's (`GoalWire`'s per-field errors), surfaced
-field-level on the re-rendered form.
+validation is rp's (`GoalWire`'s per-field errors), surfaced in the
+goals banner on the re-rendered form with every row preserved, and so
+are an overlapping pair of goals and a camera setting the rig's file
+naming pattern cannot carry. A `gain` or `offset` that is not an
+integer is a field error the BFF reports itself, as for the position
+angle, and nothing is written.
 
 ### Saving (`POST /targets/{slug}`)
 
@@ -834,6 +847,12 @@ Coverage:
   (`RpConfigBuilder::with_data_directory`) with a shrunk
   `filter_wheels[].filters` list, the only way a stale goal can arise
   since rp validates at write time.
+- A goal's readout mode, gain and offset are stored (read back through
+  `get_target`) and rendered back in the editor and the inbox summary,
+  on an rp whose `session.file_naming_pattern` carries their tokens; on
+  an rp whose pattern lacks them, rp's refusal shows in the goals banner
+  with the row preserved; a non-integer gain re-renders with a field
+  error and writes nothing.
 - Activate moves a pending target to the active roster; pause moves it
   back; discard removes it (verified in the store over MCP, not just
   the DOM).
@@ -875,7 +894,11 @@ avoids.
   placement, gap + disconnect translation.
 - `pages/targets.rs`: the PA tri-state (blank → explicit `null`,
   number passthrough, non-numeric → field error), goal-row parsing
-  (zip in row order, blank-row dropping, string passthrough), the
+  (zip in row order, trimming, blank-row dropping, string passthrough, a
+  blank camera setting left out of the goal, a gain or offset parsed as
+  an integer and a non-integer one as its row's field error), reading a
+  goal's camera settings from rp's wire and the per-goal summary
+  appending only those it names, the
   stale-goal flag (roster membership; an empty roster flags nothing),
   the `get_target_context` join (the filter roster and the imaging trains'
   defaults) and the inherit hint, inbox ordering (pending by `updated_at`

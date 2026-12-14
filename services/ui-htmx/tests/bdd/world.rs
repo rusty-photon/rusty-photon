@@ -143,11 +143,15 @@ impl UiWorld {
     }
 
     pub async fn start_rp(&mut self, builder: &bdd_infra::rp_harness::RpConfigBuilder) {
-        let config = builder.build();
+        self.start_rp_with_config(&builder.build()).await;
+    }
+
+    /// Spawn rp on `config`, the JSON rp's config loader reads.
+    async fn start_rp_with_config(&mut self, config: &Value) {
         let path = self.temp_path("rp.json");
         std::fs::write(
             &path,
-            serde_json::to_string_pretty(&config).expect("serialize rp config"),
+            serde_json::to_string_pretty(config).expect("serialize rp config"),
         )
         .expect("failed to write rp config");
         let handle = ServiceHandle::start("rp", path.to_str().unwrap()).await;
@@ -163,6 +167,16 @@ impl UiWorld {
     pub async fn start_rp_with_empty_roster(&mut self) {
         self.start_rp(&bdd_infra::rp_harness::RpConfigBuilder::new())
             .await;
+    }
+
+    /// Spawn rp with an empty roster whose `session.file_naming_pattern`
+    /// is `pattern` — rp accepts a goal naming a camera setting only when
+    /// the pattern carries that setting's token (rp.md § Goal camera
+    /// settings).
+    pub async fn start_rp_with_file_naming_pattern(&mut self, pattern: &str) {
+        let mut config = bdd_infra::rp_harness::RpConfigBuilder::new().build();
+        config["session"]["file_naming_pattern"] = json!(pattern);
+        self.start_rp_with_config(&config).await;
     }
 
     /// Spawn rp with an otherwise empty roster and one stub safety monitor,

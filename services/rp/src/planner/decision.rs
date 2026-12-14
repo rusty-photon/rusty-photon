@@ -97,8 +97,10 @@ pub struct PlannerTarget {
 /// `AcquisitionGoal` (rp.md § Target Store).
 ///
 /// When this entry is the recommendation `next_target` surfaces,
-/// `filter` / `duration_secs` are the wire `exposure` object; `count`
-/// is a decision input (goal tracking) and is skipped on the wire.
+/// Every field but `count` is the wire `exposure` object (rp.md §
+/// Planner Tools): what `capture` needs to take the goal's frames as the
+/// goal counts them. `count` is a decision input (goal tracking) and is
+/// skipped on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExposureSpec {
     /// `None` for an unfiltered entry (an empty store filter — e.g. an
@@ -106,6 +108,16 @@ pub struct ExposureSpec {
     pub filter: Option<String>,
     /// Exposure duration in seconds; positive and finite.
     pub duration_secs: f64,
+    /// The goal's binning, as `"AxB"` on the wire.
+    pub binning: rp_targets::Binning,
+    /// The goal's camera settings (rp.md § Goal camera settings), each
+    /// omitted on the wire when the goal leaves it unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readout_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gain: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
     /// Integration goal for this entry (frames), met by its good frames
     /// on disk (rp.md § Progress derivation). `None` = no finite goal:
     /// the entry recommends forever and its target never exhausts.
@@ -417,6 +429,10 @@ impl From<&rp_targets::Target> for PlannerTarget {
                 .map(|g| ExposureSpec {
                     filter: (!g.filter.is_empty()).then(|| g.filter.clone()),
                     duration_secs: nearest_secs(g.exposure_duration),
+                    binning: g.binning,
+                    readout_mode: g.readout_mode.clone(),
+                    gain: g.gain,
+                    offset: g.offset,
                     count: Some(g.desired_count),
                 })
                 .collect(),
@@ -1114,6 +1130,10 @@ mod tests {
         ExposureSpec {
             filter: Some(filter.into()),
             duration_secs: 60.0,
+            binning: rp_targets::Binning { x: 1, y: 1 },
+            readout_mode: None,
+            gain: None,
+            offset: None,
             count: Some(count),
         }
     }
@@ -1537,6 +1557,9 @@ mod tests {
             binning: rp_targets::Binning { x: 1, y: 1 },
             exposure_duration: std::time::Duration::from_mins(5),
             desired_count: 20,
+            readout_mode: None,
+            gain: None,
+            offset: None,
         };
         let t = store_target("ngc7000", None, vec![goal]);
         let planner_target = PlannerTarget::from(&t);
@@ -1545,6 +1568,10 @@ mod tests {
             vec![ExposureSpec {
                 filter: Some("L".to_string()),
                 duration_secs: 300.0,
+                binning: rp_targets::Binning { x: 1, y: 1 },
+                readout_mode: None,
+                gain: None,
+                offset: None,
                 count: Some(20),
             }]
         );
@@ -1560,6 +1587,9 @@ mod tests {
                 binning: rp_targets::Binning { x: 1, y: 1 },
                 exposure_duration: humantime::parse_duration(humantime).unwrap(),
                 desired_count: 1,
+                readout_mode: None,
+                gain: None,
+                offset: None,
             };
             let t = store_target("ngc7000", None, vec![goal]);
             let duration_secs = PlannerTarget::from(&t).exposures[0].duration_secs;
@@ -1598,6 +1628,10 @@ mod tests {
                 exposures: vec![ExposureSpec {
                     filter: Some("Luminance".to_string()),
                     duration_secs: 300.0,
+                    binning: rp_targets::Binning { x: 1, y: 1 },
+                    readout_mode: None,
+                    gain: None,
+                    offset: None,
                     count: Some(1),
                 }],
             }),
@@ -1605,6 +1639,10 @@ mod tests {
             exposure: Some(ExposureSpec {
                 filter: Some("Red".to_string()),
                 duration_secs: 120.0,
+                binning: rp_targets::Binning { x: 1, y: 1 },
+                readout_mode: None,
+                gain: None,
+                offset: None,
                 count: Some(2),
             }),
             position_angle_degrees: Some(25.0),
@@ -1632,9 +1670,43 @@ mod tests {
         // The selected exposure nests; the goal `count` is not surfaced.
         assert_eq!(v["exposure"]["filter"], "Red");
         assert_eq!(v["exposure"]["duration_secs"], 120.0);
+        assert_eq!(v["exposure"]["binning"], "1x1");
+        for unset in ["readout_mode", "gain", "offset"] {
+            assert!(
+                v["exposure"].get(unset).is_none(),
+                "a setting the goal leaves unset is omitted: {v}"
+            );
+        }
         assert!(
             v["exposure"].get("count").is_none(),
             "the goal count is a decision input, not wire: {v}"
+        );
+    }
+
+    #[test]
+    fn serialized_exposure_carries_the_goal_s_binning_and_camera_settings() {
+        let goal = rp_targets::AcquisitionGoal {
+            filter: "Ha".to_string(),
+            binning: rp_targets::Binning { x: 2, y: 2 },
+            exposure_duration: std::time::Duration::from_mins(5),
+            desired_count: 5,
+            readout_mode: Some("High Gain Mode 16BIT".to_string()),
+            gain: Some(30),
+            offset: Some(10),
+        };
+        let t = store_target("m31", None, vec![goal]);
+        let entry = PlannerTarget::from(&t).exposures.remove(0);
+        let v = serde_json::to_value(&entry).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "filter": "Ha",
+                "duration_secs": 300.0,
+                "binning": "2x2",
+                "readout_mode": "High Gain Mode 16BIT",
+                "gain": 30,
+                "offset": 10
+            })
         );
     }
 
@@ -1643,6 +1715,10 @@ mod tests {
         let entry = ExposureSpec {
             filter: None,
             duration_secs: 60.0,
+            binning: rp_targets::Binning { x: 1, y: 1 },
+            readout_mode: None,
+            gain: None,
+            offset: None,
             count: None,
         };
         let rec = NextTargetRecommendation {

@@ -348,7 +348,8 @@ library: the rung `rp` was regulating at when the frame was captured,
 and a best-effort `CCDTemperature` read at capture time. Both are
 omitted (absent, not `null`) when unavailable — no ladder configured,
 cooling skipped or unreachable, a camera with no temperature sensor,
-or the temperature read failed. See
+or the temperature read failed or answered a temperature no sensor can
+have. See
 [Camera Cooling](#camera-cooling); like `optics`, both are auxiliary
 metadata, never gating capture, except that a failed temperature read
 fails a capture whose filename names `{sensor_temp}`
@@ -441,7 +442,11 @@ sidecar is the record ([Ground rules](#ground-rules)).
   `LastExposureStartTime`'s included, has its own 3 s bound, so a slow
   property costs only its own field. Recorded as the driver reports them:
   for a driver in ASCOM's gain-index mode that is the index into its
-  `Gains` list, which still keeps frames at different gains apart.
+  `Gains` list, which still keeps frames at different gains apart. A
+  value the capture named was read back before the exposure
+  ([Capture Tool Details](#capture-tool-details)), so when its read
+  once the frame is ready fails, the value named is recorded; the same
+  holds for `readout_mode`.
 - `pointing` — where the mount was pointing: `ra_hours`/`dec_degrees`
   exactly as the mount reports them, in the mount's own equatorial
   system (often JNow; `rp` does not convert). Read once, right after
@@ -517,7 +522,8 @@ header exports the mosaic of an unbinned frame and the readout mode's name;
   `ReadoutModes`. It is read on every capture, because a client can set
   it at any time, and on a CMOS camera a mode often fixes a combination
   of gain, offset and bit depth. It is recorded as the driver reports
-  it, like `gain`.
+  it, like `gain`, whether or not the capture named a mode to set
+  ([Capture Tool Details](#capture-tool-details), *Readout mode*).
 - `readout_mode_name` is that index's entry in `ReadoutModes`. The list
   is read once per connection: ASCOM has a driver make it known only
   once the camera connects, because it belongs to the camera model.
@@ -568,10 +574,13 @@ solve. Built at capture time from these sources:
    ([Train optics](#train-optics)).
 4. `pixel_size_x_um` / `pixel_size_y_um` come from `cam.pixel_size_x()` /
    `cam.pixel_size_y()` (Alpaca `PixelSizeX` / `PixelSizeY`, microns),
-   cached on `CameraEntry` at connect time.
+   cached on `CameraEntry` at connect time and re-read when a capture
+   switches the camera into another readout mode
+   ([Capture Tool Details](#capture-tool-details), *Readout mode*).
 5. `sensor_width_px` / `sensor_height_px` come from `cam.camera_x_size()` /
    `cam.camera_y_size()` (Alpaca `CameraXSize` / `CameraYSize`),
-   cached on `CameraEntry` at connect time. That is the frame a driver will
+   cached on `CameraEntry` at connect time and re-read with the pixel
+   size. That is the frame a driver will
    deliver, which need not be every row the sensor has: the example above
    shows a QHY600M at 6384 rows rather than the 6388 its SDK reads out,
    because `qhy-camera` reports a size reduced until the full frame at every
@@ -1200,7 +1209,7 @@ Point events (e.g. `filter_switch`, `safety_changed`) carry no
 | `exposure_started` | camera_id, duration | Exposure begins |
 | `exposure_complete` | document_id, file_path, train_id, frame_type | Readout finished, document persisted — after the call has answered, for a capture that answered at download. `train_id` is the train the camera ends (`null` for a camera outside every train) and `frame_type` the capture's (`Light`/`Dark`/`Flat`/`Bias`, `null` for an untyped capture), so a subscriber tells a train's light frames from a focus sweep's, a centring solve's or the guide camera's, which are untyped |
 | `exposure_failed` | error, and document_id and file_path for a write that failed after its capture answered | Exposure failed (start error, camera error state, readout timeout, or FITS write — a write after a capture that answered at download too, which names its frame since it comes while the camera's next frame is exposing) |
-| `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
+| `frame_measured` | document_id, file_path, train_id, frame_type, frame, hfr, star_count, saturated_star_count, background_mean, background_stddev, pixel_count, error | A capture that named `measure` has measured its frame, once the frame is written (point event, after the frame's `exposure_complete`). The first four fields are `exposure_complete`'s; `frame` is `{target, filter, binning, readout_mode, duration, focuser_position}`, what the frame was taken as; the result's fields are `measure_basic`'s, `null` with an `error` when the frame could not be measured (see [Capture Tool Details](#capture-tool-details), Measuring the frame) |
 | `frame_solved` | document_id, file_path, train_id, frame_type, frame, ra_center, dec_center, pixel_scale_arcsec, rotation_deg, offset_arcsec, error | A capture that named `solve` has solved its frame, or failed to, once the frame is written (point event, after the frame's `exposure_complete`). The first five fields are `frame_measured`'s; `offset_arcsec` is the great-circle distance from the solved centre to the target's catalogue position the frame's document records (`null` when it records none); the solution's fields and `offset_arcsec` are `null` with an `error` when the frame did not solve, which `rp` logs at `warn!` (see [Capture Tool Details](#capture-tool-details), Solving the frame) |
 | `slew_started` | ra, dec | Mount begins slew |
 | `slew_complete` | ra, dec, actual_ra, actual_dec | Mount reports slew done |
@@ -1549,8 +1558,8 @@ Operators can move any tool across the line with `safety.gate`
 
 | Action | Class | Parameters | Returns | Description |
 |--------|-------|-----------|---------|-------------|
-| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), answer_at (optional: `persisted`, the default, or `downloaded`), measure (optional `{min_area, max_area, threshold_sigma}`), solve (optional boolean, with a `Light`), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. With `answer_at: downloaded` the call answers once the frame is downloaded, and the file and the document are written after it (§ Capture Tool Details, Answering at download). With `measure`, the frame is measured as `measure_basic` measures it once it is written, and the result arrives on `frame_measured` (§ Capture Tool Details, Measuring the frame). With `solve`, the frame is plate-solved once it is written, and the result arrives on `frame_solved` (§ Capture Tool Details, Solving the frame). While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the gain and the offset when the call names them. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared from its exposure to its frame's download (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
-| `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read once at connect time with the other invariant sensor properties, and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) |
+| `capture` | Per call: gated for a frame that needs the sky, ungated otherwise | camera_id *or* train_id (exactly one), duration, binning (optional `"AxB"`, default `"1x1"`), gain (optional integer), offset (optional integer), readout_mode (optional: an index into the camera's `ReadoutModes` or one of its names), target (optional slug), frame_type (optional: `Light`/`Dark`/`Flat`/`Bias`), light_source (optional: `panel`/`sky`, with a `Flat` or an untyped capture), answer_at (optional: `persisted`, the default, or `downloaded`), measure (optional `{min_area, max_area, threshold_sigma}`), solve (optional boolean, with a `Light`), lease_id (optional, a held [train lease](#train-lease)) — see [Capture Tool Details](#capture-tool-details) | image_path, document_id | Take an exposure, download `image_array`, save FITS file, create exposure document. With `answer_at: downloaded` the call answers once the frame is downloaded, and the file and the document are written after it (§ Capture Tool Details, Answering at download). With `measure`, the frame is measured as `measure_basic` measures it once it is written, and the result arrives on `frame_measured` (§ Capture Tool Details, Measuring the frame). With `solve`, the frame is plate-solved once it is written, and the result arrives on `frame_solved` (§ Capture Tool Details, Solving the frame). While conditions are unsafe, only a `Dark`, a `Bias` or a capture with `light_source: panel` is taken; any other is refused with the `SafetyUnsafe` error before the camera is touched, and one in flight when conditions turn unsafe is cancelled, while a dark, a bias or a panel flat in flight runs to its end (§ Safety → [In-Flight Tool Calls](#in-flight-tool-calls)). Sets the binning and the full-frame subframe on the camera before every exposure, so nothing a foreign client left on it beforehand reaches the frame, and the readout mode, the gain and the offset when the call names them, the readout mode first. `rp`'s captures through one camera run one at a time: a call through a camera `rp` is already capturing on waits its turn rather than failing (a client outside `rp` is not queued — see [Capture Tool Details](#capture-tool-details), Concurrency), and the deadlines below start once it has the camera. `train_id` resolves the train's terminal camera; everything downstream — the `optics` block, gate membership, events — follows the resolved camera. Carries an **advisory predicted deadline** on `exposure_started`: `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom. rp does **not** enforce this (the camera driver owns the exposure); it rides the envelope as `predicted_duration_ms`/`max_duration_ms` for the Sentinel watchdog. rp's own readout backstop is a separate, more generous `duration + 120 s` ceiling. Through a camera terminating any train, holds the [mount motion gate](#mount-motion-gate) shared from its exposure to its frame's download (a pending mount motion delays the start). With `lease_id` it runs under the lease's camera slot; without it, a capture through a camera a [train lease](#train-lease) holds or drains is refused at once, naming the lease |
+| `get_camera_info` | Ungated | camera_id | max_adu, exposure_min, exposure_max, sensor_x, sensor_y, bin_x, bin_y, max_bin_x, max_bin_y, can_asymmetric_bin, gain, offset, readout_mode, readout_mode_name, readout_modes, cooler_on, cooler_power_pct, ccd_temperature_c, cooler_running | Read camera capabilities and current settings. `max_bin_x`/`max_bin_y`/`can_asymmetric_bin` are the binning envelope a caller picks a `capture` binning inside; they are read at connect time with the other sensor properties, and again when a `capture` switches the camera's readout mode ([Capture Tool Details](#capture-tool-details), *Readout mode*), and are `null` when that read failed. `max_adu` is read from the driver on every call, because a readout-mode change can change it ([Core Fields](#core-fields-owned-by-rp)); a failed read is a tool error. `gain` and `offset` are read from the driver on every call, never cached by rp — for the SDK camera drivers they are the values the camera's next exposure is taken at (their GO1); `null` means exactly that the driver does not implement the property (ASCOM `NotImplemented`), and any other read failure is a tool error so a transport blip is never persisted as "no gain" — a flat-timing record is only valid at the gain it was trained at. `readout_mode` (`ReadoutMode`, the index) is read on every call under the same rule, and `readout_mode_name` is its entry in `readout_modes`, the `ReadoutModes` list read at connect time (each `null` when unknown): a flat-timing record is only valid in the readout mode it was trained in. `cooler_on` (`CoolerOn`), `cooler_power_pct` (`CoolerPower`) and `ccd_temperature_c` (`CCDTemperature`) are read on every call too, each `null` when the driver does not implement it; any other read failure is a tool error, so that the night schedule never takes a cooler it could not read for a stopped one. `cooler_running` is `true` when `cooler_on` is `true` or `cooler_power_pct` is above 0, `false` when neither is, and `null` for a camera that implements neither: the night schedule's test for a TEC whose power may not be cut yet. It reads the TEC's drive as well as `CoolerOn`, which a driver can hold in its process alone (`qhy-camera` reads `CoolerOn` false in a process started while its TEC regulates on). A cooler the camera runs on its own, which neither property reports, reads `false`: a QHY600M runs one from power-on ([qhy-camera.md K5](qhy-camera.md#cooling)) |
 | `move_focuser` | Ungated | focuser_id, position, lease_id (optional, a held [train lease](#train-lease)) | actual_position, backlash_compensated | Move focuser to absolute position (blocks polling `is_moving` until idle **and** the read-back position equals the target; with a `backlash` block on the focuser the move arrives from the configured direction via an overshoot leg — see [Focuser Tool Details](#focuser-tool-details)). Bounded by a **predicted deadline per leg**: `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` (current position read before the move) and a compensated move is the overshoot hop then the return hop; the envelope's `predicted`/`max` are the sums over the legs. If the pre-move read fails it falls back to a 120 s ceiling; `predicted`/`max` ride the `move_focuser_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Moves through one focuser run one at a time; one that names no lease, of a focuser a [train lease](#train-lease) holds, is refused at once, naming the lease |
 | `get_focuser_position` | Ungated | focuser_id | position, min_position, max_position, backlash | Read the current focuser position together with its travel bounds and backlash block — `min_position` / `max_position`, the configured bounds narrowed to the driver's travel of `0` to `MaxStep` and falling back to it where the config sets none (`max_position` is `null` only when the config sets none and `MaxStep` could not be read), and `backlash` (`{ "approach", "steps" }`) from the focuser's config block, `null` when the config sets none. See [Focuser Tool Details](#focuser-tool-details) |
 | `get_focuser_temperature` | Ungated | focuser_id | temperature_c | Read focuser temperature sensor. `temperature_c` is null for a focuser without a probe (its driver answers `Temperature` with `NOT_IMPLEMENTED`); any other failed read is a tool error. An id rp does not know is the tool error `focuser not found: <id>`, which focus-model reads as a mistyped stand-in sensor ([focus-model.md § The temperature source](focus-model.md#the-temperature-source)) |
@@ -1709,7 +1718,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs}` object from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -1806,7 +1815,9 @@ this one runs cannot interleave its writes with these: captures through
 one camera run one at a time — see Concurrency at the end of this
 section.
 
-The write order is fixed, and all four properties are written:
+The write order is fixed, and all four properties are written. A
+readout mode the call names comes before them (*Readout mode*, below),
+since a mode can change the sensor they describe:
 
 1. `BinX`, `BinY` — the requested factors.
 2. Read `BinX`/`BinY` back. A camera that ends up at a **different**
@@ -1888,6 +1899,63 @@ dark library is one: its darks must be at the gain and offset of the
 guider's frames ([guide-darks.md](guide-darks.md)). The writes are part
 of the geometry phase, before `exposure_started`, and are raced against
 cancellation with it.
+
+**Readout mode.** `capture` takes an optional `readout_mode`: an
+integer, the index into the camera's `ReadoutModes`, or a string, the
+name of one of its entries, matched exactly. It is resolved against the
+`ReadoutModes` list read when the session was established
+([Core Fields](#core-fields-owned-by-rp)) before anything is written: a
+name the list does not hold, and an index outside it, are each a
+parameter error naming the value asked for and the camera's modes, and
+nothing is exposed. While the list is unknown, because its
+connect-time read failed, a name cannot be resolved and is refused too;
+an index then goes to the driver, which is the backstop.
+
+The readout mode is the first thing the phase writes, ahead of the
+binning and the gain:
+
+0. Read `ReadoutMode`. A camera already in the mode asked for is not
+   written to: on some drivers a mode write re-initializes the camera
+   even into the mode it is in. Otherwise write `ReadoutMode`, then read
+   it back. A read that fails, or reads back another mode, fails the
+   capture before anything is exposed, as a binning read back does.
+
+It comes first because a mode is more than a setting of the next
+frame. A driver may re-initialize the camera in the new mode, which
+resets its binning and subframe and changes its sensor size, pixel size
+and binning limits ([qhy-camera.md RM1](qhy-camera.md)), and a mode can
+change what a gain value means. So once `rp` has written another mode
+to the camera — whether the driver took it or refused it, since a driver
+can fail a switch part-way ([qhy-camera.md RM3](qhy-camera.md)) — it
+re-reads the facts a mode can change —
+`CameraXSize`, `CameraYSize`, `PixelSizeX`, `PixelSizeY`, `MaxBinX`,
+`MaxBinY` and `CanAsymmetricBin` — and replaces them in the session's
+cache, under the connect-time rule: a read that fails leaves its fact
+unknown, never describing the mode the camera has left. It re-reads
+them as well, with nothing written, for a camera already in the mode
+asked for whose cached facts were read in another mode: another client
+switched it. This capture's
+binning check, subframe and `optics` block, and every later capture's
+through the session, then describe the mode the camera is in. The
+session's next connect reads them all afresh.
+
+The step is not abandoned at a cancel. Once it has begun it runs to its
+end, the re-read included, so the cache never describes a mode the
+camera has left; a call cancelled meanwhile is answered when the step
+ends, with `cancelled: <reason>`, and exposes nothing. The rest of the
+phase is raced against cancellation as above. On a QHY600M a switch is
+an `InitQHYCCD` of about 2 s.
+
+A driver that does not implement `ReadoutMode` fails a capture that
+names one, with a tool error naming the property, and a mode the
+driver refuses fails it with the driver's error. A call that names no
+readout mode leaves the camera in the mode it is in, and the document
+records the mode read once the frame is ready, as for any capture.
+`center_on_target` and a focus provider's sweep name none: they run in
+whatever mode the last capture left, which on a night `deep_sky` runs
+is the mode of the goal it last took frames for. Neither a centring
+solve nor a focus curve depends on the mode, and a switch costs a
+re-initialization on some cameras.
 
 `center_on_target` takes the same optional `binning` and captures
 through this same path; see its contract. It validates it against the
@@ -2095,16 +2163,19 @@ no train lease, and the unsafe transition leaves it running.
 `frame_measured` carries the frame's `document_id`, `file_path`,
 `train_id` and `frame_type`, as `exposure_complete` does; the fields of
 `measure_basic`'s result; and `frame`, what the frame was taken as:
-`{target, filter, binning, duration, focuser_position}`, the target's
-slug and the filter, binning and exposure duration the document
-records, and the position of the train's terminal focuser when the
+`{target, filter, binning, readout_mode, duration, focuser_position}`,
+the target's slug and the filter, binning, readout mode
+(`readout_mode_name`) and exposure duration the document records, and
+the position of the train's terminal focuser when the
 frame was ready, from its `focusers` entry (§ [Rig state](#rig-state)).
 A field the frame has none of is `null`: no target for an untyped
-capture, no filter without a wheel, and no position for a camera
+capture, no filter without a wheel, no readout mode where the document
+records no name, and no position for a camera
 outside every train, a train with no focuser, or a focuser whose
 position the frame did not record. Two frames whose `frame` values are
 equal were taken of the same target, through the same filter, at the
-same binning and exposure, with the focuser in the same place. An
+same binning, in the same readout mode and at the same exposure, with
+the focuser in the same place. An
 orchestrator that holds one frame's HFR against another's compares
 them only then, and needs no order between a frame's measurement and
 the focus runs around it: a frame taken before a focus that moved the
@@ -2333,10 +2404,33 @@ cases apart: a camera that cannot report its temperature answers
 with `InvalidOperationException`. So `NOT_IMPLEMENTED` renders `"NA"`,
 and any other failure fails a templated capture rather than mis-filing
 the frame, since a dark filed without the temperature its sensor had
-hides the fact dark matching depends on. The pattern is rp-wide, one
-for every camera, so an uncooled guide camera's frames carry the token
-as a cooled main camera's do. For a capture that renders no filename,
+hides the fact dark matching depends on. A reading no sensor can have
+is a failed read too: one that is not a number, or lies below absolute
+zero (−273.15 °C) or above 100 °C, which no working sensor reaches —
+the range `qhy-camera` refuses ([qhy-camera.md K2](qhy-camera.md#cooling)).
+A driver can answer such a number as a success, and rendered it would
+file the frame under a temperature that looks real: `NaN` becomes `0C`.
+The pattern is rp-wide, one for every camera, so an uncooled guide
+camera's frames carry the token as a cooled main camera's do. For a capture that renders no filename,
 a failed read only drops `sensor_temperature_c`.
+
+*Camera settings.* `{readout_mode}`, `{gain}` and `{offset}` are the
+frame's readout mode, gain and offset as read once the frame is ready —
+the values the document's `readout_mode_name`, `gain` and `offset`
+record ([Core Fields](#core-fields-owned-by-rp)). `{readout_mode}` is
+the mode's name in its filename form (§ [Goal camera
+settings](#goal-camera-settings)), `HighGainMode16BIT` for
+`High Gain Mode 16BIT`: an index means nothing once a frame has left the
+rig, and a name's spaces and punctuation cannot sit in a filename
+token. A value that is not known — the driver does not implement the
+property, its read failed, or the mode has no name in the camera's
+`ReadoutModes` — renders the literal `NA`; a setting the capture
+named is known from its read-back before the exposure. Unlike `{sensor_temp}`, a
+failed read does not fail the capture: a frame named `NA` counts only
+toward a goal that leaves that setting unset, so it is never counted
+toward a goal it may not have been taken for. These tokens are how a
+goal that names a camera setting finds its frames, and a goal naming a
+setting needs its token in `session.file_naming_pattern`.
 
 *Directory/file rendering.* Once `target`/`frame_type` are resolved,
 `capture` renders `session.directory_pattern` then
@@ -2345,9 +2439,10 @@ on-disk path, replacing the flat `<doc_uuid_8>.fits`. `{night_date}`
 uses the noon-rollover rule against the capture-completion instant
 (rp-targets.md § Progress derivation); `{frame_number}` is derived by
 scanning the target frame's directory for existing files sharing the
-same `(filter, binning, exposure_duration)` sub-spec via
-`CompiledTemplate::parse`, together with the frames being written to it
-(**Answering at download**, above), and using `count + 1` — nothing is stored,
+same sub-spec — the `(filter, binning, exposure_duration)` triple and
+whichever of `{readout_mode}`, `{gain}` and `{offset}` the pattern
+carries — via `CompiledTemplate::parse`, together with the frames being
+written to it (**Answering at download**, above), and using `count + 1` — nothing is stored,
 consistent with the "derive progress from disk" design (rp-targets.md
 § Progress derivation). Counting earlier frames by their names rather
 than their sidecars is deliberate ([Ground rules](#ground-rules)):
@@ -6699,8 +6794,9 @@ re-selects, or the next `start_warmup` warms it.
   camera; absent when `rp` is not cooling it (empty ladder, skipped,
   or uncooled after `cooler_unreachable`).
 - `sensor_temperature_c` — a best-effort `CCDTemperature` read at
-  capture time; absent when the read fails or the camera does not
-  implement it. Read for every camera, ladder or not. A filename that
+  capture time; absent when the read fails, answers a temperature no
+  sensor can have, or the camera does not implement it. Read for every
+  camera, ladder or not. A filename that
   names `{sensor_temp}` renders `NA` for a camera that does not
   implement it, and fails on any other failed read
   ([Capture Tool Details](#capture-tool-details), *Sensor temperature*).
@@ -6879,7 +6975,8 @@ Orchestrator connects to rp MCP server
 Loop:
   → tools/call get_next_target {}
   ← {target: {name: "M31", coord: {ra_hours: 10.6847, dec_degrees: 41.2689}},
-     exposure: {filter: "Luminance", duration_secs: 300}, ...}
+     exposure: {filter: "Luminance", duration_secs: 300, binning: "1x1",
+                readout_mode: "High Gain Mode 16BIT"}, ...}
 
   → tools/call slew {ra: 10.6847, dec: 41.2689}
   ← {actual_ra: 10.6845, actual_dec: 41.2688}
@@ -6897,7 +6994,8 @@ Loop:
   ← {state: "guiding", rms_ra_arcsec: 0.4, rms_dec_arcsec: 0.3, ...}
 
   Capture loop:
-    → tools/call capture {camera_id: "main-cam", duration: "5m"}
+    → tools/call capture {camera_id: "main-cam", duration: "5m", binning: "1x1",
+                          readout_mode: "High Gain Mode 16BIT"}
     ← {image_path: "...", document_id: "doc-042"}
     → tools/call record_exposure {target: "M31", filter: "Luminance"}
     ← {progress: [{filter: "Luminance", binning: "1x1", exposure_duration: "5m",
@@ -7871,7 +7969,7 @@ Document).
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session |
+| `add_target` | `catalog_ref` (name, resolved via `resolve_target`) *or* `display_name` + `ra_hours` + `dec_degrees` *or* `ra_hours` + `dec_degrees` + `source {kind, client, received_at}` (the [import form](#import-form-source)) — exactly one form; `active` (optional, default `true`; rejected with `source`), `goals[]` (optional — defaults to `target_store.default_goals` from config when omitted), `scheduling` (optional — field-for-field `SchedulingConstraints`; omitted fields fall back to `target_store.default_scheduling`), `notes` (optional; rejected with `source`), `position_angle_degrees` (optional — degrees east of north, `0.0 ≤ angle < 360.0`, see [Position angle](#position-angle); rejected with `source`), `grading` (optional — field-for-field `GradingThresholds`; omitted fields fall back to `target_store.default_grading`; rejected with `source`) | slug, created, target | Create or upsert a target per the slug-allocation and dedup rules above (proximity-only dedup and rp-side naming for the import form). `created` is `false` when the call resolved to an in-place edit of an existing row. Goal filter names are validated against the connected rig's configured filter roster (union of every `equipment.filter_wheels[].filters`; permissive when none are configured) — an unknown name fails the call at add time, naming the offending goal, rather than failing at capture time mid-session. A goal may name its camera settings, `readout_mode`, `gain` and `offset`, and two goals that could count the same frame are refused ([Goal camera settings](#goal-camera-settings)) |
 | `get_target` | slug | target, progress | Fetch one target with derived progress (below) |
 | `list_targets` | active_only (optional) | targets: [{...target fields, progress}] | List all targets, optionally filtered to `active == true` — the shape both `get_next_target`'s candidate set and the ui-htmx targets inbox read. Each element is the flattened target plus a `progress` field (not the `{target, progress}` nesting `get_target` uses) |
 | `update_target` | slug, any subset of `display_name` / `ra_hours` / `dec_degrees` / `active` / `scheduling` / `notes` / `position_angle_degrees` / `grading` | target | Edit fields in place. Does not touch the slug or on-disk frames. Setting `active: true` is how an operator (or the ui-htmx targets inbox) accepts a pending target into the rotation. `scheduling` and `grading`, when supplied, each replace the whole overrides object rather than merging field-wise; an explicit `null` on `grading` clears the override back to inherit-`default_grading`. Re-grading is free — thresholds are applied at read time, so tightening one immediately re-partitions `good`/`total` with nothing on disk renamed or moved. `position_angle_degrees` additionally accepts an explicit `null` to clear the per-target angle back to inherit-the-train-default (see [Position angle](#position-angle)) |
@@ -7890,7 +7988,65 @@ via `GoalWire` first, for friendlier per-field errors than raw serde's), so
 what a tool accepts is byte-for-byte what it returns. One consequence of
 deriving: every stored field appears in responses — including `grading`,
 which is `null` on a target that inherits `target_store.default_grading`
-rather than overriding it.
+rather than overriding it. A goal's optional camera settings (below) are
+the exception: one the goal leaves unset is omitted from the goal
+object, in and out.
+
+### Goal camera settings
+
+A goal may name the camera settings its frames are taken at:
+`readout_mode` (the name of one of the camera's `ReadoutModes`), `gain`
+and `offset` (integers, as the driver takes them). Each is optional,
+and a goal that names none takes its frames in whatever the camera is
+set to. The planner's `exposure` carries them with the goal's binning
+(§ [Planner Tools](#planner-tools)), and the shipped `deep_sky` workflow
+passes all four to `capture`, which sets them before the exposure
+([Capture Tool Details](#capture-tool-details)). A goal names its
+readout mode by name rather than index: the name is what a frame's
+filename carries (below), and a camera SDK that lists a mode more or
+less shifts every index after it.
+
+**They are part of the goal's identity.** A goal is keyed by
+`(filter, binning, exposure_duration, readout_mode, gain, offset)`, and
+a setting the goal leaves unset matches every value. Two goals of a
+target overlap when some frame could count toward both: they share the
+filter, the binning and the exposure, and each of the three settings is
+either the same in both or unset in at least one. `validate_goals`
+refuses a goal set with an overlapping pair, so one target can hold Ha
+5m in `PhotoGraphic DSO 16BIT` beside Ha 5m in `High Gain Mode 16BIT`,
+but neither of them beside an Ha 5m that names no mode. Readout-mode
+names are compared in their filename form (below), the form a frame
+carries them in.
+
+**A frame's settings are read from its name.** Progress derivation
+takes a frame's sub-spec from its filename ([Ground rules](#ground-rules),
+§ [Progress derivation](#progress-derivation)), so a setting a goal
+names reaches the count only through its token in
+`session.file_naming_pattern`: `{readout_mode}`, `{gain}`, `{offset}`
+([Capture Tool Details](#capture-tool-details), *Camera settings*). A
+goal naming a setting whose token the pattern lacks — or naming one on
+a rig with no pattern — is refused when written (`add_target`,
+`set_goals` and `validate_plan` alike), and a
+`target_store.default_goals` entry naming one fails the config load:
+its frames could never be counted, so the planner would recommend it
+forever. A pattern edited after such goals were stored leaves them in
+the store, and `rp` warns at startup about each stored goal naming a
+setting the pattern cannot carry, naming the target and the token.
+Adding a token to the pattern renames every frame `capture`
+writes from then on, and frames named under the old pattern no longer
+parse, so they stop counting. An operator who adds one renames the
+earlier frames to the new pattern, or accepts that their goals' counts
+start again.
+
+A readout-mode name's **filename form** is the name folded to ASCII
+([`fold_to_ascii`](../crates/rp-vocabulary.md#the-ascii-form-of-a-name))
+with every character but an ASCII letter or digit removed:
+`High Gain Mode 16BIT` is `HighGainMode16BIT`, and `Bin3*3Mode (hardware)`
+is `Bin33Modehardware`. A name with no letter or digit has no filename
+form, and a goal naming one is refused. Two names with the same filename
+form are one mode to progress, as a filter named `NA` is no filter: the
+frames of two modes whose names differ only in punctuation count
+together.
 
 ### Plan schema and validation
 
@@ -7958,13 +8114,17 @@ a target's plan spans however many nights it takes to reach its
 goals, so `rp` walks **every** night directory under a target's slug
 (accumulating across the whole project, not one night), parses each
 filename through the configured `file_naming_pattern` (§ Persistence)
-to bucket frames by `(filter, binning, exposure_duration)`, then classifies each frame
+to bucket frames by `(filter, binning, exposure_duration)` and the
+camera settings the pattern carries (§ [Goal camera
+settings](#goal-camera-settings)), then classifies each frame
 good/rejected against its sidecar's grading section and the target's
 effective `GradingThresholds` (its own overrides, field-wise over
 `target_store.default_grading`). `get_target`/`list_targets` report, per
-target, a list of `{filter, binning, exposure_duration, desired_count, good, total}` —
+target, a list of `{filter, binning, exposure_duration, desired_count, good, total}`,
+with the goal's `readout_mode`, `gain` and `offset` where it names them —
 one entry per `AcquisitionGoal`, so two goals that share a filter (e.g.
-`Ha` at two different exposure lengths) are reported apart.
+`Ha` at two different exposure lengths, or in two readout modes) are
+reported apart.
 
 Taking a past frame's target, frame type and sub-spec from its file
 and directory names, rather than from its sidecar, is deliberate
@@ -8025,12 +8185,17 @@ ignored by the walk (they share a stem with their FITS file, so
 counting both would double-count). The scan is `readdir` + regex —
 no file opens at all unless grading is configured (below).
 
-**Buckets to goals.** A bucket is keyed by the exact
-`(filter, binning, exposure_duration)` triple, which is precisely an
-`AcquisitionGoal`'s identity — and the store already rejects a goal set
-carrying that triple twice (`rp-targets`' `validate_goals`, "duplicate
-goal key"), so each bucket belongs to exactly one goal and the mapping
-is total. Frames whose triple matches no goal are counted in neither
+**Buckets to goals.** A bucket is keyed by the frame's exact
+`(filter, binning, exposure_duration)` triple and, for each of
+`{readout_mode}`, `{gain}` and `{offset}` the pattern carries, the value
+its name gives (`NA` included). A goal takes every bucket it matches: the
+triple must be equal, and each camera setting the goal names must equal
+the bucket's — a bucket whose value is `NA`, or whose pattern carries no
+such token, matches no goal that names that setting — while a setting
+the goal leaves unset matches any value. The store rejects a goal set in
+which two goals overlap (`rp-targets`' `validate_goals`, § [Goal camera
+settings](#goal-camera-settings)), so each bucket matches at most one
+goal. Frames that match no goal are counted in neither
 `good` nor `total`: progress is reported per goal, and a frame outside
 every goal has no goal to progress. A goal that has been over-shot
 reports the true count — `good` above `desired_count` is a finished
@@ -8142,7 +8307,11 @@ form](#import-form-source); each must be a finite positive number
 `default_goals` is rp-owned policy: `add_target` applies
 it when the caller supplies no `goals[]`, so a target created with no
 explicit plan (e.g. a bare bridge import) still gets a sane default
-rather than silently having none. `default_scheduling` is the value a
+rather than silently having none. Its goals are checked at config load
+by the rules `add_target` applies to a `goals[]` it is given (§ [Goal
+camera settings](#goal-camera-settings)): two goals that overlap, or a
+goal naming a camera setting whose token `session.file_naming_pattern`
+lacks, fail the load, naming the goal. `default_scheduling` is the value a
 store-backed target's `None` `scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and the
 other three fields are stored and not enforced (§ [Target
@@ -8180,7 +8349,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs}`, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -8323,7 +8492,12 @@ unless every goal is met.
 > target defines none) — 40 completed Luminance frames rotate the
 > recommendation to the plan's Red entry. `duration_secs` is the
 > goal's `exposure_duration` as the nearest `f64`, so a `4.56s` goal
-> reads `4.56`.
+> reads `4.56`. `exposure.binning` is the goal's binning (`"2x2"`), and
+> `exposure.readout_mode`, `exposure.gain` and `exposure.offset` are the
+> goal's camera settings (§ [Goal camera settings](#goal-camera-settings)),
+> each omitted when the goal leaves it unset: together they are
+> everything `capture` needs to take the goal's frames as the goal
+> counts them.
 > Not implemented:
 >
 > - **Bullet 1 set-time elimination** — `get_next_target` does *not*
@@ -10026,6 +10200,19 @@ Behavioral specifications for `rp`'s responsibilities:
   after a download answer, and a frame written while its camera
   measures another are unit tests (`persistence/writing.rs`,
   `mcp/frame_writes.rs`, `mcp/tests.rs`, `planner/progress_scan.rs`)
+- Capture's readout mode (`capture_readout_mode.feature`), against
+  `guide-simulator-alpaca`'s camera given two readout modes: a capture
+  naming a mode by name or by index exposes in it and records it, one
+  naming none keeps the mode the last capture left, and a name the
+  camera does not list or an index past its list exposes nothing.
+  Against the simulated camera with no readout modes, a capture that
+  names one fails, naming the property
+- Goal camera settings (`target_store_goal_settings.feature`): a goal
+  naming a readout mode, a gain and an offset is stored and returned
+  with them; overlapping goals and a setting the file naming pattern
+  cannot carry are refused; progress counts a frame toward a goal only
+  when its name carries the settings the goal names; and the planner's
+  `exposure` carries the goal's binning and settings
 - Power failure recovery (`startup_recovery.feature`: derived
   progress survives an rp restart on disk — see § What Survives an rp
   Restart; the end-to-end restart of a run against a real engine lives

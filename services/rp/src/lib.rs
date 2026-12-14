@@ -158,9 +158,8 @@ impl ServerBuilder {
             crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
         )?;
         let (plate_solver_client, plate_solver_default_radius) = build_plate_solver(&config)?;
-        if let Some(warning) = crate::config::progress_derivation_warning(&config.session) {
-            tracing::warn!("{}", warning);
-        }
+        warn_about_uncounted_progress(&config, target_store.as_ref(), naming_templates.as_deref())
+            .await;
 
         let guiding_config = config
             .equipment
@@ -535,6 +534,32 @@ fn build_site(config: &Config) -> Result<Option<rp_ephemeris::Site>> {
             Ok(site)
         })
         .transpose()
+}
+
+/// Warn about the progress the scan cannot count: every target's, with no
+/// file naming pattern (rp.md § Progress derivation), and each stored
+/// goal's that names a camera setting the pattern cannot carry (rp.md §
+/// Goal camera settings). A store that cannot be listed is left to the
+/// tools that read it.
+async fn warn_about_uncounted_progress(
+    config: &Config,
+    store: &dyn rp_targets::TargetStore,
+    templates: Option<&crate::config::naming_template::NamingTemplates>,
+) {
+    if let Some(warning) = crate::config::progress_derivation_warning(&config.session) {
+        tracing::warn!("{}", warning);
+    }
+    let targets = match store.list_targets().await {
+        Ok(targets) => targets,
+        Err(e) => {
+            debug!(error = %e, "could not list the target store to check its goals against the naming pattern");
+            return;
+        }
+    };
+    let settings = crate::config::naming_template::SettingTokens::of(templates);
+    for warning in settings.uncounted_goals(&targets) {
+        tracing::warn!("{}", warning);
+    }
 }
 
 /// Open the target store, at `target_store.db_path` or

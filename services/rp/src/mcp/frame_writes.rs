@@ -55,8 +55,9 @@ pub(crate) struct AfterDownload {
     pub(crate) measure: Option<MeasurePolicy>,
 }
 
-/// What a frame was taken as: the target, filter, binning and exposure
-/// its document records, and where the train's terminal focuser stood
+/// What a frame was taken as: the target, filter, binning, readout mode
+/// (by name) and exposure its document records, and where the train's
+/// terminal focuser stood
 /// when the frame was ready (rp.md § Capture Tool Details, Measuring the
 /// frame). Two frames whose `FrameKey`s are equal were taken with the
 /// same setup, the focuser in the same place.
@@ -65,6 +66,7 @@ pub(crate) struct FrameKey {
     pub(crate) target: Option<String>,
     pub(crate) filter: Option<String>,
     pub(crate) binning: Option<rp_vocabulary::Binning>,
+    pub(crate) readout_mode: Option<String>,
     #[serde(with = "humantime_serde")]
     pub(crate) duration: Option<Duration>,
     pub(crate) focuser_position: Option<i32>,
@@ -76,6 +78,7 @@ impl FrameKey {
             target: document.target.as_ref().map(|target| target.slug.clone()),
             filter: document.filter.clone(),
             binning: document.binning,
+            readout_mode: document.readout_mode_name.clone(),
             duration: document.duration,
             focuser_position: fits_header::terminal_focuser(document)
                 .and_then(|focuser| focuser.position),

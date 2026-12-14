@@ -64,6 +64,7 @@ a slew makes it longer than an exposure, as a real slew is.
 | `BinX`, `BinY` | 1 up to `camera.max_bin`, the same on both axes. A binned pixel is the sum of the sensor's pixels in its cell, held to the clip |
 | `StartX`, `StartY`, `NumX`, `NumY` | The region, in binned pixels. A connect sets the full frame at bin 1 |
 | `Gain`, `Offset` | Kept and reported, 0 to 1,000; they change nothing in the frame |
+| `ReadoutModes`, `ReadoutMode` | `camera.readout_modes`, and the index of the one the camera is in: 0 at a connect, then whatever a client sets inside the list. A mode changes nothing in the frame. With an empty `camera.readout_modes`, the default, both answer `NOT_IMPLEMENTED`, as a camera without readout modes does |
 | `CanAbortExposure` | `camera.can_abort_exposure` |
 | `ExposureMin`, `ExposureMax` | 1 ms and one hour |
 | `HasShutter` | False |
@@ -131,7 +132,7 @@ what they were asked:
 - **What was asked.** `pulses` lists every pulse the mount accepted, with
   its direction, its duration and the simulated time it started.
   `exposures` lists every exposure the camera started, with its
-  duration, binning, region, gain and offset, the `Light` it was
+  duration, binning, region, gain, offset and readout mode, the `Light` it was
   started with, and the truth of its frame, in the simulated sensor's pixels: unbinned and over the full
   sensor, whatever the binning and the region the frame was served at.
   A scenario pairs the frames the guider measured with their truths by

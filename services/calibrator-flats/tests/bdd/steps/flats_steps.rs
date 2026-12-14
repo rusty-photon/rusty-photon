@@ -134,7 +134,8 @@ async fn webhook_receiver_subscribed_to(world: &mut CalibratorFlatsWorld, event_
 }
 
 /// Seed the scenario's store before the provider opens it: a record
-/// whose camera fact no longer matches what rp will report.
+/// whose camera fact no longer matches what rp will report. Its readout
+/// mode is the simulator camera's only one, "Default".
 #[given(
     expr = "a stored flat training record for train {string} filter {string} trained on camera {string}"
 )]
@@ -159,6 +160,7 @@ async fn stored_training_record(
             bin_y: 1,
             gain: None,
             offset: None,
+            readout_mode: Some("Default".to_owned()),
             camera_id,
             trained_at: "2026-01-01T00:00:00Z".to_string(),
         })

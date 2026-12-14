@@ -10,6 +10,10 @@ Feature: Targets inbox
   config. The position-angle field keeps "inherit the train default"
   (blank) and "explicit 0 north-up" distinguishable: blank submits an
   explicit null (clear back to inherit), "0" submits the number 0.0.
+  Each goal row carries the goal's optional camera settings (readout
+  mode, gain, offset), since set_goals replaces the whole goal set; a
+  blank setting is left out of the goal, and a gain or offset that is
+  not an integer is a field error the page reports without writing.
 
   Scenario: A pending import awaits review with its provenance shown
     Given a running rp orchestrator with an empty roster
@@ -100,6 +104,46 @@ Feature: Targets inbox
     Then the stored goals of "m-82" have 1 entry
     And the stored goal 0 of "m-82" wants 12 frames in filter "Ha"
     And the review page lists a goal mentioning "Ha"
+
+  # rp counts a goal's frames by the settings their names carry, so it
+  # accepts a goal naming a readout mode, gain or offset only when its
+  # file naming pattern carries that setting's token.
+  Scenario: A goal's readout mode, gain and offset are stored and rendered back
+    Given a running rp orchestrator whose file naming pattern is "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_{gain}_{offset}"
+    And I have added the pending target "M 82"
+    And a BFF pointed at rp
+    When I open the review page for "m-82"
+    And I save the review form with this goal:
+      | filter | binning | exposure | frames | readout mode         | gain | offset |
+      | Ha     | 1x1     | 5m       | 5      | High Gain Mode 16BIT | 30   | 30     |
+    Then the stored goal 0 of "m-82" names readout mode "High Gain Mode 16BIT", gain 30 and offset 30
+    And the goal editor shows readout mode "High Gain Mode 16BIT", gain "30" and offset "30"
+    When I open the targets page
+    Then the goal summary of "m-82" reads "5 × 5m Ha 1x1 · High Gain Mode 16BIT · gain 30 · offset 30"
+
+  Scenario: A goal naming a setting rp's file naming pattern cannot carry is refused with the input preserved
+    Given a running rp orchestrator whose file naming pattern is "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}"
+    And I have added the pending target "M 82"
+    And a BFF pointed at rp
+    When I open the review page for "m-82"
+    And I save the review form with this goal:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | Ha     | 1x1     | 5m       | 5      |              | 30   |        |
+    Then the page shows an error banner mentioning "goals were not"
+    And the goal editor shows readout mode "", gain "30" and offset ""
+    And the store holds no goals for "m-82"
+
+  Scenario: A non-integer gain re-renders the form with the input preserved
+    Given a running rp orchestrator with an empty roster
+    And I have added the pending target "M 82"
+    And a BFF pointed at rp
+    When I open the review page for "m-82"
+    And I save the review form with this goal:
+      | filter | binning | exposure | frames | readout mode | gain | offset |
+      | Ha     | 1x1     | 5m       | 5      |              | high | 30     |
+    Then the goal gain field has an error mentioning "not a whole number"
+    And the goal editor shows readout mode "", gain "high" and offset "30"
+    And the store holds no goals for "m-82"
 
   Scenario: A goal filter missing from the rig's roster is flagged
     Given a running rp orchestrator whose filter roster is "Ha" and "OIII"

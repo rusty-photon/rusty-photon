@@ -76,6 +76,11 @@ pub struct FlatRecord {
     pub gain: Option<i32>,
     #[serde(default)]
     pub offset: Option<i32>,
+    /// The name of the camera's readout mode, as `rp` reports it;
+    /// `None` when `rp` reports none, and in a record that carries no
+    /// mode, which reads stale against a camera that reports one.
+    #[serde(default)]
+    pub readout_mode: Option<String>,
     pub camera_id: String,
     /// RFC 3339, UTC.
     pub trained_at: String,
@@ -89,6 +94,9 @@ pub struct CameraFacts {
     pub max_adu: u32,
     pub gain: Option<i32>,
     pub offset: Option<i32>,
+    /// The name of the camera's current readout mode; `None` when `rp`
+    /// reports none.
+    pub readout_mode: Option<String>,
 }
 
 /// One camera fact a record no longer matches.
@@ -109,7 +117,7 @@ impl fmt::Display for StaleField {
     }
 }
 
-fn fmt_optional(value: Option<i32>) -> String {
+fn fmt_optional<T: fmt::Display>(value: Option<T>) -> String {
     value.map_or_else(|| "none".to_owned(), |v| v.to_string())
 }
 
@@ -155,6 +163,15 @@ impl FlatRecord {
             fmt_optional(self.offset),
             fmt_optional(facts.offset),
         );
+        // Compared as names rather than as rendered text, so a mode
+        // named "none" is not taken for a camera that reports no mode.
+        if self.readout_mode != facts.readout_mode {
+            stale.push(StaleField {
+                field: "readout_mode",
+                recorded: fmt_optional(self.readout_mode.as_deref()),
+                current: fmt_optional(facts.readout_mode.as_deref()),
+            });
+        }
         stale
     }
 }
@@ -426,12 +443,15 @@ fn list_sync(db: &Database, train_id: &str) -> Result<Vec<FlatRecord>, StoreErro
 mod tests {
     use super::*;
 
+    const MODE: &str = "PhotoGraphic DSO 16BIT";
+
     fn facts() -> CameraFacts {
         CameraFacts {
             camera_id: "main-cam".into(),
             max_adu: 65_535,
             gain: Some(100),
             offset: Some(10),
+            readout_mode: Some(MODE.into()),
         }
     }
 
@@ -447,6 +467,7 @@ mod tests {
             bin_y: 1,
             gain: Some(100),
             offset: Some(10),
+            readout_mode: Some(MODE.into()),
             camera_id: "main-cam".into(),
             trained_at: "2026-09-05T19:02:11Z".into(),
         }
@@ -642,6 +663,7 @@ mod tests {
         assert_eq!(stored.filter, None);
         assert_eq!(stored.gain, None);
         assert_eq!(stored.offset, None);
+        assert_eq!(stored.readout_mode, None);
     }
 
     #[test]
@@ -683,6 +705,48 @@ mod tests {
             record.stale_fields(&changed)[0].to_string(),
             "offset changed from 10 to none"
         );
+
+        let mut changed = facts();
+        changed.readout_mode = Some("High Gain Mode".into());
+        let stale = record.stale_fields(&changed);
+        assert_eq!(stale.len(), 1);
+        assert_eq!(
+            stale[0].to_string(),
+            "readout_mode changed from PhotoGraphic DSO 16BIT to High Gain Mode"
+        );
+    }
+
+    #[test]
+    fn a_record_without_a_readout_mode_is_stale_against_a_camera_reporting_one() {
+        let mut record = record("main", Some("L"));
+        record.readout_mode = None;
+        let stale = record.stale_fields(&facts());
+        assert_eq!(stale.len(), 1);
+        assert_eq!(
+            stale[0].to_string(),
+            "readout_mode changed from none to PhotoGraphic DSO 16BIT"
+        );
+    }
+
+    #[test]
+    fn a_camera_without_a_readout_mode_matches_a_record_without_one() {
+        let mut record = record("main", Some("L"));
+        record.readout_mode = None;
+        let mut facts = facts();
+        facts.readout_mode = None;
+        let stale = record.stale_fields(&facts);
+        assert!(stale.is_empty(), "{stale:?}");
+    }
+
+    #[test]
+    fn a_readout_mode_named_none_is_not_a_camera_without_a_mode() {
+        let mut record = record("main", Some("L"));
+        record.readout_mode = None;
+        let mut facts = facts();
+        facts.readout_mode = Some("none".into());
+        let stale = record.stale_fields(&facts);
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].field, "readout_mode");
     }
 
     #[test]

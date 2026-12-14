@@ -43,8 +43,8 @@ mod redb_store;
 pub use error::TargetStoreError;
 pub use migrate::CURRENT_SCHEMA_VERSION;
 pub use model::{
-    validate_goals, AcquisitionGoal, GradingThresholds, SchedulingConstraints, Target, TargetSlug,
-    TargetSlugError, WriteStamp, OPERATOR_WRITER,
+    readout_mode_filename_form, validate_goals, AcquisitionGoal, GradingThresholds,
+    SchedulingConstraints, Target, TargetSlug, TargetSlugError, WriteStamp, OPERATOR_WRITER,
 };
 pub use redb_store::RedbTargetStore;
 // The plan value types live in `rp-vocabulary`; re-export the ones

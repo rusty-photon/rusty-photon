@@ -9,15 +9,16 @@ use super::binding::{establish_listed, EstablishError};
 use super::session::DeviceSession;
 use crate::config;
 
-/// Invariant physical-sensor properties, cached per established session.
+/// Physical-sensor properties, cached per established session.
 ///
-/// Read once, right after the device reports `Connected = true` (pixel
-/// pitch, array dimensions, the camera model's facts). They cannot
-/// change for the life of the connection, so `do_capture` consumes them
-/// from this cache instead of paying one Alpaca round-trip per property
-/// per exposure. `MaxADU` is not among them: a driver may tie it to the
-/// readout mode, which any client can change, so a capture reads it
-/// live. Each field is `Option<...>` so a transient read failure at
+/// Read right after the device reports `Connected = true` (pixel pitch,
+/// array dimensions, the camera model's facts), so `do_capture` consumes
+/// them from this cache instead of paying one Alpaca round-trip per
+/// property per exposure. The ones a readout mode can change
+/// ([`ModeFacts`]) are read again when a capture switches the camera
+/// into another mode, and replaced here. `MaxADU` is not among them: a
+/// driver may tie it to the readout mode, which any client can change,
+/// so a capture reads it live. Each field is `Option<...>` so a transient read failure at
 /// session-establish time simply drops that piece of metadata
 /// (downstream the document's `optics` block degrades gracefully) rather
 /// than refusing to register the camera. The reconnect supervisor
@@ -64,6 +65,9 @@ pub struct CameraInvariants {
     /// `ReadoutModes` — the names a capture's `ReadoutMode` index is
     /// looked up in for the sidecar's `readout_mode_name`.
     pub readout_modes: Option<Vec<String>>,
+    /// The `ReadoutMode` the facts a mode can change ([`ModeFacts`]) were
+    /// read in; `None` when that read failed or the driver has none.
+    pub facts_readout_mode: Option<usize>,
     /// `CanGetCoolerPower` — whether a capture reads `CoolerPower`. A
     /// driver that cannot report power may still answer that read, so
     /// `None` (the connect-time read failed) skips it as `false` does.
@@ -218,22 +222,72 @@ pub(super) async fn establish_camera(
             optional_read(cam.bayer_offset_y().await, &config.id, "bayer_offset_y unavailable at session-establish time; downstream captures will omit bayer_offset_y"),
         )
     };
-    let invariants = CameraInvariants {
+    let mode_facts = ModeFacts::read(&cam, &config.id).await;
+    let mut invariants = CameraInvariants {
         name: optional_read(cam.name().await, &config.id, "name unavailable at session-establish time; downstream captures will omit camera_name and INSTRUME"),
-        pixel_size_x_um: optional_read(cam.pixel_size_x().await, &config.id, "pixel_size_x unavailable at session-establish time; downstream captures will record no x pixel size, pixel scale or FOV width, nor XPIXSZ"),
-        pixel_size_y_um: optional_read(cam.pixel_size_y().await, &config.id, "pixel_size_y unavailable at session-establish time; downstream captures will record no y pixel size, pixel scale or FOV height, nor YPIXSZ"),
-        sensor_width_px: optional_read(cam.camera_x_size().await, &config.id, "camera_x_size unavailable at session-establish time; downstream captures will record no sensor width or FOV width"),
-        sensor_height_px: optional_read(cam.camera_y_size().await, &config.id, "camera_y_size unavailable at session-establish time; downstream captures will record no sensor height or FOV height"),
-        max_bin_x: optional_read(cam.max_bin_x().await, &config.id, "max_bin_x unavailable at session-establish time; a capture's binning will not be range-checked before it reaches the driver"),
-        max_bin_y: optional_read(cam.max_bin_y().await, &config.id, "max_bin_y unavailable at session-establish time; a capture's binning will not be range-checked before it reaches the driver"),
-        can_asymmetric_bin: optional_read(cam.can_asymmetric_bin().await, &config.id, "can_asymmetric_bin unavailable at session-establish time; an asymmetric binning will not be rejected before it reaches the driver"),
+        pixel_size_x_um: None,
+        pixel_size_y_um: None,
+        sensor_width_px: None,
+        sensor_height_px: None,
+        max_bin_x: None,
+        max_bin_y: None,
+        can_asymmetric_bin: None,
+        facts_readout_mode: None,
         sensor_type,
         bayer_offset_x,
         bayer_offset_y,
         readout_modes: optional_read(cam.readout_modes().await, &config.id, "readout_modes unavailable at session-establish time; downstream captures will omit readout_mode_name"),
         can_get_cooler_power: optional_read(cam.can_get_cooler_power().await, &config.id, "can_get_cooler_power unavailable at session-establish time; downstream captures will not read cooler_power_pct"),
     };
+    mode_facts.apply_to(&mut invariants);
     Ok((cam, invariants))
+}
+
+/// The cached facts a readout mode can change: some drivers re-initialize
+/// the camera in a new mode, with another sensor size, pixel size and
+/// binning limits (rp.md § Capture Tool Details, *Readout mode*). Read
+/// when a session is established, and again when a capture switches the
+/// camera into another mode. Each read is independent: one that fails
+/// leaves its fact unknown, never describing a mode the camera has left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ModeFacts {
+    /// The mode the facts below were read in.
+    readout_mode: Option<usize>,
+    pixel_size_x_um: Option<f64>,
+    pixel_size_y_um: Option<f64>,
+    sensor_width_px: Option<u32>,
+    sensor_height_px: Option<u32>,
+    max_bin_x: Option<u8>,
+    max_bin_y: Option<u8>,
+    can_asymmetric_bin: Option<bool>,
+}
+
+impl ModeFacts {
+    /// Read the facts from `cam`, in the mode it is in now.
+    pub(crate) async fn read(cam: &Arc<dyn Camera>, camera_id: &str) -> Self {
+        Self {
+            readout_mode: optional_read(cam.readout_mode().await, camera_id, "readout_mode unavailable; a capture that names one re-reads the facts a mode can change"),
+            pixel_size_x_um: optional_read(cam.pixel_size_x().await, camera_id, "pixel_size_x unavailable; captures will record no x pixel size, pixel scale or FOV width, nor XPIXSZ"),
+            pixel_size_y_um: optional_read(cam.pixel_size_y().await, camera_id, "pixel_size_y unavailable; captures will record no y pixel size, pixel scale or FOV height, nor YPIXSZ"),
+            sensor_width_px: optional_read(cam.camera_x_size().await, camera_id, "camera_x_size unavailable; captures will record no sensor width or FOV width"),
+            sensor_height_px: optional_read(cam.camera_y_size().await, camera_id, "camera_y_size unavailable; captures will record no sensor height or FOV height"),
+            max_bin_x: optional_read(cam.max_bin_x().await, camera_id, "max_bin_x unavailable; a capture's binning will not be range-checked before it reaches the driver"),
+            max_bin_y: optional_read(cam.max_bin_y().await, camera_id, "max_bin_y unavailable; a capture's binning will not be range-checked before it reaches the driver"),
+            can_asymmetric_bin: optional_read(cam.can_asymmetric_bin().await, camera_id, "can_asymmetric_bin unavailable; an asymmetric binning will not be rejected before it reaches the driver"),
+        }
+    }
+
+    /// Replace these facts in `invariants`.
+    pub(crate) const fn apply_to(self, invariants: &mut CameraInvariants) {
+        invariants.facts_readout_mode = self.readout_mode;
+        invariants.pixel_size_x_um = self.pixel_size_x_um;
+        invariants.pixel_size_y_um = self.pixel_size_y_um;
+        invariants.sensor_width_px = self.sensor_width_px;
+        invariants.sensor_height_px = self.sensor_height_px;
+        invariants.max_bin_x = self.max_bin_x;
+        invariants.max_bin_y = self.max_bin_y;
+        invariants.can_asymmetric_bin = self.can_asymmetric_bin;
+    }
 }
 
 pub(super) async fn connect_camera(

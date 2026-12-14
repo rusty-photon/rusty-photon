@@ -358,6 +358,7 @@ impl imaging::tools::center_on_target::CaptureOps for CenterOnTargetAdapter<'_> 
                     binning: self.binning,
                     gain: None,
                     offset: None,
+                    readout_mode: None,
                     target: None,
                     frame_type: None,
                     light_source: None,

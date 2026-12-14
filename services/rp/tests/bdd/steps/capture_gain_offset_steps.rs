@@ -18,7 +18,7 @@ use crate::world::RpWorld;
 const SIM_CAMERA_ID: &str = "sim-cam";
 
 /// A small frame, so that each capture renders and downloads quickly.
-fn devices_config() -> DevicesConfig {
+pub fn devices_config() -> DevicesConfig {
     DevicesConfig {
         sim: SimConfig {
             camera: SimCameraConfig {
@@ -54,7 +54,13 @@ async fn rp_with_the_simulated_camera(world: &mut RpWorld) {
 /// Start the simulated devices and put their camera in rp's roster as
 /// `sim-cam`. rp is not started.
 pub async fn add_the_simulated_camera(world: &mut RpWorld) {
-    let sim = SimDevices::start(devices_config())
+    add_simulated_camera(world, devices_config()).await;
+}
+
+/// Start the simulated devices `config` describes and put their camera in
+/// rp's roster as `sim-cam`. rp is not started.
+pub async fn add_simulated_camera(world: &mut RpWorld, config: DevicesConfig) {
+    let sim = SimDevices::start(config)
         .await
         .expect("start the simulated devices");
     world.cameras.push(CameraConfig {

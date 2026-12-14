@@ -124,6 +124,11 @@ struct MockCamera {
     /// When set, `gain()` fails with a non-`NOT_IMPLEMENTED` error —
     /// a transport blip on a camera that does have the property.
     fail_gain: bool,
+    /// When set, every `gain()` after the first fails as `fail_gain`
+    /// does: a capture's read-back succeeds and its read once the frame
+    /// is ready does not.
+    fail_gain_after_first_read: bool,
+    gain_reads: std::sync::atomic::AtomicU32,
     /// What `set_gain` / `set_offset` last wrote, which `gain()` /
     /// `offset()` answer from then on. A camera whose `gain` or `offset`
     /// is `None` refuses the write with `NOT_IMPLEMENTED`, as it does
@@ -137,8 +142,31 @@ struct MockCamera {
     /// When set, `set_gain` refuses every value, as a driver refuses one
     /// outside its range.
     refuse_gain: bool,
-    /// `Some` ⇒ `readout_mode()` answers it; `None` ⇒ `NOT_IMPLEMENTED`.
+    /// `Some` ⇒ `readout_mode()` answers it until `set_readout_mode`
+    /// writes another; `None` ⇒ both answer `NOT_IMPLEMENTED`.
     readout_mode: Option<usize>,
+    /// What `set_readout_mode` last wrote, which `readout_mode()` answers
+    /// from then on.
+    written_readout_mode: std::sync::Mutex<Option<usize>>,
+    /// When set, `set_readout_mode` refuses every mode, as a driver
+    /// refuses one it cannot switch into.
+    refuse_readout_mode: bool,
+    /// When set, `readout_mode()` keeps answering the configured mode
+    /// after a write: a driver that does not take the mode.
+    readout_mode_ignores_writes: bool,
+    /// When set, every `readout_mode()` after the first fails: a
+    /// capture's own read succeeds and its read once the frame is ready
+    /// does not.
+    fail_readout_mode_after_first_read: bool,
+    readout_mode_reads: std::sync::atomic::AtomicU32,
+    /// When set, `set_readout_mode` switches the camera and then fails,
+    /// as a driver whose switch fails part-way.
+    readout_mode_switch_fails_part_way: bool,
+    /// When set, the sensor's size and pixel size follow the readout
+    /// mode, as a camera whose mode `n` bins in hardware `n + 1` times
+    /// on each axis: `CameraXSize`/`CameraYSize` are the full size
+    /// divided by `n + 1`, and the pixel size multiplied by it.
+    sensor_follows_readout_mode: bool,
     /// `Some` ⇒ `electrons_per_adu()` answers it; `None` ⇒
     /// `NOT_IMPLEMENTED`.
     electrons_per_adu: Option<f64>,
@@ -208,6 +236,21 @@ impl MockCamera {
     /// Every exposure start and frame download so far, in order.
     fn exposure_log(&self) -> Vec<String> {
         self.exposure_log.lock().unwrap().clone()
+    }
+
+    /// The factor the sensor's readout mode bins it by in hardware: 1,
+    /// unless `sensor_follows_readout_mode` ties it to the mode.
+    fn hardware_bin(&self) -> u32 {
+        if !self.sensor_follows_readout_mode {
+            return 1;
+        }
+        let mode = self
+            .written_readout_mode
+            .lock()
+            .unwrap()
+            .or(self.readout_mode)
+            .unwrap_or(0);
+        u32::try_from(mode).unwrap().saturating_add(1)
     }
 
     /// What the camera answers for its binning: the override when one
@@ -336,14 +379,14 @@ impl ascom_alpaca::api::Camera for MockCamera {
         if self.fail_camera_size {
             return Err(ASCOMError::invalid_operation("sensor error"));
         }
-        Ok(1024)
+        Ok(MOCK_CAMERA_SENSOR_PX / self.hardware_bin())
     }
 
     async fn camera_y_size(&self) -> ascom_alpaca::ASCOMResult<u32> {
         if self.fail_camera_size {
             return Err(ASCOMError::invalid_operation("sensor error"));
         }
-        Ok(1024)
+        Ok(MOCK_CAMERA_SENSOR_PX / self.hardware_bin())
     }
 
     async fn exposure_max(&self) -> ascom_alpaca::ASCOMResult<Duration> {
@@ -372,14 +415,14 @@ impl ascom_alpaca::api::Camera for MockCamera {
         if self.fail_pixel_size {
             return Err(ASCOMError::invalid_operation("pixel size unavailable"));
         }
-        Ok(3.76)
+        Ok(MOCK_CAMERA_PIXEL_SIZE_UM * f64::from(self.hardware_bin()))
     }
 
     async fn pixel_size_y(&self) -> ascom_alpaca::ASCOMResult<f64> {
         if self.fail_pixel_size {
             return Err(ASCOMError::invalid_operation("pixel size unavailable"));
         }
-        Ok(3.76)
+        Ok(MOCK_CAMERA_PIXEL_SIZE_UM * f64::from(self.hardware_bin()))
     }
 
     async fn start_x(&self) -> ascom_alpaca::ASCOMResult<u32> {
@@ -440,7 +483,10 @@ impl ascom_alpaca::api::Camera for MockCamera {
     }
 
     async fn gain(&self) -> ascom_alpaca::ASCOMResult<i32> {
-        if self.fail_gain {
+        let earlier_reads = self
+            .gain_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_gain || (self.fail_gain_after_first_read && earlier_reads > 0) {
             return Err(ASCOMError::invalid_operation("device unreachable"));
         }
         let configured = self.gain.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
@@ -485,7 +531,43 @@ impl ascom_alpaca::api::Camera for MockCamera {
     }
 
     async fn readout_mode(&self) -> ascom_alpaca::ASCOMResult<usize> {
-        self.readout_mode.ok_or(ASCOMError::NOT_IMPLEMENTED)
+        let configured = self.readout_mode.ok_or(ASCOMError::NOT_IMPLEMENTED)?;
+        let earlier_reads = self
+            .readout_mode_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_readout_mode_after_first_read && earlier_reads > 0 {
+            return Err(ASCOMError::invalid_operation("device unreachable"));
+        }
+        if self.readout_mode_ignores_writes {
+            return Ok(configured);
+        }
+        Ok(self
+            .written_readout_mode
+            .lock()
+            .unwrap()
+            .unwrap_or(configured))
+    }
+
+    async fn set_readout_mode(&self, readout_mode: usize) -> ascom_alpaca::ASCOMResult<()> {
+        if self.readout_mode.is_none() {
+            return Err(ASCOMError::NOT_IMPLEMENTED);
+        }
+        if self.refuse_readout_mode {
+            return Err(ASCOMError::invalid_operation(format!(
+                "cannot switch into readout mode {readout_mode}"
+            )));
+        }
+        self.geometry_writes
+            .lock()
+            .unwrap()
+            .push(format!("ReadoutMode={readout_mode}"));
+        *self.written_readout_mode.lock().unwrap() = Some(readout_mode);
+        if self.readout_mode_switch_fails_part_way {
+            return Err(ASCOMError::invalid_operation(
+                "the camera did not initialize in the new mode",
+            ));
+        }
+        Ok(())
     }
 
     async fn electrons_per_adu(&self) -> ascom_alpaca::ASCOMResult<f64> {
@@ -1418,6 +1500,7 @@ struct CachedCameraMeta {
     bayer_offset_x: Option<u8>,
     bayer_offset_y: Option<u8>,
     readout_modes: Option<&'static [&'static str]>,
+    facts_readout_mode: Option<usize>,
     can_get_cooler_power: Option<bool>,
 }
 
@@ -1435,6 +1518,7 @@ impl Default for CachedCameraMeta {
             bayer_offset_x: None,
             bayer_offset_y: None,
             readout_modes: None,
+            facts_readout_mode: None,
             can_get_cooler_power: Some(false),
         }
     }
@@ -1497,6 +1581,7 @@ fn camera_registry_with_meta(
                     readout_modes: meta
                         .readout_modes
                         .map(|modes| modes.iter().map(ToString::to_string).collect()),
+                    facts_readout_mode: meta.facts_readout_mode,
                     can_get_cooler_power: meta.can_get_cooler_power,
                 },
             ),
@@ -1730,6 +1815,7 @@ async fn test_capture_start_exposure_fails() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1760,6 +1846,7 @@ async fn test_capture_image_ready_error() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1790,6 +1877,7 @@ async fn test_capture_image_array_fails() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1829,6 +1917,7 @@ async fn test_capture_failed_exposure_surfaces_error_not_hang() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1868,6 +1957,7 @@ async fn test_capture_times_out_when_camera_never_ready() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1905,6 +1995,7 @@ async fn test_capture_surfaces_an_aborted_exposure_instead_of_waiting_out_the_ba
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -1945,6 +2036,7 @@ async fn test_capture_surfaces_a_read_error_on_the_aborted_idle_recheck() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2813,6 +2905,7 @@ async fn test_capture_write_fits_fails() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -2965,11 +3058,12 @@ async fn a_frame_being_written_counts_toward_the_next_frame_number() {
     let number = super::internals::next_frame_number(
         &file_template,
         &dir,
-        (
-            "L",
-            rp_targets::Binning { x: 1, y: 1 },
-            Duration::from_secs(300),
-        ),
+        &crate::config::naming_template::TemplateFields {
+            filter: Some("L".to_owned()),
+            binning: Some(rp_targets::Binning { x: 1, y: 1 }),
+            exposure_duration: Some(Duration::from_secs(300)),
+            ..Default::default()
+        },
         handler.image_cache.writing(),
     )
     .await
@@ -2994,11 +3088,12 @@ async fn a_frame_whose_write_ended_counts_once_toward_the_next_frame_number() {
     let number = super::internals::next_frame_number(
         &file_template,
         &dir,
-        (
-            "L",
-            rp_targets::Binning { x: 1, y: 1 },
-            Duration::from_secs(300),
-        ),
+        &crate::config::naming_template::TemplateFields {
+            filter: Some("L".to_owned()),
+            binning: Some(rp_targets::Binning { x: 1, y: 1 }),
+            exposure_duration: Some(Duration::from_secs(300)),
+            ..Default::default()
+        },
         handler.image_cache.writing(),
     )
     .await
@@ -3154,6 +3249,7 @@ async fn a_measured_capture_emits_frame_measured_with_what_the_frame_was_taken_a
             "target": null,
             "filter": null,
             "binning": "1x1",
+            "readout_mode": null,
             "duration": "100ms",
             "focuser_position": null,
         })
@@ -3229,6 +3325,7 @@ async fn test_capture_caches_i32_when_max_adu_above_u16_max() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3298,6 +3395,7 @@ fn plain_capture_params() -> CaptureParams {
     CaptureParams {
         gain: None,
         offset: None,
+        readout_mode: None,
         binning: None,
         target: None,
         frame_type: None,
@@ -3397,6 +3495,7 @@ async fn test_capture_filename_uses_uuid8_suffix() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3522,6 +3621,57 @@ async fn a_failed_temperature_read_fails_a_capture_whose_filename_names_sensor_t
         outcome.unwrap_err(),
         "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}"
     );
+}
+
+/// Readings a driver can answer as a success that no sensor can have:
+/// not a number, infinite, or the −5005.8 °C a wedged QHY178M's SDK
+/// reported (qhy-camera.md K2).
+const TEMPERATURES_NO_SENSOR_CAN_HAVE: [f64; 4] =
+    [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5005.8];
+
+#[tokio::test]
+async fn a_temperature_no_sensor_can_have_fails_a_capture_whose_filename_names_sensor_temp() {
+    for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
+        let cam = MockCamera {
+            ccd_temperature: Some(reading),
+            ..Default::default()
+        };
+        let (outcome, _tmp) = templated_dark(cam).await;
+
+        assert_eq!(
+            outcome.unwrap_err(),
+            "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}",
+            "{reading}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn capture_omits_a_temperature_no_sensor_can_have_from_its_sidecar_and_header() {
+    for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
+        let cam = MockCamera {
+            ccd_temperature: Some(reading),
+            ..Default::default()
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let doc = capture_into(
+            temp.path(),
+            camera_registry(Arc::new(cam)),
+            crate::equipment::trains::TrainModel::default(),
+        )
+        .await;
+
+        // Absent, not `null`: read the sidecar as written.
+        let sidecar = persistence::ExposureDocument::sidecar_path_for(&doc.file_path).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(sidecar).unwrap()).unwrap();
+        assert_eq!(json.get("sensor_temperature_c"), None, "{reading}");
+        assert_eq!(
+            fits_header_card(&doc.file_path, "CCD-TEMP"),
+            None,
+            "{reading}"
+        );
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -3829,6 +3979,7 @@ async fn capture_addressed_by_train_resolves_the_terminal_camera() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3859,6 +4010,7 @@ async fn capture_rejects_both_camera_and_train_addressing() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3888,6 +4040,7 @@ async fn capture_with_neither_address_names_both_alternatives() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -3914,6 +4067,7 @@ async fn capture_through_an_unknown_train_is_rejected() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -4171,6 +4325,7 @@ async fn capture_into(
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -4231,6 +4386,7 @@ async fn test_capture_records_the_light_source_it_was_given() {
                 CaptureParams {
                     gain: None,
                     offset: None,
+                    readout_mode: None,
                     frame_type,
                     light_source,
                     ..plain_capture_params()
@@ -4257,6 +4413,7 @@ async fn test_capture_refuses_a_light_source_on_a_light_dark_or_bias_frame() {
                 CaptureParams {
                     gain: None,
                     offset: None,
+                    readout_mode: None,
                     frame_type: Some(frame_type),
                     light_source: Some(LightSource::Panel),
                     ..plain_capture_params()
@@ -7707,6 +7864,9 @@ fn store_goal(filter: &str, secs: u64, desired_count: u32) -> rp_targets::Acquis
         binning: rp_targets::Binning { x: 1, y: 1 },
         exposure_duration: Duration::from_secs(secs),
         desired_count,
+        readout_mode: None,
+        gain: None,
+        offset: None,
     }
 }
 
@@ -9881,6 +10041,7 @@ async fn do_capture_emits_progress_during_readout_wait() {
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(50),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -9916,6 +10077,7 @@ async fn do_capture_refuses_a_target_without_a_store_before_starting_the_exposur
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_mins(5),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -9991,6 +10153,7 @@ async fn do_capture_emits_exposing_phase_before_readout() {
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_mins(1),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -10979,6 +11142,7 @@ async fn capture_with_binning(
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: binning.map(|b| b.parse().expect("test binning")),
                 target: None,
                 frame_type: None,
@@ -11052,6 +11216,7 @@ async fn capture_records_the_binning_the_camera_reports() {
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(10),
                 binning: rp_vocabulary::Binning { x: 2, y: 2 },
@@ -11088,6 +11253,7 @@ async fn a_binning_above_the_cameras_maximum_is_rejected_before_any_write() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("5x5".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11133,6 +11299,7 @@ async fn capture_at_settings(
             CaptureParams {
                 gain,
                 offset,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -11212,6 +11379,475 @@ async fn a_capture_that_names_neither_writes_neither_and_records_what_it_reads()
     assert_eq!((doc.gain, doc.offset), (Some(5), Some(7)));
 }
 
+/// The readout modes a two-mode test camera lists.
+const TWO_MODES: &[&str] = &["Normal", "High Gain"];
+
+/// Capture through the fixture camera `cam`, which lists `modes`, naming
+/// `readout_mode` and nothing else; the camera terminates a train, so the
+/// document carries an `optics` block.
+async fn capture_in_mode(
+    cam: &Arc<MockCamera>,
+    modes: Option<&'static [&'static str]>,
+    readout_mode: Option<ReadoutModeRequest>,
+) -> (McpHandler, Result<CallToolResult, rmcp::ErrorData>) {
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::clone(cam) as Arc<dyn ascom_alpaca::api::Camera>,
+        CachedCameraMeta {
+            readout_modes: modes,
+            // Connect read the facts in the mode the camera starts in.
+            facts_readout_mode: cam.readout_mode,
+            ..CachedCameraMeta::default()
+        },
+    ))
+    .with_trains(cam_trains(1000.0));
+    let result = capture_with_mode(&handler, readout_mode).await;
+    (handler, result)
+}
+
+async fn capture_with_mode(
+    handler: &McpHandler,
+    readout_mode: Option<ReadoutModeRequest>,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    handler
+        .capture_inner(
+            CaptureParams {
+                gain: None,
+                offset: None,
+                readout_mode,
+                binning: None,
+                target: None,
+                frame_type: None,
+                light_source: None,
+                camera_id: Some("cam".into()),
+                train_id: None,
+                duration: Duration::from_millis(10),
+                lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await
+}
+
+fn exposures_started(cam: &MockCamera) -> u32 {
+    cam.start_exposure_calls
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn capture_writes_the_readout_mode_before_the_geometry_and_the_gain() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        gain: Some(0),
+        ..Default::default()
+    });
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>,
+        CachedCameraMeta {
+            readout_modes: Some(TWO_MODES),
+            ..CachedCameraMeta::default()
+        },
+    ));
+    let result = handler
+        .capture_inner(
+            CaptureParams {
+                gain: Some(30),
+                offset: None,
+                readout_mode: Some(ReadoutModeRequest::Name("High Gain".into())),
+                binning: None,
+                target: None,
+                frame_type: None,
+                light_source: None,
+                camera_id: Some("cam".into()),
+                train_id: None,
+                duration: Duration::from_millis(10),
+                lease_id: None,
+                answer_at: AnswerAt::default(),
+                measure: None,
+            },
+            None,
+            &Cancel::never(),
+        )
+        .await;
+    let doc = captured_document(&handler, result).await;
+
+    assert_eq!(
+        cam.geometry_writes(),
+        [
+            "ReadoutMode=1".to_string(),
+            "BinX=1".to_string(),
+            "BinY=1".to_string(),
+            "StartX=0".to_string(),
+            "StartY=0".to_string(),
+            format!("NumX={MOCK_CAMERA_SENSOR_PX}"),
+            format!("NumY={MOCK_CAMERA_SENSOR_PX}"),
+            "Gain=30".to_string(),
+        ]
+    );
+    assert_eq!(doc.readout_mode, Some(1));
+    assert_eq!(doc.readout_mode_name.as_deref(), Some("High Gain"));
+}
+
+#[tokio::test]
+async fn a_readout_mode_named_by_index_is_set_and_recorded() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        ..Default::default()
+    });
+    let (handler, result) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(1))).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert_eq!(
+        cam.geometry_writes().first().map(String::as_str),
+        Some("ReadoutMode=1")
+    );
+    assert_eq!(doc.readout_mode, Some(1));
+}
+
+#[tokio::test]
+async fn a_camera_already_in_the_readout_mode_is_not_written_to() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(1),
+        ..Default::default()
+    });
+    let (handler, result) = capture_in_mode(
+        &cam,
+        Some(TWO_MODES),
+        Some(ReadoutModeRequest::Name("High Gain".into())),
+    )
+    .await;
+    let doc = captured_document(&handler, result).await;
+
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|w| w.starts_with("ReadoutMode")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!(doc.readout_mode, Some(1));
+}
+
+#[tokio::test]
+async fn a_capture_naming_no_readout_mode_leaves_the_camera_in_its_mode() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(1),
+        ..Default::default()
+    });
+    let (handler, result) = capture_in_mode(&cam, Some(TWO_MODES), None).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert!(!cam
+        .geometry_writes()
+        .iter()
+        .any(|w| w.starts_with("ReadoutMode")));
+    assert_eq!(doc.readout_mode_name.as_deref(), Some("High Gain"));
+}
+
+#[tokio::test]
+async fn a_readout_mode_name_the_camera_does_not_list_exposes_nothing() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        ..Default::default()
+    });
+    let (_handler, result) = capture_in_mode(
+        &cam,
+        Some(TWO_MODES),
+        Some(ReadoutModeRequest::Name("Turbo".into())),
+    )
+    .await;
+
+    assert_tool_error(
+        result,
+        "readout mode \"Turbo\" is not one of this camera's readout modes (0: Normal, 1: High Gain)",
+    );
+    assert!(
+        cam.geometry_writes().is_empty(),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!(exposures_started(&cam), 0);
+}
+
+#[tokio::test]
+async fn a_readout_mode_index_outside_the_list_exposes_nothing() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        ..Default::default()
+    });
+    let (_handler, result) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(2))).await;
+
+    assert_tool_error(
+        result,
+        "readout mode 2 is outside this camera's readout modes",
+    );
+    assert_eq!(exposures_started(&cam), 0);
+}
+
+#[tokio::test]
+async fn a_readout_mode_name_is_refused_while_the_camera_s_list_is_unknown() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        ..Default::default()
+    });
+    let (_handler, result) = capture_in_mode(
+        &cam,
+        None,
+        Some(ReadoutModeRequest::Name("High Gain".into())),
+    )
+    .await;
+
+    assert_tool_error(result, "ReadoutModes could not be read when it connected");
+    assert_eq!(exposures_started(&cam), 0);
+}
+
+#[tokio::test]
+async fn a_readout_mode_on_a_camera_without_one_fails_naming_the_property() {
+    let cam = Arc::new(MockCamera::default());
+    let (_handler, result) = capture_in_mode(&cam, None, Some(ReadoutModeRequest::Index(1))).await;
+
+    assert_tool_error(result, "the camera does not implement ReadoutMode");
+    assert_eq!(exposures_started(&cam), 0);
+}
+
+#[tokio::test]
+async fn a_readout_mode_the_driver_refuses_fails_the_capture_with_the_drivers_error() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        refuse_readout_mode: true,
+        ..Default::default()
+    });
+    let (_handler, result) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(1))).await;
+
+    assert_tool_error(result, "failed to set readout mode 1 (High Gain): ");
+    assert_eq!(exposures_started(&cam), 0);
+}
+
+#[tokio::test]
+async fn a_readout_mode_read_back_that_differs_exposes_nothing() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        readout_mode_ignores_writes: true,
+        ..Default::default()
+    });
+    let (_handler, result) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(1))).await;
+
+    assert_tool_error(
+        result,
+        "camera reads readout mode 0 after being set to 1 (High Gain)",
+    );
+    assert_eq!(exposures_started(&cam), 0);
+}
+
+#[tokio::test]
+async fn a_switch_of_readout_mode_re_reads_the_sensor_the_mode_describes() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        sensor_follows_readout_mode: true,
+        ..Default::default()
+    });
+    let (handler, result) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(1))).await;
+    let doc = captured_document(&handler, result).await;
+
+    // Mode 1 bins the sensor twice in hardware: the subframe is the
+    // new mode's full frame, and the optics describe its pixels.
+    let half = MOCK_CAMERA_SENSOR_PX / 2;
+    assert!(
+        cam.geometry_writes().contains(&format!("NumX={half}")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    let optics = doc.optics.unwrap();
+    assert_eq!(optics.sensor_width_px, Some(half));
+    assert_eq!(
+        optics.pixel_size_x_um,
+        Some(MOCK_CAMERA_PIXEL_SIZE_UM * 2.0)
+    );
+}
+
+#[tokio::test]
+async fn a_camera_another_client_switched_has_its_sensor_re_read_with_nothing_written() {
+    // The camera is in mode 1, but the cached facts were read in mode 0.
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(1),
+        sensor_follows_readout_mode: true,
+        ..Default::default()
+    });
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>,
+        CachedCameraMeta {
+            readout_modes: Some(TWO_MODES),
+            facts_readout_mode: Some(0),
+            ..CachedCameraMeta::default()
+        },
+    ))
+    .with_trains(cam_trains(1000.0));
+    let doc = captured_document(
+        &handler,
+        capture_with_mode(&handler, Some(ReadoutModeRequest::Index(1))).await,
+    )
+    .await;
+
+    let half = MOCK_CAMERA_SENSOR_PX / 2;
+    assert!(
+        !cam.geometry_writes()
+            .iter()
+            .any(|w| w.starts_with("ReadoutMode")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert!(
+        cam.geometry_writes().contains(&format!("NumX={half}")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!(doc.optics.unwrap().sensor_width_px, Some(half));
+}
+
+#[tokio::test]
+async fn a_named_setting_whose_read_after_the_frame_fails_is_recorded_as_named() {
+    let cam = Arc::new(MockCamera {
+        gain: Some(0),
+        fail_gain_after_first_read: true,
+        ..Default::default()
+    });
+    let (handler, result) = capture_at_settings(&cam, Some(30), None).await;
+    let doc = captured_document(&handler, result).await;
+
+    assert_eq!(doc.gain, Some(30));
+}
+
+#[tokio::test]
+async fn a_named_readout_mode_whose_read_after_the_frame_fails_is_recorded_as_named() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(1),
+        fail_readout_mode_after_first_read: true,
+        ..Default::default()
+    });
+    // The camera is in the mode and its facts were read in it, so the
+    // capture's one read is its check; the read once the frame is ready
+    // is the one that fails.
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::clone(&cam) as Arc<dyn ascom_alpaca::api::Camera>,
+        CachedCameraMeta {
+            readout_modes: Some(TWO_MODES),
+            facts_readout_mode: Some(1),
+            ..CachedCameraMeta::default()
+        },
+    ));
+    let doc = captured_document(
+        &handler,
+        capture_with_mode(&handler, Some(ReadoutModeRequest::Name("High Gain".into()))).await,
+    )
+    .await;
+    assert_eq!(doc.readout_mode, Some(1));
+    assert_eq!(doc.readout_mode_name.as_deref(), Some("High Gain"));
+}
+
+#[tokio::test]
+async fn a_capture_naming_no_mode_after_a_switch_describes_the_mode_the_camera_is_in() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        sensor_follows_readout_mode: true,
+        ..Default::default()
+    });
+    let (handler, switched) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(1))).await;
+    captured_document(&handler, switched).await;
+
+    let doc = captured_document(&handler, capture_with_mode(&handler, None).await).await;
+
+    let half = MOCK_CAMERA_SENSOR_PX / 2;
+    assert_eq!(
+        cam.geometry_writes()
+            .iter()
+            .filter(|w| **w == format!("NumX={half}"))
+            .count(),
+        2,
+        "both captures size the subframe for mode 1: {:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!(
+        doc.optics.unwrap().pixel_size_x_um,
+        Some(MOCK_CAMERA_PIXEL_SIZE_UM * 2.0)
+    );
+}
+
+#[tokio::test]
+async fn a_switch_that_fails_part_way_still_re_reads_the_sensor_for_later_captures() {
+    let cam = Arc::new(MockCamera {
+        readout_mode: Some(0),
+        sensor_follows_readout_mode: true,
+        readout_mode_switch_fails_part_way: true,
+        ..Default::default()
+    });
+    let (handler, failed) =
+        capture_in_mode(&cam, Some(TWO_MODES), Some(ReadoutModeRequest::Index(1))).await;
+    assert_tool_error(failed, "failed to set readout mode 1 (High Gain): ");
+
+    let doc = captured_document(&handler, capture_with_mode(&handler, None).await).await;
+
+    // The camera is in mode 1 after all, and the next capture describes it.
+    let half = MOCK_CAMERA_SENSOR_PX / 2;
+    assert!(
+        cam.geometry_writes().contains(&format!("NumX={half}")),
+        "{:?}",
+        cam.geometry_writes()
+    );
+    assert_eq!(doc.optics.unwrap().sensor_width_px, Some(half));
+}
+
+#[tokio::test]
+async fn get_camera_info_reports_the_readout_mode_and_its_name() {
+    let cam = MockCamera {
+        readout_mode: Some(1),
+        ..Default::default()
+    };
+    let handler = test_handler(camera_registry_with_meta(
+        Arc::new(cam),
+        CachedCameraMeta {
+            readout_modes: Some(TWO_MODES),
+            ..CachedCameraMeta::default()
+        },
+    ));
+    let json = success_json(
+        handler
+            .get_camera_info(Parameters(CameraIdParams {
+                camera_id: "cam".into(),
+            }))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(json["readout_mode"], 1);
+    assert_eq!(json["readout_mode_name"], "High Gain");
+    assert_eq!(
+        json["readout_modes"],
+        serde_json::json!(["Normal", "High Gain"])
+    );
+}
+
+#[tokio::test]
+async fn get_camera_info_reports_a_null_readout_mode_when_the_driver_lacks_one() {
+    let handler = test_handler(camera_registry(Arc::new(MockCamera::default())));
+    let json = success_json(
+        handler
+            .get_camera_info(Parameters(CameraIdParams {
+                camera_id: "cam".into(),
+            }))
+            .await
+            .unwrap(),
+    );
+    assert!(json["readout_mode"].is_null(), "{json}");
+    assert!(json["readout_mode_name"].is_null(), "{json}");
+}
+
 #[tokio::test]
 async fn a_gain_on_a_camera_without_one_fails_before_anything_is_exposed() {
     let cam = Arc::new(MockCamera::default());
@@ -11224,6 +11860,7 @@ async fn a_gain_on_a_camera_without_one_fails_before_anything_is_exposed() {
             CaptureParams {
                 gain: Some(30),
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -11338,6 +11975,7 @@ async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("2x1".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11393,6 +12031,7 @@ async fn an_unreadable_binning_envelope_leaves_the_driver_as_the_backstop() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("5x5".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11435,6 +12074,7 @@ async fn a_sensor_size_missing_from_the_cache_is_re_read_rather_than_skipped() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11476,6 +12116,7 @@ async fn a_sensor_size_neither_cached_nor_readable_fails_the_capture() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -11513,6 +12154,7 @@ async fn a_camera_that_lands_on_a_different_binning_fails_the_capture() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11553,6 +12195,7 @@ async fn only_the_axis_whose_limit_failed_to_read_loses_its_check() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("5x1".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11587,6 +12230,7 @@ async fn a_camera_that_refuses_the_binning_write_fails_the_capture_without_event
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11628,6 +12272,7 @@ async fn a_capture_cancelled_during_the_geometry_writes_never_exposes() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11683,6 +12328,7 @@ async fn a_capture_cancelled_before_the_geometry_writes_never_touches_the_camera
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: Some("2x2".parse().unwrap()),
                 target: None,
                 frame_type: None,
@@ -11752,6 +12398,7 @@ async fn capture_emits_exposure_triple_with_shared_operation_id() {
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(100),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -11809,6 +12456,7 @@ async fn capture_failure_emits_exposure_failed() {
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_millis(100),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -12127,6 +12775,7 @@ async fn capture_through_an_imaging_train_camera_waits_for_motion() {
                     CaptureParams {
                         gain: None,
                         offset: None,
+                        readout_mode: None,
                         binning: None,
                         target: None,
                         frame_type: None,
@@ -12170,6 +12819,7 @@ async fn capture_through_an_untrained_camera_ignores_the_gate() {
             CaptureParams {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 binning: None,
                 target: None,
                 frame_type: None,
@@ -12234,6 +12884,7 @@ fn capture_request(camera_id: &str, binning: u8) -> CaptureRequest<'_> {
     CaptureRequest {
         gain: None,
         offset: None,
+        readout_mode: None,
         camera_id,
         duration: Duration::from_millis(100),
         binning: rp_vocabulary::Binning {
@@ -12283,6 +12934,7 @@ async fn only_a_frame_that_needs_no_sky_holds_the_indoor_slot_while_it_exposes()
                 let request = CaptureRequest {
                     gain: None,
                     offset: None,
+                    readout_mode: None,
                     target,
                     frame_type,
                     light_source,
@@ -12466,6 +13118,7 @@ async fn capture_cancelled_behind_a_wedged_wheel_leaves_within_the_read_bound() 
     let request = CaptureRequest {
         gain: None,
         offset: None,
+        readout_mode: None,
         frame_type: Some(rp_vocabulary::FrameType::Flat),
         light_source: None,
         ..capture_request("cam", 1)
@@ -13642,6 +14295,7 @@ async fn do_capture_cancelled_aborts_the_exposure_within_one_tick() {
             CaptureRequest {
                 gain: None,
                 offset: None,
+                readout_mode: None,
                 camera_id: "cam",
                 duration: Duration::from_secs(10),
                 binning: rp_vocabulary::Binning { x: 1, y: 1 },
@@ -14696,6 +15350,7 @@ fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
     CaptureParams {
         gain: None,
         offset: None,
+        readout_mode: None,
         binning: None,
         target: None,
         frame_type: None,

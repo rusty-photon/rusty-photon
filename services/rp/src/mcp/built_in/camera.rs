@@ -56,6 +56,16 @@ pub struct CaptureParams {
     /// read back.
     #[serde(default)]
     pub offset: Option<i32>,
+    /// The camera's readout mode to expose in: an integer, the index
+    /// into its `ReadoutModes`, or a string, one of their names exactly.
+    /// Written before the binning and the gain and read back; a mode the
+    /// camera does not list, a driver without `ReadoutMode`, a mode it
+    /// refuses or a read-back that differs fails the capture before
+    /// anything is exposed. Omitted, the camera stays in the mode it is
+    /// in — see docs/services/rp.md § Capture Tool Details, "Readout
+    /// mode".
+    #[serde(default)]
+    pub readout_mode: Option<ReadoutModeRequest>,
     /// Sky-target slug this capture belongs to. Required
     /// when `frame_type` is `Light`; optional for `Dark`/`Flat`/`Bias`
     /// (falls back to a reserved slug when omitted); ignored when
@@ -110,6 +120,16 @@ pub struct CaptureParams {
     /// holds or drains is refused at once, naming the lease.
     #[serde(default)]
     pub lease_id: Option<String>,
+}
+
+/// A capture's `readout_mode`: the index into the camera's
+/// `ReadoutModes`, or the name of one of its entries (rp.md § Capture
+/// Tool Details, *Readout mode*).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ReadoutModeRequest {
+    Index(u32),
+    Name(String),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -229,7 +249,9 @@ impl McpHandler {
                         another client left on it beforehand never reaches the frame. \
                         Optional gain and offset (integers, as the driver takes them) are \
                         written after it and read back; omitted, the camera keeps what the \
-                        last client left on it. A \
+                        last client left on it. Optional readout_mode (an index into the \
+                        camera's ReadoutModes, or one of their names) is written before the \
+                        binning and read back; omitted, the camera stays in its mode. A \
                         capture through a camera rp is already capturing on waits for that \
                         capture to finish instead of failing; a camera another client \
                         (outside rp) is exposing on is not queued. Optional \
@@ -294,6 +316,7 @@ impl McpHandler {
                     binning: params.binning.unwrap_or(DEFAULT_BINNING),
                     gain: params.gain,
                     offset: params.offset,
+                    readout_mode: params.readout_mode,
                     target: params.target.as_deref(),
                     frame_type: params.frame_type,
                     light_source: params.light_source,
@@ -317,7 +340,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Read camera capabilities and current settings: max_adu, exposure limits, sensor dimensions, current binning, the binning envelope (max_bin_x/max_bin_y/can_asymmetric_bin — what a capture may ask for; null when the connect-time read failed), gain and offset, and the cooler's cooler_on, cooler_power_pct and ccd_temperature_c (each null only when the driver does not implement the property; any other read failure is an error), with cooler_running: true when CoolerOn is true or CoolerPower is above 0, false when neither, null when the driver implements neither"
+        description = "Read camera capabilities and current settings: max_adu, exposure limits, sensor dimensions, current binning, the binning envelope (max_bin_x/max_bin_y/can_asymmetric_bin — what a capture may ask for; null when the connect-time read failed), gain and offset, readout_mode (the ReadoutMode index; null when the driver does not implement it) with its readout_mode_name and the camera's readout_modes list, and the cooler's cooler_on, cooler_power_pct and ccd_temperature_c (each null only when the driver does not implement the property; any other read failure is an error), with cooler_running: true when CoolerOn is true or CoolerPower is above 0, false when neither, null when the driver implements neither"
     )]
     pub(crate) async fn get_camera_info(
         &self,
@@ -392,6 +415,19 @@ impl McpHandler {
             }
             Err(e) => return Ok(tool_error!("failed to read offset: {}", e)),
         };
+        // The readout mode, read on every call like gain, since any client
+        // can switch it; a flat-timing record is only valid in the mode it
+        // was trained in. Its name comes from the list read at connect.
+        let readout_mode = match cam.readout_mode().await {
+            Ok(mode) => Some(mode),
+            Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => {
+                debug!(camera_id = %params.camera_id, "readout mode not implemented by the driver; reporting null");
+                None
+            }
+            Err(e) => return Ok(tool_error!("failed to read ReadoutMode: {}", e)),
+        };
+        let readout_mode_name =
+            readout_mode.and_then(|mode| invariants.readout_modes.as_ref()?.get(mode).cloned());
         // The cooler's state, read on every call like gain: `null` only
         // for a driver without the property, any other failure an error,
         // so the night schedule never takes a cooler it could not read
@@ -424,6 +460,9 @@ impl McpHandler {
             "can_asymmetric_bin": invariants.can_asymmetric_bin,
             "gain": gain,
             "offset": offset,
+            "readout_mode": readout_mode,
+            "readout_mode_name": readout_mode_name,
+            "readout_modes": invariants.readout_modes,
             "cooler_on": cooler_on,
             "cooler_power_pct": cooler_power_pct,
             "ccd_temperature_c": ccd_temperature_c,

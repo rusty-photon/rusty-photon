@@ -2765,7 +2765,8 @@ fn deep_sky_params(doc: &Document, overrides: Value) -> Value {
 /// `get_next_target` result carrying an exposure plan, in rp's
 /// wire shape: the target's coordinate nests as `coord`, the plan
 /// entry to shoot next is a nested `exposure` object (`{filter,
-/// duration_secs}`), or `null` when the target defines no plan, and
+/// duration_secs, binning}`, here a `1x1` goal that names no camera
+/// setting), or `null` when the target defines no plan, and
 /// `position_angle_degrees` is the effective framing angle (rp.md §
 /// Target Store → Position angle). A null `duration_secs` argument is
 /// the "no plan entry" signal — it yields a null `exposure`, matching
@@ -2774,7 +2775,7 @@ fn planned_recommendation(filter: Value, duration_secs: Value) -> Value {
     let exposure = if duration_secs.is_null() {
         Value::Null
     } else {
-        json!({ "filter": filter, "duration_secs": duration_secs })
+        json!({ "filter": filter, "duration_secs": duration_secs, "binning": "1x1" })
     };
     json!({
         "target": {
@@ -2785,6 +2786,63 @@ fn planned_recommendation(filter: Value, duration_secs: Value) -> Value {
         "reason": "best_transiting_candidate",
         "exposure": exposure,
         "position_angle_degrees": 121.25
+    })
+}
+
+/// `recommendation` with `settings` merged into its `exposure` object:
+/// the goal's binning and the camera settings it names
+/// (`readout_mode`, `gain`, `offset`), which rp's planner omits for a
+/// goal that leaves them unset (rp.md § Goal camera settings).
+fn with_goal_settings(mut recommendation: Value, settings: Value) -> Value {
+    let exposure = recommendation["exposure"]
+        .as_object_mut()
+        .expect("a recommendation with a plan");
+    exposure.extend(settings.as_object().expect("an object of settings").clone());
+    recommendation
+}
+
+/// The binning and camera settings the light frame's `capture` carries
+/// in a one-frame run of the golden document whose planner answers
+/// `recommendation`. Every one of them must be among the arguments, a
+/// setting the pass leaves unset as `null`.
+async fn light_frame_capture_settings(recommendation: Value) -> Value {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let params = deep_sky_params(
+        &doc,
+        json!({
+            "focus": false,
+            "centering": false,
+            "max_frames": 1,
+            "park_on_finish": false
+        }),
+    );
+    let tools = MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "set_filter"
+        | "record_exposure" => Ok(json!({})),
+        "get_next_target" => Ok(recommendation.clone()),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let captures = calls_to(&tools, "capture");
+    let [capture] = captures.as_slice() else {
+        panic!("exactly one capture: {captures:?}");
+    };
+    let args = capture.as_object().expect("capture's arguments");
+    let setting = |key: &str| {
+        args.get(key)
+            .cloned()
+            .unwrap_or_else(|| panic!("the light frame's capture must carry `{key}`: {args:?}"))
+    };
+    json!({
+        "binning": setting("binning"),
+        "readout_mode": setting("readout_mode"),
+        "gain": setting("gain"),
+        "offset": setting("offset")
     })
 }
 
@@ -3045,6 +3103,57 @@ async fn test_golden_deep_sky_respects_an_unfiltered_plan_over_the_filter_parame
         .find(|(name, _)| name == "capture")
         .expect("capture must be called");
     assert_eq!(capture.1["duration"], "1m");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_captures_at_the_goals_binning_and_camera_settings() {
+    // A goal counts only the frames taken at its binning and in its
+    // readout mode, gain and offset, so the light frame is captured at
+    // the ones the planner's exposure object names.
+    let recommendation = with_goal_settings(
+        planned_recommendation(json!("Red"), json!(120)),
+        json!({
+            "binning": "2x2",
+            "readout_mode": "High Gain Mode 16BIT",
+            "gain": 30,
+            "offset": 10
+        }),
+    );
+
+    assert_eq!(
+        light_frame_capture_settings(recommendation).await,
+        json!({
+            "binning": "2x2",
+            "readout_mode": "High Gain Mode 16BIT",
+            "gain": 30,
+            "offset": 10
+        })
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_passes_a_camera_setting_the_goal_leaves_unset_as_null() {
+    // rp's planner omits a setting the goal leaves unset; the capture
+    // carries it as null, which leaves the camera at what it is.
+    let recommendation = with_goal_settings(
+        planned_recommendation(json!("Red"), json!(120)),
+        json!({ "binning": "2x2" }),
+    );
+
+    assert_eq!(
+        light_frame_capture_settings(recommendation).await,
+        json!({ "binning": "2x2", "readout_mode": null, "gain": null, "offset": null })
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_pass_with_no_plan_passes_no_binning_or_camera_setting() {
+    // No plan, no goal to take the frame for: capture takes its 1x1
+    // default and leaves the camera's settings alone.
+    assert_eq!(
+        light_frame_capture_settings(planned_recommendation(Value::Null, Value::Null)).await,
+        json!({ "binning": null, "readout_mode": null, "gain": null, "offset": null })
+    );
 }
 
 #[tokio::test]
@@ -6072,7 +6181,8 @@ fn hfr_tools(script: HfrScript, clock: std::sync::Arc<MockClock>) -> (MockTools,
                     json!({
                         "target": args.get("target").cloned().unwrap_or_default(),
                         "filter": *filter.lock().unwrap(),
-                        "binning": "1x1",
+                        "binning": args.get("binning").cloned().unwrap_or_default(),
+                        "readout_mode": args.get("readout_mode").cloned().unwrap_or_default(),
                         "duration": args.get("duration").cloned().unwrap_or_default(),
                         "focuser_position": *position.lock().unwrap(),
                     }),
@@ -6347,6 +6457,71 @@ async fn test_golden_deep_sky_a_goal_of_another_duration_records_a_new_baseline(
     assert_eq!(session["baseline_hfr"], json!(1.5), "{session}");
     assert_eq!(
         session["baseline_frame"]["duration"], session["pass_duration"],
+        "{session}"
+    );
+}
+
+/// A 300-second Hα pass whose goal names `settings` (its binning and
+/// the camera settings it names).
+fn ha_pass_with(settings: Value) -> Value {
+    with_goal_settings(planned_recommendation(json!("Ha"), json!(300)), settings)
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_goal_of_another_binning_measures_a_new_baseline() {
+    // A star's HFR in pixels is twice as large at 1x1 as at 2x2: held
+    // against the 2x2 baseline, the first 1x1 frame would refocus.
+    let binned = |binning: &str| ha_pass_with(json!({ "binning": binning }));
+    let script = HfrScript {
+        planner: vec![binned("2x2"), binned("2x2"), binned("1x1"), binned("1x1")],
+        ..HfrScript::frames(vec![json!(1.0), json!(1.0), json!(2.0), json!(2.0)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the 1x1 frames are held against the first of them: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["baseline_hfr"], json!(2.0), "{session}");
+    assert_eq!(
+        session["baseline_frame"]["binning"],
+        json!("1x1"),
+        "{session}"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_goal_in_another_readout_mode_measures_a_new_baseline() {
+    // Another readout mode reads the sensor through another gain stage
+    // and noise floor, and its frames measure an HFR of their own.
+    let mode = |readout_mode: &str| {
+        ha_pass_with(json!({ "binning": "1x1", "readout_mode": readout_mode }))
+    };
+    let script = HfrScript {
+        planner: vec![
+            mode("Photographic DSO 16BIT"),
+            mode("Photographic DSO 16BIT"),
+            mode("High Gain Mode 16BIT"),
+            mode("High Gain Mode 16BIT"),
+        ],
+        ..HfrScript::frames(vec![json!(1.0), json!(1.0), json!(1.5), json!(1.5)])
+    };
+    let (tools, outcome, session) = run_hfr(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "focus_train"),
+        1,
+        "the High Gain frames are held against the first of them: {:?}",
+        tools.call_names()
+    );
+    assert_eq!(session["baseline_hfr"], json!(1.5), "{session}");
+    assert_eq!(
+        session["baseline_frame"]["readout_mode"],
+        json!("High Gain Mode 16BIT"),
         "{session}"
     );
 }

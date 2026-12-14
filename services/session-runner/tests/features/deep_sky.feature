@@ -10,7 +10,8 @@ Feature: Deep-sky workflow document
   guiding; on a filter change that keeps the target it focuses through
   the new filter; after a meridian flip rp makes, it focuses the
   imaging train again before imaging resumes, since the flip turns the
-  train over; then it captures one frame per pass, records it via
+  train over; then it captures one frame per pass, at the binning and in
+  the readout mode, gain and offset its goal names, records it via
   record_exposure, and dithers on the dither_every cadence — ending at
   the max_frames budget, at dawn, or when every target's integration
   goal is met, stopping guiding, optionally parking, and warming the
@@ -26,7 +27,8 @@ Feature: Deep-sky workflow document
   refocus rules that read exposure_complete read the imaging train's
   light frames alone, and the HFR rule holds each against a baseline:
   the first light frame measured after the last focus, or after the
-  pass turned to another target, filter or exposure duration. Because
+  pass turned to another target, filter, exposure duration, binning or
+  readout mode. Because
   the planner evaluates real ephemeris at
   wall-clock now, every scenario computes its observing site to fit the
   clock: an equatorial site at the anti-solar longitude is always in
@@ -122,6 +124,25 @@ Feature: Deep-sky workflow document
     Then the run ends within 90 seconds
     And the SSE stream should show exactly 2 "exposure_complete" events
     And the SSE stream should show exactly 1 "slew_complete" event
+
+  Scenario: A 2x2 goal is captured at 2x2, and the session ends when it is met
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target whose integration goal is 2 unfiltered 2-second frames binned "2x2"
+    And the simulated mount matches the site and points at the first target
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | max_frames     | 0     |
+      | focus          | false |
+      | centering      | false |
+      | park_on_finish | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # rp counts a frame toward a goal by the binning its file name
+    # carries, so only frames captured at 2x2 meet this goal: frames taken
+    # at capture's 1x1 default would leave it unmet, and the planner would
+    # recommend the target until the run's timeout.
+    Then the run ends within 90 seconds
+    And the run should report "complete"
+    And the SSE stream should show exactly 2 "exposure_complete" events
 
   Scenario: A session started after dawn ends immediately with no frames
     Given a running Alpaca simulator

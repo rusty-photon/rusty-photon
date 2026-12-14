@@ -29,6 +29,18 @@ pub struct GoalWire {
     /// humantime rolls whole minutes up, so it reads back as `"5m"`).
     pub exposure_duration: String,
     pub desired_count: u32,
+    /// The camera's readout mode the goal's frames are taken in, by its
+    /// name in the camera's `ReadoutModes` (rp.md § Goal camera
+    /// settings). Omitted, the goal names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readout_mode: Option<String>,
+    /// The camera's `Gain` the goal's frames are taken at, as its driver
+    /// takes it. Omitted, the goal names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<i32>,
+    /// The camera's `Offset`, as `gain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
 }
 
 impl TryFrom<&GoalWire> for AcquisitionGoal {
@@ -47,6 +59,9 @@ impl TryFrom<&GoalWire> for AcquisitionGoal {
             exposure_duration: humantime::parse_duration(&g.exposure_duration)
                 .map_err(|e| format!("goal exposure_duration {:?}: {e}", g.exposure_duration))?,
             desired_count: g.desired_count,
+            readout_mode: g.readout_mode.clone(),
+            gain: g.gain,
+            offset: g.offset,
         })
     }
 }
@@ -66,6 +81,9 @@ impl From<&AcquisitionGoal> for GoalWire {
             binning: g.binning.to_string(),
             exposure_duration: humantime::format_duration(g.exposure_duration).to_string(),
             desired_count: g.desired_count,
+            readout_mode: g.readout_mode.clone(),
+            gain: g.gain,
+            offset: g.offset,
         }
     }
 }
@@ -84,6 +102,9 @@ mod tests {
             binning: binning.to_string(),
             exposure_duration: exposure_duration.to_string(),
             desired_count,
+            readout_mode: None,
+            gain: None,
+            offset: None,
         }
     }
 
@@ -110,6 +131,23 @@ mod tests {
         // `GoalWire`. This locks the two shapes together so a field rename
         // or encoding change in either one fails here instead of drifting.
         let goal = AcquisitionGoal::try_from(&wire("Ha", "2x2", "5m", 20)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&goal).unwrap(),
+            serde_json::to_value(GoalWire::from(&goal)).unwrap()
+        );
+    }
+
+    #[test]
+    fn derived_goal_serde_matches_the_goal_wire_shape_with_camera_settings() {
+        let named = GoalWire {
+            readout_mode: Some("High Gain Mode 16BIT".to_string()),
+            gain: Some(30),
+            offset: Some(10),
+            ..wire("Ha", "1x1", "5m", 5)
+        };
+        let goal = AcquisitionGoal::try_from(&named).unwrap();
+        assert_eq!(goal.readout_mode.as_deref(), Some("High Gain Mode 16BIT"));
+        assert_eq!((goal.gain, goal.offset), (Some(30), Some(10)));
         assert_eq!(
             serde_json::to_value(&goal).unwrap(),
             serde_json::to_value(GoalWire::from(&goal)).unwrap()

@@ -38,6 +38,7 @@ use crate::persistence::{
 };
 use crate::train_lease::{Admission, LeaseCall, Reach, CAMERA};
 
+use super::built_in::camera::ReadoutModeRequest;
 use super::frame_writes::{AfterDownload, AnswerAt, FrameKey, MeasurePolicy};
 use super::gate;
 use super::handler::McpHandler;
@@ -732,14 +733,29 @@ enum SensorReading {
     /// that cannot report its temperature: there is no sensor.
     NoSensor,
     /// Any other failure: the camera has a sensor, or may have one, and
-    /// the read did not reach it or it could not report a value.
+    /// the read did not reach it or it could not report a value, or it
+    /// answered a temperature no sensor can have.
     Failed,
 }
+
+/// The temperatures, in °C, a camera sensor can report: none reads below
+/// absolute zero, and no working sensor reaches 100 °C. A reading outside
+/// them, or one that is not a number, is a failed read, so it never names
+/// a frame (rp.md § Capture Tool Details, *Sensor temperature*).
+const REPORTABLE_TEMPERATURE_C: std::ops::RangeInclusive<f64> = -273.15..=100.0;
 
 impl SensorReading {
     fn from_read(read: ascom_alpaca::ASCOMResult<f64>, camera_id: &str) -> Self {
         match read {
-            Ok(celsius) => Self::Celsius(celsius),
+            Ok(celsius) if REPORTABLE_TEMPERATURE_C.contains(&celsius) => Self::Celsius(celsius),
+            Ok(celsius) => {
+                debug!(
+                    camera_id,
+                    celsius,
+                    "sensor temperature reading is one no sensor can have; the frame omits it, and a filename naming {{sensor_temp}} fails"
+                );
+                Self::Failed
+            }
             Err(e) if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED => Self::NoSensor,
             Err(e) => {
                 debug!(
@@ -772,8 +788,29 @@ struct CaptureConditions {
     gain: Option<i32>,
     offset: Option<i32>,
     readout_mode: Option<u32>,
+    /// `readout_mode`'s entry in the `ReadoutModes` cached at connect.
+    readout_mode_name: Option<String>,
     electrons_per_adu: Option<f64>,
     max_adu: Option<u32>,
+}
+
+impl CaptureConditions {
+    /// A setting the capture named was read back before the exposure, so
+    /// it stands for a read once the frame is ready that failed (rp.md §
+    /// Core Fields, `gain`): a frame is never filed as `NA` for a value
+    /// the capture set and confirmed.
+    fn fill_named(&mut self, req: &CaptureRequest<'_>, readout_modes: Option<&[String]>) {
+        self.gain = self.gain.or(req.gain);
+        self.offset = self.offset.or(req.offset);
+        if self.readout_mode.is_none() {
+            self.readout_mode = req
+                .readout_mode
+                .as_ref()
+                .and_then(|requested| resolve_readout_mode(requested, readout_modes).ok())
+                .and_then(|index| u32::try_from(index).ok());
+            self.readout_mode_name = readout_mode_name(self.readout_mode, readout_modes);
+        }
+    }
 }
 
 /// What a capture knows about its frame once the image is downloaded:
@@ -1256,7 +1293,36 @@ struct TemplateRenderCtx<'a> {
     /// The capture's one filter-wheel read — the same value the
     /// document's `filter` field records.
     filter: &'a FilterRead,
+    /// `{readout_mode}`, `{gain}` and `{offset}`: the camera's reads the
+    /// document records (rp.md § Capture Tool Details, *Camera settings*).
+    settings: FrameSettings,
     uuid8: &'a str,
+}
+
+/// A frame's camera settings as its filename carries them.
+struct FrameSettings {
+    readout_mode: naming_template::CameraSetting<String>,
+    gain: naming_template::CameraSetting<i32>,
+    offset: naming_template::CameraSetting<i32>,
+}
+
+impl FrameSettings {
+    /// The settings a capture read once its frame was ready; the readout
+    /// mode by its name's filename form. A value that is not known is
+    /// `NA`: such a frame counts toward no goal that names the setting.
+    fn read(conditions: &CaptureConditions) -> Self {
+        use naming_template::CameraSetting;
+        let known = |value: Option<i32>| value.map_or(CameraSetting::Unknown, CameraSetting::Known);
+        Self {
+            readout_mode: conditions
+                .readout_mode_name
+                .as_deref()
+                .and_then(rp_targets::readout_mode_filename_form)
+                .map_or(CameraSetting::Unknown, CameraSetting::Known),
+            gain: known(conditions.gain),
+            offset: known(conditions.offset),
+        }
+    }
 }
 
 /// Everything `do_capture` needs about the frame it is being asked
@@ -1275,6 +1341,10 @@ pub(crate) struct CaptureRequest<'a> {
     /// "Gain and offset").
     pub(crate) gain: Option<i32>,
     pub(crate) offset: Option<i32>,
+    /// The readout mode to switch the camera into before anything else
+    /// is written; `None` leaves it in its mode (rp.md § Capture Tool
+    /// Details, *Readout mode*).
+    pub(crate) readout_mode: Option<ReadoutModeRequest>,
     pub(crate) target: Option<&'a str>,
     pub(crate) frame_type: Option<FrameType>,
     /// What lights the frame, recorded on the document verbatim (rp.md
@@ -1511,6 +1581,61 @@ async fn apply_exposure_settings(
     Ok(())
 }
 
+/// The index a capture's `readout_mode` names, resolved against the
+/// `ReadoutModes` list cached at connect time (rp.md § Capture Tool
+/// Details, *Readout mode*). A name the list does not hold, an index
+/// outside it, and a name while the list is unknown are parameter errors;
+/// an index while the list is unknown is the driver's to judge.
+fn resolve_readout_mode(
+    requested: &ReadoutModeRequest,
+    readout_modes: Option<&[String]>,
+) -> std::result::Result<usize, String> {
+    let listing = |modes: &[String]| {
+        modes
+            .iter()
+            .enumerate()
+            .map(|(index, name)| format!("{index}: {name}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match (requested, readout_modes) {
+        (ReadoutModeRequest::Index(index), modes) => {
+            let index = usize::try_from(*index)
+                .map_err(|_| format!("readout mode {index} is not an index"))?;
+            match modes {
+                Some(modes) if index >= modes.len() => Err(format!(
+                    "readout mode {index} is outside this camera's readout modes ({})",
+                    listing(modes)
+                )),
+                _ => Ok(index),
+            }
+        }
+        (ReadoutModeRequest::Name(name), Some(modes)) => {
+            modes.iter().position(|mode| mode == name).ok_or_else(|| {
+                format!(
+                    "readout mode {name:?} is not one of this camera's readout modes ({})",
+                    listing(modes)
+                )
+            })
+        }
+        (ReadoutModeRequest::Name(name), None) => Err(format!(
+            "readout mode {name:?} cannot be resolved: this camera's ReadoutModes could not be \
+             read when it connected"
+        )),
+    }
+}
+
+/// The message for a `ReadoutMode` call that failed: a driver without
+/// the property is named as such.
+fn readout_mode_error(what: &str, e: &ascom_alpaca::ASCOMError) -> String {
+    if e.code == ascom_alpaca::ASCOMErrorCode::NOT_IMPLEMENTED {
+        "the camera does not implement ReadoutMode; a capture that names readout_mode needs one"
+            .to_string()
+    } else {
+        format!("failed to {what}: {e}")
+    }
+}
+
 /// The unbinned sensor size the full-frame subframe is derived from:
 /// the connect-time cache, or a live read when that cache is empty
 /// because the connect-time read failed. A camera whose size cannot be
@@ -1665,25 +1790,27 @@ fn derive_optics(
 }
 
 /// Counts existing `.fits` frames in `dir` whose filename (parsed via
-/// `file_template`) shares this frame's `(filter, binning, exposure_duration)`
-/// sub-spec, and returns count + 1 — the `{frame_number}` value for a
-/// new frame in that sub-spec. Nothing is stored (rp-targets.md §
+/// `file_template`) shares this frame's sub-spec — its
+/// `(filter, binning, exposure_duration)` triple and the camera settings
+/// the template carries — and returns count + 1, the `{frame_number}`
+/// value for a new frame in that sub-spec. Nothing is stored (rp-targets.md §
 /// Progress derivation): a plain `read_dir` scan per capture, scoped
 /// to `dir` (the frame's own rendered directory, e.g. one target's one
 /// observing night) rather than the whole data directory. `Ok(1)`
-/// when `dir` doesn't exist yet — this sub-spec's first frame here.
-/// Only `.fits` files count: a `.json` sidecar shares its FITS file's
-/// stem, so counting both would double-count. The frames being written
-/// into `dir` (`writing`) count too, each once, so a frame taken while
-/// the previous one is still being written takes the next number
-/// (rp.md § Capture Tool Details, Answering at download).
+/// when `dir` doesn't exist yet and nothing is being written into it —
+/// this sub-spec's first frame here. Only `.fits` files count: a `.json`
+/// sidecar shares its FITS file's stem, so counting both would
+/// double-count. The frames being written into `dir` (`writing`) count
+/// too, each once, so a frame taken while the previous one is still
+/// being written takes the next number (rp.md § Capture Tool Details,
+/// Answering at download).
 pub(super) async fn next_frame_number(
     file_template: &naming_template::CompiledTemplate,
     dir: &std::path::Path,
-    spec: (&str, rp_targets::Binning, Duration),
+    frame: &naming_template::TemplateFields,
     writing: &persistence::FramesBeingWritten,
 ) -> std::result::Result<u32, String> {
-    let (filter, binning, exposure_duration) = spec;
+    let carried = file_template.setting_tokens();
     let same_spec = |path: &std::path::Path| {
         if path.extension().and_then(|e| e.to_str()) != Some("fits") {
             return false;
@@ -1692,9 +1819,12 @@ pub(super) async fn next_frame_number(
             return false;
         };
         file_template.parse(stem).is_some_and(|parsed| {
-            parsed.filter.as_deref() == Some(filter)
-                && parsed.binning == Some(binning)
-                && parsed.exposure_duration == Some(exposure_duration)
+            parsed.filter == frame.filter
+                && parsed.binning == frame.binning
+                && parsed.exposure_duration == frame.exposure_duration
+                && (!carried.readout_mode || parsed.readout_mode == frame.readout_mode)
+                && (!carried.gain || parsed.gain == frame.gain)
+                && (!carried.offset || parsed.offset == frame.offset)
         })
     };
     let mut on_disk = std::collections::HashSet::new();
@@ -2072,6 +2202,106 @@ impl McpHandler {
                 );
             }
         }
+    }
+
+    /// A capture's first step once it holds its camera: the readout mode
+    /// the call names, if any (rp.md § Capture Tool Details, *Readout
+    /// mode*). It comes first since a mode can change the sensor the
+    /// geometry describes. It is not raced against cancellation: once a
+    /// switch has begun it runs to its end, re-read included, so the
+    /// cached facts never describe a mode the camera has left. A cancel
+    /// that arrived meanwhile is answered when it ends, before anything is
+    /// exposed.
+    async fn readout_mode_step(
+        &self,
+        cam: &Arc<dyn Camera>,
+        req: &CaptureRequest<'_>,
+        invariants: CameraInvariants,
+        cancel: &Cancel,
+    ) -> std::result::Result<CameraInvariants, String> {
+        let invariants = match &req.readout_mode {
+            Some(requested) => {
+                self.apply_readout_mode(req.camera_id, cam, requested, invariants)
+                    .await?
+            }
+            None => invariants,
+        };
+        if cancel.is_cancelled() {
+            return Err(cancel.error());
+        }
+        Ok(invariants)
+    }
+
+    /// Put the camera into the readout mode `requested` names, and
+    /// return the invariants this capture runs with (rp.md § Capture
+    /// Tool Details, *Readout mode*). A camera already in the mode is not
+    /// written to. Once switched, the mode is read back, and the facts a
+    /// mode can change are re-read — as they are for a camera already in
+    /// the mode whose facts were read in another — and replaced both in
+    /// the returned invariants and in the session's cache, so later
+    /// captures, those naming no mode included, describe the mode the
+    /// camera is in.
+    async fn apply_readout_mode(
+        &self,
+        camera_id: &str,
+        cam: &Arc<dyn Camera>,
+        requested: &ReadoutModeRequest,
+        mut invariants: CameraInvariants,
+    ) -> std::result::Result<CameraInvariants, String> {
+        let modes = invariants.readout_modes.as_deref();
+        let index = resolve_readout_mode(requested, modes)?;
+        let named = modes
+            .and_then(|modes| modes.get(index))
+            .map_or_else(String::new, |name| format!(" ({name})"));
+        let current = cam
+            .readout_mode()
+            .await
+            .map_err(|e| readout_mode_error("read the readout mode", &e))?;
+        if current == index && invariants.facts_readout_mode == Some(index) {
+            debug!(
+                camera_id,
+                readout_mode = index,
+                "camera already in the readout mode the capture names"
+            );
+            return Ok(invariants);
+        }
+        // A camera already in the mode whose cached facts were read in
+        // another was switched by another client: its facts are re-read as
+        // after a switch, with nothing written.
+        let (written, read_back) = if current == index {
+            (Ok(()), Ok(current))
+        } else {
+            (cam.set_readout_mode(index).await, cam.readout_mode().await)
+        };
+        // The facts are re-read whatever the write and the read-back say:
+        // once a mode write is sent the camera may have left the mode they
+        // describe, since a driver can fail a switch part-way (qhy-camera
+        // RM3).
+        let facts = crate::equipment::camera::ModeFacts::read(cam, camera_id).await;
+        facts.apply_to(&mut invariants);
+        let cached = self.equipment.find_camera(camera_id).is_some_and(|entry| {
+            entry
+                .session
+                .update_metadata(cam, |cache| facts.apply_to(cache))
+        });
+        debug!(
+            camera_id,
+            from = current,
+            to = index,
+            cached,
+            ?facts,
+            "wrote the camera's readout mode and re-read the facts it can change"
+        );
+        written.map_err(|e| readout_mode_error(&format!("set readout mode {index}{named}"), &e))?;
+        let read_back =
+            read_back.map_err(|e| readout_mode_error("read the readout mode back", &e))?;
+        if read_back != index {
+            return Err(format!(
+                "camera reads readout mode {read_back} after being set to {index}{named}; refusing \
+                 to expose a frame in a readout mode that was not asked for"
+            ));
+        }
+        Ok(invariants)
     }
 
     /// Run the full capture pipeline against the named camera and return
@@ -2483,6 +2713,10 @@ impl McpHandler {
             )
             .await?;
 
+        let invariants = self
+            .readout_mode_step(&cam, &req, invariants, cancel)
+            .await?;
+
         // Frame geometry is written before `exposure_started` is
         // emitted: a rejected `binning` or an unreachable camera then
         // produces a plain tool error and no started/failed pair —
@@ -2555,10 +2789,9 @@ impl McpHandler {
             // stuck behind an unbounded read still releases the camera at
             // the reads' deadline; on a tie the reads win (`biased`).
             let deadline = auxiliary_read_deadline();
-            let reads_cooler_power = invariants.can_get_cooler_power == Some(true);
             let reads = tokio::select! {
                 biased;
-                reads = self.ready_frame_reads(&req, &cam, window, start_reads, reads_cooler_power, deadline) => reads,
+                reads = self.ready_frame_reads(&req, &cam, window, start_reads, &invariants, deadline) => reads,
                 () = cancelled_past_read_bound(cancel, deadline) => return Err(cancel.error()),
             };
 
@@ -2597,17 +2830,14 @@ impl McpHandler {
         }
         .await;
 
-        match downloaded {
-            Ok((record, image_array)) => Ok(DownloadedFrame {
-                exposure,
-                record,
-                image_array,
-            }),
-            Err(e) => {
-                self.emit_exposure_failed(&exposure, serde_json::json!({ "error": e }));
-                Err(e)
-            }
-        }
+        let (record, image_array) = downloaded.inspect_err(|e| {
+            self.emit_exposure_failed(&exposure, serde_json::json!({ "error": e }));
+        })?;
+        Ok(DownloadedFrame {
+            exposure,
+            record,
+            image_array,
+        })
     }
 
     /// `resolved` stamps the document's `target`/`frame_type` fields
@@ -2643,6 +2873,7 @@ impl McpHandler {
                 captured_at: reads.conditions.captured_at,
                 sensor_temperature: reads.conditions.sensor_temperature,
                 filter: &reads.filter_read,
+                settings: FrameSettings::read(&reads.conditions),
                 uuid8,
             };
             self.render_templated_path(target_slug, ctx).await?
@@ -2705,10 +2936,7 @@ impl McpHandler {
                 (None, None, None, None)
             }
         };
-        let readout_mode_name = readout_mode_name(
-            frame.conditions.readout_mode,
-            frame.invariants.readout_modes.as_deref(),
-        );
+        let readout_mode_name = frame.conditions.readout_mode_name.clone();
         let doc = ExposureDocument {
             id: frame.document_id.clone(),
             captured_at: frame.conditions.captured_at.to_rfc3339(),
@@ -2934,9 +3162,10 @@ impl McpHandler {
         cam: &Arc<dyn Camera>,
         window: ExposureWindow,
         exposure: Duration,
-        reads_cooler_power: bool,
+        invariants: &CameraInvariants,
         deadline: tokio::time::Instant,
     ) -> CaptureConditions {
+        let reads_cooler_power = invariants.can_get_cooler_power == Some(true);
         let cooler_setpoint_c = self
             .cooling
             .as_ref()
@@ -2987,6 +3216,8 @@ impl McpHandler {
             "readout mode unavailable; the frame omits it",
         )
         .and_then(|mode| u32::try_from(mode).ok());
+        let readout_mode_name =
+            readout_mode_name(readout_mode, invariants.readout_modes.as_deref());
         let electrons_per_adu = recordable(
             camera_id,
             "electrons_per_adu",
@@ -3023,6 +3254,7 @@ impl McpHandler {
             gain,
             offset,
             readout_mode,
+            readout_mode_name,
             electrons_per_adu,
             max_adu,
         }
@@ -3043,7 +3275,7 @@ impl McpHandler {
         cam: &Arc<dyn Camera>,
         window: ExposureWindow,
         start_reads: StartReads,
-        reads_cooler_power: bool,
+        invariants: &CameraInvariants,
         deadline: tokio::time::Instant,
     ) -> ReadyReads {
         let (mount, conditions, filter_read, rig) = tokio::join!(
@@ -3053,12 +3285,14 @@ impl McpHandler {
                 cam,
                 window,
                 req.duration,
-                reads_cooler_power,
+                invariants,
                 deadline
             ),
             self.capture_filter(req.camera_id, req.frame_type, deadline),
             self.read_rig_state(req.camera_id, start_reads.guiding, deadline),
         );
+        let mut conditions = conditions;
+        conditions.fill_named(req, invariants.readout_modes.as_deref());
         ReadyReads {
             mount: mount.unwrap_or_default(),
             conditions,
@@ -3487,7 +3721,7 @@ impl McpHandler {
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
-            reason = "sensor temperatures are tens of degrees; `as` saturates at the i32 rails and the value only feeds a filename field"
+            reason = "a reading lies in REPORTABLE_TEMPERATURE_C, so its rounded value converts to i32 exactly"
         )]
         let sensor_temp = match ctx.sensor_temperature {
             SensorReading::Celsius(t) => {
@@ -3505,6 +3739,9 @@ impl McpHandler {
             sensor_temp,
             night_date,
             frame_type: Some(ctx.frame_type),
+            readout_mode: Some(ctx.settings.readout_mode),
+            gain: Some(ctx.settings.gain),
+            offset: Some(ctx.settings.offset),
             ..Default::default()
         };
 
@@ -3517,7 +3754,7 @@ impl McpHandler {
         let frame_number = next_frame_number(
             &templates.file,
             &scan_dir,
-            (&filter_name, binning, ctx.duration),
+            &fields,
             self.image_cache.writing(),
         )
         .await?;
@@ -5225,5 +5462,26 @@ mod tests {
             finished_spawned_read(Some(SpawnedRead(read)), "mount").await,
             Some(pointing)
         );
+    }
+
+    #[test]
+    fn a_temperature_from_absolute_zero_to_100_c_is_a_reading() {
+        for celsius in [-273.15, -10.4, 0.0, 100.0] {
+            assert_eq!(
+                SensorReading::from_read(Ok(celsius), "cam"),
+                SensorReading::Celsius(celsius)
+            );
+        }
+    }
+
+    #[test]
+    fn a_temperature_no_sensor_can_have_is_a_failed_read() {
+        for celsius in [-273.16, 100.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                SensorReading::from_read(Ok(celsius), "cam"),
+                SensorReading::Failed,
+                "{celsius}"
+            );
+        }
     }
 }
