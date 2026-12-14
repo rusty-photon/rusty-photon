@@ -206,6 +206,102 @@ async fn two_connects_to_a_transport_no_start_has_published_start_it_once() {
 }
 
 #[tokio::test]
+async fn a_connect_after_the_shutdown_of_a_transport_no_start_published_opens_nothing() {
+    let cfg = FactoryConfig::failing();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+    st.start().await.unwrap_err();
+    st.shutdown().await.unwrap();
+    cfg.set_fail(false);
+    let opens = cfg.opens();
+
+    let err = st.start_at_connect().await.unwrap_err();
+
+    assert!(
+        matches!(&err, SessionError::Transport(TransportError::Io(e)) if e.to_string() == "transport has been shut down"),
+        "got {err:?}"
+    );
+    assert_eq!(
+        cfg.opens(),
+        opens,
+        "the device is there, and nothing opens it"
+    );
+    assert!(!st.is_service_lifetime());
+    assert!(!st.is_available());
+}
+
+#[tokio::test]
+async fn a_connect_after_the_shutdown_of_a_started_transport_is_refused() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+    st.start().await.unwrap();
+    st.shutdown().await.unwrap();
+
+    let err = st.start_at_connect().await.unwrap_err();
+
+    assert!(
+        matches!(&err, SessionError::Transport(TransportError::Io(e)) if e.to_string() == "transport has been shut down"),
+        "got {err:?}"
+    );
+    assert_eq!(cfg.opens(), 1);
+    assert!(!st.is_available());
+}
+
+#[tokio::test]
+async fn a_start_after_a_shutdown_lifts_the_retirement() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    let st = build_with_factory_and_hooks(factory, CountingHooks::default().hooks());
+    st.shutdown().await.unwrap();
+
+    st.start().await.unwrap();
+
+    st.start_at_connect().await.unwrap();
+    assert!(st.is_available());
+    st.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_shutdown_behind_a_connects_start_closes_what_that_start_opened() {
+    let cfg = FactoryConfig::default();
+    let factory: std::sync::Arc<dyn TransportFactory> =
+        std::sync::Arc::new(ProgrammableFactory::new(cfg.clone()));
+    // The connect's start parks in its handshake, holding the lock every
+    // start and the shutdown take, so the shutdown queues behind it.
+    let handshakes = std::sync::Arc::new(ParkingHandshake::after(0));
+    let st = build_with_factory_and_hooks(factory, handshakes.hooks());
+    let connect = tokio::spawn({
+        let st = std::sync::Arc::clone(&st);
+        async move { st.start_at_connect().await }
+    });
+    handshakes.wait_inside_handshake().await;
+    let shutdown = tokio::spawn({
+        let st = std::sync::Arc::clone(&st);
+        async move { st.shutdown().await }
+    });
+
+    handshakes.release_handshake();
+    connect.await.unwrap().unwrap();
+    shutdown.await.unwrap().unwrap();
+
+    assert!(
+        !st.is_available(),
+        "the shutdown closed the started transport"
+    );
+    let handed_out = cfg.drop_flags.lock().await.len();
+    assert_eq!(
+        cfg.dropped_count().await,
+        handed_out,
+        "no conduit is left open"
+    );
+    st.start_at_connect().await.unwrap_err();
+}
+
+#[tokio::test]
 async fn a_cold_start_asserts_the_no_client_state_on_the_wire() {
     // The device on the other end of a port this process has just
     // opened may be acting on instructions from a lifecycle this

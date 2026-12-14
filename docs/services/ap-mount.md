@@ -498,7 +498,11 @@ service manager's `ParamChange`), reloads the service in process: the
 old server is retired, the transport shut down, the file re-read and a
 new transport started. A reload is a shutdown followed by a start, so it
 sends what a start sends and nothing more. The shutdown sends nothing:
-the transport's shutdown hook asserts nothing for this driver.
+the transport's shutdown hook asserts nothing for this driver. A start
+that a client's connect or a page command began runs in a task of its
+own, so it can reach the transport after the old server's shutdown; the
+shutdown retires the transport, so that start opens nothing, and the
+new server's transport is the only one on the link.
 
 | Kept across a reload | Why |
 |---|---|
