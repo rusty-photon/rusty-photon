@@ -684,7 +684,12 @@ fn stage_deep_sky(world: &mut SessionRunnerWorld, workflow: &str, step: &Step) {
     stage_run(world, workflow, Some(parameters));
 }
 
+/// A table cell as the parameter's JSON value: `null`, a boolean, an
+/// integer, a finite number, or else the literal string.
 pub fn coerce_parameter(value: &str) -> serde_json::Value {
+    if value == "null" {
+        return serde_json::Value::Null;
+    }
     if let Ok(b) = value.parse::<bool>() {
         return serde_json::json!(b);
     }

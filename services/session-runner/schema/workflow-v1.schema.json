@@ -112,6 +112,10 @@
         "required": {
           "const": true
         },
+        "nullable": {
+          "type": "boolean",
+          "description": "Whether JSON null is a value of the parameter as well as its type's values. A required nullable parameter must still be supplied: null counts as supplied, absence does not."
+        },
         "default": {}
       },
       "required": ["type"],
@@ -123,27 +127,35 @@
       "allOf": [
         {
           "if": { "properties": { "type": { "const": "string" } } },
-          "then": { "properties": { "default": { "type": "string" } } }
+          "then": { "properties": { "default": { "type": ["string", "null"] } } }
         },
         {
           "if": { "properties": { "type": { "const": "integer" } } },
-          "then": { "properties": { "default": { "type": "integer" } } }
+          "then": { "properties": { "default": { "type": ["integer", "null"] } } }
         },
         {
           "if": { "properties": { "type": { "const": "number" } } },
-          "then": { "properties": { "default": { "type": "number" } } }
+          "then": { "properties": { "default": { "type": ["number", "null"] } } }
         },
         {
           "if": { "properties": { "type": { "const": "boolean" } } },
-          "then": { "properties": { "default": { "type": "boolean" } } }
+          "then": { "properties": { "default": { "type": ["boolean", "null"] } } }
         },
         {
           "if": { "properties": { "type": { "const": "duration" } } },
-          "then": { "properties": { "default": { "$ref": "#/$defs/humantime" } } }
+          "then": {
+            "properties": {
+              "default": { "anyOf": [{ "$ref": "#/$defs/humantime" }, { "type": "null" }] }
+            }
+          }
         },
         {
           "if": { "properties": { "type": { "const": "array" } } },
-          "then": { "properties": { "default": { "type": "array" } } }
+          "then": { "properties": { "default": { "type": ["array", "null"] } } }
+        },
+        {
+          "if": { "properties": { "nullable": { "const": true } }, "required": ["nullable"] },
+          "else": { "properties": { "default": { "not": { "type": "null" } } } }
         }
       ]
     },

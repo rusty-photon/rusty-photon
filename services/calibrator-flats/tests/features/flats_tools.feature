@@ -17,12 +17,24 @@ Feature: Flat-field tools served through rp
   safety is a warning, not a failure. Every capture the provider makes,
   a search probe or a flat, names "panel" as its light_source, so rp
   takes it while conditions are unsafe: flats are what an unsafe hour
-  is for. Every capture names its binning too: train_flats takes its
-  probes at the binning it is asked for, 1x1 by default, and stamps the
-  record with it, and take_flats takes its flats at the record's
-  binning, refusing before it touches anything a filter trained at
-  another binning than the one its call names. The binning a capture
-  before them left on the camera is neither recorded nor compared.
+  is for.
+
+  Flats are taken as the lights were. train_flats and take_flats each
+  require a binning, a readout_mode, a gain and an offset, the last
+  three null only for a camera without that property, and every capture
+  the run makes names them. A setting null for a property the camera
+  has, named for one it lacks, or a readout mode the camera does not
+  list is refused before anything moves; a call that leaves one out is
+  a JSON-RPC error. A record is kept per train, filter, binning and
+  settings, so a filter holds records at several settings at once, and
+  take_flats refuses, before it touches anything, a filter with no
+  record at the settings its call names. The binning and settings a
+  capture before them left on the camera are neither recorded nor
+  compared.
+
+  The simulator's camera lists one readout mode, "Default", and has
+  neither a Gain nor an Offset, so a call names readout_mode "Default"
+  and gain and offset null.
 
   These scenarios start all three processes (OmniSim, calibrator-flats,
   rp with the provider registered) and call the tools through rp's
@@ -49,7 +61,7 @@ Feature: Flat-field tools served through rp
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained" should have 1 entries
     And the tool result "/trained/0/filter" should be "Luminance"
@@ -73,7 +85,7 @@ Feature: Flat-field tools served through rp
     And the flats provider is configured with max_iterations "1"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Red"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Red"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained" should have 0 entries
     And the tool result "/unconverged" should have 1 entries
@@ -87,7 +99,7 @@ Feature: Flat-field tools served through rp
     And the cover starts closed
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 2, "filters": ["Luminance"]}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 2, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
     And the error message should contain "Luminance untrained"
     And the error message should contain "run train_flats first"
@@ -99,7 +111,7 @@ Feature: Flat-field tools served through rp
     And a stored flat training record for train "main" filter "Luminance" trained on camera "retired-cam"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"]}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
     And the error message should contain "Luminance stale"
     And the error message should contain "camera_id changed from retired-cam to main-cam"
@@ -119,9 +131,9 @@ Feature: Flat-field tools served through rp
     And a test webhook receiver subscribed to "exposure_complete"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 2, "filters": ["Luminance"]}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 2, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/total_frames" should be 2
     And the tool result "/filters/0/filter" should be "Luminance"
@@ -132,20 +144,23 @@ Feature: Flat-field tools served through rp
     And the calibrator panel should be off
 
   # A 2x2 capture leaves the camera binned, and get_camera_info reports
-  # what the last capture left. The probes name their own binning, so
-  # the record says 1x1, and a camera binned again afterwards does not
-  # make it stale.
-  Scenario: train_flats records the binning it trained at, not the one the camera was left at
+  # what the last capture left. The probes name the binning and settings
+  # of their call, so the record says 1x1, and a camera binned again
+  # afterwards does not make it stale.
+  Scenario: train_flats keys and stamps a record with the binning and settings it names, not those the camera was left at
     Given a running Alpaca simulator
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
     When the MCP client calls "capture" with {"camera_id": "main-cam", "duration": "100ms", "binning": "2x2", "frame_type": "Dark"}
     Then the tool call should succeed
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained/0/bin_x" should be 1
     And the tool result "/trained/0/bin_y" should be 1
+    And the tool result "/trained/0/readout_mode" should be "Default"
+    And the tool result "/trained/0/gain" should be null
+    And the tool result "/trained/0/offset" should be null
     When the MCP client calls "capture" with {"camera_id": "main-cam", "duration": "100ms", "binning": "2x2", "frame_type": "Dark"}
     Then the tool call should succeed
     When the MCP client calls "get_flat_training" with {"train_id": "main"}
@@ -153,49 +168,113 @@ Feature: Flat-field tools served through rp
     And the tool result "/records/0/status" should be "trained"
 
   # rp writes the binning before every capture, so the camera reads the
-  # binning of the last frame taken through it: 2x2 once the flats of a
-  # record trained at 2x2 are taken, after a 1x1 capture in between.
-  Scenario: take_flats takes its flats at the record's binning, whatever binning the camera was left at
+  # binning of the last frame taken through it: 2x2 once flats are taken
+  # at 2x2, after a 1x1 capture in between.
+  Scenario: take_flats takes its flats at the binning and settings it names, whatever the camera was left at
     Given a running Alpaca simulator
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "2x2"}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "2x2", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained/0/bin_x" should be 2
     And the tool result "/trained/0/bin_y" should be 2
     When the MCP client calls "capture" with {"camera_id": "main-cam", "duration": "100ms", "frame_type": "Dark"}
     Then the tool call should succeed
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"]}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "2x2", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/total_frames" should be 1
+    And the tool result "/binning" should be "2x2"
+    And the tool result "/readout_mode" should be "Default"
+    And the tool result "/gain" should be null
+    And the tool result "/offset" should be null
     And the tool result "/filters/0/binning" should be "2x2"
     When the MCP client calls "get_camera_info" with {"camera_id": "main-cam"}
     Then the tool call should succeed
     And the tool result "/bin_x" should be 2
     And the tool result "/bin_y" should be 2
 
-  # Flats must match their lights' binning: a call that names one is
-  # refused for a filter trained at another, and takes the flats of a
-  # filter trained at it.
-  Scenario: take_flats refuses a filter trained at another binning than the one it names
+  # Flats must match their lights' binning and settings: a call is
+  # refused for a filter trained only at others, and takes the flats of
+  # a filter trained at its own.
+  Scenario: take_flats refuses a filter trained only at other settings than the ones it names
     Given a running Alpaca simulator
     And the cover starts closed
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "2x2"}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "2x2", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
-    And the error message should contain "Luminance trained at 1x1, not 2x2"
+    And the error message should contain "train 'main' is not ready for take_flats at 2x2, readout mode Default: Luminance untrained"
     And the error message should contain "run train_flats first"
     And the calibrator panel should be off
     And the cover should be closed
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1"}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/total_frames" should be 1
     And the tool result "/filters/0/binning" should be "1x1"
+
+  # Training at 2x2 replaces only the 2x2 record: the 1x1 one stays, and
+  # both read as trained against the live camera.
+  Scenario: One filter holds its records at two settings at once
+    Given a running Alpaca simulator
+    And the flats provider is configured with tolerance "1.0"
+    And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
+    Then the tool call should succeed
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "2x2", "readout_mode": "Default", "gain": null, "offset": null}
+    Then the tool call should succeed
+    When the MCP client calls "get_flat_training" with {"train_id": "main", "filter": "Luminance"}
+    Then the tool call should succeed
+    And the tool result "/records" should have 2 entries
+    And the tool result "/records/0/record/bin_x" should be 1
+    And the tool result "/records/0/status" should be "trained"
+    And the tool result "/records/1/record/bin_x" should be 2
+    And the tool result "/records/1/status" should be "trained"
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
+    Then the tool call should succeed
+    And the tool result "/filters/0/binning" should be "1x1"
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "2x2", "readout_mode": "Default", "gain": null, "offset": null}
+    Then the tool call should succeed
+    And the tool result "/filters/0/binning" should be "2x2"
+
+  # The cover starts open, so a run that got as far as closing it would
+  # leave it closed: an open cover and a dark panel are a run that moved
+  # nothing.
+  Scenario Outline: A setting the camera does not have is refused before anything moves
+    Given a running Alpaca simulator
+    And the cover starts open
+    And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "<tool>" with <arguments>
+    Then the tool call should return an error
+    And the error message should contain "<refusal>"
+    And the calibrator panel should be off
+    And the cover should be open
+
+    Examples:
+      | tool        | arguments                                                                                                                          | refusal                                                                                       |
+      | train_flats | {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": null, "gain": null, "offset": null}                | camera 'main-cam' has readout modes (Default); name the readout mode its flats are taken at  |
+      | take_flats  | {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "High Gain", "gain": null, "offset": null} | readout mode 'High Gain' is not one of camera 'main-cam''s readout modes (Default)          |
+      | train_flats | {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": 30, "offset": null}            | camera 'main-cam' has no Gain; pass gain null                                                 |
+      | take_flats  | {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": 10} | camera 'main-cam' has no Offset; pass offset null                                            |
+
+  # A setting is required even where the camera lacks the property: null
+  # says so, and leaving it out is a malformed call, which rp relays as
+  # the provider's JSON-RPC error.
+  Scenario: A call that leaves out a setting is refused as a malformed call before anything moves
+    Given a running Alpaca simulator
+    And the cover starts open
+    And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "offset": null}
+    Then the tool call should return an error
+    And the error message should contain "missing field `gain`"
+    And the calibrator panel should be off
+    And the cover should be open
 
   # The simulator's camera bins at most 4. rp refuses the first probe
   # before anything is exposed, and the cleanup puts the rig back.
@@ -204,7 +283,7 @@ Feature: Flat-field tools served through rp
     And the cover starts closed
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "5x5"}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "5x5", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
     And the error message should contain "invalid binning 5x5"
     And the error message should contain "bins at most 4 on x"
@@ -216,11 +295,11 @@ Feature: Flat-field tools served through rp
     And the flats provider is configured with tolerance "1.0"
     And rp is running with a filterless imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main"}
+    When the MCP client calls "train_flats" with {"train_id": "main", "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained" should have 1 entries
     And the tool result "/trained/0/filter" should be null
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/total_frames" should be 1
     And the tool result "/filters/0/filter" should be null
@@ -229,7 +308,7 @@ Feature: Flat-field tools served through rp
     Given a running Alpaca simulator
     And rp is running with a filterless imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
     And the error message should contain "train 'main' has no filter wheel"
 
@@ -237,7 +316,7 @@ Feature: Flat-field tools served through rp
     Given a running Alpaca simulator
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Ha"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Ha"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should return an error
     And the error message should contain "filter 'Ha' is not on train 'main'"
     And the error message should contain "Luminance, Red, Green, Blue"
@@ -253,10 +332,10 @@ Feature: Flat-field tools served through rp
     And the flats provider is configured with tolerance "1.0"
     And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
     And an MCP client connected to rp
-    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    When the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the cover should be open
-    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 50, "filters": ["Luminance"]} in the background
+    When a second MCP client starts "take_flats" with {"train_id": "main", "count": 50, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null} in the background
     And the calibrator panel is lit
     And the second MCP client disconnects
     Then the calibrator panel should be off within 20 seconds
@@ -279,7 +358,7 @@ Feature: Flat-field tools served through rp
     And the safety status reports overall "unsafe" within 5 seconds
     Then the cover should be closed within 30 seconds
     When the cover is opened on the simulator
-    And the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    And the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained" should have 1 entries
     And the tool result "/cover_restored" should be false
@@ -300,10 +379,10 @@ Feature: Flat-field tools served through rp
     And an MCP client connected to rp
     When the safety monitor reports unsafe
     And the safety status reports overall "unsafe" within 5 seconds
-    And the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"]}
+    And the MCP client calls "train_flats" with {"train_id": "main", "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/trained" should have 1 entries
-    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"]}
+    When the MCP client calls "take_flats" with {"train_id": "main", "count": 1, "filters": ["Luminance"], "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null}
     Then the tool call should succeed
     And the tool result "/total_frames" should be 1
     And the calibrator panel should be off

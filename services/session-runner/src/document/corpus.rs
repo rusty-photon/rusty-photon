@@ -92,6 +92,20 @@ pub(super) fn cases() -> Vec<Case> {
             }),
         ),
         valid(
+            "nullable_parameters",
+            json!({
+                "version": 1, "name": "t",
+                "parameters": {
+                    "gain": { "type": "integer", "required": true, "nullable": true },
+                    "mode": { "type": "string", "nullable": true, "default": null },
+                    "initial": { "type": "duration", "nullable": true, "default": null },
+                    "offset": { "type": "integer", "nullable": true, "default": 10 },
+                    "count": { "type": "integer", "nullable": false, "default": 3 }
+                },
+                "root": { "sequence": [] }
+            }),
+        ),
+        valid(
             "object_arg_with_expr_members",
             doc(json!({
                 "tool": "focus_train",
@@ -385,6 +399,30 @@ pub(super) fn cases() -> Vec<Case> {
                     "parameters": { "d": { "type": "duration", "default": "fast" } },
                     "root": { "sequence": [] } }),
             &[("/parameters/d/default", "not a valid duration")],
+        ),
+        invalid(
+            "parameter_null_default_without_nullable",
+            json!({ "version": 1, "name": "t",
+                    "parameters": { "n": { "type": "integer", "default": null } },
+                    "root": { "sequence": [] } }),
+            &[("/parameters/n/default", "expected an `integer` value")],
+        ),
+        invalid(
+            "nullable_parameter_default_of_another_type",
+            json!({ "version": 1, "name": "t",
+                    "parameters": { "n": { "type": "integer", "nullable": true, "default": "x" } },
+                    "root": { "sequence": [] } }),
+            &[(
+                "/parameters/n/default",
+                "expected an `integer` value or `null`",
+            )],
+        ),
+        invalid(
+            "parameter_nullable_not_a_boolean",
+            json!({ "version": 1, "name": "t",
+                    "parameters": { "n": { "type": "integer", "required": true, "nullable": "yes" } },
+                    "root": { "sequence": [] } }),
+            &[("/parameters/n/nullable", "`nullable` must be a boolean")],
         ),
         // ---- invalid: instruction shape --------------------------------
         invalid(

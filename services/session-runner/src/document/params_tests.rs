@@ -182,3 +182,61 @@ fn test_all_binding_problems_are_reported_together() {
     // surface in one pass.
     assert_eq!(issues.len(), 3, "{issues:?}");
 }
+
+#[test]
+fn test_null_binds_for_a_nullable_required_parameter() {
+    let d = decls(json!({ "gain": { "type": "integer", "required": true, "nullable": true } }));
+    let bound = bind_parameters(&d, Some(&json!({ "gain": null }))).unwrap();
+    assert_eq!(bound, json!({ "gain": null }));
+}
+
+#[test]
+fn test_null_is_rejected_for_a_parameter_that_is_not_nullable() {
+    let d = decls(json!({ "gain": { "type": "integer", "required": true } }));
+    let issues = bind_parameters(&d, Some(&json!({ "gain": null }))).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].pointer, "/parameters/gain");
+    assert!(
+        issues[0]
+            .message
+            .contains("parameter `gain`: expected an `integer` value"),
+        "{}",
+        issues[0].message
+    );
+}
+
+#[test]
+fn test_a_missing_nullable_required_parameter_is_reported() {
+    let d = decls(json!({ "gain": { "type": "integer", "required": true, "nullable": true } }));
+    let issues = bind_parameters(&d, Some(&json!({}))).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].pointer, "/parameters");
+    assert!(
+        issues[0]
+            .message
+            .contains("missing required parameter `gain` (type `integer` or `null`)"),
+        "{}",
+        issues[0].message
+    );
+}
+
+#[test]
+fn test_a_nullable_parameter_with_a_null_default_binds_null() {
+    let d = decls(json!({ "mode": { "type": "string", "nullable": true, "default": null } }));
+    assert_eq!(bind_parameters(&d, None).unwrap(), json!({ "mode": null }));
+}
+
+#[test]
+fn test_a_nullable_parameter_still_type_checks_a_value() {
+    let d = decls(json!({ "mode": { "type": "string", "required": true, "nullable": true } }));
+    let bound = bind_parameters(&d, Some(&json!({ "mode": "High Gain" }))).unwrap();
+    assert_eq!(bound, json!({ "mode": "High Gain" }));
+    let issues = bind_parameters(&d, Some(&json!({ "mode": 1 }))).unwrap_err();
+    assert!(
+        issues[0]
+            .message
+            .contains("expected a `string` value or `null`"),
+        "{}",
+        issues[0].message
+    );
+}

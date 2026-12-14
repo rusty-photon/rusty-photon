@@ -358,16 +358,24 @@ impl Builder {
             return None;
         };
         for k in obj.keys() {
-            if !["type", "required", "default"].contains(&k.as_str()) {
+            if !["type", "required", "default", "nullable"].contains(&k.as_str()) {
                 self.issue(
                     &child(ptr, k),
                     format!(
                         "unknown key `{k}` in a parameter declaration \
-                         (allowed: `type`, `required`, `default`)"
+                         (allowed: `type`, `required`, `default`, `nullable`)"
                     ),
                 );
             }
         }
+        let nullable = match obj.get("nullable") {
+            None => Some(false),
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => {
+                self.issue(&child(ptr, "nullable"), "`nullable` must be a boolean");
+                None
+            }
+        };
         let ty = match obj.get("type") {
             Some(Value::String(s)) => match s.as_str() {
                 "string" => Some(ParameterType::String),
@@ -426,16 +434,18 @@ impl Builder {
             }
             (Some(_), None) => Some(ParameterDecl {
                 ty: ty?,
+                nullable: nullable?,
                 default: None,
             }),
             (None, Some(d)) => {
-                let ty = ty?;
-                if let Err(msg) = super::params::type_check(ty, d) {
+                let (ty, nullable) = (ty?, nullable?);
+                if let Err(msg) = super::params::type_check(ty, nullable, d) {
                     self.issue(&child(ptr, "default"), format!("invalid `default`: {msg}"));
                     return None;
                 }
                 Some(ParameterDecl {
                     ty,
+                    nullable,
                     default: Some(d.clone()),
                 })
             }

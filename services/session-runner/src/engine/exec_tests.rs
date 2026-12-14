@@ -2390,7 +2390,11 @@ fn sky_flat_params(doc: &Document, overrides: Value) -> Value {
         "train_id": "main",
         "filters": [{ "name": "L", "count": 2 }, { "name": "R", "count": 1 }],
         "site_latitude_degrees": 47.5,
-        "ra_offset_hours": 0.5
+        "ra_offset_hours": 0.5,
+        "binning": "1x1",
+        "readout_mode": null,
+        "gain": null,
+        "offset": null
     });
     if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
         for (key, value) in extra {
@@ -2437,7 +2441,8 @@ async fn test_golden_sky_flat_points_at_the_zenith_and_rescales_every_frame() {
             "set_filter",   // L
             "capture",      // L flat 1
             "compute_image_stats",
-            "capture", // L flat 2
+            "get_camera_info", // the max_adu in the run's settings
+            "capture",         // L flat 2
             "compute_image_stats",
             "set_filter", // R
             "capture",    // R flat 1
@@ -2730,7 +2735,8 @@ async fn test_golden_sky_flat_resumes_the_current_filter_without_recapturing() {
         Ok(json!({ "status": "ok" })),                         // set_tracking off
         Ok(json!({ "status": "ok" })),                         // set_filter L
         Ok(json!({ "document_id": "doc-1" })),                 // capture 1
-        Ok(json!({ "median_adu": 32767 })),                    // in-band → counted
+        Ok(json!({ "median_adu": 32767 })),                    // compute_image_stats
+        Ok(json!({ "max_adu": 65535 })),                       // get_camera_info: in-band → counted
         Err(ToolCallError::Failed("rp went away".to_owned())), // capture 2
         Ok(json!({ "cameras": ["cam"] })),                     // start_warmup (finally)
     ]);
@@ -2749,7 +2755,215 @@ async fn test_golden_sky_flat_resumes_the_current_filter_without_recapturing() {
         1,
         "the resumed run must not repeat the counted frame"
     );
+    assert_eq!(
+        calls_to(&second, "get_camera_info").len(),
+        1,
+        "the resumed run keeps the target its first frame computed"
+    );
     assert_eq!(session["report"]["total_frames"], json!(2.0));
+}
+
+/// The `binning`, `readout_mode`, `gain` and `offset` of every `capture`.
+fn capture_settings(tools: &MockTools) -> Vec<Value> {
+    calls_to(tools, "capture")
+        .into_iter()
+        .map(|args| {
+            json!({
+                "binning": args["binning"],
+                "readout_mode": args["readout_mode"],
+                "gain": args["gain"],
+                "offset": args["offset"]
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_captures_every_flat_at_the_runs_binning_and_camera_settings() {
+    // A flat calibrates only a light taken at its binning, readout mode,
+    // gain and offset, so every frame of every filter names them.
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let settings = json!({
+        "binning": "2x2",
+        "readout_mode": "High Gain Mode 16BIT",
+        "gain": 30,
+        "offset": 10
+    });
+    let params = sky_flat_params(&doc, settings.clone());
+    let tools = sky_flat_tools(vec![32767, 32767, 32767]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(capture_settings(&tools), vec![settings; 3]);
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_passes_a_camera_setting_the_run_names_null_as_null() {
+    // `null` says the camera has no such property: the capture carries
+    // it as null, which rp takes for "leave the camera's own".
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(
+        &doc,
+        json!({
+            "filters": [{ "name": "L", "count": 1 }],
+            "binning": "1x1",
+            "readout_mode": "Default",
+            "gain": null,
+            "offset": null
+        }),
+    );
+    let tools = sky_flat_tools(vec![32767]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        capture_settings(&tools),
+        vec![json!({ "binning": "1x1", "readout_mode": "Default", "gain": null, "offset": null })]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_judges_the_first_frame_against_the_max_adu_read_after_it() {
+    // The camera reads 65535 before the run's first frame and 4095 once
+    // that frame has put it in the run's readout mode. The target is
+    // 0.5 × 4095 = 2047.5, the band [1842.75, 2252.25] ADU: the first
+    // frame's 2048 is kept, where against the 65535 read it would be
+    // far below the band.
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(
+        &doc,
+        json!({ "filters": [{ "name": "L", "count": 1 }], "readout_mode": "12BIT" }),
+    );
+    let camera_reads = Mutex::new(VecDeque::from([65535, 4095]));
+    let tools = MockTools::new(move |_, tool, _| match tool {
+        "get_train_info" => Ok(json!({ "train_id": "main", "camera_id": "cam" })),
+        "get_camera_info" => Ok(json!({
+            "camera_id": "cam",
+            "max_adu": camera_reads
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected get_camera_info call"),
+            "exposure_min": "1ms",
+            "exposure_max": "60s"
+        })),
+        "get_local_sidereal_time" => Ok(json!({ "lst_hours": 23.75 })),
+        "capture" => Ok(json!({ "image_path": "/tmp/flat.fits", "document_id": "doc-1" })),
+        "compute_image_stats" => Ok(json!({ "median_adu": 2048 })),
+        _ => Ok(json!({ "status": "ok" })),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, session) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let names = tools.call_names();
+    let first_capture = names.iter().position(|n| n == "capture").unwrap();
+    let last_camera_read = names.iter().rposition(|n| n == "get_camera_info").unwrap();
+    assert!(
+        last_camera_read > first_capture,
+        "the target's max_adu is read after the first frame: {names:?}"
+    );
+    assert_eq!(
+        calls_to(&tools, "get_camera_info")[1],
+        json!({ "camera_id": "cam" }),
+        "the train's camera"
+    );
+    assert_eq!(session["target_adu"], json!(2047.5));
+    assert_eq!(session["band_low_milli_adu"], json!(1_842_750.0));
+    assert_eq!(session["band_high_milli_adu"], json!(2_252_250.0));
+    assert_eq!(
+        capture_durations(&tools).len(),
+        1,
+        "the first frame is kept"
+    );
+    assert_eq!(session["report"]["total_frames"], json!(1.0));
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_fails_before_anything_moves_on_a_target_fraction_that_is_not_positive(
+) {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({ "target_adu_fraction": 0 }));
+    let tools = sky_flat_tools(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert!(
+        failure(outcome)
+            .message
+            .contains("target_adu_fraction is not positive"),
+        "the guard's message"
+    );
+    assert_eq!(
+        tools.call_names(),
+        vec!["get_train_info", "get_camera_info"]
+    );
+}
+
+#[tokio::test]
+async fn test_golden_sky_flat_fails_on_a_max_adu_that_is_not_positive_after_the_first_frame() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let params = sky_flat_params(&doc, json!({ "filters": [{ "name": "L", "count": 1 }] }));
+    let tools = sky_flat_tools_with_max_adu(0, vec![0]);
+    let dir = tempfile::tempdir().unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+
+    assert!(
+        failure(outcome)
+            .message
+            .contains("max_adu is not positive in the settings the run names"),
+        "the guard's message"
+    );
+    assert_eq!(
+        capture_durations(&tools).len(),
+        1,
+        "no frame after the first"
+    );
+    assert_eq!(
+        tools.call_names().last().map(String::as_str),
+        Some("start_warmup"),
+        "the finally warms the camera"
+    );
+}
+
+#[test]
+fn test_golden_sky_flat_a_run_that_leaves_out_gain_fails_validation() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let supplied = json!({
+        "train_id": "main",
+        "filters": [{ "name": "L", "count": 1 }],
+        "site_latitude_degrees": 47.5,
+        "binning": "1x1",
+        "readout_mode": "Default",
+        "offset": null
+    });
+    let issues = bind_parameters(&doc.parameters, Some(&supplied)).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(
+        issues[0]
+            .message
+            .contains("missing required parameter `gain`"),
+        "{}",
+        issues[0].message
+    );
+}
+
+#[test]
+fn test_golden_sky_flat_a_run_with_a_null_gain_binds() {
+    let doc = make_doc(crate::document::corpus::golden_sky_flat());
+    let supplied = json!({
+        "train_id": "main",
+        "filters": [{ "name": "L", "count": 1 }],
+        "site_latitude_degrees": 47.5,
+        "binning": "1x1",
+        "readout_mode": "Default",
+        "gain": null,
+        "offset": null
+    });
+    let bound = bind_parameters(&doc.parameters, Some(&supplied)).unwrap();
+    assert_eq!(bound["gain"], Value::Null);
 }
 
 fn deep_sky_params(doc: &Document, overrides: Value) -> Value {
