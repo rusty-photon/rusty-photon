@@ -17,22 +17,28 @@ pub const PARK_POSE_ACTION: &str = "ParkMatchesPowerUpPose";
 /// to [`PARK_POSE_ACTION`] when its `SupportedActions` lists it, else
 /// the mount entry's `power_cut_keeps_pose`, `None` when that is unset.
 ///
+/// A driver whose `SupportedActions` read fails gets the same fallback:
+/// it offers no Action rp can call, and some drivers served through
+/// ASCOM Remote cannot answer `SupportedActions` at all.
+///
 /// # Errors
 ///
-/// A message naming the read that failed: `SupportedActions`, the
-/// Action, or an answer without a boolean `matches`.
+/// A message naming the read that failed: the Action, or an answer
+/// without a boolean `matches`.
 pub async fn park_matches_power_up_pose(
     mount: &dyn Telescope,
     config: &config::MountConfig,
 ) -> Result<Option<bool>, String> {
-    let actions = mount
-        .supported_actions()
-        .await
-        .map_err(|e| format!("failed to read the mount's SupportedActions: {e}"))?;
-    if !actions
-        .iter()
-        .any(|action| action.eq_ignore_ascii_case(PARK_POSE_ACTION))
-    {
+    let lists_action = match mount.supported_actions().await {
+        Ok(actions) => actions
+            .iter()
+            .any(|action| action.eq_ignore_ascii_case(PARK_POSE_ACTION)),
+        Err(e) => {
+            debug!(error = %e, "the mount's SupportedActions read failed; reading it as offering no {PARK_POSE_ACTION}");
+            false
+        }
+    };
+    if !lists_action {
         return Ok(config.power_cut_keeps_pose);
     }
     let answer = mount
@@ -117,10 +123,10 @@ mod tests {
         Json, Router,
     };
 
-    /// A mount whose driver lists `actions` in `SupportedActions` and
-    /// answers its custom Action with `answer`.
+    /// A mount whose driver answers `SupportedActions` with `actions`
+    /// and its custom Action with `answer`.
     struct PoseMount {
-        actions: Vec<String>,
+        actions: ascom_alpaca::ASCOMResult<Vec<String>>,
         answer: ascom_alpaca::ASCOMResult<String>,
     }
 
@@ -154,7 +160,7 @@ mod tests {
             Ok("0.0".into())
         }
         async fn supported_actions(&self) -> ascom_alpaca::ASCOMResult<Vec<String>> {
-            Ok(self.actions.clone())
+            self.actions.clone()
         }
         async fn action(
             &self,
@@ -214,7 +220,7 @@ mod tests {
 
     fn pose_mount(actions: &[&str], answer: ascom_alpaca::ASCOMResult<String>) -> PoseMount {
         PoseMount {
-            actions: actions.iter().map(|a| (*a).to_string()).collect(),
+            actions: Ok(actions.iter().map(|a| (*a).to_string()).collect()),
             answer,
         }
     }
@@ -259,6 +265,32 @@ mod tests {
         assert_eq!(
             park_matches_power_up_pose(&mount, &config).await.unwrap(),
             Some(false)
+        );
+    }
+
+    /// An Astro-Physics V2 driver served through ASCOM Remote answers
+    /// `SupportedActions` with a .NET exception outside ASCOM's error
+    /// range; the Action it might answer is never asked.
+    #[tokio::test]
+    async fn a_driver_that_cannot_list_its_actions_reads_the_config_and_null_without_it() {
+        let mut config = mount_config_for("http://127.0.0.1:1");
+        let net_exception = serde_json::from_str::<ascom_alpaca::ASCOMError>(
+            r#"{"ErrorNumber": -2146233088, "ErrorMessage": "'System.__ComObject' does not contain a definition for 'SupportedActions'"}"#,
+        )
+        .unwrap();
+        let mount = PoseMount {
+            actions: Err(net_exception),
+            answer: Ok(r#"{"matches": false}"#.to_string()),
+        };
+        assert_eq!(
+            park_matches_power_up_pose(&mount, &config).await.unwrap(),
+            None
+        );
+        config.power_cut_keeps_pose = Some(true);
+        assert_eq!(
+            park_matches_power_up_pose(&mount, &config).await.unwrap(),
+            Some(true),
+            "the config answers, not the Action the driver never listed"
         );
     }
 

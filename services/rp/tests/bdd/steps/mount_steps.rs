@@ -9,7 +9,7 @@ use std::time::Duration;
 use cucumber::{given, then, when};
 use serde_json::Value;
 
-use bdd_infra::rp_harness::{MountConfig, OmniSimHandle};
+use bdd_infra::rp_harness::{AlpacaDeviceStub, MountConfig, OmniSimHandle, StubDevice};
 
 use crate::steps::tool_steps::{ensure_mcp_client, start_rp};
 use crate::world::RpWorld;
@@ -22,6 +22,28 @@ async fn rp_running_with_mount(world: &mut RpWorld) {
         world.omnisim = Some(OmniSimHandle::start().await);
     }
     let url = world.omnisim_url();
+    world.mount = Some(MountConfig {
+        alpaca_url: url,
+        device_number: 0,
+        settle_after_slew: None,
+    });
+    start_rp(world).await;
+}
+
+#[given("a stub Alpaca service hosting a parked mount whose driver cannot answer SupportedActions")]
+fn stub_hosting_mount_without_actions(world: &mut RpWorld) {
+    world.alpaca_stub = Some(AlpacaDeviceStub::start(StubDevice::Telescope));
+}
+
+#[given("rp is running with a mount on the stub service")]
+async fn rp_running_with_stub_mount(world: &mut RpWorld) {
+    let url = world
+        .alpaca_stub
+        .as_ref()
+        .expect(
+            "no Alpaca stub — add a 'Given a stub Alpaca service hosting a parked mount ...' step",
+        )
+        .url();
     world.mount = Some(MountConfig {
         alpaca_url: url,
         device_number: 0,

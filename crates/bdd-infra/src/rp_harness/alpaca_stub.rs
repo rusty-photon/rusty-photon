@@ -5,7 +5,8 @@
 //! the same port** with its server-side state gone — exactly what a
 //! real device-service restart does, and something the shared `OmniSim`
 //! instance must never do mid-run. The stub serves exactly one device
-//! at device number 0 (a `SafetyMonitor`, a `Camera`, or a `Focuser`)
+//! at device number 0 (a `SafetyMonitor`, a `Camera`, a `Focuser`, an
+//! `ObservingConditions` device, or a `Telescope`)
 //! with the wire shape rp's Alpaca client speaks: reads answer through
 //! the Alpaca `{Value, ErrorNumber, ErrorMessage}` envelope, and any
 //! device read issued before `Connected = true` answers ASCOM
@@ -24,6 +25,12 @@
 //! `NOT_IMPLEMENTED`, as a driver without that sensor does.
 //! `TimeSinceLastUpdate` is scripted for the empty sensor name only,
 //! the name rp asks with; any other name answers `INVALID_VALUE`.
+//!
+//! The telescope variant exists for rp's `get_park_state` scenario of a
+//! driver that cannot answer `SupportedActions` (rp.md § Built-in
+//! Tools): a parked mount whose `SupportedActions` answers the .NET
+//! exception ASCOM Remote relays for a COM driver without that member,
+//! as an Astro-Physics V2 driver served that way does.
 //!
 //! The hosted device's `UniqueID` is part of the incarnation too: a
 //! restart can bring a *different* device back behind number 0
@@ -62,6 +69,13 @@ const INVALID_VALUE_ERROR_NUMBER: u32 = 0x401;
 /// ASCOM `UNSPECIFIED_ERROR` error number (0x500), answered by the
 /// focuser's `Temperature` read when its probe is scripted faulty.
 const UNSPECIFIED_ERROR_NUMBER: u32 = 0x500;
+/// The error number ASCOM Remote answers with when the COM driver it
+/// serves has no `SupportedActions` member: HRESULT 0x80131500 as a
+/// signed 32-bit integer, outside ASCOM's 0x400..=0xFFF range.
+const DOTNET_EXCEPTION_ERROR_NUMBER: i32 = -2_146_233_088;
+/// The message ASCOM Remote sends with [`DOTNET_EXCEPTION_ERROR_NUMBER`].
+const NO_SUPPORTED_ACTIONS_MESSAGE: &str =
+    "'System.__ComObject' does not contain a definition for 'SupportedActions'";
 
 /// Canned invariant sensor metadata served by the [`StubDevice::Camera`]
 /// variant once connected, mirroring what rp's connect routine caches.
@@ -84,6 +98,10 @@ pub enum StubDevice {
     Camera,
     Focuser,
     ObservingConditions,
+    /// A parked mount whose driver cannot answer `SupportedActions`:
+    /// `AtPark`, `CanPark` and `CanUnpark` answer `true`, and
+    /// `SupportedActions` answers the .NET exception ASCOM Remote relays.
+    Telescope,
 }
 
 impl StubDevice {
@@ -93,6 +111,7 @@ impl StubDevice {
             Self::Camera => "Camera",
             Self::Focuser => "Focuser",
             Self::ObservingConditions => "ObservingConditions",
+            Self::Telescope => "Telescope",
         }
     }
 
@@ -102,6 +121,7 @@ impl StubDevice {
             Self::Camera => "camera",
             Self::Focuser => "focuser",
             Self::ObservingConditions => "observingconditions",
+            Self::Telescope => "telescope",
         }
     }
 }
@@ -551,6 +571,7 @@ fn router(device: StubDevice, state: Arc<StubState>) -> Router {
         StubDevice::Camera => camera_routes(app, &state),
         StubDevice::Focuser => focuser_routes(app, state),
         StubDevice::ObservingConditions => observing_conditions_routes(app, state),
+        StubDevice::Telescope => telescope_routes(app, &state),
     }
 }
 
@@ -691,6 +712,49 @@ fn focuser_routes(app: Router, state: Arc<StubState>) -> Router {
                         "UNSPECIFIED_ERROR: the temperature probe did not answer",
                     ),
                 }
+            }
+        }),
+    )
+}
+
+/// `AtPark`, `CanPark` and `CanUnpark` answering `true` and
+/// `SupportedActions` answering the .NET exception, all gated on
+/// `Connected`.
+fn telescope_routes(app: Router, state: &Arc<StubState>) -> Router {
+    let mut parked = app;
+    for path in [
+        "/api/v1/telescope/0/atpark",
+        "/api/v1/telescope/0/canpark",
+        "/api/v1/telescope/0/canunpark",
+    ] {
+        let route_state = state.clone();
+        parked = parked.route(
+            path,
+            get(move || {
+                let state = route_state.clone();
+                async move {
+                    if state.connected.load(Ordering::SeqCst) {
+                        value_response(&json!(true))
+                    } else {
+                        not_connected_response()
+                    }
+                }
+            }),
+        );
+    }
+    let actions_state = state.clone();
+    parked.route(
+        "/api/v1/telescope/0/supportedactions",
+        get(move || {
+            let state = actions_state.clone();
+            async move {
+                if !state.connected.load(Ordering::SeqCst) {
+                    return not_connected_response();
+                }
+                Json(json!({
+                    "ErrorNumber": DOTNET_EXCEPTION_ERROR_NUMBER,
+                    "ErrorMessage": NO_SUPPORTED_ACTIONS_MESSAGE,
+                }))
             }
         }),
     )
@@ -982,6 +1046,31 @@ mod tests {
         assert_eq!(fault["ErrorNumber"], UNSPECIFIED_ERROR_NUMBER);
 
         assert_eq!(stub.focuser_probe_reads(), 3);
+    }
+
+    /// A disconnected mount answers `NOT_CONNECTED`; connected, it reads
+    /// parked and able to park and unpark, and `SupportedActions`
+    /// answers the .NET exception's error number and message.
+    #[tokio::test]
+    async fn telescope_reads_parked_and_cannot_list_its_actions() {
+        let stub = AlpacaDeviceStub::start(StubDevice::Telescope);
+        let base = stub.url();
+        let member = |name: &str| format!("{base}/api/v1/telescope/0/{name}");
+
+        let devices = get_json(&format!("{base}/management/v1/configureddevices")).await;
+        assert_eq!(devices["Value"][0]["DeviceType"], "Telescope");
+        let before = get_json(&member("atpark")).await;
+        assert_eq!(before["ErrorNumber"], NOT_CONNECTED_ERROR_NUMBER);
+
+        put_connected(&base, "/api/v1/telescope/0/connected", true).await;
+        for name in ["atpark", "canpark", "canunpark"] {
+            let answer = get_json(&member(name)).await;
+            assert_eq!(answer["Value"], true, "{name}");
+            assert_eq!(answer["ErrorNumber"], 0, "{name}");
+        }
+        let actions = get_json(&member("supportedactions")).await;
+        assert_eq!(actions["ErrorNumber"], DOTNET_EXCEPTION_ERROR_NUMBER);
+        assert_eq!(actions["ErrorMessage"], NO_SUPPORTED_ACTIONS_MESSAGE);
     }
 
     /// A disconnected device answers `NOT_CONNECTED`; connected, each

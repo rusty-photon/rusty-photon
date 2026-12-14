@@ -409,7 +409,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Read the mount's park state and capabilities: AtPark, CanPark, CanUnpark, and park_matches_power_up_pose: the driver's answer to its read-only ParkMatchesPowerUpPose Action when SupportedActions lists it (whether a power cut and power-up seed the mount where it parks), else the mount entry's power_cut_keeps_pose, else null. Fails loud on the AtPark read error (the load-bearing field) and on a failed Action read."
+        description = "Read the mount's park state and capabilities: AtPark, CanPark, CanUnpark, and park_matches_power_up_pose: the driver's answer to its read-only ParkMatchesPowerUpPose Action when SupportedActions lists it (whether a power cut and power-up seed the mount where it parks), else (a failed SupportedActions read included) the mount entry's power_cut_keeps_pose, else null. Fails loud on the AtPark read error (the load-bearing field) and on a failed read of a listed Action."
     )]
     pub(crate) async fn get_park_state(
         &self,
