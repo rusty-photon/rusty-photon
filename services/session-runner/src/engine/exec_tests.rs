@@ -6722,3 +6722,420 @@ async fn test_golden_deep_sky_the_hfr_rules_are_off_without_focus_or_a_factor() 
         );
     }
 }
+
+// --- deep_sky: drift re-centres (design § deep_sky.json, Drift re-centres) ---
+
+/// What the drift-rule tests script.
+#[derive(Default)]
+struct DriftScript {
+    /// Events pushed while the n-th `capture` (from 1) is in flight.
+    during_capture: Vec<(usize, &'static str, Value)>,
+    /// Events pushed while the n-th `center_on_target` (from 1) is in
+    /// flight.
+    during_centre: Vec<(usize, &'static str, Value)>,
+    /// Events pushed while the n-th `slew` (from 1) is in flight.
+    during_slew: Vec<(usize, &'static str, Value)>,
+    /// The `center_on_target` calls (from 1) that fail.
+    failing_centres: Vec<usize>,
+    /// The `get_next_target` call (from 1) from which the planner
+    /// recommends a second target; `None` keeps the first all night.
+    second_target_from: Option<usize>,
+}
+
+/// What rp's `frame_solved` names of a light frame through the imaging
+/// train (rp.md § Events).
+fn solved_frame_fields(document_id: &str) -> Value {
+    json!({
+        "document_id": document_id,
+        "file_path": format!("/tmp/{document_id}.fits"),
+        "train_id": "main",
+        "frame_type": "Light",
+        "frame": {
+            "target": "m31",
+            "filter": null,
+            "binning": "1x1",
+            "readout_mode": null,
+            "duration": "5m",
+            "focuser_position": null,
+        },
+    })
+}
+
+/// rp's `frame_solved` for a light frame through the imaging train that
+/// solved `offset_arcsec` from its target (rp.md § Events).
+fn frame_solved(document_id: &str, offset_arcsec: f64) -> Value {
+    let mut payload = solved_frame_fields(document_id);
+    payload.as_object_mut().unwrap().extend(
+        json!({
+            "ra_center": 10.5,
+            "dec_center": 41.0,
+            "pixel_scale_arcsec": 1.464,
+            "rotation_deg": 2.5,
+            "offset_arcsec": offset_arcsec,
+            "error": null,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    payload
+}
+
+/// rp's `frame_solved` for a light frame through the imaging train that
+/// did not solve (rp.md § Events).
+fn frame_unsolved(document_id: &str) -> Value {
+    let mut payload = solved_frame_fields(document_id);
+    payload.as_object_mut().unwrap().extend(
+        json!({
+            "ra_center": null,
+            "dec_center": null,
+            "pixel_scale_arcsec": null,
+            "rotation_deg": null,
+            "offset_arcsec": null,
+            "error": "plate_solve: solve_failed: no stars matched",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    payload
+}
+
+/// The tools of a guided, centred session, scripted by `script`: the
+/// n-th `capture` saves `doc-<n>`, and a flip is acknowledged and
+/// completes.
+fn drift_tools(script: DriftScript) -> (MockTools, EventIntake) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let captures = AtomicUsize::new(0);
+    let centres = AtomicUsize::new(0);
+    let slews = AtomicUsize::new(0);
+    let asks = AtomicUsize::new(0);
+    let push = move |n: usize, events: &[(usize, &'static str, Value)]| {
+        for (at, event, payload) in events {
+            if *at == n {
+                tx.try_send(EngineEvent {
+                    event: (*event).to_owned(),
+                    payload: payload.clone(),
+                })
+                .expect("the intake must accept the event");
+            }
+        }
+    };
+    let tools = MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure"
+        | "stop_guiding" | "park" | "dither" => Ok(json!({})),
+        "start_guiding" => Ok(json!({ "state": "guiding" })),
+        "get_train_info" => Ok(main_train_info()),
+        "get_next_target" => {
+            let n = asks.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut recommendation = planned_recommendation(Value::Null, Value::Null);
+            if script.second_target_from.is_some_and(|from| n >= from) {
+                recommendation["target"]["name"] = json!("M33");
+                recommendation["target"]["coord"] =
+                    json!({ "ra_hours": 1.56, "dec_degrees": 30.66 });
+            }
+            Ok(recommendation)
+        }
+        "slew" => {
+            let n = slews.fetch_add(1, Ordering::SeqCst) + 1;
+            push(n, &script.during_slew);
+            Ok(json!({}))
+        }
+        "center_on_target" => {
+            let n = centres.fetch_add(1, Ordering::SeqCst) + 1;
+            push(n, &script.during_centre);
+            if script.failing_centres.contains(&n) {
+                Err(ToolCallError::Failed(
+                    "center_on_target: no frame solved in 5 attempts".to_owned(),
+                ))
+            } else {
+                Ok(json!({ "final_error_arcsec": 4.0, "attempts": 1 }))
+            }
+        }
+        "acknowledge_meridian_flip" => {
+            Ok(json!({ "acknowledged": true, "operation_id": "flip-1" }))
+        }
+        "get_meridian_status" => Ok(json!({
+            "time_to_flip_seconds": null,
+            "side_of_pier": "east",
+            "flip_state": "idle",
+            "last_flip": { "operation_id": "flip-1", "outcome": "complete" },
+        })),
+        "capture" => {
+            let n = captures.fetch_add(1, Ordering::SeqCst) + 1;
+            push(n, &script.during_capture);
+            Ok(
+                json!({ "image_path": format!("/tmp/light-{n}.fits"), "document_id": format!("doc-{n}") }),
+            )
+        }
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    (tools, EventIntake::new(rx))
+}
+
+/// Run the deep-sky document guided, centred, unfocused and unparked,
+/// dithering after every frame, for `max_frames` frames, `overrides` on
+/// top.
+async fn run_drift(
+    script: DriftScript,
+    max_frames: u32,
+    overrides: Value,
+) -> (MockTools, RunOutcome, Value) {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut supplied = json!({
+        "focus": false,
+        "centering": true,
+        "guide": true,
+        "dither_every": 1,
+        "max_frames": max_frames,
+        "park_on_finish": false
+    });
+    if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
+        for (k, v) in extra {
+            base.insert(k.clone(), v.clone());
+        }
+    }
+    let params = deep_sky_params(&doc, supplied);
+    let (tools, events) = drift_tools(script);
+    let (outcome, session) = run_params_with_events(&doc, &params, &tools, events).await;
+    (tools, outcome, session)
+}
+
+/// The tool calls from the n-th `capture` (from 1) to the next one,
+/// both included; to the end of the run after the last.
+fn calls_from_capture(tools: &MockTools, n: usize) -> Vec<String> {
+    let names = tools.call_names();
+    let captures: Vec<usize> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| *name == "capture")
+        .map(|(index, _)| index)
+        .collect();
+    let start = captures[n - 1];
+    let end = captures.get(n).map_or(names.len(), |next| next + 1);
+    names[start..end].to_vec()
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_captures_light_frames_with_solve_while_the_drift_rule_is_on() {
+    for (overrides, solve) in [
+        (json!({}), true),
+        (json!({ "centering": false }), false),
+        (json!({ "recenter_arcsec": 0 }), false),
+    ] {
+        let (tools, outcome, _) = run_drift(DriftScript::default(), 1, overrides.clone()).await;
+
+        assert_eq!(outcome, RunOutcome::Completed, "{overrides}");
+        assert_eq!(
+            calls_to(&tools, "capture")[0]["solve"],
+            json!(solve),
+            "{overrides}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_frame_that_drifts_past_the_threshold_recentres_at_the_next_pass() {
+    // The first frame's solve lands while the second exposes, as rp's
+    // background solve does: the rule holds it at the safe point after
+    // that capture, the second pass skips its dither, and the third
+    // re-centres before its frame.
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_capture(&tools, 2),
+        vec![
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "center_on_target",
+            "start_guiding",
+            "capture",
+        ],
+        "the re-centre stands for the dither, with no slew"
+    );
+    assert_eq!(count_calls(&tools, "slew"), 1, "the acquisition's alone");
+    assert_eq!(
+        calls_to(&tools, "center_on_target")[1],
+        json!({
+            "train_id": "main",
+            "ra": 0.7,
+            "dec": 41,
+            "duration": "5s",
+            "tolerance_arcsec": 60,
+            "max_attempts": 5
+        }),
+        "the re-centre centres the committed target"
+    );
+    assert_eq!(
+        calls_from_capture(&tools, 3)[..3],
+        ["capture", "record_exposure", "dither"],
+        "the dither cadence counts from the re-centre"
+    );
+    assert_eq!(session["frame_offset_arcsec"], json!(200.0), "{session}");
+    assert_eq!(session["frame_rotation_deg"], json!(2.5), "{session}");
+    assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
+    assert_eq!(session["recenter_due"], json!(false), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_frame_at_or_under_the_threshold_recentres_nothing() {
+    for offset in [30.0, 120.0] {
+        let script = DriftScript {
+            during_capture: vec![(2, "frame_solved", frame_solved("doc-1", offset))],
+            ..DriftScript::default()
+        };
+        let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+        assert_eq!(outcome, RunOutcome::Completed, "{offset}");
+        assert_eq!(
+            count_calls(&tools, "center_on_target"),
+            1,
+            "{offset}: the acquisition's centring alone"
+        );
+        assert_eq!(count_calls(&tools, "dither"), 3, "{offset}");
+        assert_eq!(session["frame_offset_arcsec"], json!(offset), "{session}");
+        assert_eq!(session["report"]["recenters"], json!(0.0), "{session}");
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_frame_that_does_not_solve_recentres_nothing() {
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_unsolved("doc-1"))],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "center_on_target"), 1);
+    assert!(session.get("frame_offset_arcsec").is_none(), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_solve_of_a_frame_taken_before_a_recentre_is_passed_over() {
+    // The second frame was exposed before the re-centre; its solve lands
+    // during the re-centre, past the threshold, and names a frame the
+    // blackboard no longer holds.
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        during_centre: vec![(2, "frame_solved", frame_solved("doc-2", 200.0))],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 4, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "center_on_target"),
+        2,
+        "the acquisition and the one re-centre"
+    );
+    assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_pass_that_changes_target_centres_in_its_acquisition_alone() {
+    // A re-centre is due when the planner turns to another target: the
+    // acquisition centres the new one, and the solve of the old
+    // target's frame, landing during its slew, is passed over.
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        during_slew: vec![(2, "frame_solved", frame_solved("doc-2", 5000.0))],
+        second_target_from: Some(3),
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 4, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "slew"), 2);
+    assert_eq!(
+        count_calls(&tools, "center_on_target"),
+        2,
+        "one centring per acquisition, and no re-centre"
+    );
+    assert_eq!(session["report"]["recenters"], json!(0.0), "{session}");
+    assert_eq!(session["recenter_due"], json!(false), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_an_acknowledged_flip_clears_a_due_recentre() {
+    // The flip is due at the same safe point as the drifted frame's
+    // solve: flip-when-due, ahead in the batch, clears the frame, and
+    // the drift rule's fire-time gate drops the firing.
+    let script = DriftScript {
+        during_capture: vec![
+            (2, "meridian_flip_due", flip_due()),
+            (2, "frame_solved", frame_solved("doc-1", 200.0)),
+        ],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(count_calls(&tools, "acknowledge_meridian_flip"), 1);
+    assert_eq!(
+        count_calls(&tools, "center_on_target"),
+        2,
+        "the acquisition's and the flip's, and no re-centre"
+    );
+    assert_eq!(session["report"]["recenters"], json!(0.0), "{session}");
+    assert!(session.get("frame_offset_arcsec").is_none(), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_recentre_is_logged_and_guiding_starts_again() {
+    let script = DriftScript {
+        during_capture: vec![(2, "frame_solved", frame_solved("doc-1", 200.0))],
+        failing_centres: vec![2],
+        ..DriftScript::default()
+    };
+    let (tools, outcome, session) = run_drift(script, 3, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        calls_from_capture(&tools, 2)[3..],
+        [
+            "stop_guiding",
+            "center_on_target",
+            "start_guiding",
+            "capture"
+        ],
+        "a failed re-centre still starts guiding again and takes the frame"
+    );
+    assert_eq!(count_calls(&tools, "capture"), 3);
+    assert_eq!(session["report"]["recenters"], json!(1.0), "{session}");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_threshold_at_or_under_the_centering_tolerance_fails_the_start() {
+    for overrides in [
+        json!({ "recenter_arcsec": 60 }),
+        json!({ "recenter_arcsec": 90, "centering_tolerance_arcsec": 120 }),
+    ] {
+        let (tools, outcome, _) = run_drift(DriftScript::default(), 1, overrides.clone()).await;
+
+        let error = failure(outcome);
+        assert!(
+            error
+                .message
+                .contains("recenter_arcsec must exceed centering_tolerance_arcsec"),
+            "{overrides}: {error:?}"
+        );
+        assert!(tools.calls().is_empty(), "{overrides}: nothing moves");
+    }
+    // With centering off, or the rule off, the threshold binds nothing.
+    for overrides in [
+        json!({ "recenter_arcsec": 30, "centering": false }),
+        json!({ "recenter_arcsec": 0 }),
+    ] {
+        let (_, outcome, _) = run_drift(DriftScript::default(), 1, overrides.clone()).await;
+        assert_eq!(outcome, RunOutcome::Completed, "{overrides}");
+    }
+}

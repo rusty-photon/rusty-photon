@@ -12,7 +12,12 @@ Feature: Deep-sky workflow document
   imaging train again before imaging resumes, since the flip turns the
   train over; then it captures one frame per pass, at the binning and in
   the readout mode, gain and offset its goal names, records it via
-  record_exposure, and dithers on the dither_every cadence — ending at
+  record_exposure, and dithers on the dither_every cadence. With
+  centering on, rp plate-solves every light frame once it is written,
+  while the next one exposes, and a frame whose pointing has drifted
+  past recenter_arcsec from the target makes the next pass that keeps
+  the target re-centre it, in place of a dither; a frame that does not
+  solve re-centres nothing. The run ends at
   the max_frames budget, at dawn, or when every target's integration
   goal is met, stopping guiding, optionally parking, and warming the
   camera back up in a finally (start_warmup). The document
@@ -68,6 +73,73 @@ Feature: Deep-sky workflow document
     # 3 light frames + 1 centering solve frame (converged on iteration 1).
     And the SSE stream should show exactly 4 "exposure_complete" events
     And the SSE stream should show exactly 1 "park_complete" event
+
+  Scenario: A light frame that drifts past recenter_arcsec re-centres the target once, at the next pass
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And a stub plate solver that solves the first light frame 200 arcseconds from the first target and the rest on it
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 500ms |
+      | max_frames        | 4     |
+      | focus             | false |
+      | centering         | true  |
+      | recenter_arcsec   | 120   |
+      | park_on_finish    | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 120 seconds
+    And the run should report "complete"
+    # rp solves every light frame in the background.
+    And the SSE stream should show exactly 4 "frame_solved" events
+    # The acquisition's centring, and one re-centre after the first
+    # frame's solve; the frames after it solve on the target. The
+    # re-centre moves the mount without a slew.
+    And the SSE stream should show exactly 2 "centering_complete" events
+    And at least 1 "centering_complete" event should follow the first "frame_solved" on the stream
+    And the SSE stream should show exactly 1 "slew_complete" event
+
+  Scenario: Light frames that drift less than recenter_arcsec re-centre nothing
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And a stub plate solver that solves every light frame 30 arcseconds from the first target
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 500ms |
+      | max_frames        | 3     |
+      | focus             | false |
+      | centering         | true  |
+      | recenter_arcsec   | 120   |
+      | park_on_finish    | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 120 seconds
+    And the run should report "complete"
+    And the SSE stream should show exactly 3 "frame_solved" events
+    And no "frame_solved" event on the stream should carry an error
+    # The acquisition's centring alone.
+    And the SSE stream should show exactly 1 "centering_complete" event
+
+  Scenario: Light frames that do not solve re-centre nothing
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night with one planner target
+    And the simulated mount matches the site and points at the first target
+    And a stub plate solver that solves no light frame
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 500ms |
+      | max_frames        | 3     |
+      | focus             | false |
+      | centering         | true  |
+      | recenter_arcsec   | 120   |
+      | park_on_finish    | false |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    Then the run ends within 120 seconds
+    And the run should report "complete"
+    # A trailed frame says nothing about where the mount points now.
+    And the SSE stream should show exactly 3 "frame_solved" events
+    And every "frame_solved" event on the stream should carry an error
+    And the SSE stream should show exactly 1 "centering_complete" event
 
   Scenario: A closed cover on the imaging train is opened before the mount unparks
     Given a running Alpaca simulator

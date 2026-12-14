@@ -113,6 +113,17 @@ pub struct CaptureParams {
     /// § Capture Tool Details, Measuring the frame.
     #[serde(default)]
     pub measure: Option<MeasurePolicy>,
+    /// Plate-solve the frame once it is written, as `plate_solve` does
+    /// on its `document_id`: the result, with `offset_arcsec` from the
+    /// frame's target, is noted in the document's `frame_solve` section
+    /// and arrives on `frame_solved`. The solve runs after the call has
+    /// answered, in a lane of its own that no write and no answer waits
+    /// for; a frame written while the camera's previous frame is still
+    /// being solved is not solved. Accepted on a `Light` frame only, and
+    /// only with a plate solver configured — see docs/services/rp.md
+    /// § Capture Tool Details, Solving the frame.
+    #[serde(default)]
+    pub solve: bool,
     /// A held train lease to capture under (docs/services/rp.md § Train
     /// Lease): the capture runs under the lease's slot for the camera,
     /// and is refused when the lease is not held or the camera is not
@@ -173,6 +184,25 @@ fn misplaced_light_source(
             ))
         }
         _ => None,
+    }
+}
+
+/// The error for a `solve` no solve can serve: one on a frame other
+/// than a `Light`, whose target the offset is measured from, or one on a
+/// rig with no plate solver (rp.md § Capture Tool Details, Solving the
+/// frame).
+fn unservable_solve(frame_type: Option<FrameType>, has_plate_solver: bool) -> Option<String> {
+    match frame_type {
+        Some(FrameType::Light) if has_plate_solver => None,
+        Some(FrameType::Light) => {
+            Some("capture: solve needs a plate solver, and none is configured".to_string())
+        }
+        Some(frame_type) => Some(format!(
+            "capture: solve applies to a Light frame, not to a {frame_type} frame"
+        )),
+        None => {
+            Some("capture: solve applies to a Light frame, not to an untyped capture".to_string())
+        }
     }
 }
 
@@ -269,7 +299,10 @@ impl McpHandler {
                         writes it after, so the next exposure can start meanwhile. \
                         Optional measure ({min_area, max_area, threshold_sigma}) has \
                         the written frame measured as measure_basic does, the result \
-                        arriving on the frame_measured event"
+                        arriving on the frame_measured event. Optional solve (with a \
+                        Light frame and a configured plate solver) has the written frame \
+                        plate-solved, the result, with offset_arcsec from the target, \
+                        arriving on the frame_solved event"
     )]
     pub(crate) async fn capture(
         &self,
@@ -300,6 +333,11 @@ impl McpHandler {
         if let Some(error) = misplaced_light_source(params.frame_type, params.light_source) {
             return Ok(tool_error!("{}", error));
         }
+        if params.solve {
+            if let Some(error) = unservable_solve(params.frame_type, self.plate_solver.is_some()) {
+                return Ok(tool_error!("{}", error));
+            }
+        }
         let camera_id = match self.resolve_camera_addressing(
             "capture",
             params.camera_id.as_deref(),
@@ -325,6 +363,7 @@ impl McpHandler {
                 AfterDownload {
                     answer_at: params.answer_at,
                     measure: params.measure,
+                    solve: params.solve,
                 },
                 progress,
                 cancel,
@@ -505,5 +544,38 @@ impl McpHandler {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solve_is_served_for_a_light_frame_with_a_plate_solver() {
+        assert_eq!(unservable_solve(Some(FrameType::Light), true), None);
+    }
+
+    #[test]
+    fn solve_without_a_plate_solver_is_refused() {
+        assert_eq!(
+            unservable_solve(Some(FrameType::Light), false).unwrap(),
+            "capture: solve needs a plate solver, and none is configured"
+        );
+    }
+
+    #[test]
+    fn solve_on_any_frame_but_a_light_is_refused() {
+        for frame_type in [FrameType::Dark, FrameType::Flat, FrameType::Bias] {
+            assert_eq!(
+                unservable_solve(Some(frame_type), true).unwrap(),
+                format!("capture: solve applies to a Light frame, not to a {frame_type} frame")
+            );
+        }
+        assert_eq!(
+            unservable_solve(None, true).unwrap(),
+            "capture: solve applies to a Light frame, not to an untyped capture"
+        );
     }
 }

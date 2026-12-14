@@ -9896,13 +9896,19 @@ services/rp/src/
                           The mount's pier side, tracking, altitude and
                           azimuth ride the frame's one mount read in
                           internals.rs.
+    frame_solve.rs      The solve of a frame captured with `solve`
+                          (§ Capture Tool Details, Solving the frame):
+                          the solve in the camera's solve lane, the
+                          offset from the target, the frame_solve
+                          section and frame_solved.
     frame_writes.rs     A capture's work after its download (§ Capture
-                          Tool Details, Answering at download and
-                          Measuring the frame): answer_at and the
-                          measure policy, the frame key frame_measured
-                          carries, and per camera the write order, the
-                          failed write its next capture reports and the
-                          measurement lane.
+                          Tool Details, Answering at download,
+                          Measuring the frame and Solving the frame):
+                          answer_at and the measure policy, the frame
+                          key frame_measured and frame_solved carry, and
+                          per camera the write order, the failed write
+                          its next capture reports, and the measurement
+                          and solve lanes.
     internals.rs        Private/`pub(crate)` helpers shared across
                           categories: do_capture, do_move_focuser_blocking,
                           persist_capture_artifact, do_plate_solve,
@@ -10200,6 +10206,18 @@ Behavioral specifications for `rp`'s responsibilities:
   after a download answer, and a frame written while its camera
   measures another are unit tests (`persistence/writing.rs`,
   `mcp/frame_writes.rs`, `mcp/tests.rs`, `planner/progress_scan.rs`)
+- Capture's solve (`capture_background_solve.feature`), against the
+  `bdd-infra` plate-solver stub, held a few seconds per solve: the next
+  capture's `exposure_started` comes before the first frame's
+  `frame_solved`; the event names the frame, its train and its target,
+  carries the offset from the target, and the sidecar its `wcs` and
+  `frame_solve` sections; a frame that does not solve ends in a
+  `frame_solved` with an `error` and a `frame_solve` section naming it;
+  `solve` on a frame other than a `Light`, or on a rig with no plate
+  solver, is refused before the exposure starts. The solve lane's one
+  frame per camera, apart from the measurement lane, and a frame
+  written while its camera solves another are unit tests
+  (`mcp/frame_writes.rs`, `mcp/tests.rs`)
 - Capture's readout mode (`capture_readout_mode.feature`), against
   `guide-simulator-alpaca`'s camera given two readout modes: a capture
   naming a mode by name or by index exposes in it and records it, one

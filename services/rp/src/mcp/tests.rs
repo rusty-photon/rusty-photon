@@ -1826,6 +1826,7 @@ async fn test_capture_start_exposure_fails() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -1857,6 +1858,7 @@ async fn test_capture_image_ready_error() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -1888,6 +1890,7 @@ async fn test_capture_image_array_fails() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -1928,6 +1931,7 @@ async fn test_capture_failed_exposure_surfaces_error_not_hang() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -1968,6 +1972,7 @@ async fn test_capture_times_out_when_camera_never_ready() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -2006,6 +2011,7 @@ async fn test_capture_surfaces_an_aborted_exposure_instead_of_waiting_out_the_ba
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -2047,6 +2053,7 @@ async fn test_capture_surfaces_a_read_error_on_the_aborted_idle_recheck() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -2916,6 +2923,7 @@ async fn test_capture_write_fits_fails() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -3292,6 +3300,156 @@ async fn a_frame_written_while_its_camera_measures_another_is_not_measured() {
     assert_no_more_events(&mut rx).await;
 }
 
+/// A handler that writes frames under `data_directory` and solves them
+/// through a mock plate solver `configure` sets up.
+fn solving_handler(
+    data_directory: &std::path::Path,
+    configure: impl FnOnce(&mut MockPlateSolveClient),
+) -> McpHandler {
+    let mut mock = MockPlateSolveClient::new();
+    configure(&mut mock);
+    let client: Arc<dyn rp_plate_solver::PlateSolveClient> = Arc::new(mock);
+    writing_handler(data_directory).with_plate_solver(Some(client), None)
+}
+
+/// Capture one plain frame, answered once persisted, and return its
+/// `document_id`, `image_path` and what it was taken as.
+async fn written_frame(handler: &McpHandler) -> (String, String, super::frame_writes::FrameKey) {
+    let answer = success_json(
+        handler
+            .capture_inner(plain_capture_params(), None, &Cancel::never())
+            .await
+            .unwrap(),
+    );
+    let document_id = answer["document_id"].as_str().unwrap().to_owned();
+    let image_path = answer["image_path"].as_str().unwrap().to_owned();
+    let document = handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document;
+    (
+        document_id,
+        image_path,
+        super::frame_writes::FrameKey::of(&document),
+    )
+}
+
+#[tokio::test]
+async fn a_frame_solved_in_its_lane_reports_on_frame_solved_and_notes_it_with_the_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = solving_handler(temp.path(), |mock| {
+        mock.expect_solve().times(1).returning(|_| Ok(ok_outcome()));
+    });
+    let (document_id, image_path, key) = written_frame(&handler).await;
+    let mut rx = handler.event_bus.subscribe();
+
+    handler.start_solving("cam", None, &document_id, &image_path, &key);
+
+    let solved = event_named(&mut rx, "frame_solved").await;
+    assert_eq!(
+        solved.payload,
+        serde_json::json!({
+            "document_id": document_id,
+            "file_path": image_path,
+            "train_id": null,
+            "frame_type": null,
+            "frame": serde_json::to_value(&key).unwrap(),
+            "ra_center": 10.6848,
+            "dec_center": 41.269,
+            "pixel_scale_arcsec": 1.05,
+            "rotation_deg": 12.3,
+            // An untyped frame records no target to measure from.
+            "offset_arcsec": null,
+            "error": null,
+        })
+    );
+    assert!(
+        solved.operation_id.is_none(),
+        "frame_solved is a point event"
+    );
+    let sections = handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document
+        .sections;
+    assert_eq!(
+        sections["frame_solve"],
+        serde_json::json!({ "offset_arcsec": null })
+    );
+    assert!(
+        sections.contains_key("wcs"),
+        "the solve writes the wcs section"
+    );
+    assert_no_more_events(&mut rx).await;
+}
+
+#[tokio::test]
+async fn a_frame_that_does_not_solve_reports_the_error_and_notes_it_with_the_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = solving_handler(temp.path(), |mock| {
+        mock.expect_solve().times(1).returning(|_| {
+            Err(SolveError::Wrapper {
+                code: "solve_failed".to_string(),
+                message: "no stars matched".to_string(),
+                details: serde_json::Value::Null,
+            })
+        });
+    });
+    let (document_id, image_path, key) = written_frame(&handler).await;
+    let mut rx = handler.event_bus.subscribe();
+
+    handler.start_solving("cam", None, &document_id, &image_path, &key);
+
+    let solved = event_named(&mut rx, "frame_solved").await;
+    let error = solved.payload["error"].as_str().unwrap();
+    assert!(error.contains("solve_failed"), "{error}");
+    for field in [
+        "ra_center",
+        "dec_center",
+        "pixel_scale_arcsec",
+        "rotation_deg",
+        "offset_arcsec",
+    ] {
+        assert_eq!(solved.payload[field], serde_json::Value::Null, "{field}");
+    }
+    let sections = handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document
+        .sections;
+    assert_eq!(sections["frame_solve"]["error"], serde_json::json!(error));
+    assert!(!sections.contains_key("wcs"));
+}
+
+#[tokio::test]
+async fn a_frame_written_while_its_camera_solves_another_is_not_solved() {
+    let temp = tempfile::tempdir().unwrap();
+    let handler = solving_handler(temp.path(), |mock| {
+        mock.expect_solve().never();
+    });
+    let (document_id, image_path, key) = written_frame(&handler).await;
+    let _busy = handler.frame_writes.start_solving("cam").unwrap();
+    let mut rx = handler.event_bus.subscribe();
+
+    handler.start_solving("cam", None, &document_id, &image_path, &key);
+
+    assert_no_more_events(&mut rx).await;
+    let sections = handler
+        .image_cache
+        .resolve_document(&document_id)
+        .await
+        .unwrap()
+        .document
+        .sections;
+    assert!(!sections.contains_key("frame_solve"));
+}
+
 // -----------------------------------------------------------------------
 // capture — caches I32 variant when max_adu > u16::MAX
 // -----------------------------------------------------------------------
@@ -3336,6 +3494,7 @@ async fn test_capture_caches_i32_when_max_adu_above_u16_max() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -3406,6 +3565,7 @@ fn plain_capture_params() -> CaptureParams {
         lease_id: None,
         answer_at: AnswerAt::default(),
         measure: None,
+        solve: false,
     }
 }
 
@@ -3506,6 +3666,7 @@ async fn test_capture_filename_uses_uuid8_suffix() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -3990,6 +4151,7 @@ async fn capture_addressed_by_train_resolves_the_terminal_camera() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -4021,6 +4183,7 @@ async fn capture_rejects_both_camera_and_train_addressing() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -4051,6 +4214,7 @@ async fn capture_with_neither_address_names_both_alternatives() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -4078,6 +4242,7 @@ async fn capture_through_an_unknown_train_is_rejected() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -4336,6 +4501,7 @@ async fn capture_into(
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11153,6 +11319,7 @@ async fn capture_with_binning(
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11264,6 +11431,7 @@ async fn a_binning_above_the_cameras_maximum_is_rejected_before_any_write() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11310,6 +11478,7 @@ async fn capture_at_settings(
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11424,6 +11593,7 @@ async fn capture_with_mode(
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11466,6 +11636,7 @@ async fn capture_writes_the_readout_mode_before_the_geometry_and_the_gain() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11871,6 +12042,7 @@ async fn a_gain_on_a_camera_without_one_fails_before_anything_is_exposed() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -11986,6 +12158,7 @@ async fn an_asymmetric_binning_is_rejected_on_a_camera_that_cannot_do_it() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12042,6 +12215,7 @@ async fn an_unreadable_binning_envelope_leaves_the_driver_as_the_backstop() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12085,6 +12259,7 @@ async fn a_sensor_size_missing_from_the_cache_is_re_read_rather_than_skipped() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12127,6 +12302,7 @@ async fn a_sensor_size_neither_cached_nor_readable_fails_the_capture() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12165,6 +12341,7 @@ async fn a_camera_that_lands_on_a_different_binning_fails_the_capture() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12206,6 +12383,7 @@ async fn only_the_axis_whose_limit_failed_to_read_loses_its_check() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12241,6 +12419,7 @@ async fn a_camera_that_refuses_the_binning_write_fails_the_capture_without_event
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -12283,6 +12462,7 @@ async fn a_capture_cancelled_during_the_geometry_writes_never_exposes() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &cancel,
@@ -12339,6 +12519,7 @@ async fn a_capture_cancelled_before_the_geometry_writes_never_touches_the_camera
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &cancel,
@@ -12786,6 +12967,7 @@ async fn capture_through_an_imaging_train_camera_waits_for_motion() {
                         lease_id: None,
                         answer_at: AnswerAt::default(),
                         measure: None,
+                        solve: false,
                     },
                     None,
                     &Cancel::never(),
@@ -12830,6 +13012,7 @@ async fn capture_through_an_untrained_camera_ignores_the_gate() {
                 lease_id: None,
                 answer_at: AnswerAt::default(),
                 measure: None,
+                solve: false,
             },
             None,
             &Cancel::never(),
@@ -15361,6 +15544,7 @@ fn lease_capture(lease_id: Option<&str>) -> CaptureParams {
         lease_id: lease_id.map(str::to_string),
         answer_at: AnswerAt::default(),
         measure: None,
+        solve: false,
     }
 }
 

@@ -71,6 +71,7 @@
 //! resolve_device};`.
 
 pub mod built_in;
+pub mod frame_solve;
 pub mod frame_writes;
 pub mod gate;
 pub mod handler;
