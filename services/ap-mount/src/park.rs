@@ -11,7 +11,7 @@
 //!
 //! See `docs/services/ap-mount.md` § Park poses and § The park record.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ap_gto_protocol::{Declination, HourAngle, PierSide, RangeError};
 
@@ -229,7 +229,7 @@ impl ParkSettings {
     /// A holding record of a park at the configured pose that `reading`
     /// confirmed at `at`.
     #[must_use]
-    pub fn holding_record(&self, reading: &PoseReading, at: SystemTime) -> ParkRecord {
+    pub fn holding_record(&self, reading: &PoseReading, at: jiff::Timestamp) -> ParkRecord {
         ParkRecord {
             state: ParkRecordState::Holds,
             pose: Some(self.position),
@@ -246,7 +246,7 @@ impl ParkSettings {
                     PierSide::West => "west".to_owned(),
                 },
             }),
-            confirmed_at: Some(chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339()),
+            confirmed_at: Some(format!("{at:.0}")),
             void_reason: None,
         }
     }
@@ -382,7 +382,7 @@ mod tests {
         let s = settings();
         let record = s.holding_record(
             &reading(-6.0, 89.98, PierSide::West),
-            SystemTime::UNIX_EPOCH,
+            jiff::Timestamp::UNIX_EPOCH,
         );
         assert!(s.record_holds(&record));
     }
@@ -392,7 +392,7 @@ mod tests {
         let s = settings();
         let record = s.holding_record(
             &reading(-6.0, 89.98, PierSide::West),
-            SystemTime::UNIX_EPOCH,
+            jiff::Timestamp::UNIX_EPOCH,
         );
         let mut other = s.clone();
         other.position = ParkPosition::Park2;

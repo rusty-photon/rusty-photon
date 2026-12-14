@@ -29,7 +29,7 @@ schemars = { workspace = true }
 # The request cancellation token rmcp hands a tool body (`RequestContext::ct`).
 tokio-util = { workspace = true }
 # A master's `made_at` stamp.
-chrono = { workspace = true }
+jiff = { workspace = true }
 # rp's image and equipment API, and the guider's: `PUT /api/v1/darks/{exposure}`
 # takes a master as a multipart body.
 reqwest = { workspace = true, features = ["multipart"] }

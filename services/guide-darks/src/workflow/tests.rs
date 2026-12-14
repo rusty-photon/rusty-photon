@@ -395,6 +395,15 @@ async fn each_master_is_recorded_with_the_guider_s_camera_and_the_darks_it_was_m
 
     let (_, record) = guider.stored().into_iter().next().unwrap();
     assert_eq!(record.exposure, "500ms");
+    // RFC 3339, UTC, whole seconds.
+    assert_eq!(
+        record.made_at.len(),
+        "2026-12-14T04:01:51Z".len(),
+        "{}",
+        record.made_at
+    );
+    assert!(record.made_at.ends_with('Z'), "{}", record.made_at);
+    record.made_at.parse::<jiff::Timestamp>().unwrap();
     assert_eq!(record.frames, 3);
     assert_eq!(record.documents, ["d1", "d2", "d3"]);
     assert_eq!(

@@ -1530,7 +1530,7 @@ mod tests {
             side: ap_gto_protocol::PierSide::West,
         };
         let record = crate::state_record::Record {
-            park_record: Some(settings.holding_record(&reading, std::time::SystemTime::now())),
+            park_record: Some(settings.holding_record(&reading, jiff::Timestamp::now())),
             ..crate::state_record::Record::default()
         };
         std::fs::write(

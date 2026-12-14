@@ -18,10 +18,10 @@
 use std::time::SystemTime;
 
 use ascom_alpaca::api::telescope::PierSide;
-use chrono::{DateTime, Datelike, Timelike, Utc};
 use erfars::constants::ERFA_DPI;
 use erfars::rotationtime::Gst06a;
 use erfars::timescales::{Dtf2d, Taitt, Utctai};
+use jiff::{tz::Offset, Timestamp};
 
 use crate::error::{Result, StarAdvError};
 use crate::units::{sat_round_u32, Cpr, Dec, DecTicks, Lst, MechHa, Ra, RaTicks};
@@ -39,24 +39,28 @@ use crate::units::{sat_round_u32, Cpr, Dec, DecTicks, Lst, MechHa, Ra, RaTicks};
 /// Returns [`StarAdvError::Timekeeping`] when ERFA refuses the host
 /// UTC — in practice that means `eraCal2jd` (reached transitively
 /// through `Dtf2d`) returning `-1` for a year below its calendar
-/// floor (`IYMIN = -4799`), or above the analogous upper bound. The
+/// floor (`IYMIN = -4799`), or above the analogous upper bound — and
+/// when the host's clock lies outside `jiff::Timestamp`'s range (years
+/// -9999 to 9999). The
 /// leap-second-table boundary (years before 1960 or beyond `IYV + 5`)
 /// returns an ERFA *warning* in `Utctai`, not an error, and is
 /// silently accepted here. The coordinate-read hot path maps any Err
 /// to an ASCOM error rather than letting the tokio task abort and
 /// the Alpaca client see a connection reset.
 pub fn local_sidereal_time_hours(utc: SystemTime, site_longitude_deg: f64) -> Result<Lst> {
-    lst_for_datetime(utc.into(), site_longitude_deg)
+    let at = Timestamp::try_from(utc)
+        .map_err(|e| StarAdvError::Timekeeping(format!("the host's clock is out of range: {e}")))?;
+    lst_for_timestamp(at, site_longitude_deg)
 }
 
-/// `DateTime<Utc>`-typed seam underneath
+/// `Timestamp`-typed seam underneath
 /// [`local_sidereal_time_hours`]. Kept `pub(crate)` so unit tests can
 /// drive ERFA-refusing dates directly without going through
 /// `SystemTime` (which on Windows is backed by FILETIME and cannot
 /// represent years below 1601, let alone below ERFA's `IYMIN = -4799`
 /// floor).
-pub(crate) fn lst_for_datetime(dt: DateTime<Utc>, site_longitude_deg: f64) -> Result<Lst> {
-    let gast_hours = greenwich_apparent_sidereal_hours(dt)?;
+pub(crate) fn lst_for_timestamp(at: Timestamp, site_longitude_deg: f64) -> Result<Lst> {
+    let gast_hours = greenwich_apparent_sidereal_hours(at)?;
     Ok(Lst::new(gast_hours + site_longitude_deg / 15.0))
 }
 
@@ -64,13 +68,14 @@ pub(crate) fn lst_for_datetime(dt: DateTime<Utc>, site_longitude_deg: f64) -> Re
     clippy::suboptimal_flops,
     reason = "seconds + nanoseconds·1e-9 in the plain shape every timekeeping site uses; no accuracy stake at ΔUT1-ignored precision"
 )]
-fn greenwich_apparent_sidereal_hours(dt: DateTime<Utc>) -> Result<f64> {
-    let year = dt.year();
-    let month = dt.month().cast_signed();
-    let day = dt.day().cast_signed();
-    let hh = dt.hour().cast_signed();
-    let mm = dt.minute().cast_signed();
-    let seconds = f64::from(dt.second()) + f64::from(dt.nanosecond()) * 1e-9;
+fn greenwich_apparent_sidereal_hours(at: Timestamp) -> Result<f64> {
+    let dt = Offset::UTC.to_datetime(at);
+    let year = i32::from(dt.year());
+    let month = i32::from(dt.month());
+    let day = i32::from(dt.day());
+    let hh = i32::from(dt.hour());
+    let mm = i32::from(dt.minute());
+    let seconds = f64::from(dt.second()) + f64::from(dt.subsec_nanosecond()) * 1e-9;
 
     let (utc1, utc2) = Dtf2d(true, year, month, day, hh, mm, seconds)
         .map_err(|code| {
@@ -606,18 +611,16 @@ mod tests {
         // which `Dtf2d` re-maps to its own `-1` ("bad year"). This
         // is a recoverable `Timekeeping` error, not a panic.
         //
-        // We drive the chrono-typed seam directly so the test is
+        // We drive the `Timestamp`-typed seam directly so the test is
         // platform-portable — Windows `SystemTime` is backed by
         // FILETIME and cannot represent years below 1601, but
-        // `chrono::NaiveDate` spans `-262_143` through `262_143`
-        // (well past ERFA's floor) on every platform.
-        use chrono::NaiveDate;
-        let dt = NaiveDate::from_ymd_opt(-5000, 1, 1)
-            .expect("year -5000 inside chrono's NaiveDate range")
-            .and_hms_opt(0, 0, 0)
-            .expect("midnight is a valid time of day")
-            .and_utc();
-        let err = lst_for_datetime(dt, 0.0).unwrap_err();
+        // `jiff::Timestamp` spans `-9999` through `9999` (past ERFA's
+        // floor) on every platform.
+        let midnight = jiff::civil::date(-5000, 1, 1).to_datetime(jiff::civil::Time::midnight());
+        let at = Offset::UTC
+            .to_timestamp(midnight)
+            .expect("year -5000 inside jiff's Timestamp range");
+        let err = lst_for_timestamp(at, 0.0).unwrap_err();
         assert!(
             matches!(err, StarAdvError::Timekeeping(_)),
             "expected Timekeeping error, got {err:?}"
