@@ -681,14 +681,18 @@ The stream resyncs on three levels:
   whatever arrived between exchanges. On a device that sends nothing
   unasked, anything waiting before a send is a late reply, a stray line
   feed, noise or the rest of a garbled reply, never a frame the device
-  meant. It is what ends an exchange's failure at that exchange: a reply
+  meant. It is what keeps an exchange's failure from lasting: a reply
   that does not decode or does not match fails its own request, and
-  whatever it left on the line is gone before the next request goes
-  out, so that request reads its own reply. Codec errors and an
-  exhausted skip budget therefore raise no
+  what it left on the line is dropped before a later request goes out.
+  The discard drops only what has arrived, so a frame still arriving
+  then, the rest of a reply whose first frame failed its request with
+  the next request sent straight after, answers that request, and
+  requests sent back to back can each read the reply before their own.
+  The first request after the line has gone quiet reads its own reply.
+  Codec errors and an exhausted skip budget therefore raise no
   [reconnect signal](#the-reconnect-signal), however many follow one
-  another: each is the device's answer to its own request, and a
-  reopened conduit would find the same empty line the discard leaves.
+  another: a reopened conduit would give the first request after it the
+  clean line the first request after a pause already has.
   The discard reads the stream dry rather than flushing a tty queue, so
   it works on a socket as on a port. INDI's LX200 and AP drivers flush
   with `tcflush` after each reply, and INDI's `setCalenderDate` reads
@@ -950,9 +954,9 @@ counts a wire failure and fires it; one that found the conduit closed
 counts one without firing, a closed conduit being where a teardown
 leaves things; a codec error or an exhausted skip budget does neither,
 because the device answered, and what such a reply leaves on the line
-the next exchange's discard drops
-([Silence and late replies](#silence-and-late-replies)), so a reopened
-conduit would have nothing to restore. A `ServiceLifetime` 1→0 whose
+the discard of the first exchange after the line has gone quiet drops
+([Silence and late replies](#silence-and-late-replies)), as a reopened
+conduit would. A `ServiceLifetime` 1→0 whose
 stop did not land fires it too.
 In `LazyAcquire` nothing listens.
 

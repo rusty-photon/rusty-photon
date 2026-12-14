@@ -554,7 +554,7 @@ its first start.
 | `PA` token count != 21 | `InvalidResponse` naming the count; cache untouched. |
 | Any field unparseable | `ParseError` naming the wire field; cache untouched. |
 | A reply that does not match its request (a set's echo for another command, a frame of another kind) | A communication error, `device returned non-matching response`; cache untouched. |
-| Any of the three rows above, followed by the next request | The next request reads its own reply: the shared transport discards whatever waits on the line before each command goes out, so a frame a garbled reply left behind never answers it ([A reply can arrive garbled](#what-the-wire-actually-does)). Nothing reconnects, and the frame that failed the request is logged with its bytes at `debug`. |
+| Any of the three rows above, followed by the next request | The first request after the line has gone quiet reads its own reply, the next poll at the latest: the shared transport discards whatever waits on the line before each command goes out. A request sent straight after the failed one can still read a frame of the garbled reply that was arriving as it went out, and fail the same way ([A reply can arrive garbled](#what-the-wire-actually-does)). Nothing reconnects, and the frame that failed the request is logged with its bytes at `debug`. |
 | Write to an auto-dew-controlled channel | `NOT_IMPLEMENTED` naming the channel and the Pegasus software — the classification ASCOM requires of a switch whose `CanWrite` is false. |
 | Switch 7 written outside 3-12 | `INVALID_VALUE`; nothing sent to the device. |
 | `SetAsync`, `SetAsyncValue` or `StateChangeComplete` on a valid id | `NOT_IMPLEMENTED`; nothing sent to the device. Every switch reports `CanAsync = false`, and ISwitchV3 requires `MethodNotImplemented` from these members for such a switch. Use `SetSwitch` / `SetSwitchValue`. `DeviceState` therefore omits `StateChangeComplete{n}`; ConformU notes each omission as `INFO`. |
@@ -630,8 +630,12 @@ anything waiting before a command is left over from an earlier reply, and
 the driver keeps the shared transport's discard of the input before every
 command
 ([Codec contract](../crates/rusty-photon-shared-transport.md#codec-contract)).
-The garbled reply fails its own request and nothing after it. Without the
-discard, the frame left behind would answer the next request and every
+The garbled reply fails its own request. The discard drops only what has
+arrived, so a frame of that reply still arriving when the next request goes
+out, as a poll's `PC` follows its `PA` at once, answers that request and
+fails it, and requests sent back to back can fail so in turn. The first
+request after the line has gone quiet, the next poll at the latest, reads
+its own reply. Without the discard, the frame left behind would answer the next request and every
 request after it would read the reply before its own, with a frame always
 waiting, so no read would time out to end it.
 

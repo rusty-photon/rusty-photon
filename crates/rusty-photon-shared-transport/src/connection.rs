@@ -17,11 +17,12 @@
 //! The reconnect supervisor listens on this notify to react to
 //! mid-stream transport loss. Two kinds of failure deliberately do not
 //! fire it: codec errors and skip-budget exhaustion, where the device
-//! answered and a reopened conduit would have nothing to restore (a
-//! frame such a reply leaves on the line is dropped by the next
-//! exchange's discard, [`Codec::discard_before_send`]), and a request
-//! that found the conduit already closed, which is where teardown
-//! leaves things and not something to recover from. Of those, only the
+//! answered and what a reopened conduit would clear, a frame such a
+//! reply leaves on the line, is dropped by the discard of the first
+//! exchange that goes out once it has arrived
+//! ([`Codec::discard_before_send`]), and a request that found the
+//! conduit already closed, which is where teardown leaves things and
+//! not something to recover from. Of those, only the
 //! closed-conduit case counts toward [`Connection::wire_failures`]:
 //! that counter is about requests that never reached the device, and a
 //! codec error or an exhausted skip budget means one did reach it and
