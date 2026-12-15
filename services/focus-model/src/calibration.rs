@@ -10,9 +10,14 @@
 //! focus in different places and a line drawn through both would read
 //! that difference as temperature. The offset is only needed when the
 //! runs mix filters: a constant shifts the line without tilting it.
+//!
+//! A cut-off leaves out the runs from before a mechanical change to
+//! the train, which moved focus at the same temperature: a line
+//! through both sides of the change reads its step as temperature.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
 use serde::Serialize;
 use tracing::debug;
 
@@ -51,6 +56,10 @@ pub struct CalibrationView {
     /// write that moves one of them drops the coefficient. Empty when
     /// the fit needed none.
     pub offsets_used: BTreeMap<String, i32>,
+    /// The cut-off the call named, in UTC: the runs recorded before it
+    /// are counted in `unused` rather than fitted. `None` when the fit
+    /// judged every run the record holds.
+    pub since: Option<String>,
     /// The recorded runs the fit left out, by reason.
     pub unused: Vec<UnusedRuns>,
 }
@@ -93,6 +102,11 @@ struct Fit {
 /// record always accounts for itself the same way.
 #[derive(Debug, Default)]
 struct Excluded {
+    /// The cut-off the runs were judged against, which the reason
+    /// for the ones before it names.
+    since: Option<Timestamp>,
+    no_time: usize,
+    before_since: usize,
     unconfirmed: usize,
     no_position: usize,
     no_temperature: usize,
@@ -121,6 +135,18 @@ impl Excluded {
     /// The reasons as the result reports them, empty ones dropped.
     fn into_unused(self) -> Vec<UnusedRuns> {
         let mut unused: Vec<UnusedRuns> = Vec::new();
+        push_reason(
+            &mut unused,
+            "recorded no readable time".to_owned(),
+            self.no_time,
+        );
+        if let Some(since) = self.since {
+            push_reason(
+                &mut unused,
+                format!("ran before {since}"),
+                self.before_since,
+            );
+        }
         push_reason(&mut unused, "did not confirm".to_owned(), self.unconfirmed);
         push_reason(
             &mut unused,
@@ -151,11 +177,32 @@ const fn one_more(count: &mut usize) {
 }
 
 /// The runs a coefficient can be fitted from: the ones that confirmed,
-/// carrying both a position and the temperature they were measured at.
-fn candidates(record: &FocusRecord) -> (Vec<Candidate>, Excluded) {
+/// carrying both a position and the temperature they were measured at,
+/// recorded at or after the cut-off when there is one.
+///
+/// A run whose time does not read as a timestamp is left out under a
+/// cut-off, because nothing places it after one. Without a cut-off no
+/// run's time is read.
+fn candidates(record: &FocusRecord, since: Option<Timestamp>) -> (Vec<Candidate>, Excluded) {
     let mut candidates = Vec::new();
-    let mut excluded = Excluded::default();
+    let mut excluded = Excluded {
+        since,
+        ..Excluded::default()
+    };
     for run in &record.runs {
+        if let Some(cutoff) = since {
+            match run.at.parse::<Timestamp>() {
+                Err(_) => {
+                    one_more(&mut excluded.no_time);
+                    continue;
+                }
+                Ok(at) if at < cutoff => {
+                    one_more(&mut excluded.before_since);
+                    continue;
+                }
+                Ok(_) => {}
+            }
+        }
         if !run.outcome.is_confirmed() {
             one_more(&mut excluded.unconfirmed);
             continue;
@@ -368,9 +415,14 @@ fn no_line(runs: usize, train_id: &str, why: &str) -> FocusModelError {
 }
 
 /// Fit the record, or refuse naming the threshold it fell short of.
-fn fit_record(record: &FocusRecord, config: &Config, train_id: &str) -> Result<CalibrationView> {
+fn fit_record(
+    record: &FocusRecord,
+    config: &Config,
+    train_id: &str,
+    since: Option<Timestamp>,
+) -> Result<CalibrationView> {
     let recorded = record.runs.len();
-    let (candidates, mut excluded) = candidates(record);
+    let (candidates, mut excluded) = candidates(record, since);
     let scaled = on_one_scale(record, candidates, &mut excluded);
     let samples = scaled.samples;
     let runs = samples.len();
@@ -406,12 +458,26 @@ fn fit_record(record: &FocusRecord, config: &Config, train_id: &str) -> Result<C
         residual_steps: fitted.residual,
         filters: scaled.filters,
         offsets_used: scaled.offsets_used,
+        since: since.map(|cutoff| cutoff.to_string()),
         unused: excluded.into_unused(),
     })
 }
 
-/// The `calibrate_temperature` body: fit the record's own runs and
-/// write the coefficient.
+/// The cut-off a call names, as an instant. An RFC 3339 timestamp
+/// carries its offset; a date alone, or a time without one, names a
+/// different instant in every time zone, and is refused rather than
+/// guessed at.
+fn parse_since(since: &str) -> Result<Timestamp> {
+    since.parse().map_err(|e| {
+        FocusModelError::Workflow(format!(
+            "since '{since}' is not an RFC 3339 timestamp such as 2026-11-30T00:00:00Z: {e}"
+        ))
+    })
+}
+
+/// The `calibrate_temperature` body: fit the record's own runs, those
+/// recorded since `since` when the call names it, and write the
+/// coefficient with the cut-off it was fitted from.
 ///
 /// The fit and the write are one critical section of the store, so the
 /// coefficient describes the record it lands on. A stale record is
@@ -421,8 +487,9 @@ fn fit_record(record: &FocusRecord, config: &Config, train_id: &str) -> Result<C
 ///
 /// # Errors
 ///
-/// Returns the resolution errors of [`resolve_train`], a
-/// [`FocusModelError::Workflow`] for a train with no record, a stale
+/// Returns a [`FocusModelError::Workflow`] for a `since` that is not
+/// an RFC 3339 timestamp, the resolution errors of [`resolve_train`],
+/// a [`FocusModelError::Workflow`] for a train with no record, a stale
 /// record, too few runs, too narrow a span or runs no line fits, and
 /// the store's.
 pub async fn calibrate_temperature(
@@ -430,7 +497,9 @@ pub async fn calibrate_temperature(
     store: &FocusStore,
     config: &Config,
     train_id: &str,
+    since: Option<&str>,
 ) -> Result<CalibrationView> {
+    let since = since.map(parse_since).transpose()?;
     let ctx = resolve_train(rig, config, train_id).await?;
     let (_, view) = store
         .update(train_id, move |held| {
@@ -447,12 +516,13 @@ pub async fn calibrate_temperature(
                     stale.join("; ")
                 )));
             }
-            let view = fit_record(&record, config, train_id)?;
+            let view = fit_record(&record, config, train_id, since)?;
             record.set_temperature_coefficient(
                 Some(view.coefficient_steps_per_c),
                 view.runs,
                 view.span_c,
                 view.offsets_used.clone(),
+                view.since.clone(),
             );
             Ok::<_, FocusModelError>((record, view))
         })
@@ -462,6 +532,7 @@ pub async fn calibrate_temperature(
         coefficient = view.coefficient_steps_per_c,
         runs = view.runs,
         span_c = view.span_c,
+        since = view.since.as_deref(),
         "the temperature coefficient was fitted"
     );
     Ok(view)
@@ -575,7 +646,7 @@ mod tests {
     async fn a_line_through_the_recorded_runs_is_the_coefficient() {
         let store = stored(a_line_of_five()).await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -594,7 +665,7 @@ mod tests {
     async fn the_coefficient_reaches_the_record_with_its_run_count_and_span() {
         let store = stored(a_line_of_five()).await;
 
-        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -620,7 +691,7 @@ mod tests {
         ])
         .await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -653,7 +724,7 @@ mod tests {
         let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
-        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -683,7 +754,7 @@ mod tests {
         ])
         .await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap();
 
@@ -709,7 +780,7 @@ mod tests {
         let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
-        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap();
 
@@ -744,7 +815,7 @@ mod tests {
         let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
-        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap();
 
@@ -774,7 +845,7 @@ mod tests {
             .await
             .unwrap();
 
-        let view = calibrate_temperature(&rig(false), &store, &config(THREE_RUNS), "main")
+        let view = calibrate_temperature(&rig(false), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap();
 
@@ -798,7 +869,7 @@ mod tests {
         runs.push(failed(5));
         let store = stored(runs).await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap();
 
@@ -829,7 +900,7 @@ mod tests {
         runs.push(unplaced);
         let store = stored(runs).await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap();
 
@@ -869,7 +940,7 @@ mod tests {
         }
         let store = stored(runs).await;
 
-        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap_err();
 
@@ -889,7 +960,7 @@ mod tests {
         ])
         .await;
 
-        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap_err();
 
@@ -914,7 +985,7 @@ mod tests {
         ])
         .await;
 
-        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap_err();
 
@@ -937,7 +1008,7 @@ mod tests {
         ])
         .await;
 
-        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap_err();
 
@@ -966,7 +1037,7 @@ mod tests {
         ])
         .await;
 
-        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(THREE_RUNS), "main", None)
             .await
             .unwrap_err();
 
@@ -996,7 +1067,7 @@ mod tests {
         ])
         .await;
 
-        let error = calibrate_temperature(&rig(true), &store, &config(lenient), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(lenient), "main", None)
             .await
             .unwrap_err();
 
@@ -1050,7 +1121,7 @@ mod tests {
     async fn readings_in_tenths_that_span_exactly_the_threshold_fit() {
         let store = stored(a_span_of_three_in_tenths()).await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -1062,7 +1133,7 @@ mod tests {
     async fn the_span_a_record_keeps_is_the_one_the_readings_show() {
         let store = stored(a_span_of_three_in_tenths()).await;
 
-        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -1084,7 +1155,7 @@ mod tests {
         ])
         .await;
 
-        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap();
 
@@ -1098,11 +1169,11 @@ mod tests {
     async fn a_stale_record_is_refused_and_keeps_the_coefficient_it_had() {
         let mut record = record_of(a_line_of_five(), true);
         record.camera_id = Some("retired-cam".to_owned());
-        record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new(), None);
         let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
-        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap_err();
 
@@ -1118,11 +1189,11 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_leaves_the_coefficient_the_record_already_had() {
         let mut record = record_of(vec![confirmed(1, Some("Luminance"), 5.0, 24_950)], true);
-        record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new(), None);
         let store = FocusStore::in_memory();
         store.put(record).await.unwrap();
 
-        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap_err();
 
@@ -1136,7 +1207,7 @@ mod tests {
     async fn a_train_with_no_record_is_refused_naming_it() {
         let store = FocusStore::in_memory();
 
-        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main")
+        let error = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap_err();
 
@@ -1150,10 +1221,289 @@ mod tests {
         rig.expect_get_train_info()
             .returning(|_| Box::pin(async { Ok(TrainInfo::default()) }));
 
-        let error = calibrate_temperature(&rig, &store, &config(DEFAULTS), "main")
+        let error = calibrate_temperature(&rig, &store, &config(DEFAULTS), "main", None)
             .await
             .unwrap_err();
 
         assert_eq!(error.tool_message(), "train 'main' has no terminal focuser");
+    }
+
+    /// Three nights from before a mechanical shift, 60 steps out from
+    /// the five after it at the same temperature, and the five on a
+    /// -20 line: days 1 to 3, then 4 to 8.
+    fn a_shift_then_a_line_of_five() -> Vec<FocusRun> {
+        let mut runs = vec![
+            confirmed(1, Some("Luminance"), 11.0, 24_890),
+            confirmed(2, Some("Luminance"), 14.0, 24_830),
+            confirmed(3, Some("Luminance"), 17.0, 24_770),
+        ];
+        for (day, run) in (4..).zip(a_line_of_five()) {
+            runs.push(FocusRun {
+                at: format!("2026-09-{day:02}T20:00:00Z"),
+                ..run
+            });
+        }
+        runs
+    }
+
+    /// A line through both sides of the shift reads the step as
+    /// temperature: the warm pre-shift runs sit high, and the slope
+    /// flattens towards them.
+    #[tokio::test]
+    async fn runs_from_both_sides_of_a_shift_tilt_the_line() {
+        let store = stored(a_shift_then_a_line_of_five()).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.runs, 8);
+        assert!(view.coefficient_steps_per_c > -20.0, "{view:?}");
+        assert!(view.residual_steps > 0.0, "{view:?}");
+        assert_eq!(view.since, None);
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_fits_only_the_runs_recorded_since_it() {
+        let store = stored(a_shift_then_a_line_of_five()).await;
+
+        let view = calibrate_temperature(
+            &rig(true),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-04T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(view.coefficient_steps_per_c, -20.0);
+        assert_eq!(view.runs, 5);
+        assert_eq!(view.residual_steps, 0.0);
+        assert_eq!(view.since.as_deref(), Some("2026-09-04T00:00:00Z"));
+        assert_eq!(
+            view.unused,
+            vec![UnusedRuns {
+                why: "ran before 2026-09-04T00:00:00Z".to_owned(),
+                runs: 3,
+            }]
+        );
+    }
+
+    /// The cut-off reaches the record beside the coefficient, and the
+    /// runs it left out stay there.
+    #[tokio::test]
+    async fn the_record_keeps_the_cut_off_and_every_run() {
+        let store = stored(a_shift_then_a_line_of_five()).await;
+
+        calibrate_temperature(
+            &rig(true),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-04T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        let record = store.get("main").await.unwrap().unwrap();
+        assert_eq!(record.temperature_coefficient, Some(-20.0));
+        assert_eq!(
+            record.coefficient_since.as_deref(),
+            Some("2026-09-04T00:00:00Z")
+        );
+        assert_eq!(record.runs.len(), 8);
+    }
+
+    /// A fit over the whole record says so: the cut-off of the fit
+    /// before it goes with the coefficient it replaces.
+    #[tokio::test]
+    async fn a_fit_without_a_cut_off_clears_the_one_before_it() {
+        let mut record = record_of(a_line_of_five(), true);
+        record.set_temperature_coefficient(
+            Some(-15.0),
+            9,
+            7.0,
+            BTreeMap::new(),
+            Some("2026-08-01T00:00:00Z".to_owned()),
+        );
+        let store = FocusStore::in_memory();
+        store.put(record).await.unwrap();
+
+        calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        let record = store.get("main").await.unwrap().unwrap();
+        assert_eq!(record.temperature_coefficient, Some(-20.0));
+        assert_eq!(record.coefficient_since, None);
+    }
+
+    /// The cut-off is inclusive: a run recorded at the very instant
+    /// is one of the runs since it.
+    #[tokio::test]
+    async fn a_run_recorded_at_the_cut_off_is_fitted() {
+        let store = stored(a_shift_then_a_line_of_five()).await;
+
+        let view = calibrate_temperature(
+            &rig(true),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-04T20:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(view.runs, 5);
+    }
+
+    /// A cut-off is an instant wherever the caller writes it from, and
+    /// it is reported, written and named in UTC, as every time in the
+    /// record is.
+    #[tokio::test]
+    async fn a_cut_off_with_an_offset_is_the_same_instant_in_utc() {
+        let store = stored(a_shift_then_a_line_of_five()).await;
+
+        let view = calibrate_temperature(
+            &rig(true),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-03T18:00:00-06:00"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(view.runs, 5);
+        assert_eq!(view.since.as_deref(), Some("2026-09-04T00:00:00Z"));
+        assert_eq!(view.unused[0].why, "ran before 2026-09-04T00:00:00Z");
+    }
+
+    /// Nothing places a run whose time does not read after the
+    /// cut-off, so under one it is counted rather than fitted.
+    #[tokio::test]
+    async fn a_run_whose_time_does_not_read_is_left_out_under_a_cut_off() {
+        let mut runs = a_shift_then_a_line_of_five();
+        runs.push(FocusRun {
+            at: "the night of the 9th".to_owned(),
+            ..confirmed(9, Some("Luminance"), 20.0, 24_650)
+        });
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(
+            &rig(true),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-04T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(view.runs, 5);
+        assert_eq!(
+            view.unused,
+            vec![
+                UnusedRuns {
+                    why: "recorded no readable time".to_owned(),
+                    runs: 1,
+                },
+                UnusedRuns {
+                    why: "ran before 2026-09-04T00:00:00Z".to_owned(),
+                    runs: 3,
+                },
+            ]
+        );
+    }
+
+    /// Without a cut-off no run's time is read, so one that does not
+    /// read is fitted like any other.
+    #[tokio::test]
+    async fn without_a_cut_off_a_run_whose_time_does_not_read_is_fitted() {
+        let mut runs = a_line_of_five();
+        runs.push(FocusRun {
+            at: "the night of the 6th".to_owned(),
+            ..confirmed(6, Some("Luminance"), 20.0, 24_650)
+        });
+        let store = stored(runs).await;
+
+        let view = calibrate_temperature(&rig(true), &store, &config(DEFAULTS), "main", None)
+            .await
+            .unwrap();
+
+        assert_eq!(view.runs, 6);
+        assert_eq!(view.unused, Vec::new());
+    }
+
+    /// The cut-off is judged first: a run before it is counted there
+    /// whatever else it did, and the refusal accounts for it with the
+    /// rest.
+    #[tokio::test]
+    async fn too_few_runs_since_the_cut_off_counts_the_ones_before_it() {
+        let mut runs = a_shift_then_a_line_of_five();
+        runs.insert(0, failed(1));
+        let store = stored(runs).await;
+
+        let error = calibrate_temperature(
+            &rig(true),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-07T00:00:00Z"),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            error.tool_message(),
+            "a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 2: \
+             of the 9 recorded, 7 ran before 2026-09-07T00:00:00Z"
+        );
+    }
+
+    /// A date alone names a different instant in every time zone, and
+    /// the call refuses it before reading the rig or the record: the
+    /// rig here answers nothing.
+    #[tokio::test]
+    async fn a_cut_off_that_names_no_instant_is_refused_before_anything_is_read() {
+        let mut record = record_of(a_line_of_five(), true);
+        record.set_temperature_coefficient(Some(-15.0), 9, 7.0, BTreeMap::new(), None);
+        let store = FocusStore::in_memory();
+        store.put(record).await.unwrap();
+
+        let error = calibrate_temperature(
+            &MockFocusRig::new(),
+            &store,
+            &config(DEFAULTS),
+            "main",
+            Some("2026-09-04"),
+        )
+        .await
+        .unwrap_err();
+
+        let message = error.tool_message();
+        assert!(
+            message.starts_with(
+                "since '2026-09-04' is not an RFC 3339 timestamp such as 2026-11-30T00:00:00Z: "
+            ),
+            "{message}"
+        );
+        let record = store.get("main").await.unwrap().unwrap();
+        assert_eq!(record.temperature_coefficient, Some(-15.0));
+    }
+
+    /// A time without its offset is no instant either.
+    #[test]
+    fn a_time_without_its_offset_is_no_cut_off() {
+        let error = parse_since("2026-09-04T00:00:00").unwrap_err();
+
+        assert!(
+            error
+                .tool_message()
+                .starts_with("since '2026-09-04T00:00:00' is not an RFC 3339 timestamp"),
+            "{}",
+            error.tool_message()
+        );
     }
 }
