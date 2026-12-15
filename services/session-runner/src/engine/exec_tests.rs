@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     run, run_with_stop, Clock, EngineEvent, EventIntake, PauseReason, RunOutcome, ToolCallError,
-    ToolClient,
+    ToolClient, UnsafeTransitions,
 };
 use crate::blackboard::Blackboard;
 use crate::document::{bind_parameters, Document};
@@ -1234,13 +1234,15 @@ impl Clock for FrozenClock {
     }
 }
 
-/// Tools whose count of unsafe transitions starts at `seen` and grows
-/// when `on` is called, or when [`LeaseNotice::tell`] is: the run's
-/// lease refused as ended at the transition.
+/// Tools whose count of unsafe transitions starts at `seen`, the count
+/// the pass starts from, and grows when `on` is called, or when
+/// [`LeaseNotice::tell`] is: the run's lease refused as ended at the
+/// transition.
 struct LeaseNotice<'a> {
     tools: &'a MockTools,
     on: &'static str,
     seen: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
+    before_the_pass: u64,
 }
 
 impl<'a> LeaseNotice<'a> {
@@ -1249,6 +1251,7 @@ impl<'a> LeaseNotice<'a> {
             tools,
             on,
             seen: std::sync::Arc::new(tokio::sync::watch::Sender::new(seen)),
+            before_the_pass: seen,
         }
     }
 
@@ -1259,8 +1262,11 @@ impl<'a> LeaseNotice<'a> {
 }
 
 impl ToolClient for LeaseNotice<'_> {
-    fn unsafe_transitions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        Some(self.seen.subscribe())
+    fn unsafe_transitions(&self) -> Option<UnsafeTransitions> {
+        Some(UnsafeTransitions {
+            told: self.seen.subscribe(),
+            before_the_pass: self.before_the_pass,
+        })
     }
 
     async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
@@ -1268,6 +1274,26 @@ impl ToolClient for LeaseNotice<'_> {
             Self::tell(&self.seen);
         }
         self.tools.call(tool, args).await
+    }
+}
+
+/// A [`FrozenClock`] whose sleep tells of one more transition as the run
+/// enters it: the lease's refusal meets the run while it waits, never
+/// before the run subscribed to its notice.
+struct NoticeInTheWait(std::sync::Arc<tokio::sync::watch::Sender<u64>>);
+
+impl Clock for NoticeInTheWait {
+    fn now(&self) -> Timestamp {
+        FrozenClock.now()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        LeaseNotice::tell(&self.0);
+        FrozenClock.sleep(duration).await;
+    }
+
+    fn monotonic(&self) -> Duration {
+        FrozenClock.monotonic()
     }
 }
 
@@ -1424,13 +1450,40 @@ async fn test_the_runs_lease_ended_at_the_unsafe_transition_pauses_a_pause_run()
 async fn test_the_leases_notice_cuts_a_pause_runs_wait_short() {
     let mock = MockTools::ok(json!({}));
     let tools = LeaseNotice::new(&mock, "never_called", 0);
-    let seen = std::sync::Arc::clone(&tools.seen);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        LeaseNotice::tell(&seen);
-    });
+    let clock = NoticeInTheWait(std::sync::Arc::clone(&tools.seen));
     let doc = doc_with_root(json!({ "sequence": [
         { "tool": "a" }, { "wait": { "duration": "1h" } }, { "tool": "never" }
+    ] }));
+
+    let outcome = run_bounded(
+        &doc,
+        &tools,
+        &clock,
+        EventIntake::disconnected(),
+        &CancellationToken::new(),
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Paused(PauseReason::Safety(
+            "rp's unsafe transition (the run's train lease ended at it)".to_owned()
+        ))
+    );
+    assert_eq!(mock.call_names(), vec!["a"]);
+}
+
+/// A transition the lease tells of after the pass began and before its
+/// first instruction is the pass's: told of while the run read its
+/// blackboard and subscribed to `rp`'s events, it pauses a run that opens
+/// with a `wait` at the wait's start, rather than waiting the spell out.
+#[tokio::test]
+async fn a_transition_told_of_before_the_first_instruction_pauses_a_pause_run() {
+    let mock = MockTools::ok(json!({}));
+    let tools = LeaseNotice::new(&mock, "never_called", 0);
+    LeaseNotice::tell(&tools.seen);
+    let doc = doc_with_root(json!({ "sequence": [
+        { "wait": { "duration": "1h" } }, { "tool": "never" }
     ] }));
 
     let outcome = run_bounded(
@@ -1448,7 +1501,7 @@ async fn test_the_leases_notice_cuts_a_pause_runs_wait_short() {
             "rp's unsafe transition (the run's train lease ended at it)".to_owned()
         ))
     );
-    assert_eq!(mock.call_names(), vec!["a"]);
+    assert_eq!(mock.call_names(), Vec::<String>::new());
 }
 
 /// The lease's notice leaves a `continue` run running.
