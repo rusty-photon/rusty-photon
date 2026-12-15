@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::prediction::Prediction;
 use crate::sizing::{SweepSource, DEFAULT_WAVELENGTH_NM};
-use crate::sweep::{CurvePoint, FailedAttempt, Reference, SweepOutcome};
+use crate::sweep::{Confirmation, CurvePoint, FailedAttempt, Reference, SweepOutcome};
 
 /// The schema version this build writes for a fresh store.
 ///
@@ -62,6 +62,20 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// The name the record and the log carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Fallback => "fallback",
+            Self::NotEnoughStars => "not_enough_stars",
+            Self::MonotonicCurve => "monotonic_curve",
+            Self::PoorFit => "poor_fit",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+        }
+    }
+
     /// Whether this run measured a position worth remembering as the
     /// filter's last good focus.
     #[must_use]
@@ -131,6 +145,12 @@ pub struct FocusRun {
     /// run recorded before the star list existed.
     #[serde(default)]
     pub reference: Option<Reference>,
+    /// The frame taken at the vertex and its verdict, on every run that
+    /// took one — a run that fell back, or was stopped after it, among
+    /// them. `None` on a run whose fit never held, one stopped before
+    /// the frame, and one recorded before the record kept it.
+    #[serde(default)]
+    pub confirmation: Option<Confirmation>,
     /// The sweep's samples, exactly as it measured them.
     #[serde(default)]
     pub curve_points: Vec<CurvePoint>,
@@ -159,6 +179,8 @@ pub struct RunSummary {
     pub sweep_source: SweepSource,
     pub prediction: Option<Prediction>,
     pub attempts_log: Vec<FailedAttempt>,
+    pub reference: Option<Reference>,
+    pub confirmation: Option<Confirmation>,
     /// How many samples the run measured. The samples are read with
     /// `get_focus_runs`.
     pub curve_points_recorded: usize,
@@ -185,6 +207,8 @@ impl From<&FocusRun> for RunSummary {
             sweep_source: run.sweep_source,
             prediction: run.prediction.clone(),
             attempts_log: run.attempts_log.clone(),
+            reference: run.reference.clone(),
+            confirmation: run.confirmation.clone(),
             curve_points_recorded: run.curve_points.len(),
         }
     }
@@ -222,6 +246,7 @@ impl FocusRun {
             prediction: None,
             attempts_log: Vec::new(),
             reference: None,
+            confirmation: None,
             curve_points: Vec::new(),
         }
     }
@@ -244,6 +269,7 @@ impl FocusRun {
         self.wing_slope = outcome.wing_slope;
         self.attempts_log.clone_from(&outcome.attempts_log);
         self.reference = Some(outcome.reference.clone());
+        self.confirmation = Some(outcome.confirmation.clone());
         self.curve_points.clone_from(&outcome.curve_points);
         self
     }
@@ -1615,6 +1641,60 @@ mod tests {
         assert_eq!(record.last_good.len(), 2);
         assert_eq!(record.most_recent_last_good().unwrap().position, 29_812);
         assert_eq!(record.last_good_for(Some("L")).unwrap().position, 29_766);
+    }
+
+    #[test]
+    fn an_outcomes_log_name_is_its_record_name() {
+        for outcome in [
+            RunOutcome::Confirmed,
+            RunOutcome::Fallback,
+            RunOutcome::NotEnoughStars,
+            RunOutcome::MonotonicCurve,
+            RunOutcome::PoorFit,
+            RunOutcome::Cancelled,
+            RunOutcome::Error,
+        ] {
+            assert_eq!(
+                serde_json::to_value(outcome).unwrap(),
+                serde_json::json!(outcome.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_runs_confirmation_round_trips_through_its_json() {
+        let mut fallback = run(
+            "2026-12-07T01:09:00Z",
+            Some("R"),
+            RunOutcome::Fallback,
+            29_494,
+        );
+        fallback.confirmation = Some(Confirmation {
+            position: 29_491,
+            document_id: "doc-c".to_owned(),
+            hfr: Some(1.4),
+            star_count: 1_812,
+            accepted: false,
+            rejected: Some(crate::sweep::ConfirmationRejection::Worse),
+        });
+        let json = serde_json::to_value(&fallback).unwrap();
+        assert_eq!(json["confirmation"]["rejected"], "worse");
+        let read: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!(read, fallback);
+    }
+
+    #[test]
+    fn a_run_recorded_without_a_confirmation_reads_as_none() {
+        let mut json = serde_json::to_value(run(
+            "2026-11-01T22:00:00Z",
+            Some("L"),
+            RunOutcome::Confirmed,
+            29_766,
+        ))
+        .unwrap();
+        json.as_object_mut().unwrap().remove("confirmation");
+        let read: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!(read.confirmation, None);
     }
 
     #[test]

@@ -29,9 +29,9 @@ use crate::store::{
     RunSummary, TrainFacts,
 };
 use crate::sweep::{
-    check_grid, grid_length, run_sweep, Confirmation, CurvePoint, Direction, FailedAttempt,
-    FitOutcome, ListedStar, Measurement, Reference, ReferenceFrame, ReferenceStar, SweepFailure,
-    SweepOps, SweepOutcome, SweepParams,
+    check_grid, grid_length, run_sweep, Confirmation, ConfirmationRejection, CurvePoint, Direction,
+    FailedAttempt, FitOutcome, ListedStar, Measurement, Reference, ReferenceFrame, ReferenceStar,
+    SweepFailure, SweepOps, SweepOutcome, SweepParams,
 };
 
 // ---------------------------------------------------------------------------
@@ -1114,6 +1114,7 @@ async fn record_run(
     ctx: &TrainContext,
     run: FocusRun,
 ) -> Result<(Recorded, String)> {
+    log_run_ended(&ctx.train_id, &run);
     let last_good_updated = run.last_good().is_some();
     let kept = config.runs_kept.get();
     let (record, model) = store
@@ -1142,6 +1143,39 @@ async fn record_run(
         },
         model,
     ))
+}
+
+/// The `info` line every run leaves as it is recorded, whatever ended
+/// it: how, where it left the focuser, and what the confirmation frame
+/// said — the closing pair to the `focusing` line, for a log kept at
+/// `info`.
+fn log_run_ended(train_id: &str, run: &FocusRun) {
+    let outcome = run.outcome.as_str();
+    let confirmation = run.confirmation.as_ref();
+    let confirmation_position = confirmation.map(|frame| frame.position);
+    let confirmation_hfr = confirmation.and_then(|frame| frame.hfr);
+    let confirmation_stars = confirmation.map(|frame| frame.star_count);
+    let verdict = confirmation.map(|frame| {
+        frame
+            .rejected
+            .map_or("accepted", ConfirmationRejection::as_str)
+    });
+    info!(
+        train_id,
+        filter = ?run.filter,
+        outcome,
+        position = ?run.position,
+        hfr = ?run.hfr,
+        best_position = ?run.best_position,
+        fit_r_squared = ?run.fit_r_squared,
+        attempts = ?run.attempts,
+        confirmation_position = ?confirmation_position,
+        confirmation_hfr = ?confirmation_hfr,
+        confirmation_stars = ?confirmation_stars,
+        confirmation = ?verdict,
+        error = ?run.error,
+        "focus run ended"
+    );
 }
 
 /// How a held record reads against the live train, as messages.
@@ -1849,6 +1883,7 @@ fn failure_error(
             error,
             attempts_log,
             reference,
+            fit,
             curve_points,
         } => {
             run.outcome = if error.is_cancelled() {
@@ -1859,6 +1894,15 @@ fn failure_error(
             run.error = Some(error.tool_message());
             run.attempts_log.clone_from(attempts_log);
             run.reference.clone_from(reference);
+            if let Some(fit) = fit.as_deref() {
+                run.best_position = Some(fit.best_position);
+                run.best_hfr = Some(fit.best_hfr);
+                run.fit_r_squared = Some(fit.fit_r_squared);
+                run.samples_used = Some(fit.samples_used);
+                run.attempts = Some(fit.attempts);
+                run.wing_slope = fit.wing_slope;
+                run.confirmation.clone_from(&fit.confirmation);
+            }
             run.curve_points.clone_from(curve_points);
             // The kind survives the fold: a caller running several
             // sweeps tells a cancellation and a failed device from a
@@ -2872,6 +2916,46 @@ mod tests {
             });
     }
 
+    /// Measure a clean V centred on `vertex` whose confirmation frame —
+    /// the eleventh, after the reference frame and nine samples — comes
+    /// back at 9 px.
+    fn measures_a_v_but_not_the_confirmation(
+        rig: &mut MockFocusRig,
+        position: &Position,
+        vertex: i32,
+    ) {
+        let at = position.clone();
+        let frames = Arc::new(Mutex::new(0_u32));
+        rig.expect_measure_stars()
+            .returning(move |_, _, _, _, stars| {
+                let frame = {
+                    let mut frames = frames.lock().unwrap();
+                    *frames += 1;
+                    *frames
+                };
+                let dx = f64::from(at.get() - vertex);
+                let hfr = if frame == 11 {
+                    9.0
+                } else {
+                    (dx / 10.0).hypot(1.0)
+                };
+                Box::pin(async move { Ok(rp_frame(Some(hfr), 100, stars)) })
+            });
+    }
+
+    /// The confirmation frame [`measures_a_v_but_not_the_confirmation`]
+    /// takes at a vertex of 25 010.
+    fn rejected_at_the_vertex() -> Confirmation {
+        Confirmation {
+            position: 25_010,
+            document_id: "doc".to_owned(),
+            hfr: Some(9.0),
+            star_count: 100,
+            accepted: false,
+            rejected: Some(ConfirmationRejection::Worse),
+        }
+    }
+
     /// Measure starless frames, as the simulator does.
     fn measures_nothing(rig: &mut MockFocusRig) {
         rig.expect_measure_stars()
@@ -3005,6 +3089,105 @@ mod tests {
         assert_eq!(record.runs[0].outcome, RunOutcome::Confirmed);
         assert_eq!(record.runs[0].curve_points.len(), 9);
         assert_eq!(record.runs[0].temperature_c, Some(11.0));
+        let confirmation = record.runs[0].confirmation.as_ref().unwrap();
+        assert!(confirmation.accepted, "{confirmation:?}");
+        assert_eq!(confirmation.position, 25_010);
+    }
+
+    /// A fallback's own HFR is the lowest sample's, so the frame that
+    /// was rejected, and why, is on the record beside it.
+    #[tokio::test]
+    async fn a_fallback_is_recorded_with_the_confirmation_it_rejected() {
+        let store = FocusStore::in_memory();
+        let position = Position::new(25_000);
+        let mut active = rig(&position);
+        measures_a_v_but_not_the_confirmation(&mut active, &position, 25_010);
+        let cleanup = releasing_rig();
+
+        let outcome = focus_train(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config(CONFIGURED),
+            &params(None),
+            &NoProgress,
+        )
+        .await
+        .unwrap();
+
+        assert!(!outcome.confirmed, "{outcome:?}");
+        let record = store.get("main").await.unwrap().unwrap();
+        let run = &record.runs[0];
+        assert_eq!(run.outcome, RunOutcome::Fallback);
+        assert_eq!(run.hfr, Some(1.0), "the lowest sample's, fallen back to");
+        assert_eq!(run.confirmation, Some(rejected_at_the_vertex()));
+    }
+
+    /// A device that fails on the fallback move ends the run, and the
+    /// frame that sent it there stays on the record.
+    #[tokio::test]
+    async fn a_failure_after_the_confirmation_frame_keeps_it_on_the_record() {
+        let store = FocusStore::in_memory();
+        let position = Position::new(25_000);
+        let mut active = MockFocusRig::new();
+        let moves = Arc::new(Mutex::new(0_u32));
+        let at = position.clone();
+        // Registered before `base_rig`'s, so this answer wins: nine
+        // grid moves and the move to the vertex land, the fallback
+        // move does not.
+        active.expect_move_focuser().returning(move |_, to, _| {
+            let made = {
+                let mut moves = moves.lock().unwrap();
+                *moves += 1;
+                *moves
+            };
+            if made <= 10 {
+                at.set(to);
+            }
+            Box::pin(async move {
+                if made <= 10 {
+                    Ok(to)
+                } else {
+                    Err(FocusModelError::ToolCall("the focuser jammed".to_owned()))
+                }
+            })
+        });
+        active
+            .expect_get_refocus_plan()
+            .returning(|_| Box::pin(async { Ok(main_plan()) }));
+        let mut active = base_rig(active, &position);
+        measures_a_v_but_not_the_confirmation(&mut active, &position, 25_010);
+        let cleanup = cleanup_rig(&position, 25_000);
+
+        let err = focus_train(
+            Rig {
+                active: &active,
+                cleanup: &cleanup,
+            },
+            &store,
+            &config(CONFIGURED),
+            &params(None),
+            &NoProgress,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.tool_message().contains("jammed"), "{err}");
+        let record = store.get("main").await.unwrap().unwrap();
+        let run = &record.runs[0];
+        assert_eq!(run.outcome, RunOutcome::Error);
+        assert_eq!(run.confirmation, Some(rejected_at_the_vertex()));
+        assert_eq!(
+            run.best_position,
+            Some(25_010),
+            "the vertex the frame was taken to confirm"
+        );
+        assert!(run.fit_r_squared.is_some(), "{run:?}");
+        assert_eq!(run.samples_used, Some(9));
+        assert_eq!(run.attempts, Some(1));
+        assert_eq!(run.position, None, "the focuser was put back");
     }
 
     /// The reference frame is detected, and each later frame measures
@@ -5758,6 +5941,21 @@ mod tests {
             40,
             crate::sizing::SweepSource::Configured,
         );
+        let reference = Reference {
+            position: 25_000,
+            document_id: "ref".to_owned(),
+            listed: 100,
+        };
+        let confirmation = Confirmation {
+            position: 25_010,
+            document_id: "c".to_owned(),
+            hfr: Some(1.05),
+            star_count: 98,
+            accepted: true,
+            rejected: None,
+        };
+        run.reference = Some(reference.clone());
+        run.confirmation = Some(confirmation.clone());
         run.curve_points = vec![
             crate::sweep::CurvePoint {
                 position: 24_990,
@@ -5783,6 +5981,8 @@ mod tests {
         let last = view.last_run.unwrap();
         assert_eq!(last.curve_points_recorded, 2);
         assert_eq!(last.outcome, RunOutcome::Confirmed);
+        assert_eq!(last.reference, Some(reference));
+        assert_eq!(last.confirmation, Some(confirmation));
 
         let runs = get_focus_runs(&rig, &store, &config(CONFIGURED), "main", 20, None)
             .await
