@@ -7651,7 +7651,10 @@ timezone, so a misconfigured location surfaces as a visibly-wrong
 timezone before it produces wrong twilight times. When the host's time
 zone database has no zone by that name, startup also logs a `warn!`
 naming it and carries on: each frame's `{night_date}` then rolls at
-noon UTC rather than the site's local noon, until the database has it.
+noon UTC rather than the site's local noon, until rp restarts with a
+database that has it — jiff chooses its database once per process. On
+Linux that is the `tzdata` package; on Windows, an rp build whose
+embedded `jiff-tzdb` has it.
 
 Building `tzf-rs`'s finder over its default polygon dataset takes the
 process to ≈46 MiB peak RSS (release build, x86_64 Linux). That is a

@@ -544,12 +544,15 @@ fn build_site(config: &Config) -> Result<Option<rp_ephemeris::Site>> {
 
 /// The warning startup logs when this host's time zone database has no
 /// zone `zone`, the lookup failing with `error`: the night dates frames
-/// file under then roll at noon UTC, not at the site's local noon.
+/// file under then roll at noon UTC, not at the site's local noon. jiff
+/// chooses its database once per process, so the remedy takes effect at
+/// rp's next start.
 fn zone_warning(zone: &str, error: &jiff::Error) -> String {
     format!(
         "the site's time zone {zone} is not in this host's time zone database ({error}); \
-         frames file under night dates that roll at noon UTC, not local noon, until \
-         the database (the tzdata package) has it"
+         frames file under night dates that roll at noon UTC, not local noon, until rp \
+         restarts with a database that has it: on Linux the tzdata package, on Windows \
+         an rp build whose embedded database has it"
     )
 }
 
@@ -1019,6 +1022,7 @@ mod tests {
         assert!(warning.contains("Nowhere/Atlantis"), "{warning}");
         assert!(warning.contains("noon UTC"), "{warning}");
         assert!(warning.contains("tzdata"), "{warning}");
+        assert!(warning.contains("restarts"), "{warning}");
     }
 
     #[test]
