@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
@@ -198,7 +198,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// `get_cover_state` does not read it open: until dawn, or until `rp`
     /// reports the cover moved, since a run that closed it for darks or
     /// panel flats keeps it closed.
-    async fn retry_covers(&mut self, state: &mut NightState, dawn: DateTime<Utc>) {
+    async fn retry_covers(&mut self, state: &mut NightState, dawn: Timestamp) {
         if state.covers_to_open.is_empty() {
             return;
         }
@@ -251,7 +251,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
 
     use super::super::schedule::KnownRun;
 
@@ -359,7 +359,7 @@ mod tests {
         schedule.tick().await;
 
         assert_eq!(h.slot.sessions(), sessions(&[0]));
-        assert_eq!(h.clock.now() - before, TimeDelta::seconds(1 + 2 + 4));
+        assert_eq!(h.clock.now() - before, SignedDuration::from_secs(1 + 2 + 4));
     }
 
     #[tokio::test]
@@ -745,7 +745,7 @@ mod tests {
         let h = Harness::with_runs(at(24, 3), &["deep_sky"]);
         let mut runs = done_up_to(23);
         runs.phase = Phase::Runs;
-        runs.paused_since = Some(at(24, 3) - TimeDelta::minutes(9));
+        runs.paused_since = Some(at(24, 3) - SignedDuration::from_mins(9));
         h.status.publish(runs);
         h.slot.known.lock().unwrap().push(KnownRun {
             run_id: "resumed".into(),
@@ -761,7 +761,7 @@ mod tests {
 
         assert_eq!(*h.slot.stopped.lock().unwrap(), ["resumed"]);
         assert!(
-            state(&h).end_began_at.unwrap() <= at(24, 3) + TimeDelta::minutes(1),
+            state(&h).end_began_at.unwrap() <= at(24, 3) + SignedDuration::from_mins(1),
             "ended a minute after the restart: {:?}",
             state(&h).end_began_at
         );

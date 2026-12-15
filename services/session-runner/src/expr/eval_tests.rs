@@ -2,14 +2,14 @@
 //! namespace, and every error class from the evaluation pins in
 //! `docs/services/session-runner.md` § Expressions.
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Value};
 
 use super::{ErrorKind, EvalContext, ExprError, Expression, Span};
 
 /// Fixed engine clock: 2026-07-03T04:00:00Z.
-fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 7, 3, 4, 0, 0).unwrap()
+fn now() -> Timestamp {
+    crate::test_time::utc(2026, 7, 3, 4, 0, 0)
 }
 
 fn eval_with(src: &str, ctx: &EvalContext<'_>) -> Result<Value, ExprError> {
@@ -584,9 +584,9 @@ fn test_seconds_until_future_past_and_offset() {
 
 #[test]
 fn test_seconds_until_fractional_seconds_keep_their_sign() {
-    // chrono's `TimeDelta::subsec_nanos()` is signed (unlike
-    // `std::time::Duration`'s), so a negative fractional delta keeps its
-    // sign and magnitude: num_seconds() + subsec_nanos()*1e-9 is exact.
+    // A `SignedDuration` carries its sign on the fractional part too
+    // (unlike `std::time::Duration`), so a negative fractional delta keeps
+    // its sign and magnitude in `as_secs_f64()`.
     assert_eq!(
         eval_empty("seconds_until('2026-07-03T03:59:58.5Z')").unwrap(),
         json!(-1.5)
@@ -608,6 +608,23 @@ fn test_seconds_until_reads_the_blackboard() {
         eval_session("seconds_until(session.flip_at) <= 0", &session).unwrap(),
         json!(false)
     );
+}
+
+#[test]
+fn test_seconds_until_reads_the_iso_8601_forms_beyond_rfc_3339() {
+    let full = eval_empty("seconds_until('2026-07-03T04:05:00Z')").unwrap();
+    for form in [
+        "2026-07-03T04:05Z",
+        "2026-07-03T06:05:00+02",
+        "2026-07-03T04:05:00Z[UTC]",
+        "20260703T040500Z",
+    ] {
+        assert_eq!(
+            eval_empty(&format!("seconds_until('{form}')")).unwrap(),
+            full,
+            "{form}"
+        );
+    }
 }
 
 #[test]

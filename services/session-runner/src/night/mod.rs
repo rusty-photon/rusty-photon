@@ -365,7 +365,7 @@ async fn takes_lease(rp: &McpClient) -> HashSet<String> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone, Utc};
+    use crate::test_time::utc;
 
     fn event(name: &str, payload: Value) -> EngineEvent {
         EngineEvent {
@@ -470,13 +470,13 @@ mod tests {
     fn the_report_carries_the_schedules_place() {
         let status = NightStatus::default();
         let mut state = NightState::ahead(
-            NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(),
-            Utc.with_ymd_and_hms(2026, 11, 24, 0, 58, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap(),
+            jiff::civil::date(2026, 11, 23),
+            utc(2026, 11, 24, 0, 58, 0),
+            utc(2026, 11, 24, 14, 31, 0),
         );
         state.cameras_given_up.push("main-cam".into());
         state.phase = Phase::Runs;
-        state.paused_since = Some(Utc.with_ymd_and_hms(2026, 11, 24, 3, 0, 0).unwrap());
+        state.paused_since = Some(utc(2026, 11, 24, 3, 0, 0));
         status.publish(state);
         assert_eq!(
             status.report(true, None),

@@ -20,6 +20,7 @@ rp-harness = [
     "dep:axum",
     "dep:chrono",
     "dep:humantime",
+    "dep:jiff",
     "dep:reqwest",
     "dep:rp-ephemeris",
     "dep:rp-fits",
@@ -68,6 +69,8 @@ tracing-subscriber = { workspace = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 humantime = { workspace = true, optional = true }
+# `ComputedSky`'s instants, which it hands `rp-ephemeris` as chrono values.
+jiff = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 # The tool-provider stub is an rmcp *server* (rp's tool-provider BDD
 # scenarios register it and call through rp); the client half rides in

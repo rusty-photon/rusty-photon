@@ -146,7 +146,8 @@ async fn no_operation_starts_while_exposing(world: &mut SessionRunnerWorld, need
             .as_str()
             .unwrap_or_else(|| panic!("a '{what}' frame carries no started_at: {envelope}"))
             .to_owned();
-        let at = chrono::DateTime::parse_from_rfc3339(&at)
+        let at = at
+            .parse::<jiff::Timestamp>()
             .unwrap_or_else(|e| panic!("'{what}' started_at {at:?}: {e}"));
         (at, envelope)
     };
@@ -159,8 +160,7 @@ async fn no_operation_starts_while_exposing(world: &mut SessionRunnerWorld, need
                 .as_str()
                 .and_then(|d| humantime::parse_duration(d).ok())
                 .unwrap_or_else(|| panic!("an exposure_started names no duration: {envelope}"));
-            let end = start
-                + chrono::TimeDelta::from_std(duration).expect("an exposure fits a TimeDelta");
+            let end = start + duration;
             (start, end)
         })
         .collect();

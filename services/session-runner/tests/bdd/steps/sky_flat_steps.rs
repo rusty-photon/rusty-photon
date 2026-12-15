@@ -22,7 +22,7 @@ use crate::world::SessionRunnerWorld;
 
 #[given("an observing site where it is astronomical night")]
 async fn night_sky_without_targets(world: &mut SessionRunnerWorld) {
-    let sky = ComputedSky::night_at(chrono::Utc::now());
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
     world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
     // The zenith spot the document will compute at run time (RA = LST,
     // dec = the computed site's latitude, 0), kept as the scenario's

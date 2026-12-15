@@ -52,8 +52,8 @@ impl ComputedSky {
     /// Alpaca/ASCOM's ±180 convention. Latitude 0 puts the Sun's lower
     /// culmination at −90° + |δ☉| — never brighter than −66°.
     #[must_use]
-    pub fn night_at(now: DateTime<Utc>) -> Self {
-        Self::at_solar_offset(now, 180.0)
+    pub fn night_at(now: jiff::Timestamp) -> Self {
+        Self::at_solar_offset(chrono_of(now), 180.0)
     }
 
     /// Compute an equatorial site 45° west of the sub-solar longitude
@@ -65,8 +65,8 @@ impl ComputedSky {
     /// planner's dawn-side trend check reads it as "the night is
     /// over" at any moment of any date.
     #[must_use]
-    pub fn morning_at(now: DateTime<Utc>) -> Self {
-        Self::at_solar_offset(now, -45.0)
+    pub fn morning_at(now: jiff::Timestamp) -> Self {
+        Self::at_solar_offset(chrono_of(now), -45.0)
     }
 
     /// The equatorial site whose longitude sits `offset_degrees` east
@@ -164,22 +164,28 @@ impl ComputedSky {
     }
 }
 
+/// `now` as the chrono instant `rp-ephemeris` takes.
+fn chrono_of(now: jiff::Timestamp) -> DateTime<Utc> {
+    i64::try_from(now.as_nanosecond())
+        .map(DateTime::from_timestamp_nanos)
+        .expect("a test's instant lies within chrono's nanosecond range")
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
-    fn moments() -> Vec<DateTime<Utc>> {
+    fn moments() -> Vec<jiff::Timestamp> {
         // Solstices, equinox, and odd hours across the day — the
         // computed sites must hold their guarantee at all of them.
         vec![
-            Utc.with_ymd_and_hms(2026, 6, 21, 12, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 12, 21, 0, 30, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 3, 20, 17, 45, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 9, 23, 6, 10, 0).unwrap(),
-            Utc.with_ymd_and_hms(2027, 1, 5, 21, 59, 59).unwrap(),
+            "2026-06-21T12:00:00Z".parse().unwrap(),
+            "2026-12-21T00:30:00Z".parse().unwrap(),
+            "2026-03-20T17:45:00Z".parse().unwrap(),
+            "2026-09-23T06:10:00Z".parse().unwrap(),
+            "2027-01-05T21:59:59Z".parse().unwrap(),
         ]
     }
 
@@ -242,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_descending_target_sinks_a_quarter_degree_per_minute() {
-        let sky = ComputedSky::night_at(Utc.with_ymd_and_hms(2026, 7, 7, 3, 0, 0).unwrap());
+        let sky = ComputedSky::night_at("2026-07-07T03:00:00Z".parse().unwrap());
         let target = sky.target_at_hour_angle(3.0);
         let now_alt = sky.altitude_degrees_in(target, 0);
         let later_alt = sky.altitude_degrees_in(target, 120);
@@ -255,7 +261,7 @@ mod tests {
 
     #[test]
     fn hour_angle_zero_is_the_zenith_at_an_equatorial_site() {
-        let sky = ComputedSky::night_at(Utc.with_ymd_and_hms(2026, 7, 7, 3, 0, 0).unwrap());
+        let sky = ComputedSky::night_at("2026-07-07T03:00:00Z".parse().unwrap());
         let target = sky.target_at_hour_angle(0.0);
         let alt = sky.altitude_degrees_in(target, 0);
         assert!(alt > 89.0, "expected the zenith, got {alt}°");

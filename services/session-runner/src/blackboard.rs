@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 
 /// Root key of the completed-`once`-marker map (`session._once.*`).
@@ -268,11 +268,9 @@ impl Blackboard {
     /// and treating a corrupt timestamp as "never fired" only shortens a
     /// cooldown once.
     #[must_use]
-    pub fn trigger_last_fired(&self, id: &str) -> Option<DateTime<Utc>> {
+    pub fn trigger_last_fired(&self, id: &str) -> Option<Timestamp> {
         let recorded = self.trigger_entry(id)?.get("last_fired")?.as_str()?;
-        DateTime::parse_from_rfc3339(recorded)
-            .ok()
-            .map(|t| t.with_timezone(&Utc))
+        recorded.parse().ok()
     }
 
     fn trigger_entry(&self, id: &str) -> Option<&Value> {
@@ -292,7 +290,7 @@ impl Blackboard {
     pub async fn mark_trigger_fired(
         &mut self,
         id: &str,
-        at: DateTime<Utc>,
+        at: Timestamp,
         once: bool,
     ) -> Result<(), BlackboardError> {
         if let Value::Object(root) = &mut self.session {
@@ -310,7 +308,7 @@ impl Blackboard {
                     *entry = Value::Object(Map::new());
                 }
                 if let Value::Object(bookkeeping) = entry {
-                    bookkeeping.insert("last_fired".to_owned(), Value::String(at.to_rfc3339()));
+                    bookkeeping.insert("last_fired".to_owned(), Value::String(at.to_string()));
                     if once {
                         bookkeeping.insert("fired_once".to_owned(), Value::Bool(true));
                     }
@@ -376,6 +374,8 @@ pub(crate) fn write_atomic(final_path: &Path, body: &[u8]) -> Result<(), Blackbo
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use serde_json::json;
+
+    use jiff::SignedDuration;
 
     use super::*;
 
@@ -623,7 +623,7 @@ mod tests {
         assert!(!bb.trigger_fired_once("refocus"));
         assert_eq!(bb.trigger_last_fired("refocus"), None);
 
-        let at = chrono::Utc::now();
+        let at = Timestamp::now();
         bb.mark_trigger_fired("refocus", at, true).await.unwrap();
         assert!(bb.trigger_fired_once("refocus"));
         assert_eq!(bb.trigger_last_fired("refocus"), Some(at));
@@ -637,13 +637,37 @@ mod tests {
     async fn test_mark_trigger_fired_without_once_leaves_no_flag() {
         let dir = tempfile::tempdir().unwrap();
         let mut bb = Blackboard::new_empty(dir.path().join("s.json"));
-        let at = chrono::Utc::now();
+        let at = crate::test_time::utc(2026, 11, 24, 1, 2, 3) + SignedDuration::from_millis(400);
         bb.mark_trigger_fired("watch", at, false).await.unwrap();
         assert!(!bb.trigger_fired_once("watch"));
         assert_eq!(bb.trigger_last_fired("watch"), Some(at));
         assert_eq!(
             *bb.value(),
-            json!({"_triggers": {"watch": {"last_fired": at.to_rfc3339()}}})
+            json!({"_triggers": {"watch": {"last_fired": "2026-11-24T01:02:03.4Z"}}})
+        );
+    }
+
+    /// A stamp in any RFC 3339 offset, as a rig's blackboard may hold
+    /// it, reads as the instant it names, so a cooldown survives across
+    /// builds.
+    #[tokio::test]
+    async fn test_a_trigger_stamp_with_an_offset_reads_as_its_instant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(
+            &path,
+            br#"{"_triggers": {"refocus": {"last_fired": "2026-11-24T01:02:03.400+00:00"},
+                               "dither": {"last_fired": "2026-11-23T19:02:03-06:00"}}}"#,
+        )
+        .unwrap();
+        let bb = Blackboard::load(path).await.unwrap();
+        assert_eq!(
+            bb.trigger_last_fired("refocus"),
+            Some(crate::test_time::utc(2026, 11, 24, 1, 2, 3) + SignedDuration::from_millis(400))
+        );
+        assert_eq!(
+            bb.trigger_last_fired("dither"),
+            Some(crate::test_time::utc(2026, 11, 24, 1, 2, 3))
         );
     }
 
@@ -662,7 +686,7 @@ mod tests {
         assert_eq!(bb.trigger_last_fired("a"), None);
         assert_eq!(bb.trigger_last_fired("b"), None);
         // …and is replaced on the next write.
-        let at = chrono::Utc::now();
+        let at = Timestamp::now();
         bb.mark_trigger_fired("a", at, true).await.unwrap();
         assert!(bb.trigger_fired_once("a"));
         assert_eq!(bb.trigger_last_fired("a"), Some(at));
