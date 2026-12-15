@@ -187,7 +187,8 @@ beyond the structural cards that describe the pixel array, the
 Counting past frames reads their names instead, by design.
 [Progress derivation](#progress-derivation) takes a past frame's
 target, frame type, filter, binning and exposure time from its file
-and directory names, parsed through the naming patterns as configured
+and directory names, and the camera settings its filename carries from
+that filename, parsed through the naming patterns as configured
 now, rather than from its sidecar, so a frame whose name the current
 patterns no longer parse is not counted. `{frame_number}` counts
 earlier frames the same way, so after a pattern edit the numbering
@@ -858,14 +859,15 @@ document's full UUID v4 (`<doc_uuid_8>`):
 The optional `session.file_naming_pattern` config, together with
 `session.directory_pattern`, is a **round-trippable** filename
 template: `rp` both renders filenames from capture context and parses them back
-to recover `(target, filter, binning, exposure_duration)` for goal-progress
-derivation (see [Target Store](#target-store)). The full contract —
+to recover `(target, filter, binning, exposure_duration)`, and whichever
+of `{readout_mode}`, `{gain}` and `{offset}` the file pattern carries, for
+goal-progress derivation (see [Target Store](#target-store)). The full contract —
 per-token typed shapes and the compiled-anchored-regex requirement —
 lives in
 [`rp-targets.md` § File-naming template](../crates/rp-targets.md#file-naming-template-render--parse).
 Both patterns are parsed and validated at config-load time — an
-unknown token or an ambiguous adjacent-token pair fails startup, not a
-session; `file_naming_pattern` additionally requires the quota tokens
+unknown token, or separators that could split a name more than one way,
+fails startup, not a session; `file_naming_pattern` additionally requires the quota tokens
 (`{target}`/`{filter}`/`{binning}`/`{exposure_duration}`), a stricter
 contract than `directory_pattern` (whose documented default,
 `"{target}/{night_date}/{frame_type}"`, has none of them). Each compiles
@@ -8196,7 +8198,9 @@ ones whose `{target}` is this slug. Every `.fits` file in a kept
 directory has its stem parsed through the *file* template. The frame's
 sub-spec comes from the filename alone — `{filter}`, `{binning}`, and
 `{exposure_duration}` are all *required* tokens of
-`file_naming_pattern`, so they are always there — while its target and
+`file_naming_pattern`, so they are always there, and a
+`directory_pattern` carrying `{readout_mode}`, `{gain}` or `{offset}`
+does not sort frames by them — while its target and
 frame type may come from either template, the filename winning when
 both carry them. A frame is counted when:
 

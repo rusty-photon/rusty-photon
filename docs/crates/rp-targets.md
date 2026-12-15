@@ -616,7 +616,14 @@ at startup; a bad pattern fails the load, not a session.
 token needed to derive the quota key (`{target}`, `{filter}`,
 `{binning}`, `{exposure_duration}`), and must not contain `{uuid8}` —
 per-frame uniqueness comes from the suffix `rp` appends, never from the
-pattern, so `{frame_number}` is optional. `directory_pattern` skips the
+pattern, so `{frame_number}` is optional. Both patterns are also
+refused when empty, when a `{` is never closed, or when their text is
+path syntax or illegal in a filename on a supported platform (a `/` in
+`file_naming_pattern`, a `directory_pattern` that is not a canonical
+relative path, `\`, `:`, Windows' illegal characters); rp.md
+§ Persistence gives those rules and their reasons. `validate_plan`'s
+`naming_pattern` entity applies the same checks without loading a
+config. `directory_pattern` skips the
 quota requirement (its documented default,
 `"{target}/{night_date}/{frame_type}"`, has none of those tokens) but is
 checked against everything below. Both must compile to an
