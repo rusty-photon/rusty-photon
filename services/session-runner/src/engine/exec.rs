@@ -136,13 +136,10 @@ where
         stop: &'a CancellationToken,
     ) -> Self {
         let triggers = doc.triggers.as_slice();
-        // A transition told of after the pass began and before this is
-        // the pass's too: the first safe point answers it, as the watch
-        // wakes a `wait` on the ones told of from here on.
-        let (unsafe_notices, unsafe_seen) =
-            tools.unsafe_transitions().map_or((None, 0), |transitions| {
-                (Some(transitions.told), transitions.before_the_pass)
-            });
+        let mut unsafe_notices = tools.unsafe_transitions();
+        let unsafe_seen = unsafe_notices
+            .as_mut()
+            .map_or(0, |notices| *notices.borrow_and_update());
         // Document validation caps every duration at 24h, so the add
         // returns `None` only if the monotonic clock itself sits within
         // a day of `Duration::MAX`. Defense in depth for that case: a

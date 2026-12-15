@@ -11,7 +11,6 @@
 //! re-invokes.
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,7 +28,7 @@ use crate::document::{
     ValidationIssue,
 };
 use crate::engine::{
-    run_with_stop, PauseReason, RunOutcome, SystemClock, ToolCallError, ToolClient,
+    run_with_stop, EventIntake, PauseReason, RunOutcome, SystemClock, ToolCallError, ToolClient,
 };
 use crate::events;
 use crate::lease::{self, HeldLease, LeaseTerms, LeasedClient, Persist, Unheld};
@@ -831,6 +830,7 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// How a wait ended other than by the condition clearing.
+#[derive(Debug)]
 enum WaitEnd {
     Stopped,
     /// `rp` went away during the wait.
@@ -902,34 +902,48 @@ pub async fn supervise(
             },
         };
 
-        let before = BeforeThePass {
-            state: &state,
-            manifest: &manifest,
-            document: &document,
-            mcp: &mcp,
-            mcp_url: &mcp_url,
-            connection: &connection,
-            stop: &stop,
-            recovery,
-        };
-        match ready_from(&mut lease, &before).await {
-            Ok(()) => {}
-            Err(Unready::Stopped) => {
-                lease.release_own(&mcp).await;
-                end_stopped(&state, &manifest, None).await;
-                return;
-            }
-            Err(Unready::Paused(reason)) => {
-                state
-                    .runs
-                    .mark_paused(&run_id, reason.name(), reason.detail());
-                recovery = Some(recovery_reason(&reason));
-                grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
-                continue;
-            }
-            Err(Unready::Ended(error)) => {
-                end_failed(&state, &manifest, &error, None).await;
-                return;
+        // Subscribed before the read of safe conditions, so every
+        // `safety_changed` after the read reaches the pass, whatever lease
+        // it works under (design § Safety Behavior).
+        let mut events = events::subscribe(events_url(&state.config, &mcp_url), &connection).await;
+
+        // A resume never re-executes into a closed gate, and a run whose
+        // frames need the sky never starts into one (design § Safety
+        // Behavior).
+        if recovery.is_some() || document.on_unsafe == OnUnsafe::Pause {
+            let (runs, poll) = (&state.runs, state.config.safety_poll_interval);
+            let waited = match wait_for_safe(runs, poll, &run_id, &mcp, &mut events, &stop).await {
+                Ok(waited) => waited,
+                Err(WaitEnd::Stopped) => {
+                    lease.release_own(&mcp).await;
+                    end_stopped(&state, &manifest, None).await;
+                    return;
+                }
+                Err(WaitEnd::Unavailable(message)) => {
+                    state.runs.mark_paused(&run_id, "rp_outage", &message);
+                    recovery = Some("rp_outage");
+                    grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
+                    continue;
+                }
+            };
+            // A start that waited out a spell holds its lease again as a
+            // resume does: the transition ended it, or it idled out.
+            if recovery.is_some() || waited {
+                match hold_on_resume(&state, &manifest, &document, &mcp, &mut lease).await {
+                    Ok(()) => {}
+                    Err(Held::Paused(reason)) => {
+                        state
+                            .runs
+                            .mark_paused(&run_id, reason.name(), reason.detail());
+                        recovery = Some(recovery_reason(&reason));
+                        grace_deadline = Instant::now().checked_add(state.config.rp_outage_grace);
+                        continue;
+                    }
+                    Err(Held::Ended(error)) => {
+                        end_failed(&state, &manifest, &error, None).await;
+                        return;
+                    }
+                }
             }
         }
 
@@ -938,8 +952,7 @@ pub async fn supervise(
             manifest: &manifest,
             document: &document,
             mcp: &mcp,
-            mcp_url: &mcp_url,
-            connection: &connection,
+            events,
             recovery,
             stop: &stop,
             lease: &lease,
@@ -995,12 +1008,6 @@ impl RunLease {
         }
     }
 
-    /// How many unsafe transitions the lease has told of: none without
-    /// one.
-    fn unsafe_transitions(&self) -> u64 {
-        self.held().map_or(0, HeldLease::unsafe_transitions)
-    }
-
     /// Release the run's own lease as the run ends; the night's stays
     /// the night's.
     async fn release_own(&self, mcp: &McpClient) {
@@ -1015,95 +1022,6 @@ const fn recovery_reason(reason: &PauseReason) -> &'static str {
     match reason {
         PauseReason::Safety(_) => "safety_interruption",
         PauseReason::RpOutage(_) => "rp_outage",
-    }
-}
-
-/// How getting a pass ready ended other than ready.
-#[derive(Debug)]
-enum Unready {
-    /// The run was stopped while it waited for safe conditions.
-    Stopped,
-    /// The run pauses again: `rp` went away, or the unsafe transition
-    /// ended the re-acquire before it was granted.
-    Paused(PauseReason),
-    /// The lease ended for good; the run ends `failed` with this error.
-    Ended(String),
-}
-
-/// The read of safe conditions, and the hold of the lease again, that a
-/// pass starts after.
-trait GetReady {
-    fn get_ready(&self, lease: &mut RunLease) -> impl Future<Output = Result<(), Unready>> + Send;
-}
-
-/// What `supervise` gets a pass ready with.
-struct BeforeThePass<'a> {
-    state: &'a AppState,
-    manifest: &'a RunManifest,
-    document: &'a Document,
-    mcp: &'a McpClient,
-    mcp_url: &'a str,
-    connection: &'a RpConnection,
-    stop: &'a CancellationToken,
-    /// `Some` on a resume.
-    recovery: Option<&'static str>,
-}
-
-impl GetReady for BeforeThePass<'_> {
-    async fn get_ready(&self, lease: &mut RunLease) -> Result<(), Unready> {
-        // A resume never re-executes into a closed gate, and a run whose
-        // frames need the sky never starts into one (design § Safety
-        // Behavior).
-        if self.recovery.is_none() && self.document.on_unsafe != OnUnsafe::Pause {
-            return Ok(());
-        }
-        let waited = wait_for_safe(
-            self.state,
-            &self.manifest.run_id,
-            self.mcp,
-            self.mcp_url,
-            self.connection,
-            self.stop,
-        )
-        .await
-        .map_err(|end| match end {
-            WaitEnd::Stopped => Unready::Stopped,
-            WaitEnd::Unavailable(message) => Unready::Paused(PauseReason::RpOutage(message)),
-        })?;
-        // A start that waited out a spell holds its lease again as a
-        // resume does: the transition ended it, or it idled out.
-        if self.recovery.is_some() || waited {
-            hold_on_resume(self.state, self.manifest, self.document, self.mcp, lease)
-                .await
-                .map_err(|held| match held {
-                    Held::Paused(reason) => Unready::Paused(reason),
-                    Held::Ended(error) => Unready::Ended(error),
-                })?;
-        }
-        Ok(())
-    }
-}
-
-/// Get a pass ready until the lease tells of no unsafe transition across
-/// it, and start the pass from how many it had told of before: the pass
-/// answers every transition beyond them (design § Safety Behavior). One
-/// told of while the pass got ready may be the spell its read waited
-/// out, or one that began after the read, so the pass reads again.
-///
-/// # Errors
-///
-/// How getting ready ended, when it did not.
-async fn ready_from(lease: &mut RunLease, ready: &(impl GetReady + Sync)) -> Result<(), Unready> {
-    loop {
-        let told = lease.unsafe_transitions();
-        ready.get_ready(lease).await?;
-        if lease.unsafe_transitions() == told {
-            if let Some(held) = lease.held() {
-                held.start_pass_from(told);
-            }
-            return Ok(());
-        }
-        debug!("rp told of an unsafe transition while the pass got ready; reading again");
     }
 }
 
@@ -1183,14 +1101,15 @@ enum PassEnd {
 }
 
 /// One execution of the document against a connected `rp`: bind the
-/// parameters, load or replace the blackboard, subscribe to events, run.
+/// parameters, load or replace the blackboard, run.
 struct Pass<'a> {
     state: &'a AppState,
     manifest: &'a RunManifest,
     document: &'a Document,
     mcp: &'a McpClient,
-    mcp_url: &'a str,
-    connection: &'a RpConnection,
+    /// `rp`'s events, subscribed before the pass's read of safe
+    /// conditions (design § Safety Behavior).
+    events: EventIntake,
     /// `Some` on a resume: the `_recovery.reason` the document sees.
     recovery: Option<&'static str>,
     stop: &'a CancellationToken,
@@ -1237,8 +1156,7 @@ impl Pass<'_> {
             }
         };
 
-        let intake =
-            events::subscribe(events_url(&state.config, self.mcp_url), self.connection).await;
+        let intake = self.events;
         state.runs.mark_running(&manifest.run_id);
         let outcome = match self.lease.held() {
             Some(held) => {
@@ -1410,28 +1328,31 @@ pub(crate) fn issue_messages(issues: &[crate::document::ValidationIssue]) -> Str
 }
 
 /// Wait until `rp` reports safe conditions: `get_safety_status` every
-/// `safety_poll_interval`, woken early by a `safety_changed` event with
-/// `new_state: "safe"`. Marks the run paused for safety while it waits,
-/// and answers whether it did: `false` when the first read was safe.
+/// `poll_interval`, woken early by a `safety_changed` event with
+/// `new_state: "safe"` on the pass's `events`. Marks the run paused for
+/// safety while it waits, and answers whether it did: `false` when the
+/// first read was safe. The events it waits through are consumed; those
+/// after its last read stay for the pass, so a transition after the read
+/// that answers safe reaches the pass.
 async fn wait_for_safe(
-    state: &AppState,
+    runs: &RunRegistry,
+    poll_interval: Duration,
     run_id: &str,
-    mcp: &McpClient,
-    mcp_url: &str,
-    connection: &RpConnection,
+    rp: &(impl ToolClient + Sync),
+    events: &mut EventIntake,
     stop: &CancellationToken,
 ) -> Result<bool, WaitEnd> {
-    let mut intake: Option<crate::engine::EventIntake> = None;
+    let mut waited = false;
     loop {
-        match mcp.call("get_safety_status", Map::new()).await {
+        match rp.call("get_safety_status", Map::new()).await {
             Ok(status) => {
                 if status.get("overall").and_then(Value::as_str) == Some("safe") {
                     debug!(run_id, "rp reports safe conditions");
-                    return Ok(intake.is_some());
+                    return Ok(waited);
                 }
                 let detail = unsafe_detail(&status);
                 debug!(run_id, %detail, "rp reports unsafe conditions; waiting");
-                state.runs.mark_paused(run_id, "safety", &detail);
+                runs.mark_paused(run_id, "safety", &detail);
             }
             Err(ToolCallError::Unavailable(message)) => return Err(WaitEnd::Unavailable(message)),
             Err(e) => {
@@ -1440,14 +1361,8 @@ async fn wait_for_safe(
                 debug!(run_id, error = %e, "get_safety_status failed; waiting");
             }
         }
-        // Subscribed lazily: the first status read decides whether a
-        // wait is needed at all.
-        let events = match intake.as_mut() {
-            Some(events) => events,
-            None => intake
-                .insert(events::subscribe(events_url(&state.config, mcp_url), connection).await),
-        };
-        let poll = tokio::time::sleep(state.config.safety_poll_interval);
+        waited = true;
+        let poll = tokio::time::sleep(poll_interval);
         tokio::pin!(poll);
         loop {
             tokio::select! {
@@ -1595,12 +1510,12 @@ pub async fn resume_on_start(state: Arc<AppState>) {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering::SeqCst;
+    use std::collections::VecDeque;
 
     use jiff::SignedDuration;
 
     use super::*;
+    use crate::engine::EngineEvent;
 
     #[test]
     fn the_registry_admits_one_active_run_at_a_time() {
@@ -1878,108 +1793,112 @@ mod tests {
         assert_eq!(rp_base_url("http://host:11115/"), "http://host:11115");
     }
 
-    // --- the unsafe transitions a pass starts from ---------------------------
+    // --- the read of safe conditions and the pass's events -------------------
 
-    /// An `rp` that refuses the next `refusals` renewals of the lease as
-    /// ended at the unsafe transition, and grants every other call.
-    struct EndsAtTheTransition {
-        refusals: AtomicUsize,
+    fn safety_changed(new_state: &str) -> EngineEvent {
+        EngineEvent {
+            event: "safety_changed".to_owned(),
+            payload: json!({ "monitor": "weather", "new_state": new_state }),
+        }
     }
 
-    impl ToolClient for EndsAtTheTransition {
-        async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
-            if tool == "renew_train_lease" && self.refusals.load(SeqCst) > 0 {
-                self.refusals.fetch_sub(1, SeqCst);
-                let id = args
-                    .get("lease_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                return Err(ToolCallError::Failed(format!(
-                    "renew_train_lease: lease '{id}' is not held: ended at the unsafe transition"
-                )));
+    /// An `rp` whose safety status reads each of `overall` in turn, and
+    /// that tells of an unsafe transition on the pass's events as it
+    /// answers the last read.
+    struct SafetyReads {
+        overall: Mutex<VecDeque<&'static str>>,
+        events: tokio::sync::mpsc::Sender<EngineEvent>,
+    }
+
+    impl ToolClient for SafetyReads {
+        async fn call(
+            &self,
+            tool: &str,
+            _args: Map<String, Value>,
+        ) -> Result<Value, ToolCallError> {
+            assert_eq!(tool, "get_safety_status");
+            let mut overall = self.overall.lock().unwrap();
+            let read = overall
+                .pop_front()
+                .expect("no more safety reads than scripted");
+            if overall.is_empty() {
+                self.events.try_send(safety_changed("unsafe")).unwrap();
             }
-            Ok(json!({}))
+            Ok(json!({ "overall": read }))
         }
     }
 
-    /// Gets a pass ready by holding the lease again, as a resume does.
-    struct HoldsAgain<'a> {
-        rp: &'a EndsAtTheTransition,
-        readied: AtomicUsize,
+    /// A run in the registry, as every supervised run is, and its pass's
+    /// events.
+    fn a_run() -> (
+        RunRegistry,
+        tokio::sync::mpsc::Sender<EngineEvent>,
+        EventIntake,
+    ) {
+        let runs = RunRegistry::default();
+        runs.start("run-1", "s-1", "deep_sky", Timestamp::now())
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        (runs, tx, EventIntake::new(rx))
     }
 
-    impl GetReady for HoldsAgain<'_> {
-        async fn get_ready(&self, lease: &mut RunLease) -> Result<(), Unready> {
-            self.readied.fetch_add(1, SeqCst);
-            let held = lease.held().expect("the run holds a lease");
-            held.hold_again(self.rp)
-                .await
-                .map_err(|e| Unready::Ended(e.to_string()))
-        }
-    }
-
-    fn own_lease(id: &str) -> RunLease {
-        let persist: Persist = Arc::new(|_| Box::pin(async {}));
-        let terms = LeaseTerms {
-            train_ids: vec!["main".to_owned()],
-            holder: "session-runner run s".to_owned(),
-        };
-        RunLease::Own(HeldLease::new(terms, Some(id.to_owned()), persist))
-    }
-
-    /// The unsafe transitions the run's pass under `lease` is told of, and
-    /// the count it starts from, as the engine reads them.
-    fn pass_transitions(lease: &RunLease, rp: &EndsAtTheTransition) -> (u64, u64) {
-        let takes = HashSet::new();
-        let client = LeasedClient::new(rp, lease.held().unwrap(), &takes);
-        let transitions = client.unsafe_transitions().unwrap();
-        let told = *transitions.told.borrow();
-        (told, transitions.before_the_pass)
+    /// What the events hold for the pass: each `safety_changed`'s state.
+    fn left_for_the_pass(events: &mut EventIntake) -> Vec<Value> {
+        std::iter::from_fn(|| events.try_next())
+            .map(|e| e.payload["new_state"].clone())
+            .collect()
     }
 
     #[tokio::test]
-    async fn a_pass_answers_the_transitions_told_of_after_it_got_ready_and_not_before() {
-        // The spell an earlier pass paused for, told of before this one.
-        let rp = EndsAtTheTransition {
-            refusals: AtomicUsize::new(1),
-        };
-        let mut lease = own_lease("a");
-        lease.held().unwrap().hold_again(&rp).await.unwrap();
-        let ready = HoldsAgain {
-            rp: &rp,
-            readied: AtomicUsize::new(0),
+    async fn a_transition_after_the_read_of_safe_conditions_is_left_for_the_pass() {
+        let (runs, tx, mut events) = a_run();
+        let rp = SafetyReads {
+            overall: Mutex::new(VecDeque::from(["safe"])),
+            events: tx,
         };
 
-        ready_from(&mut lease, &ready).await.unwrap();
-        // The night's renewal meets the next transition's refusal before
-        // the engine asks.
-        rp.refusals.store(1, SeqCst);
-        lease.held().unwrap().renew(&rp).await;
+        let waited = wait_for_safe(
+            &runs,
+            Duration::from_hours(1),
+            "run-1",
+            &rp,
+            &mut events,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
-            (pass_transitions(&lease, &rp), ready.readied.into_inner()),
-            ((2, 1), 1)
+            (waited, left_for_the_pass(&mut events)),
+            (false, vec![json!("unsafe")])
         );
     }
 
     #[tokio::test]
-    async fn a_transition_told_of_while_the_pass_got_ready_sends_it_back_to_read_again() {
-        // The hold meets the lease's refusal at a transition: the spell
-        // the read waited out, or one that began after the read.
-        let rp = EndsAtTheTransition {
-            refusals: AtomicUsize::new(1),
-        };
-        let mut lease = own_lease("a");
-        let ready = HoldsAgain {
-            rp: &rp,
-            readied: AtomicUsize::new(0),
+    async fn a_wait_for_safe_conditions_consumes_the_events_it_waits_through() {
+        let (runs, tx, mut events) = a_run();
+        // rp tells of the end of the spell the run waits out, and of a new
+        // transition as it answers the read after it.
+        tx.try_send(safety_changed("safe")).unwrap();
+        let rp = SafetyReads {
+            overall: Mutex::new(VecDeque::from(["unsafe", "safe"])),
+            events: tx,
         };
 
-        ready_from(&mut lease, &ready).await.unwrap();
+        let waited = wait_for_safe(
+            &runs,
+            Duration::from_hours(1),
+            "run-1",
+            &rp,
+            &mut events,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
-            (pass_transitions(&lease, &rp), ready.readied.into_inner()),
-            ((1, 1), 2)
+            (waited, left_for_the_pass(&mut events)),
+            (true, vec![json!("unsafe")])
         );
     }
 }
