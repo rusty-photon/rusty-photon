@@ -4603,6 +4603,36 @@ async fn test_golden_deep_sky_a_target_less_pass_stops_guiding_and_parks_and_the
 }
 
 #[tokio::test]
+async fn test_golden_deep_sky_a_no_target_wait_under_ten_seconds_fails_the_start() {
+    for wait in ["0s", "9s", "9.5s"] {
+        let run = run_wait(WaitScript::default(), json!({ "no_target_wait": wait })).await;
+
+        let error = failure(run.outcome);
+        assert!(
+            error
+                .message
+                .contains("no_target_wait must be at least 10s"),
+            "{wait}: {error:?}"
+        );
+        assert!(
+            run.names.is_empty(),
+            "{wait}: nothing moves: {:?}",
+            run.names
+        );
+    }
+    let run = run_wait(
+        WaitScript {
+            planner: vec![no_target("all_below_min_altitude")],
+            ..WaitScript::default()
+        },
+        json!({ "no_target_wait": "10s" }),
+    )
+    .await;
+    assert_eq!(run.outcome, RunOutcome::Completed, "10s is the least wait");
+    assert_eq!(run.slept, Duration::from_secs(10));
+}
+
+#[tokio::test]
 async fn test_golden_deep_sky_a_wait_over_several_target_less_passes_parks_once() {
     let run = run_wait(
         WaitScript {
@@ -6183,14 +6213,16 @@ async fn test_golden_deep_sky_a_flip_that_did_not_complete_is_focused_by_the_acq
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
     assert_eq!(
-        from_the_acknowledgement(&tools, 4),
+        from_the_acknowledgement(&tools, 6),
         [
             "acknowledge_meridian_flip",
             "get_meridian_status",
+            "record_exposure",
+            "get_next_target",
             "unpark",
             "set_tracking"
         ],
-        "{names:?}"
+        "the rule moves nothing: the acquisition unparks: {names:?}"
     );
     assert_eq!(
         count_calls(&tools, "focus_train"),
@@ -6225,7 +6257,7 @@ async fn test_golden_deep_sky_a_flip_rp_does_not_acknowledge_changes_nothing() {
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_failed_flip_unparks_and_acquires_the_target_again() {
+async fn test_golden_deep_sky_a_failed_flip_is_acquired_again_from_an_unpark() {
     let (tools, outcome, session) = run_guide_focus(
         flip_during_the_first_frame(true, Some("failed")),
         2,
@@ -6236,14 +6268,16 @@ async fn test_golden_deep_sky_a_failed_flip_unparks_and_acquires_the_target_agai
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
     assert_eq!(
-        from_the_acknowledgement(&tools, 4),
+        from_the_acknowledgement(&tools, 6),
         [
             "acknowledge_meridian_flip",
             "get_meridian_status",
+            "record_exposure",
+            "get_next_target",
             "unpark",
             "set_tracking"
         ],
-        "rp parks for a failed flip, so the rule unparks before the next pass: {names:?}"
+        "rp parks for a failed flip, so the next pass acquires the target from an unpark: {names:?}"
     );
     assert_eq!(
         count_calls(&tools, "slew"),
@@ -6253,6 +6287,7 @@ async fn test_golden_deep_sky_a_failed_flip_unparks_and_acquires_the_target_agai
     assert_eq!(count_calls(&tools, "start_guiding"), 2, "{names:?}");
     assert_eq!(session["flip_restart_guiding"], json!(false));
     assert_eq!(session["reacquire"], json!(false));
+    assert_eq!(session["parked"], json!(false), "the acquisition unparked");
 }
 
 #[tokio::test]
@@ -6265,10 +6300,12 @@ async fn test_golden_deep_sky_a_flip_rp_forgot_is_given_up_at_the_first_read() {
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
     assert_eq!(
-        from_the_acknowledgement(&tools, 4),
+        from_the_acknowledgement(&tools, 6),
         [
             "acknowledge_meridian_flip",
             "get_meridian_status",
+            "record_exposure",
+            "get_next_target",
             "unpark",
             "set_tracking"
         ],
@@ -6296,21 +6333,28 @@ async fn test_golden_deep_sky_a_flip_that_reports_no_outcome_gives_up_after_its_
         .iter()
         .position(|name| name == "acknowledge_meridian_flip")
         .expect("the rule acknowledges the flip");
-    let unpark = ack
-        + names[ack..]
+    let given_up = ack
+        + 1
+        + names[ack + 1..]
             .iter()
-            .position(|name| name == "unpark")
-            .expect("the rule unparks after giving up");
-    assert!(
-        names[ack + 1..unpark]
-            .iter()
-            .all(|name| name == "get_meridian_status"),
-        "{names:?}"
+            .position(|name| name != "get_meridian_status")
+            .expect("the rule gives up");
+    // The meridian poll comes due during the rule's 30 minutes of waits
+    // and reads once at the safe point after the rule, where polls run.
+    assert_eq!(
+        given_up - ack - 1,
+        360 + 1,
+        "the rule reads rp's status for at most 30 minutes, then the poll reads once"
     );
     assert_eq!(
-        unpark - ack - 1,
-        360,
-        "the rule reads rp's status for at most 30 minutes"
+        &names[given_up..given_up + 4],
+        [
+            "record_exposure",
+            "get_next_target",
+            "unpark",
+            "set_tracking"
+        ],
+        "the next pass acquires the target from an unpark: {names:?}"
     );
     assert_eq!(count_calls(&tools, "slew"), 2, "{names:?}");
 }

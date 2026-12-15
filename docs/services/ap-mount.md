@@ -1136,7 +1136,8 @@ Unpark()
   an unparked mount "must always be successful" (ITelescopeV4), a
   park-off there "introduces a calibration error" ([CMD]), and
   `session-runner`'s `deep_sky` unparks at the first acquisition of
-  every start and resume, whether or not the mount is parked.
+  every start and resume, and after a meridian flip that did not
+  complete, whether or not the mount is parked.
 - **A quit, not a park-off, on an initialized controller.** A powered
   controller already knows where it points, and `:PO#` would replace
   that with the position stored at its last `:KA#`. A park the driver
