@@ -735,7 +735,9 @@ happen.
 - **`Unpark` of a parked mount leaves it unparked and not tracking**, as
   `rp`'s `unpark` assumes; of a mount that is not parked, it does
   nothing, since `:PO#` there introduces a calibration error ([CMD]) and
-  `session-runner`'s `deep_sky` unparks at every start and resume.
+  `session-runner`'s `deep_sky` unparks at the first acquisition of every
+  start and resume, and after a meridian flip that did not complete,
+  whether or not the mount is parked.
 - **`SetPark` and firmware parks** (`$Kn#` on the GTOCP5 and GTOCP6) are
   later.
 

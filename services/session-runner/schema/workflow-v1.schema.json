@@ -65,7 +65,7 @@
     },
     "exprWrapper": {
       "type": "object",
-      "description": "Marks a tool-arg value as computed rather than literal JSON.",
+      "description": "Marks a value as computed rather than literal JSON: a tool argument, a loop bound, or a fixed wait's duration.",
       "properties": {
         "$expr": {
           "$ref": "#/$defs/expression"
@@ -346,7 +346,13 @@
     "waitOptions": {
       "type": "object",
       "properties": {
-        "duration": { "$ref": "#/$defs/humantime" },
+        "duration": {
+          "description": "A humantime literal, or an expression evaluated once as the wait begins, which must yield a duration string in the same format, at most 24 hours (a value that is not one raises a workflow error at the wait).",
+          "oneOf": [
+            { "$ref": "#/$defs/humantime" },
+            { "$ref": "#/$defs/exprWrapper" }
+          ]
+        },
         "until_event": {
           "type": "string",
           "minLength": 1,

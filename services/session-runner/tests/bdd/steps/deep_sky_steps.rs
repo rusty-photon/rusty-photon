@@ -1,6 +1,7 @@
 //! BDD step definitions for the shipped deep-sky workflow document
 //! (design § `deep_sky.json`): the dispatch loop against rp's real
-//! planner, target switching on visibility, the focus after a filter
+//! planner, target switching on visibility, the parked wait while no
+//! target is above its floor, the focus after a filter
 //! change within a target's plan, the refocus and
 //! meridian-flip trigger overlay, and safety resume with
 //! re-acquisition.
@@ -233,6 +234,52 @@ async fn night_sky_with_sinking_target(world: &mut SessionRunnerWorld, seconds: 
         .push(night_target_args("secondary", &backup, None, Vec::new()));
     world.night_targets.push(sinker);
     world.night_targets.push(backup);
+}
+
+#[given(
+    expr = "an observing site where it is astronomical night, the only viable planner target \
+            sinks below its floor after {int} seconds and a second rises above its floor after \
+            {int} seconds"
+)]
+async fn night_sky_with_setting_and_rising_targets(
+    world: &mut SessionRunnerWorld,
+    sets_after: i64,
+    rises_after: i64,
+) {
+    assert!(
+        sets_after < rises_after,
+        "the first target must set before the second rises, so the planner has a gap with no \
+         target"
+    );
+    let sky = ComputedSky::night_at(jiff::Timestamp::now());
+    // Both stand near the zenith of the equatorial site, half an hour of
+    // hour angle either side of the meridian: the setter descends in the
+    // west and the riser climbs in the east, each at ≈ 0.25°/minute, and
+    // the riser crosses the meridian half an hour after the scenario
+    // starts, long after it ends. The setter's floor is the altitude it
+    // will have `sets_after` seconds from now, the riser's the altitude it
+    // will reach `rises_after` seconds from now, so between the two the
+    // planner has no target above its floor and answers
+    // `all_below_min_altitude`.
+    let setter = sky.target_at_hour_angle(0.5);
+    let riser = sky.target_at_hour_angle(-0.5);
+    let setter_floor = sky.altitude_degrees_in(setter, sets_after);
+    let riser_floor = sky.altitude_degrees_in(riser, rises_after);
+    world.site = Some((sky.latitude_degrees(), sky.longitude_degrees()));
+    world.pending_store_targets.push(night_target_args(
+        "setting",
+        &setter,
+        Some(setter_floor),
+        Vec::new(),
+    ));
+    world.pending_store_targets.push(night_target_args(
+        "rising",
+        &riser,
+        Some(riser_floor),
+        Vec::new(),
+    ));
+    world.night_targets.push(setter);
+    world.night_targets.push(riser);
 }
 
 #[given(

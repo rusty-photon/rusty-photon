@@ -237,6 +237,7 @@ least).
 
 ```jsonc
 { "wait": { "duration": "30s" } }
+{ "wait": { "duration": { "$expr": "params.no_target_wait" } } }
 { "wait": { "until_event": "guide_settled", "timeout": "5m" } }
 { "wait": { "until": "seconds_until(session.flip_at) <= 0",
             "poll_interval": "10s", "timeout": "2h" } }
@@ -247,9 +248,13 @@ Exactly one of `duration`, `until_event` (an `rp` event name), or `until`
 `timeout`, whose expiry raises a workflow error. Two author-relevant
 subtleties:
 
-- **Durations here are literals.** `wait.duration` cannot be a `$expr`, so
-  a parameterized pause is not expressible in v1 — pick a sensible constant
-  (the shipped documents use `"5m"` and `"30s"`).
+- **A pause can be a parameter.** `wait.duration` is a literal or an
+  `{"$expr": …}` wrapper evaluated as the wait begins, which must yield a
+  duration string: `{ "$expr": "params.no_target_wait" }` pauses for a
+  `duration` parameter, as `deep_sky.json`'s target-less wait does. A
+  computed value that is not a duration string, or is longer than 24
+  hours, fails the run at the wait. `timeout` and `poll_interval` are
+  literals.
 - An `until_event` wait matches events received since the **run started**,
   not since the wait began — an event emitted during an earlier instruction
   still satisfies a later wait. Triggers keep firing during waits.
@@ -598,10 +603,11 @@ the timing per train and filter
 
 ### `deep_sky.json` — the dispatch loop and the trigger overlay
 
-The classic night: unpark → `start_cooldown` → dispatch loop
-(`get_next_target` → filter change on plan rotation → a refocus once
-`refocus_every` frames have been taken → acquire on target change:
-slew, center, focus → one capture per pass, answered at
+The classic night: `start_cooldown` → dispatch loop
+(`get_next_target` → with no target, park and wait `no_target_wait` →
+filter change on plan rotation → a refocus once `refocus_every` frames
+have been taken → acquire on target change: unpark, slew, center,
+focus → one capture per pass, answered at
 download so the next exposure starts while `rp` writes, measures and
 solves the frame → `record_exposure` → a re-centre at the next pass
 once a frame has drifted)

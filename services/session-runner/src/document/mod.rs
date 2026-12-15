@@ -54,9 +54,11 @@ pub use locate::resolve_workflow_path;
 pub use model::{
     ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, OnUnsafe,
     ParameterDecl, ParameterType, Repeat, RepeatMode, Retry, SetEntry, ToolCall, Trigger,
-    TriggerSource, Wait,
+    TriggerSource, Wait, WaitDuration,
 };
 pub use params::bind_parameters;
+// The engine holds a computed `wait` duration to a literal's format.
+pub(crate) use duration::parse_duration;
 
 use crate::expr::Span;
 

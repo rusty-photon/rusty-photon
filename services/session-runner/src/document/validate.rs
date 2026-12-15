@@ -30,7 +30,7 @@ use super::duration;
 use super::model::{
     ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, OnUnsafe,
     ParameterDecl, ParameterType, Repeat, RepeatMode, Retry, SetEntry, ToolCall, Trigger,
-    TriggerSource, Wait,
+    TriggerSource, Wait, WaitDuration,
 };
 use super::ValidationIssue;
 use crate::expr::Expression;
@@ -1320,7 +1320,7 @@ impl Builder {
         };
 
         match variant {
-            "duration" => self.wait_duration(w, &wptr),
+            "duration" => self.wait_duration(w, &wptr, scope),
             "until_event" => self.wait_until_event(w, &wptr, variant),
             _ => self.wait_until(w, &wptr, scope, variant),
         }
@@ -1348,9 +1348,15 @@ impl Builder {
         }
     }
 
-    /// A fixed-`duration` wait; `timeout` and `poll_interval` are
-    /// stray here.
-    fn wait_duration(&mut self, w: &Map<String, Value>, wptr: &str) -> Option<InstructionKind> {
+    /// A fixed-`duration` wait: a duration string, or an `$expr` wrapper
+    /// the engine evaluates as the wait begins; `timeout` and
+    /// `poll_interval` are stray here.
+    fn wait_duration(
+        &mut self,
+        w: &Map<String, Value>,
+        wptr: &str,
+        scope: Scope,
+    ) -> Option<InstructionKind> {
         let stray_timeout = w.contains_key("timeout");
         if stray_timeout {
             self.issue(
@@ -1367,11 +1373,31 @@ impl Builder {
         }
         let d = w
             .get("duration")
-            .and_then(|v| self.duration_field(v, &child(wptr, "duration"), "`duration`"));
+            .and_then(|v| self.wait_duration_value(v, &child(wptr, "duration"), scope));
         if stray_timeout || stray_poll {
             return None;
         }
         Some(InstructionKind::Wait(Wait::Duration(d?)))
+    }
+
+    /// A fixed wait's `duration`: a duration string or an `$expr` wrapper.
+    fn wait_duration_value(&mut self, v: &Value, ptr: &str, scope: Scope) -> Option<WaitDuration> {
+        match v {
+            Value::String(_) => self
+                .duration_field(v, ptr, "`duration`")
+                .map(WaitDuration::Literal),
+            Value::Object(obj) => self
+                .expr_wrapper(obj, ptr, scope, "`duration`")
+                .map(WaitDuration::Expr),
+            _ => {
+                self.issue(
+                    ptr,
+                    "`duration` must be a duration string (e.g. \"300s\", \"1h30m\") or an \
+                     {\"$expr\": …} wrapper",
+                );
+                None
+            }
+        }
     }
 
     /// An `until_event` wait: a named event plus the required

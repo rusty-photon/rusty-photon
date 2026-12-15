@@ -429,6 +429,30 @@ fn test_wait_until_defaults_poll_interval_to_ten_seconds() {
 }
 
 #[test]
+fn test_wait_duration_parses_a_literal_to_its_length() {
+    let doc = parse(json!({
+        "version": 1, "name": "t", "root": { "wait": { "duration": "1m30s" } }
+    }));
+    let InstructionKind::Wait(Wait::Duration(WaitDuration::Literal(duration))) = &doc.root.kind
+    else {
+        panic!("root is {:?}", doc.root.kind);
+    };
+    assert_eq!(*duration, std::time::Duration::from_secs(90));
+}
+
+#[test]
+fn test_wait_duration_keeps_an_expr_wrapper_for_the_engine() {
+    let doc = parse(json!({
+        "version": 1, "name": "t",
+        "root": { "wait": { "duration": { "$expr": "params.pause" } } }
+    }));
+    let InstructionKind::Wait(Wait::Duration(WaitDuration::Expr(expr))) = &doc.root.kind else {
+        panic!("root is {:?}", doc.root.kind);
+    };
+    assert_eq!(expr.source(), "params.pause");
+}
+
+#[test]
 fn test_log_level_defaults_to_debug() {
     let doc = parse(json!({
         "version": 1, "name": "t", "root": { "log": { "message": "x" } }
