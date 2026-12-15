@@ -391,7 +391,8 @@ code.
 | `serde` | round-trip of public types over MCP |
 
 `tzf-rs` ships an ODbL-licensed polygon dataset. Building the finder
-takes the process to ≈46 MiB peak RSS (release build, x86_64 Linux) —
+takes a process that does nothing else to ≈26 MiB peak RSS (release
+build, x86_64 Linux) —
 a whole-process figure, not the dataset's own allocation; see
 [`docs/services/rp.md`](../services/rp.md#site-configuration) for
 the deployment-posture rationale. The crate itself is MIT-licensed.

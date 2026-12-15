@@ -7657,8 +7657,9 @@ database that has it — jiff chooses its database once per process. On
 Linux that is the `tzdata` package; on Windows, an rp build whose
 embedded `jiff-tzdb` has it.
 
-Building `tzf-rs`'s finder over its default polygon dataset takes the
-process to ≈46 MiB peak RSS (release build, x86_64 Linux). That is a
+Building `tzf-rs`'s finder over its default polygon dataset takes a
+process that does nothing else to ≈26 MiB peak RSS (release build,
+x86_64 Linux). That is a
 whole-process figure rather than the dataset's own allocation, so size
 deployments against it directly. The dataset is ODbL-licensed; both
 the footprint and the licence are acceptable in this service's
