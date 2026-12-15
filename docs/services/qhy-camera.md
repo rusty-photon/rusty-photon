@@ -317,6 +317,16 @@ drain deadline for an `AbortExposure` that cancelled nothing. Because the
 channel is per capture rather than per device, no exposure can clear another's
 cancel, and an abort signals the capture it was issued against and no other.
 
+**A claim says whose it is.** Each claim records its owner — an exposure and
+its length, an abort, a disconnect, a connect or a readout-mode change — and
+when it took the device, which is what a busy refusal reports (E2). Taking it
+is logged at `debug!` in the span of the Alpaca request that asked, which names
+the request's path, its device number among them, and the client's
+`ClientID`: the sections that own the device run in that span
+(`QhyCameraDevice::detached`), and so does the capture task. A refusal at the
+default `info` level says what holds the camera and since when; at `debug`, the
+claim's own line says which client took it.
+
 `cancel_exposure` (abort/disconnect) bumps a generation and signals that claim
 but does **not** release it — the capture task takes it back only after its SDK
 calls have fully drained, so a new exposure cannot start and race them, and
@@ -1178,7 +1188,8 @@ Values are grounded in the `qhyccd-rs`-backed implementation.
   reach the camera between them, because every one of those owns the device
   first. A claim found already held — a capture from the session before still
   inside the SDK, or an abort's cancel finishing on the closed handle — refuses
-  the connect with `INVALID_OPERATION`, rather than running `InitQHYCCD` under a
+  the connect with `INVALID_OPERATION`, naming the owner (E2), rather than
+  running `InitQHYCCD` under a
   live readout or letting that cancel land on the reopened handle. Refused
   there, the connect has changed nothing: no session begun, no cache cleared,
   and a retry goes through once the owner lets go. The claim is released when
@@ -2134,7 +2145,8 @@ replaces with the declaration.
   `SetQHYCCDResolution(whole chip)`. It is this driver's one **geometry
   write**: it takes the same in-flight claim a capture does, holds it across
   the SDK writes *and* the cache commit that describes them, and returns
-  `INVALID_OPERATION` while a capture or an abort's cancel owns the device.
+  `INVALID_OPERATION`, naming the owner (E2), while a capture or an abort's
+  cancel owns the device.
   Without it the switch can reach a camera that is integrating or is inside
   the uninterruptible `GetQHYCCDSingleFrame` readout the abort path exists to
   keep clear, and can replace the geometry cache under an exposure that has
@@ -2321,6 +2333,12 @@ replaces with the declaration.
 - **E2.** `StartExposure` while exposing returns `INVALID_OPERATION` — and
   while anything else owns the device: a connect's handshake (C6), a
   readout-mode change (B4), an abort's SDK cancel (E7) or a disconnect (C3).
+  The refusal names the owner and how long it has held the device —
+  `the device is busy: an exposure of 30.0 s has held it for 1.9 s` — so a
+  client, and the log line of the refusal, can tell its own exposure from
+  another client's, or from a connect or a mode change. A readout-mode change
+  refused as busy (B4) and a connect refused under another owner (C6) name the
+  owner on the same terms.
 - **E3.** `StartExposure` `Duration` outside `[ExposureMin, ExposureMax]` returns
   `INVALID_VALUE`. The range is read in the section that claims the device,
   under the lock a readout-mode change publishes under, so it is the range of
