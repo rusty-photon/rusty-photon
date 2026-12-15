@@ -32,6 +32,7 @@ use crate::planner::goal_wire::GoalWire;
 
 use super::super::handler::McpHandler;
 use super::super::{tool_error, tool_success};
+use jiff::Timestamp;
 
 /// Coordinates are the same object when within 10′ of each other
 /// (rp-targets.md § Slug allocation). A flat, `cos(dec)`-weighted
@@ -389,7 +390,7 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = format!("{:.3}", Timestamp::now());
         let target = Target {
             slug: final_slug,
             display_name,
@@ -597,7 +598,7 @@ impl McpHandler {
                 target.grading = Some(g.into());
             }
         }
-        target.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        target.updated_at = format!("{:.3}", Timestamp::now());
         target.updated_by = OPERATOR_WRITER.to_string();
         if let Err(e) = store.upsert_target(target.clone()).await {
             return Ok(tool_error!("target store error: {}", e));
@@ -649,7 +650,7 @@ impl McpHandler {
             Err(errors) => return Ok(tool_error!("{}", render_first(&errors))),
         };
         let stamp = WriteStamp {
-            updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            updated_at: format!("{:.3}", Timestamp::now()),
             updated_by: OPERATOR_WRITER.to_string(),
         };
         if let Err(e) = store.set_goals(&slug, goals, stamp).await {
@@ -703,7 +704,7 @@ impl McpHandler {
             Ok(v) => v,
             Err(e) => return Ok(tool_error!("target store error: {}", e)),
         };
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = format!("{:.3}", Timestamp::now());
 
         // Identity: proximity-only dedup — the nearest stored row within
         // dedup_arcsec, whatever its name. The catalog_ref-match branch of

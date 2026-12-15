@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use ascom_alpaca::api::camera::{CameraState, ImageArray};
 use ascom_alpaca::api::{Camera, Focuser};
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::SignedDuration;
+use jiff::Timestamp;
 use rp_fits::writer::Keyword;
 use tokio::sync::OwnedRwLockReadGuard;
 use tokio::time::Instant;
@@ -446,9 +447,9 @@ const EXPOSURE_START_SLACK_SECS: i64 = 2;
 /// back.
 #[derive(Clone, Copy, Debug)]
 struct ExposureWindow {
-    requested: DateTime<Utc>,
-    start_returned: DateTime<Utc>,
-    ready: DateTime<Utc>,
+    requested: Timestamp,
+    start_returned: Timestamp,
+    ready: Timestamp,
 }
 
 impl ExposureWindow {
@@ -458,10 +459,10 @@ impl ExposureWindow {
     /// a hair early cannot empty the window. A driver that flushes its
     /// sensor or locks its mirror up after `StartExposure` returns begins
     /// later than that return, and is still inside this bound.
-    fn latest_start(self, exposure: Duration) -> DateTime<Utc> {
-        TimeDelta::from_std(exposure)
+    fn latest_start(self, exposure: Duration) -> Timestamp {
+        SignedDuration::try_from(exposure)
             .ok()
-            .and_then(|exposure| self.ready.checked_sub_signed(exposure))
+            .and_then(|exposure| self.ready.checked_sub(exposure).ok())
             .unwrap_or(self.ready)
             .max(self.requested)
     }
@@ -470,7 +471,7 @@ impl ExposureWindow {
     /// returned for the usual asynchronous driver, and
     /// [`Self::latest_start`] for one whose `StartExposure` blocks
     /// through the exposure — never the end of the exposure.
-    fn fallback_start(self, exposure: Duration) -> DateTime<Utc> {
+    fn fallback_start(self, exposure: Duration) -> Timestamp {
         self.latest_start(exposure).min(self.start_returned)
     }
 }
@@ -484,18 +485,18 @@ impl ExposureWindow {
 /// exposure or at readout. Else
 /// [`ExposureWindow::fallback_start`].
 fn exposure_start(
-    driver: Option<DateTime<Utc>>,
+    driver: Option<Timestamp>,
     window: ExposureWindow,
     exposure: Duration,
-) -> DateTime<Utc> {
-    let slack = TimeDelta::seconds(EXPOSURE_START_SLACK_SECS);
+) -> Timestamp {
+    let slack = SignedDuration::from_secs(EXPOSURE_START_SLACK_SECS);
     let earliest = window
         .requested
-        .checked_sub_signed(slack)
+        .checked_sub(slack)
         .unwrap_or(window.requested);
     let latest_start = window.latest_start(exposure);
     let latest = latest_start
-        .checked_add_signed(slack)
+        .checked_add(slack)
         .unwrap_or(latest_start)
         .min(window.ready);
     match driver {
@@ -767,8 +768,8 @@ impl SensorReading {
 /// What `capture_conditions` reads once the frame is ready, while the
 /// capture still holds the camera.
 struct CaptureConditions {
-    captured_at: DateTime<Utc>,
-    exposure_started_at: DateTime<Utc>,
+    captured_at: Timestamp,
+    exposure_started_at: Timestamp,
     cooler_setpoint_c: Option<i32>,
     sensor_temperature: SensorReading,
     cooler_power_pct: Option<f64>,
@@ -991,7 +992,7 @@ async fn halt_focuser(foc: &dyn Focuser, focuser_id: &str, why: &str) {
 struct UnsettledMove {
     focuser_id: String,
     operation_id: String,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
     error: String,
     ceiling: Instant,
 }
@@ -1275,7 +1276,7 @@ struct TemplateRenderCtx<'a> {
     /// which is also what the document records — so the `{binning}`
     /// token and the sidecar can never disagree.
     binning: Binning,
-    captured_at: chrono::DateTime<chrono::Utc>,
+    captured_at: Timestamp,
     sensor_temperature: SensorReading,
     /// The capture's one filter-wheel read — the same value the
     /// document's `filter` field records.
@@ -1356,7 +1357,7 @@ const fn exposure_light(frame_type: Option<FrameType>) -> bool {
 /// the frame.
 struct ExposureOperation {
     id: String,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
     camera_id: String,
     frame_type: Option<FrameType>,
 }
@@ -2737,7 +2738,7 @@ impl McpHandler {
 
         let exposure = ExposureOperation {
             id: Uuid::new_v4().to_string(),
-            started_at: chrono::Utc::now(),
+            started_at: Timestamp::now(),
             camera_id: camera_id.to_owned(),
             frame_type: req.frame_type,
         };
@@ -2755,7 +2756,7 @@ impl McpHandler {
             // rp's own reading of the exposure start — what bounds, and
             // stands in for, the driver's `LastExposureStartTime` (rp.md
             // § Core Fields, `exposure_started_at`).
-            let start_returned_at = chrono::Utc::now();
+            let start_returned_at = Timestamp::now();
 
             let exposure_start = Instant::now();
 
@@ -2779,7 +2780,7 @@ impl McpHandler {
             let window = ExposureWindow {
                 requested: exposure.started_at,
                 start_returned: start_returned_at,
-                ready: chrono::Utc::now(),
+                ready: Timestamp::now(),
             };
 
             // The exposure is done: a cancel no longer stops anything
@@ -2937,7 +2938,7 @@ impl McpHandler {
         let readout_mode_name = frame.conditions.readout_mode_name.clone();
         let doc = ExposureDocument {
             id: frame.document_id.clone(),
-            captured_at: frame.conditions.captured_at.to_rfc3339(),
+            captured_at: crate::rfc3339::utc(frame.conditions.captured_at),
             exposure_started_at: Some(fits_header::document_timestamp(
                 frame.conditions.exposure_started_at,
             )),
@@ -3242,7 +3243,7 @@ impl McpHandler {
             camera_id,
             "LastExposureStartTime unavailable; recording rp's own exposure start",
         )
-        .map(DateTime::from);
+        .and_then(|at| Timestamp::try_from(at).ok());
         CaptureConditions {
             captured_at: window.ready,
             exposure_started_at: exposure_start(driver_start, window, exposure),
@@ -4045,7 +4046,7 @@ impl McpHandler {
             .device_hold(("focuser", focuser_id), slot, lease_id, cancel)
             .await?;
         let operation_id = Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
 
         // Plan the legs and size the deadline from the move's actual
         // workload. If the focuser can't be resolved or the pre-move
@@ -4431,7 +4432,7 @@ impl McpHandler {
         };
 
         let operation_id = Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
 
         // Size the deadline from the slew's actual workload. If the mount
         // can't be resolved or the pre-slew pointing read fails, fall back
@@ -4639,7 +4640,7 @@ impl McpHandler {
         cancel: &Cancel,
     ) -> std::result::Result<(), String> {
         let operation_id = Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
 
         // Size the deadline from the worst-case traverse at the configured
         // slew rate. With no mount configured, fall back to a fixed
@@ -4755,7 +4756,7 @@ impl McpHandler {
         dec_deg: f64,
     ) -> std::result::Result<(), String> {
         let operation_id = Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         let result = self.do_sync_mount_inner(ra_hours, dec_deg).await;
         match &result {
             Ok(()) => self.event_bus.emit_operation(EventEnvelope::complete(
@@ -4813,7 +4814,7 @@ impl McpHandler {
         input: DoPlateSolveInput<'_>,
     ) -> Result<DoPlateSolveOutput, SolveFailure> {
         let operation_id = Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         self.event_bus.emit_operation(EventEnvelope::started(
             "plate_solve",
             &operation_id,
@@ -5245,10 +5246,8 @@ pub(crate) async fn poll_slewing_until_idle(
 mod tests {
     use super::*;
 
-    fn at(rfc3339: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(rfc3339)
-            .unwrap()
-            .with_timezone(&Utc)
+    fn at(rfc3339: &str) -> Timestamp {
+        rfc3339.parse().unwrap()
     }
 
     #[test]
@@ -5278,7 +5277,7 @@ mod tests {
         }
     }
 
-    fn start_with(driver: Option<&str>) -> DateTime<Utc> {
+    fn start_with(driver: Option<&str>) -> Timestamp {
         exposure_start(
             driver.map(at),
             window(REQUESTED, START_RETURNED, READY),

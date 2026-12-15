@@ -10,7 +10,7 @@
 //! the target is therefore the plain (azimuth 0/180, altitude
 //! |latitude|) point with no refraction term of its own.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rp_ephemeris::{AltAz, Ephemeris, ErfarsEphemeris, IcrsCoord, RefractionConditions, Site};
 
 use crate::config::{RefractionConfig, SiteConfig};
@@ -60,7 +60,7 @@ impl EphemerisCtx {
 
     /// Local sidereal time in hours [0, 24).
     #[must_use]
-    pub fn lst_hours(&self, time: DateTime<Utc>) -> f64 {
+    pub fn lst_hours(&self, time: Timestamp) -> f64 {
         self.eph.sidereal_time(&self.site, time).lst_hours
     }
 
@@ -100,7 +100,7 @@ impl EphemerisCtx {
     /// Returns [`PolarAlignError::Ephemeris`] if ERFA refuses the
     /// transform: a `time` it cannot represent, or inputs outside its
     /// valid range.
-    pub fn observed_of(&self, icrs: Vec3, time: DateTime<Utc>) -> Result<AltAz> {
+    pub fn observed_of(&self, icrs: Vec3, time: Timestamp) -> Result<AltAz> {
         let (ra_deg, dec_deg) = radec_from_unit(icrs);
         self.eph
             .alt_az_with_conditions(
@@ -124,7 +124,7 @@ impl EphemerisCtx {
     /// Returns [`PolarAlignError::Ephemeris`] if ERFA refuses the
     /// transform: a `time` it cannot represent, or inputs outside its
     /// valid range.
-    pub fn axis_target_icrs(&self, time: DateTime<Utc>) -> Result<Vec3> {
+    pub fn axis_target_icrs(&self, time: Timestamp) -> Result<Vec3> {
         let target = self
             .eph
             .icrs_from_alt_az(&self.site, self.pole_target_alt_az(), time, self.refraction)
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn test_axis_target_round_trips_to_the_pole_target() {
         let ctx = unrefracted_ctx(48.1);
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 8, 1, 8, 0, 0).unwrap();
+        let t = "2026-08-01T08:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let target_icrs = ctx.axis_target_icrs(t).unwrap();
         let observed = ctx.observed_of(target_icrs, t).unwrap();
         let pole = ctx.pole_target_alt_az();
@@ -189,8 +189,8 @@ mod tests {
     #[test]
     fn test_lst_advances_with_time() {
         let ctx = unrefracted_ctx(48.1);
-        let t0 = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 8, 1, 6, 0, 0).unwrap();
-        let t1 = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 8, 1, 7, 0, 0).unwrap();
+        let t0 = "2026-08-01T06:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let t1 = "2026-08-01T07:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let advance = (ctx.lst_hours(t1) - ctx.lst_hours(t0)).rem_euclid(24.0);
         // One solar hour ≈ 1.0027 sidereal hours.
         assert!(

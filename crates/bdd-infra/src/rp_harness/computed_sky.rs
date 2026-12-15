@@ -28,7 +28,7 @@
 //! itself uses, so the scenario's math and the planner's math cannot
 //! disagree on model details (refraction, sidereal time).
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 
 /// A site + instant computed so the Sun is where the scenario needs it
@@ -37,7 +37,7 @@ use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 #[derive(Debug)]
 pub struct ComputedSky {
     site: Site,
-    now: DateTime<Utc>,
+    now: Timestamp,
     eph: ErfarsEphemeris,
 }
 
@@ -52,8 +52,8 @@ impl ComputedSky {
     /// Alpaca/ASCOM's ±180 convention. Latitude 0 puts the Sun's lower
     /// culmination at −90° + |δ☉| — never brighter than −66°.
     #[must_use]
-    pub fn night_at(now: jiff::Timestamp) -> Self {
-        Self::at_solar_offset(chrono_of(now), 180.0)
+    pub fn night_at(now: Timestamp) -> Self {
+        Self::at_solar_offset(now, 180.0)
     }
 
     /// Compute an equatorial site 45° west of the sub-solar longitude
@@ -65,13 +65,13 @@ impl ComputedSky {
     /// planner's dawn-side trend check reads it as "the night is
     /// over" at any moment of any date.
     #[must_use]
-    pub fn morning_at(now: jiff::Timestamp) -> Self {
-        Self::at_solar_offset(chrono_of(now), -45.0)
+    pub fn morning_at(now: Timestamp) -> Self {
+        Self::at_solar_offset(now, -45.0)
     }
 
     /// The equatorial site whose longitude sits `offset_degrees` east
     /// of the sub-solar longitude at `now`.
-    fn at_solar_offset(now: DateTime<Utc>, offset_degrees: f64) -> Self {
+    fn at_solar_offset(now: Timestamp, offset_degrees: f64) -> Self {
         let eph = ErfarsEphemeris::new();
         // Greenwich reference site: LST at longitude 0 is GMST.
         let greenwich = Site::new(0.0, 0.0).expect("the Greenwich reference site is valid");
@@ -112,14 +112,14 @@ impl ComputedSky {
     ///
     /// # Panics
     ///
-    /// Panics if `seconds` pushes the moment outside chrono's
+    /// Panics if `seconds` pushes the moment outside jiff's
     /// representable range.
     #[must_use]
     pub fn sun_altitude_degrees_in(&self, seconds: i64) -> f64 {
         let at = self
             .now
-            .checked_add_signed(chrono::Duration::seconds(seconds))
-            .expect("test-scale offset stays within the chrono range");
+            .checked_add(SignedDuration::from_secs(seconds))
+            .expect("test-scale offset stays within jiff's range");
         self.eph
             .sun_position(&self.site, at)
             .alt_az
@@ -147,7 +147,7 @@ impl ComputedSky {
     ///
     /// # Panics
     ///
-    /// Panics if `seconds` pushes the moment outside chrono's
+    /// Panics if `seconds` pushes the moment outside jiff's
     /// representable range, or if the ephemeris rejects the resulting
     /// time — which it does not for test-scale offsets from a valid
     /// `now`.
@@ -155,20 +155,13 @@ impl ComputedSky {
     pub fn altitude_degrees_in(&self, target: IcrsCoord, seconds: i64) -> f64 {
         let at = self
             .now
-            .checked_add_signed(chrono::Duration::seconds(seconds))
-            .expect("test-scale offset stays within the chrono range");
+            .checked_add(SignedDuration::from_secs(seconds))
+            .expect("test-scale offset stays within jiff's range");
         self.eph
             .alt_az(&self.site, target, at)
             .expect("alt/az is defined away from degenerate sites")
             .altitude_degrees
     }
-}
-
-/// `now` as the chrono instant `rp-ephemeris` takes.
-fn chrono_of(now: jiff::Timestamp) -> DateTime<Utc> {
-    i64::try_from(now.as_nanosecond())
-        .map(DateTime::from_timestamp_nanos)
-        .expect("a test's instant lies within chrono's nanosecond range")
 }
 
 #[cfg(test)]
@@ -177,7 +170,7 @@ fn chrono_of(now: jiff::Timestamp) -> DateTime<Utc> {
 mod tests {
     use super::*;
 
-    fn moments() -> Vec<jiff::Timestamp> {
+    fn moments() -> Vec<Timestamp> {
         // Solstices, equinox, and odd hours across the day — the
         // computed sites must hold their guarantee at all of them.
         vec![

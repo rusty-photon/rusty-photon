@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -314,8 +314,8 @@ struct LeaseState {
     /// The grant, the end of the last call under the lease, or its last
     /// renewal: what the idle window counts from.
     last_activity: Instant,
-    granted_at: Option<DateTime<Utc>>,
-    last_call_at: Option<DateTime<Utc>>,
+    granted_at: Option<Timestamp>,
+    last_call_at: Option<Timestamp>,
     slots: Vec<SlotGuard>,
     /// Set once the lease has given everything back.
     given_back: bool,
@@ -424,7 +424,7 @@ impl Lease {
         }
         state.phase = Phase::Granted;
         state.last_activity = Instant::now();
-        state.granted_at = Some(Utc::now());
+        state.granted_at = Some(Timestamp::now());
         drop(state);
         self.changed.notify_one();
         debug!(handle = %self.handle, holder = %self.holder, trains = ?self.plan.train_ids, "train lease granted");
@@ -542,7 +542,7 @@ impl Lease {
         let mut state = self.state();
         state.calls = state.calls.saturating_sub(1);
         state.last_activity = Instant::now();
-        state.last_call_at = Some(Utc::now());
+        state.last_call_at = Some(Timestamp::now());
         drop(state);
         self.changed.notify_one();
     }
@@ -583,9 +583,9 @@ pub struct LeaseListing {
     pub mount: bool,
     pub holder: String,
     /// `None` while its acquire waits.
-    pub granted_at: Option<DateTime<Utc>>,
+    pub granted_at: Option<Timestamp>,
     /// `None` until a call under it has ended.
-    pub last_call_at: Option<DateTime<Utc>>,
+    pub last_call_at: Option<Timestamp>,
     pub in_flight: bool,
 }
 

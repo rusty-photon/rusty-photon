@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use rp_auth::config::ClientAuthConfig;
 use serde::Serialize;
 use serde_json::Value;
@@ -166,7 +166,7 @@ impl EventEnvelope {
     pub fn started(
         operation: &str,
         operation_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         payload: Value,
     ) -> Self {
         Self {
@@ -175,7 +175,7 @@ impl EventEnvelope {
             operation_id: Some(operation_id.to_string()),
             event: format!("{operation}_started"),
             timestamp: String::new(),
-            started_at: Some(started_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            started_at: Some(format!("{started_at:.3}")),
             ended_at: None,
             elapsed_ms: None,
             predicted_duration_ms: None,
@@ -202,7 +202,7 @@ impl EventEnvelope {
     pub fn complete(
         operation: &str,
         operation_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         payload: Value,
     ) -> Self {
         Self::ended(operation, "complete", operation_id, started_at, payload)
@@ -217,7 +217,7 @@ impl EventEnvelope {
     pub fn settled(
         operation: &str,
         operation_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         payload: Value,
     ) -> Self {
         Self::ended(operation, "settled", operation_id, started_at, payload)
@@ -226,12 +226,7 @@ impl EventEnvelope {
     /// Build a `*_failed` envelope. The error message is carried as
     /// `{"error": <message>}` in the payload.
     #[must_use]
-    pub fn failed(
-        operation: &str,
-        operation_id: &str,
-        started_at: DateTime<Utc>,
-        error: &str,
-    ) -> Self {
+    pub fn failed(operation: &str, operation_id: &str, started_at: Timestamp, error: &str) -> Self {
         Self::ended(
             operation,
             "failed",
@@ -247,7 +242,7 @@ impl EventEnvelope {
     pub fn failed_with(
         operation: &str,
         operation_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         payload: Value,
     ) -> Self {
         Self::ended(operation, "failed", operation_id, started_at, payload)
@@ -257,23 +252,20 @@ impl EventEnvelope {
         operation: &str,
         suffix: &str,
         operation_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         payload: Value,
     ) -> Self {
-        let ended_at = Utc::now();
-        let elapsed_ms = ended_at
-            .signed_duration_since(started_at)
-            .num_milliseconds()
-            .max(0)
-            .cast_unsigned();
+        let ended_at = Timestamp::now();
+        let elapsed_ms = u64::try_from(ended_at.duration_since(started_at).as_millis().max(0))
+            .unwrap_or(u64::MAX);
         Self {
             event_id: String::new(),
             event_seq: 0,
             operation_id: Some(operation_id.to_string()),
             event: format!("{operation}_{suffix}"),
             timestamp: String::new(),
-            started_at: Some(started_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            ended_at: Some(ended_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            started_at: Some(format!("{started_at:.3}")),
+            ended_at: Some(format!("{ended_at:.3}")),
             elapsed_ms: Some(elapsed_ms),
             predicted_duration_ms: None,
             max_duration_ms: None,
@@ -458,7 +450,7 @@ impl EventBus {
     )]
     fn dispatch(&self, mut envelope: EventEnvelope) {
         envelope.event_id = Uuid::new_v4().to_string();
-        envelope.timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        envelope.timestamp = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
 
         // Seq assignment, the history append, and the broadcast send happen
         // under one lock so that (a) history stays in event_seq order even
@@ -599,7 +591,7 @@ mod tests {
         let bus = bus();
         let mut rx = bus.subscribe();
         let operation_id = "op-123";
-        let started_at = Utc::now();
+        let started_at = Timestamp::now();
 
         bus.emit_operation(EventEnvelope::started(
             "slew",
@@ -641,7 +633,7 @@ mod tests {
     async fn settled_is_a_complete_shaped_terminator_with_the_settled_suffix() {
         let bus = bus();
         let mut rx = bus.subscribe();
-        let started_at = Utc::now();
+        let started_at = Timestamp::now();
 
         bus.emit_operation(EventEnvelope::settled(
             "guide",
@@ -663,7 +655,7 @@ mod tests {
     async fn failed_carries_error_payload() {
         let bus = bus();
         let mut rx = bus.subscribe();
-        let started_at = Utc::now();
+        let started_at = Timestamp::now();
 
         bus.emit_operation(EventEnvelope::failed(
             "park",

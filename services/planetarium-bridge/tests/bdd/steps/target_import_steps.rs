@@ -83,7 +83,8 @@ async fn import_source(world: &mut BridgeWorld, kind: String) {
     let received_at = source["received_at"]
         .as_str()
         .expect("source.received_at missing");
-    chrono::DateTime::parse_from_rfc3339(received_at)
+    received_at
+        .parse::<jiff::Timestamp>()
         .unwrap_or_else(|e| panic!("source.received_at {received_at:?} is not RFC 3339: {e}"));
 }
 

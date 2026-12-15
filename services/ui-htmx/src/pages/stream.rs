@@ -580,7 +580,7 @@ fn safety_chip(payload: &Value) -> Markup {
 
 /// `HH:MM:SS` from a `%Y-%m-%dT%H:%M:%SZ` timestamp by string slicing (chars
 /// 11..19), falling back to the raw string when it doesn't fit that shape. No
-/// chrono dependency — the stamp is display-only.
+/// date-time crate — the stamp is display-only.
 fn short_time(timestamp: &str) -> &str {
     timestamp.get(11..19).unwrap_or(timestamp)
 }

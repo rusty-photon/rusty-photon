@@ -13,6 +13,7 @@ use super::super::inflight::Cancel;
 use super::super::progress::{ProgressEmitter, ProgressSink};
 use super::super::{tool_error, tool_success};
 use crate::train_lease::Reach;
+use jiff::Timestamp;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SlewParams {
@@ -369,7 +370,7 @@ impl McpHandler {
         // possibly multi-step Action), so the triple is emitted here. A
         // resolve failure above emits nothing, matching the other tools.
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         self.event_bus
             .emit_operation(crate::events::EventEnvelope::started(
                 "unpark",
@@ -527,7 +528,7 @@ impl McpHandler {
             cancel.cancel(super::super::inflight::CancelReason::Safety);
         }
         let flip_ctx = self.flip_context();
-        let acknowledged_at = chrono::Utc::now();
+        let acknowledged_at = Timestamp::now();
         let flip_operation_id = operation_id.clone();
         debug!(%operation_id, "meridian flip acknowledged; flipping the mount");
         tokio::spawn(async move {

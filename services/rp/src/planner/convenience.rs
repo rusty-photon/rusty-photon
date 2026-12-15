@@ -15,7 +15,7 @@
 //! definition of a target's progress rather than two shapes that could
 //! drift.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, SideOfPier, Site};
 use serde::Serialize;
 use serde_json::Value;
@@ -49,7 +49,7 @@ pub fn target_status_view(
     site: &Site,
     target: IcrsCoord,
     target_name: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
     min_altitude_degrees: f64,
     progress: Value,
 ) -> Result<Value, String> {
@@ -67,12 +67,12 @@ pub fn target_status_view(
     // actually wants is "the next set, possibly from yesterday's
     // visibility window". Try today; if its set is in the past or
     // missing, look at the previous UTC date too.
-    let today = now.date_naive();
-    let yesterday = today.pred_opt();
+    let today = jiff::tz::Offset::UTC.to_datetime(now).date();
+    let yesterday = today.yesterday().ok();
     let pick_set = |rs: Option<rp_ephemeris::RiseSet>| {
         rs.and_then(|r| {
             if r.set_utc > now {
-                Some(r.set_utc.signed_duration_since(now).num_seconds())
+                Some(r.set_utc.duration_since(now).as_secs())
             } else {
                 None
             }
@@ -119,7 +119,7 @@ pub fn meridian_status_view(
     site: &Site,
     mount_ra_hours: f64,
     mount_dec_degrees: f64,
-    now: DateTime<Utc>,
+    now: Timestamp,
     pier_side: SideOfPier,
     flip: Option<&crate::meridian_flip::FlipStatus>,
 ) -> Value {
@@ -130,13 +130,11 @@ pub fn meridian_status_view(
     };
     let dur = eph.meridian_flip(site, target, now, pier_side);
     let ack_by = match flip.map(|status| &status.state) {
-        Some(crate::meridian_flip::FlipState::Due { ack_by, .. }) => {
-            Some(ack_by.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        }
+        Some(crate::meridian_flip::FlipState::Due { ack_by, .. }) => Some(format!("{ack_by:.0}")),
         _ => None,
     };
     let view = MeridianStatusView {
-        time_to_flip_seconds: dur.map(|d| d.num_seconds()),
+        time_to_flip_seconds: dur.map(|d| d.as_secs()),
         side_of_pier: pier_side,
         mount_ra_hours,
         mount_dec_degrees,
@@ -162,7 +160,7 @@ mod tests {
             ra_hours: 2.530_194_4,
             dec_degrees: 89.264_111_1,
         };
-        let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
+        let now = crate::test_time::utc(2026, 11, 1, 6, 0, 0);
         let v = target_status_view(&site(), polaris, "Polaris", now, 20.0, Value::Null).unwrap();
         assert_eq!(v["target_name"], "Polaris");
         assert!(v["altitude_degrees"].as_f64().is_some());
@@ -178,7 +176,7 @@ mod tests {
 
     #[test]
     fn meridian_status_view_includes_side_of_pier() {
-        let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
+        let now = crate::test_time::utc(2026, 11, 1, 6, 0, 0);
         let v = meridian_status_view(&site(), 12.0, 0.0, now, SideOfPier::East, None);
         assert_eq!(v["side_of_pier"], "east");
         assert!(v["time_to_flip_seconds"].as_i64().is_some());
@@ -189,8 +187,8 @@ mod tests {
 
     #[test]
     fn meridian_status_view_reports_a_due_flip_and_its_deadline() {
-        let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
-        let ack_by = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 15, 0).unwrap();
+        let now = crate::test_time::utc(2026, 11, 1, 6, 0, 0);
+        let ack_by = crate::test_time::utc(2026, 11, 1, 6, 15, 0);
         let due = crate::meridian_flip::FlipStatus {
             state: crate::meridian_flip::FlipState::Due {
                 side: crate::meridian_flip::Side::West,
@@ -205,7 +203,7 @@ mod tests {
 
     #[test]
     fn meridian_status_view_names_the_state_and_the_last_flip_without_a_deadline_when_not_due() {
-        let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
+        let now = crate::test_time::utc(2026, 11, 1, 6, 0, 0);
         let idle = crate::meridian_flip::FlipStatus {
             state: crate::meridian_flip::FlipState::Idle,
             last_flip: Some(crate::meridian_flip::LastFlip {

@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ascom_alpaca::api::cover_calibrator::CoverStatus;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -52,7 +52,7 @@ pub struct SafetyStatus {
 
 struct StatusInner {
     /// When `overall` last changed (process start until it does).
-    since: DateTime<Utc>,
+    since: Timestamp,
     monitors: BTreeMap<String, MonitorReading>,
 }
 
@@ -61,14 +61,14 @@ struct MonitorReading {
     safe: bool,
     /// When this monitor's reading last changed (its first poll until
     /// it does).
-    since: DateTime<Utc>,
+    since: Timestamp,
 }
 
 /// A point-in-time copy of [`SafetyStatus`], for `get_safety_status`.
 #[derive(Clone, Debug)]
 pub struct SafetySnapshot {
     pub overall: bool,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
     /// Every polled monitor, in id order.
     pub monitors: Vec<MonitorSnapshot>,
 }
@@ -78,7 +78,7 @@ pub struct SafetySnapshot {
 pub struct MonitorSnapshot {
     pub id: String,
     pub safe: bool,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 impl Default for SafetyStatus {
@@ -88,7 +88,7 @@ impl Default for SafetyStatus {
         Self {
             overall: AtomicBool::new(true),
             inner: Mutex::new(StatusInner {
-                since: Utc::now(),
+                since: Timestamp::now(),
                 monitors: BTreeMap::new(),
             }),
         }
@@ -117,14 +117,14 @@ impl SafetyStatus {
             Some(reading) if reading.safe == safe => {}
             Some(reading) => {
                 reading.safe = safe;
-                reading.since = Utc::now();
+                reading.since = Timestamp::now();
             }
             None => {
                 inner.monitors.insert(
                     id.to_owned(),
                     MonitorReading {
                         safe,
-                        since: Utc::now(),
+                        since: Timestamp::now(),
                     },
                 );
             }
@@ -136,7 +136,7 @@ impl SafetyStatus {
     pub fn set_overall(&self, safe: bool) {
         let mut inner = self.lock();
         if self.overall.swap(safe, Ordering::SeqCst) != safe {
-            inner.since = Utc::now();
+            inner.since = Timestamp::now();
         }
     }
 

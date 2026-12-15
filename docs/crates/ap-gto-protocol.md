@@ -82,7 +82,7 @@ Out of scope, each the service's or another crate's:
 
 No `serde`: the service's configuration holds the site in ASCOM's
 conventions and converts to the wire at initialization, so nothing here
-is deserialized. No `chrono` or `time`: the service passes civil date
+is deserialized. No `jiff` or `time`: the service passes civil date
 and time fields in, and the crate checks their ranges. No `tokio`, no
 `ascom-alpaca`, no first-party crate.
 

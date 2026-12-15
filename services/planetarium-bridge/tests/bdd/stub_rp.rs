@@ -78,7 +78,7 @@ impl ServerHandler for StubHandler {
 #[derive(Debug)]
 pub struct StubRp {
     port: u16,
-    started_at: chrono::DateTime<chrono::Utc>,
+    started_at: jiff::Timestamp,
     calls: Arc<Mutex<Vec<RecordedCall>>>,
     reject: Arc<AtomicBool>,
     shutdown: Option<oneshot::Sender<()>>,
@@ -123,7 +123,7 @@ impl StubRp {
 
         Self {
             port,
-            started_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
             calls,
             reject,
             shutdown: Some(shutdown_tx),
@@ -141,7 +141,7 @@ impl StubRp {
 
     /// When this stub instance came up — replay-provenance assertions compare
     /// spooled `received_at` stamps against it.
-    pub const fn started_at(&self) -> chrono::DateTime<chrono::Utc> {
+    pub const fn started_at(&self) -> jiff::Timestamp {
         self.started_at
     }
 

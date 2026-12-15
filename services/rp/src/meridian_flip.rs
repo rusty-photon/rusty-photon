@@ -20,7 +20,7 @@ use std::time::Duration;
 use ascom_alpaca::api::telescope::PierSide;
 use ascom_alpaca::api::Telescope;
 use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -31,6 +31,7 @@ use crate::events::{EventBus, EventEnvelope};
 use crate::mcp::inflight::Cancel;
 use crate::mcp::internals::{poll_slewing_until_idle, PollIdleError};
 use crate::motion_gate::MotionGate;
+use jiff::SignedDuration;
 
 /// How long one read of the mount has to answer.
 const READ_BOUND: Duration = Duration::from_secs(5);
@@ -236,7 +237,7 @@ pub enum Pass {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlipState {
     Idle,
-    Due { side: Side, ack_by: DateTime<Utc> },
+    Due { side: Side, ack_by: Timestamp },
     Flipping,
     Overdue,
     Failed,
@@ -269,11 +270,11 @@ pub enum Notice {
     /// Emit `meridian_flip_due`; `first` on the pass that found it due.
     Due {
         side: Side,
-        ack_by: DateTime<Utc>,
+        ack_by: Timestamp,
         first: bool,
     },
     /// Emit `meridian_flip_overdue`.
-    Overdue { side: Side, ack_by: DateTime<Utc> },
+    Overdue { side: Side, ack_by: Timestamp },
     /// The flip is no longer needed; the state was `from`.
     Cleared { from: &'static str },
 }
@@ -286,7 +287,7 @@ pub enum Notice {
 #[derive(Debug)]
 pub struct Core {
     state: FlipState,
-    ack_timeout: chrono::Duration,
+    ack_timeout: SignedDuration,
     generation: u64,
     last_flip: Option<LastFlip>,
 }
@@ -322,7 +323,7 @@ impl Core {
     pub fn new(ack_timeout: Duration) -> Self {
         Self {
             state: FlipState::Idle,
-            ack_timeout: chrono::Duration::from_std(ack_timeout).unwrap_or(chrono::Duration::MAX),
+            ack_timeout: SignedDuration::try_from(ack_timeout).unwrap_or(SignedDuration::MAX),
             generation: 0,
             last_flip: None,
         }
@@ -340,7 +341,7 @@ impl Core {
     }
 
     /// One pass, read under `generation`, at `now`.
-    pub fn observe(&mut self, pass: &Pass, generation: u64, now: DateTime<Utc>) -> Option<Notice> {
+    pub fn observe(&mut self, pass: &Pass, generation: u64, now: Timestamp) -> Option<Notice> {
         if generation != self.generation {
             return None;
         }
@@ -362,9 +363,7 @@ impl Core {
             (FlipState::Idle, Pass::Due(side)) => {
                 // A deadline past the calendar's end is a deadline never
                 // reached, not one already passed.
-                let ack_by = now
-                    .checked_add_signed(self.ack_timeout)
-                    .unwrap_or(DateTime::<Utc>::MAX_UTC);
+                let ack_by = now.checked_add(self.ack_timeout).unwrap_or(Timestamp::MAX);
                 self.state = FlipState::Due {
                     side: *side,
                     ack_by,
@@ -497,7 +496,7 @@ impl MeridianFlip {
     pub(crate) fn mark_due(&self, side: Side) {
         let mut core = self.core();
         let generation = core.generation();
-        core.observe(&Pass::Due(side), generation, Utc::now());
+        core.observe(&Pass::Due(side), generation, Timestamp::now());
     }
 }
 
@@ -568,7 +567,10 @@ impl MeridianFlipWatch {
         if let Pass::ReadFailed(e) = &pass {
             debug!(error = %e, "meridian flip watch: read failed; state kept");
         }
-        let notice = self.flip.core().observe(&pass, generation, Utc::now());
+        let notice = self
+            .flip
+            .core()
+            .observe(&pass, generation, Timestamp::now());
         if let Some(notice) = notice {
             self.report(notice);
         }
@@ -618,8 +620,8 @@ impl MeridianFlipWatch {
     }
 }
 
-fn rfc3339(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+fn rfc3339(at: Timestamp) -> String {
+    format!("{at:.0}")
 }
 
 /// One bounded read.
@@ -778,7 +780,7 @@ pub async fn run_flip(
     flip: &MeridianFlip,
     from: Side,
     operation_id: &str,
-    acknowledged_at: DateTime<Utc>,
+    acknowledged_at: Timestamp,
     cancel: &Cancel,
 ) {
     let mut started_at = acknowledged_at;
@@ -822,7 +824,7 @@ async fn flip_mount(
     ctx: &FlipContext,
     from: Side,
     operation_id: &str,
-    started_at: &mut DateTime<Utc>,
+    started_at: &mut Timestamp,
     cancel: &Cancel,
 ) -> Result<Flipped, String> {
     let _motion_permit = tokio::select! {
@@ -844,7 +846,7 @@ async fn flip_mount(
         flip_deadline(entry.config.slew_rate_arcsec_per_sec.value(), settle);
 
     let to = from.other();
-    *started_at = Utc::now();
+    *started_at = Timestamp::now();
     ctx.event_bus.emit_operation(
         EventEnvelope::started(
             "meridian_flip",

@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use regex::Regex;
 use uuid::Uuid;
 
@@ -793,7 +793,7 @@ pub struct TemplateFields {
     /// The observing-night date (rp-targets.md § Progress derivation's
     /// noon-rollover rule) — a calendar concern this module doesn't
     /// compute itself, only render/parse.
-    pub night_date: Option<NaiveDate>,
+    pub night_date: Option<Date>,
     pub frame_type: Option<FrameType>,
     /// The frame's readout mode, by its name's filename form.
     pub readout_mode: Option<CameraSetting<String>>,
@@ -829,7 +829,7 @@ impl TemplateFields {
                 .map(|d| humantime::format_duration(d).to_string().replace(' ', "")),
             Token::FilterPosition => self.filter_position.map(|n| n.to_string()),
             Token::SensorTemp => self.sensor_temp.map(SensorTemp::render),
-            Token::NightDate => self.night_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            Token::NightDate => self.night_date.map(|d| d.strftime("%Y-%m-%d").to_string()),
             Token::FrameType => self.frame_type.map(|t| t.to_string()),
             Token::ReadoutMode => self.readout_mode.as_ref().map(CameraSetting::render),
             Token::Gain => self.gain.as_ref().map(CameraSetting::render),
@@ -857,7 +857,7 @@ impl TemplateFields {
             }
             Token::FilterPosition => self.filter_position = value.parse().ok(),
             Token::SensorTemp => self.sensor_temp = SensorTemp::parse(value),
-            Token::NightDate => self.night_date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
+            Token::NightDate => self.night_date = Date::strptime("%Y-%m-%d", value).ok(),
             Token::FrameType => self.frame_type = value.parse().ok(),
             Token::ReadoutMode => self.readout_mode = CameraSetting::parse(value),
             Token::Gain => self.gain = CameraSetting::parse(value),
@@ -1662,7 +1662,7 @@ mod tests {
             exposure_duration: Some(Duration::from_secs(30)),
             frame_number: Some(1),
             frame_type: Some(FrameType::Dark),
-            night_date: Some(NaiveDate::from_ymd_opt(2026, 6, 2).unwrap()),
+            night_date: Some(jiff::civil::date(2026, 6, 2)),
             uuid8: Some("deadbeef".to_string()),
             ..Default::default()
         };
@@ -1785,7 +1785,7 @@ mod tests {
                 .unwrap();
         let fields = TemplateFields {
             target: Some(TargetSlug::new("m33").unwrap()),
-            night_date: Some(NaiveDate::from_ymd_opt(2026, 6, 2).unwrap()),
+            night_date: Some(jiff::civil::date(2026, 6, 2)),
             frame_type: Some(FrameType::Light),
             uuid8: Some("a1b2c3d4".to_string()),
             ..Default::default()
@@ -1975,7 +1975,7 @@ mod tests {
                 .unwrap();
         let fields = TemplateFields {
             target: Some(TargetSlug::new("m33").unwrap()),
-            night_date: Some(NaiveDate::from_ymd_opt(2026, 6, 2).unwrap()),
+            night_date: Some(jiff::civil::date(2026, 6, 2)),
             frame_type: Some(FrameType::Light),
             ..Default::default()
         };
@@ -2013,7 +2013,7 @@ mod tests {
             .unwrap();
         let fields = TemplateFields {
             target: Some(TargetSlug::new("m33").unwrap()),
-            night_date: Some(NaiveDate::from_ymd_opt(2026, 6, 2).unwrap()),
+            night_date: Some(jiff::civil::date(2026, 6, 2)),
             frame_type: Some(FrameType::Light),
             ..Default::default()
         };

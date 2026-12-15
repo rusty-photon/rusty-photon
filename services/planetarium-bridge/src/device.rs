@@ -20,7 +20,6 @@ use ascom_alpaca::api::telescope::{
 use ascom_alpaca::api::Device;
 use ascom_alpaca::{ASCOMError, ASCOMResult, SetupRequest, SetupResponse};
 use async_trait::async_trait;
-use chrono::{SecondsFormat, Utc};
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 use rusty_photon_setup::SetupPages;
 use std::sync::Arc;
@@ -102,7 +101,9 @@ impl BridgeTelescope {
         )?;
         // Start pointed at the zenith idle point — the "parked overhead"
         // resting pose the reported-position policy snaps to anyway.
-        let initial_ra = ephemeris.sidereal_time(&site, Utc::now()).lst_hours;
+        let initial_ra = ephemeris
+            .sidereal_time(&site, jiff::Timestamp::now())
+            .lst_hours;
         Ok(Self {
             unique_id: device.unique_id.clone(),
             state: Mutex::new(MountState {
@@ -153,7 +154,7 @@ impl BridgeTelescope {
         let Some(floor) = self.floor_deg else {
             return pointing;
         };
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         match self.ephemeris.alt_az(
             &site,
             IcrsCoord {
@@ -177,8 +178,12 @@ impl BridgeTelescope {
     /// Shared slew path: validate, convert, start the simulated motion.
     fn start_slew(&self, verb: &str, ra_hours: f64, dec_degrees: f64) -> ASCOMResult<()> {
         validate_coords(ra_hours, dec_degrees)?;
-        let (icrs_ra, icrs_dec) =
-            epoch::to_icrs(self.assume_epoch, ra_hours, dec_degrees, Utc::now());
+        let (icrs_ra, icrs_dec) = epoch::to_icrs(
+            self.assume_epoch,
+            ra_hours,
+            dec_degrees,
+            jiff::Timestamp::now(),
+        );
         debug!(
             verb,
             ra_hours, dec_degrees, "simulated slew started (never an import)"
@@ -200,7 +205,7 @@ impl BridgeTelescope {
     /// import, and move the virtual pointing to the synced coordinates.
     fn do_sync(&self, verb: &str, ra_hours: f64, dec_degrees: f64) -> ASCOMResult<()> {
         validate_coords(ra_hours, dec_degrees)?;
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         let (icrs_ra, icrs_dec) = epoch::to_icrs(self.assume_epoch, ra_hours, dec_degrees, now);
         let client = {
             let guard = match self.last_client.lock() {
@@ -219,7 +224,7 @@ impl BridgeTelescope {
             source: ImportSource {
                 kind: SOURCE_KIND.to_owned(),
                 client,
-                received_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                received_at: format!("{now:.3}"),
             },
         });
         self.with_state(|s| {
@@ -408,7 +413,10 @@ impl Telescope for BridgeTelescope {
     ) -> ASCOMResult<PierSide> {
         validate_coords(right_ascension, declination)?;
         let site = self.with_state(|s| s.site);
-        let lst = self.ephemeris.sidereal_time(&site, Utc::now()).lst_hours;
+        let lst = self
+            .ephemeris
+            .sidereal_time(&site, jiff::Timestamp::now())
+            .lst_hours;
         // GEM convention: a target west of the meridian (positive hour
         // angle) is observed from the east side of the pier. A GermanPolar
         // device must answer this consistently on both sides of the
@@ -450,7 +458,7 @@ impl Telescope for BridgeTelescope {
                     ra_hours,
                     dec_degrees,
                 },
-                Utc::now(),
+                jiff::Timestamp::now(),
             )
             .map(|alt_az| alt_az.altitude_degrees)
             .map_err(|e| ASCOMError::invalid_operation(format!("alt-az failed: {e}")))
@@ -466,7 +474,7 @@ impl Telescope for BridgeTelescope {
                     ra_hours,
                     dec_degrees,
                 },
-                Utc::now(),
+                jiff::Timestamp::now(),
             )
             .map(|alt_az| alt_az.azimuth_degrees)
             .map_err(|e| ASCOMError::invalid_operation(format!("alt-az failed: {e}")))
@@ -474,7 +482,10 @@ impl Telescope for BridgeTelescope {
 
     async fn sidereal_time(&self) -> ASCOMResult<f64> {
         let site = self.with_state(|s| s.site);
-        Ok(self.ephemeris.sidereal_time(&site, Utc::now()).lst_hours)
+        Ok(self
+            .ephemeris
+            .sidereal_time(&site, jiff::Timestamp::now())
+            .lst_hours)
     }
 
     async fn site_latitude(&self) -> ASCOMResult<f64> {

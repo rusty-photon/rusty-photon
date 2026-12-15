@@ -33,6 +33,7 @@ use super::super::internals::{wait_until_still, wind_down_bound, DeviceHold, Mov
 use super::super::{resolve_device, tool_error, tool_success};
 use crate::equipment::trains::TrainDeviceKind;
 use crate::events::{EventBus, EventEnvelope};
+use jiff::Timestamp;
 
 /// Ceiling on the post-move `IsMoving` poll. Rotators have no rate
 /// config to size a predictive deadline from; 120 s mirrors the
@@ -186,7 +187,7 @@ impl McpHandler {
         // tool errors. Rotator moves carry no predictive deadline, so
         // emitting `*_started` ahead of the pause costs nothing.
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         self.event_bus.emit_operation(EventEnvelope::started(
             "move_rotator",
             &operation_id,
@@ -568,7 +569,7 @@ async fn halt_rotator(rot: &dyn Rotator, rotator_id: &str, why: &str) {
 struct UnsettledRotation {
     rotator_id: String,
     operation_id: String,
-    started_at: chrono::DateTime<chrono::Utc>,
+    started_at: Timestamp,
     error: String,
     ceiling: Instant,
 }

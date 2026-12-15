@@ -2,7 +2,6 @@ use std::any::Any;
 use std::panic::{self, UnwindSafe};
 use std::sync::Once;
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use erfars::astrometry::{Atco13, Atio13, Atoc13, Pvtob};
 use erfars::constants::{ERFA_DAU, ERFA_DD2R, ERFA_DPI, ERFA_DR2D};
 use erfars::ephemerides::{Epv00, Moon98};
@@ -10,6 +9,9 @@ use erfars::precnutpolar::{C2i06a, Sp00};
 use erfars::rotationtime::{Era00, Gst06a};
 use erfars::timescales::{Dtf2d, Taitt, Utctai};
 use erfars::ERFAResult;
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::derived;
 use crate::site::Site;
@@ -44,7 +46,7 @@ impl ErfarsEphemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        time: DateTime<Utc>,
+        time: Timestamp,
         refraction: Option<RefractionConditions>,
     ) -> Result<AltAz, EphemerisError> {
         run_with_guard("alt_az_with_conditions", Ok(nan_alt_az()), || {
@@ -66,7 +68,7 @@ impl ErfarsEphemeris {
         &self,
         site: &Site,
         observed: AltAz,
-        time: DateTime<Utc>,
+        time: Timestamp,
         refraction: Option<RefractionConditions>,
     ) -> Result<IcrsCoord, EphemerisError> {
         run_with_guard("icrs_from_alt_az", Ok(nan_icrs()), || {
@@ -187,10 +189,10 @@ pub struct TimeJds {
     pub ut12: f64,
 }
 
-/// Convert a `DateTime<Utc>` to the ERFA JD-pair time scales we need.
+/// Convert a `Timestamp` to the ERFA JD-pair time scales we need.
 ///
-/// chrono can construct dates outside ERFA's calendar range (years
-/// down to -262144 vs. ERFA's -4799 floor). Both ERFA calls below
+/// jiff can construct instants outside ERFA's calendar range (years
+/// down to -9999 vs. ERFA's -4799 floor). Both ERFA calls below
 /// have Err handlers that surface NaN-filled JDs rather than
 /// panicking; NaN flows through the downstream float math and shows
 /// up in the dashboard or alpaca client rather than crashing the
@@ -200,19 +202,20 @@ pub struct TimeJds {
     clippy::suboptimal_flops,
     reason = "seconds + nanoseconds·1e-9 in the plain shape every timekeeping site uses; no accuracy stake at ΔUT1-ignored precision"
 )]
-pub fn time_jds(time: DateTime<Utc>) -> TimeJds {
+pub fn time_jds(time: Timestamp) -> TimeJds {
     // The first `eraDat` call ERFA ever makes lazily initializes a
     // non-thread-safe file-static table; force that to happen once,
     // single-threaded, before the concurrent `Dtf2d`/`Utctai` calls below
     // can race it into a segfault. No-op (one atomic load) after warm-up.
     ensure_erfa_leap_seconds_initialized();
 
-    let year = time.year();
-    let month = time.month().cast_signed();
-    let day = time.day().cast_signed();
-    let hh = time.hour().cast_signed();
-    let mm = time.minute().cast_signed();
-    let seconds = f64::from(time.second()) + f64::from(time.nanosecond()) * 1e-9;
+    let civil = Offset::UTC.to_datetime(time);
+    let year = i32::from(civil.year());
+    let month = i32::from(civil.month());
+    let day = i32::from(civil.day());
+    let hh = i32::from(civil.hour());
+    let mm = i32::from(civil.minute());
+    let seconds = f64::from(civil.second()) + f64::from(civil.subsec_nanosecond()) * 1e-9;
 
     let Some((utc1, utc2)) = dtf2d_jds(Dtf2d(true, year, month, day, hh, mm, seconds), time) else {
         return nan_time_jds();
@@ -233,16 +236,16 @@ pub fn time_jds(time: DateTime<Utc>) -> TimeJds {
 }
 
 /// Unwrap a `Dtf2d` result into the UTC JD pair, logging and returning
-/// `None` on Err. Reachable from production: chrono accepts years
-/// outside ERFA's [-4799, +∞) range.
-fn dtf2d_jds(result: ERFAResult<(f64, f64)>, time: DateTime<Utc>) -> Option<(f64, f64)> {
+/// `None` on Err. Reachable from production: jiff accepts years from
+/// -9999, below ERFA's [-4799, +∞) range.
+fn dtf2d_jds(result: ERFAResult<(f64, f64)>, time: Timestamp) -> Option<(f64, f64)> {
     match result {
         Ok((pair, _status)) => Some(pair),
         Err(e) => {
             tracing::error!(
                 ?time,
                 error = ?e,
-                "ERFA Dtf2d rejected a chrono-validated DateTime<Utc>; host clock is \
+                "ERFA Dtf2d rejected a valid UTC instant; host clock is \
                  outside ERFA's calendar range. Returning NaN time JDs; downstream \
                  computations will surface NaN until the host clock is corrected."
             );
@@ -256,7 +259,7 @@ fn dtf2d_jds(result: ERFAResult<(f64, f64)>, time: DateTime<Utc>) -> Option<(f64
 /// filters the years that would cause `Utctai`'s internal `eraDat`
 /// call to error), but kept as a defensive fallback rather than a
 /// `.expect` so production code stays panic-free.
-fn utctai_pair(result: ERFAResult<(f64, f64)>, time: DateTime<Utc>) -> Option<(f64, f64)> {
+fn utctai_pair(result: ERFAResult<(f64, f64)>, time: Timestamp) -> Option<(f64, f64)> {
     match result {
         Ok((pair, _status)) => Some(pair),
         Err(e) => {
@@ -495,7 +498,7 @@ pub fn angular_separation_degrees(a: IcrsCoord, b: IcrsCoord) -> f64 {
 }
 
 impl Ephemeris for ErfarsEphemeris {
-    fn sidereal_time(&self, site: &Site, time: DateTime<Utc>) -> LocalSiderealTime {
+    fn sidereal_time(&self, site: &Site, time: Timestamp) -> LocalSiderealTime {
         run_with_guard(
             "sidereal_time",
             LocalSiderealTime {
@@ -514,7 +517,7 @@ impl Ephemeris for ErfarsEphemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        time: DateTime<Utc>,
+        time: Timestamp,
     ) -> Result<AltAz, EphemerisError> {
         run_with_guard("alt_az", Ok(nan_alt_az()), || {
             let jds = time_jds(time);
@@ -522,7 +525,7 @@ impl Ephemeris for ErfarsEphemeris {
         })
     }
 
-    fn transit(&self, site: &Site, target: IcrsCoord, date: NaiveDate) -> Option<DateTime<Utc>> {
+    fn transit(&self, site: &Site, target: IcrsCoord, date: Date) -> Option<Timestamp> {
         run_with_guard("transit", None, || derived::transit(site, target, date))
     }
 
@@ -530,7 +533,7 @@ impl Ephemeris for ErfarsEphemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        date: NaiveDate,
+        date: Date,
         min_alt_deg: f64,
     ) -> Option<RiseSet> {
         run_with_guard("rise_set", None, || {
@@ -542,15 +545,15 @@ impl Ephemeris for ErfarsEphemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        time: DateTime<Utc>,
+        time: Timestamp,
         pier_side: SideOfPier,
-    ) -> Option<Duration> {
+    ) -> Option<SignedDuration> {
         run_with_guard("meridian_flip", None, || {
             derived::meridian_flip(site, target, time, pier_side)
         })
     }
 
-    fn sun_position(&self, site: &Site, time: DateTime<Utc>) -> SunInfo {
+    fn sun_position(&self, site: &Site, time: Timestamp) -> SunInfo {
         run_with_guard(
             "sun_position",
             SunInfo {
@@ -566,7 +569,7 @@ impl Ephemeris for ErfarsEphemeris {
         )
     }
 
-    fn twilight(&self, site: &Site, date: NaiveDate, kind: TwilightKind) -> TwilightWindow {
+    fn twilight(&self, site: &Site, date: Date, kind: TwilightKind) -> TwilightWindow {
         run_with_guard(
             "twilight",
             TwilightWindow {
@@ -577,7 +580,7 @@ impl Ephemeris for ErfarsEphemeris {
         )
     }
 
-    fn moon_position(&self, site: &Site, time: DateTime<Utc>) -> MoonInfo {
+    fn moon_position(&self, site: &Site, time: Timestamp) -> MoonInfo {
         run_with_guard(
             "moon_position",
             MoonInfo {
@@ -612,7 +615,7 @@ impl Ephemeris for ErfarsEphemeris {
         )
     }
 
-    fn moon_separation(&self, target: IcrsCoord, time: DateTime<Utc>) -> f64 {
+    fn moon_separation(&self, target: IcrsCoord, time: Timestamp) -> f64 {
         run_with_guard("moon_separation", f64::NAN, || {
             let jds = time_jds(time);
             angular_separation_degrees(target, moon_icrs(&jds))
@@ -624,7 +627,7 @@ impl Ephemeris for ErfarsEphemeris {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::test_time::utc;
 
     fn site_greenwich() -> Site {
         Site::new(0.0, 0.0).unwrap()
@@ -645,7 +648,7 @@ mod tests {
             ra_hours: 2.530_194_4,
             dec_degrees: 89.264_111_1,
         };
-        let t = Utc.with_ymd_and_hms(2026, 6, 21, 6, 0, 0).unwrap();
+        let t = utc(2026, 6, 21, 6, 0, 0);
         let alt = eph.alt_az(&site_seattle(), polaris, t).unwrap();
         // Seattle latitude is 47.6°; Polaris altitude ≈ latitude ± dec
         // offset from pole, refraction-bumped near horizon. Expect
@@ -666,7 +669,7 @@ mod tests {
             ra_hours: 5.5,
             dec_degrees: 38.0,
         };
-        let t = Utc.with_ymd_and_hms(2026, 8, 1, 8, 0, 0).unwrap();
+        let t = utc(2026, 8, 1, 8, 0, 0);
         for refraction in [Some(RefractionConditions::default()), None] {
             let observed = eph
                 .alt_az_with_conditions(&site_seattle(), target, t, refraction)
@@ -688,7 +691,7 @@ mod tests {
     #[test]
     fn refraction_lifts_altitude_by_about_an_arcminute_at_45_degrees() {
         let eph = ErfarsEphemeris::new();
-        let t = Utc.with_ymd_and_hms(2026, 8, 1, 8, 0, 0).unwrap();
+        let t = utc(2026, 8, 1, 8, 0, 0);
         // A target at exactly 45° geometric altitude, minted via the
         // unrefracted inverse so the test doesn't depend on the sky
         // configuration at the chosen instant.
@@ -734,7 +737,7 @@ mod tests {
     fn gst_at_j2000_epoch_matches_canonical() {
         let eph = ErfarsEphemeris::new();
         // J2000 = 2000-01-01 12:00 TT ≈ 11:58:55.816 UTC
-        let t = Utc.with_ymd_and_hms(2000, 1, 1, 11, 58, 55).unwrap();
+        let t = utc(2000, 1, 1, 11, 58, 55);
         let lst = eph.sidereal_time(&site_greenwich(), t);
         // Expected ~18.6973h. Allow 0.01h (~36 seconds of LST) to
         // absorb our truncation of TT and ΔUT1=0 simplification.
@@ -754,7 +757,7 @@ mod tests {
         let eph = ErfarsEphemeris::new();
         // 2026 vernal equinox is 2026-03-20 14:46 UTC. Take that
         // moment plus a few minutes so we're well past the crossing.
-        let t = Utc.with_ymd_and_hms(2026, 3, 20, 14, 46, 0).unwrap();
+        let t = utc(2026, 3, 20, 14, 46, 0);
         let sun = eph.sun_position(&site_greenwich(), t);
         // Geocentric astrometric, no aberration: dec should be within
         // 0.5° of 0 (sub-day drift) and RA within 0.5h of 0/24.
@@ -776,7 +779,7 @@ mod tests {
     #[test]
     fn sun_is_below_horizon_at_seattle_midnight_in_winter() {
         let eph = ErfarsEphemeris::new();
-        let t = Utc.with_ymd_and_hms(2026, 12, 21, 8, 0, 0).unwrap(); // midnight PST
+        let t = utc(2026, 12, 21, 8, 0, 0); // midnight PST
         let sun = eph.sun_position(&site_seattle(), t);
         assert!(
             sun.alt_az.altitude_degrees < 0.0,
@@ -791,7 +794,7 @@ mod tests {
     #[test]
     fn moon_coordinates_in_valid_range() {
         let eph = ErfarsEphemeris::new();
-        let t = Utc.with_ymd_and_hms(2026, 5, 3, 0, 0, 0).unwrap();
+        let t = utc(2026, 5, 3, 0, 0, 0);
         let m = eph.moon_position(&site_seattle(), t);
         assert!((0.0..24.0).contains(&m.coords.ra_hours));
         assert!((-90.0..=90.0).contains(&m.coords.dec_degrees));
@@ -810,7 +813,7 @@ mod tests {
         const EARTH_EQUATORIAL_RADIUS_M: f64 = 6_378_137.0;
         let eph = ErfarsEphemeris::new();
         let santiago = Site::new(-33.4489, -70.6693).unwrap();
-        let t = Utc.with_ymd_and_hms(2026, 9, 22, 23, 5, 0).unwrap();
+        let t = utc(2026, 9, 22, 23, 5, 0);
         let moon = eph.moon_position(&santiago, t);
         let geocentric = eph.alt_az(&santiago, moon.coords, t).unwrap();
 
@@ -834,12 +837,12 @@ mod tests {
         );
     }
 
-    /// `Dtf2d` rejects years < -4799. chrono can construct dates down
-    /// to year -262144, so we can hit the Err arm in `time_jds` from
-    /// safe code. Expect NaN-filled JDs and a `tracing::error!` log.
+    /// `Dtf2d` rejects years < -4799. jiff can construct instants down
+    /// to year -9999, so we can hit the Err arm in `time_jds` from safe
+    /// code. Expect NaN-filled JDs and a `tracing::error!` log.
     #[test]
     fn time_jds_returns_nan_when_year_is_before_erfa_lower_bound() {
-        let t = Utc.with_ymd_and_hms(-10000, 1, 1, 0, 0, 0).unwrap();
+        let t = utc(-5000, 1, 1, 0, 0, 0);
         let jds = time_jds(t);
         assert!(jds.utc1.is_nan());
         assert!(jds.utc2.is_nan());
@@ -854,8 +857,8 @@ mod tests {
     #[test]
     fn trait_methods_degrade_to_nan_or_none_for_year_before_erfa_range() {
         let eph = ErfarsEphemeris::new();
-        let t = Utc.with_ymd_and_hms(-10000, 1, 1, 0, 0, 0).unwrap();
-        let d = NaiveDate::from_ymd_opt(-10000, 1, 1).unwrap();
+        let t = utc(-5000, 1, 1, 0, 0, 0);
+        let d = jiff::civil::date(-5000, 1, 1);
         let target = IcrsCoord {
             ra_hours: 12.0,
             dec_degrees: 0.0,
@@ -928,8 +931,8 @@ mod tests {
         );
     }
 
-    fn epoch() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+    fn epoch() -> Timestamp {
+        utc(2026, 1, 1, 0, 0, 0)
     }
 
     /// Happy-path unwrap of a `Dtf2d` Ok pair.
