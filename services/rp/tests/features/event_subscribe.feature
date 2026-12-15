@@ -8,6 +8,9 @@ Feature: Real-time event stream (SSE)
   events). A client that reconnects with `Last-Event-ID` replays every
   buffered event after that cursor before tailing live, so events emitted
   while it was disconnected are recovered from rp's in-memory history ring.
+  Ahead of the live tail rp sends the stream's cursor, an SSE `id` with no
+  event, so a client that drops before its first event still reconnects
+  from a cursor and is replayed what it missed.
   The stream is additive over the webhook delivery path — both run together.
 
   Scenario: A live subscriber receives an operation's lifecycle frames
@@ -33,6 +36,20 @@ Feature: Real-time event stream (SSE)
     When the operator slews to ra 10.6847 dec 41.2689
     And the event stream delivers the "slew_complete" event
     And the operator disconnects from the event stream
+    And the operator parks the mount
+    And the operator reconnects to the event stream from the last received event id
+    Then the event stream delivers the "park_started" event
+    And the event stream delivers the "park_complete" event
+
+  Scenario: A subscriber that drops before its first event replays from rp's cursor
+    Given a running Alpaca simulator
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the mount is unparked
+    And the mount tracking is set to true
+    And the operator is subscribed to the event stream
+    And the event stream delivers its cursor
+    When the operator disconnects from the event stream
     And the operator parks the mount
     And the operator reconnects to the event stream from the last received event id
     Then the event stream delivers the "park_started" event

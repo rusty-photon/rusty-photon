@@ -3,10 +3,11 @@
 //! plus [`CompiledTemplate`]'s render/parse-back engine.
 //!
 //! Parses a
-//! pattern into literal/token segments, rejects unknown tokens and
-//! adjacent tokens with no unambiguous literal separator between them
+//! pattern into literal/token segments, rejects unknown tokens, two
+//! tokens with no literal between them, and separators that could split
+//! a name more than one way
 //! ([`validate_pattern`]/[`validate_directory_pattern`], called at
-//! config load — the former additionally requires the quota tokens
+//! config load and by `validate_plan` — the former additionally requires the quota tokens
 //! `file_naming_pattern` needs and refuses `{uuid8}`); compiles a
 //! validated pattern into a reusable regex-backed engine that renders
 //! [`TemplateFields`] into a filename/directory base and parses one
@@ -258,8 +259,9 @@ fn parse_segments(pattern: &str) -> Result<Vec<Segment<'_>>, String> {
 /// Returns a message naming the first rule the pattern breaks: an
 /// unknown or unterminated `{token}`, a `{uuid8}` token, an empty
 /// pattern, a `/` or a character that is path syntax or illegal in a
-/// filename on some supported platform, a missing quota token, or two
-/// adjacent tokens with no unambiguous separator.
+/// filename on some supported platform, a missing quota token, two
+/// tokens with no literal between them, or separators that could split a
+/// name more than one way.
 pub fn validate_pattern(pattern: &str) -> Result<(), String> {
     let segments = parse_segments(pattern)?;
     check_file_pattern_text(pattern)?;
@@ -367,8 +369,9 @@ fn check_no_platform_separators(pattern: &str, field: &str) -> Result<(), String
 
 /// Validates a `session.directory_pattern` value.
 ///
-/// Every token must be known and unambiguous, same as
-/// [`validate_pattern`], but — unlike `file_naming_pattern` — there is
+/// Every token must be known and the separators must split every path
+/// one way only, same as [`validate_pattern`], but — unlike
+/// `file_naming_pattern` — there is
 /// no quota-token requirement (the documented default,
 /// `"{target}/{night_date}/{frame_type}"`, has none; a directory only
 /// needs to be an unambiguous path component, not identify a single
@@ -380,8 +383,8 @@ fn check_no_platform_separators(pattern: &str, field: &str) -> Result<(), String
 /// unknown or unterminated `{token}`, an empty pattern, a path that is
 /// not canonical and relative (leading, trailing, or doubled `/`, a `.`
 /// or `..` component), a character that is path syntax or illegal in a
-/// filename on some supported platform, or two adjacent tokens with no
-/// unambiguous separator.
+/// filename on some supported platform, two tokens with no literal
+/// between them, or separators that could split a path more than one way.
 pub fn validate_directory_pattern(pattern: &str) -> Result<(), String> {
     let segments = parse_segments(pattern)?;
     check_relative_path_shape(pattern)?;
@@ -483,9 +486,10 @@ fn validate_segments(segments: &[Segment<'_>]) -> Result<(), String> {
     check_unambiguous(segments)
 }
 
-/// The adjacent-token-ambiguity check shared by [`validate_segments`]
+/// The ambiguity check shared by [`validate_segments`]
 /// (`file_naming_pattern`) and [`validate_directory_pattern`]
-/// (`directory_pattern`) — the only rule the latter needs.
+/// (`directory_pattern`): it refuses two tokens with no literal between
+/// them, and separators that could split a name more than one way.
 ///
 /// A name is read by one anchored regex, so it parses one way only when
 /// the separators fix where every token starts and ends. A separator
