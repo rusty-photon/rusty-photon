@@ -7645,7 +7645,8 @@ The IANA timezone (`America/Los_Angeles`, `Europe/Madrid`,
 `America/Santiago`, …) is derived once at startup from `(lat, lon)`
 via the `tzf-rs` crate. jiff's time zone database then supplies DST
 rules: the system's zoneinfo on Unix, the copy of the IANA database
-embedded as `jiff-tzdb` on Windows. Startup logs an `info!`
+embedded as `jiff-tzdb` on Windows. The deb and the rpm depend on
+`tzdata`, so the zoneinfo is there wherever the package installs. Startup logs an `info!`
 line, `site lat=… lon=… tz=…`, carrying lat/lon and the derived
 timezone, so a misconfigured location surfaces as a visibly-wrong
 timezone before it produces wrong twilight times.
