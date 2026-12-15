@@ -7,7 +7,7 @@
 
 #![no_main]
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use libfuzzer_sys::fuzz_target;
 use session_runner::expr::{EvalContext, Expression};
 
@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // Fixed clock + a small blackboard exercising every JSON shape.
-    let now = DateTime::<Utc>::from_timestamp(1_782_100_800, 0).unwrap_or_default();
+    let now = Timestamp::from_second(1_782_100_800).unwrap_or_default();
     let session = serde_json::json!({
         "x": 1.5,
         "flag": true,

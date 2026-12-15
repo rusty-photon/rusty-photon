@@ -56,6 +56,8 @@ pub mod mcp_client;
 pub mod night;
 pub mod routes;
 pub mod runs;
+#[cfg(test)]
+mod test_time;
 
 use std::future::Future;
 use std::net::SocketAddr;

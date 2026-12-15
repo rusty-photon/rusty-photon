@@ -18,7 +18,7 @@
 //!   by numeric value (a JSON integer `5` equals the literal `5`),
 //!   cross-type comparison is `false`, never an error.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 
 use super::ast::{BinOp, Expr, UnOp};
@@ -38,13 +38,13 @@ pub struct EvalContext<'a> {
     pub result: Option<&'a Value>,
     pub event: Option<&'a Value>,
     pub error: Option<&'a Value>,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 impl<'a> EvalContext<'a> {
     /// A context with all namespaces absent.
     #[must_use]
-    pub const fn new(now: DateTime<Utc>) -> Self {
+    pub const fn new(now: Timestamp) -> Self {
         Self {
             params: None,
             session: None,
@@ -259,14 +259,14 @@ fn eval_call(
         }
         ("seconds_until", [s]) => {
             let s = want_arg_str(s, ctx, "seconds_until", "an RFC 3339 timestamp string")?;
-            let t = DateTime::parse_from_rfc3339(&s).map_err(|e| {
+            let t: Timestamp = s.parse().map_err(|e| {
                 ExprError::eval(
                     format!("seconds_until() could not parse `{s}` as an RFC 3339 timestamp: {e}"),
                     span,
                 )
             })?;
-            let delta = t.with_timezone(&Utc).signed_duration_since(ctx.now);
-            num_value(delta.as_seconds_f64(), span)
+            let delta = t.duration_since(ctx.now);
+            num_value(delta.as_secs_f64(), span)
         }
         // Unreachable after static checking (unknown names and arities are
         // rejected at parse time); kept as an error so `eval` is total.

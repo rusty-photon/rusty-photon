@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
@@ -94,7 +94,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// `safety_poll_interval`, woken early by `safety_changed` to `safe`,
     /// and the slot every [`SLOT_POLL`] while a run holds it. Whether
     /// the schedule holds the slot.
-    async fn wait_for_roof_and_slot(&mut self, dawn: DateTime<Utc>) -> bool {
+    async fn wait_for_roof_and_slot(&mut self, dawn: Timestamp) -> bool {
         let mut logged_wait_for: Option<String> = None;
         loop {
             let now = self.clock.now();
@@ -223,7 +223,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// power-up reconnects it: a `zwo-camera` connect stops a running TEC
     /// abruptly. Waits for the coolers to stop for at most
     /// `warmup_timeout`, and the power-up goes ahead either way.
-    async fn warm_first(&mut self, map: &[MapOutput], dawn: DateTime<Utc>) {
+    async fn warm_first(&mut self, map: &[MapOutput], dawn: Timestamp) {
         if self.running_coolers(map, dawn).await.is_empty() {
             return;
         }
@@ -240,12 +240,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// wedged camera has its outputs cycled once, and every camera on
     /// them is checked again; a second wedge, or a cycle the cut rules
     /// hold, gives a camera up for the night.
-    async fn check_cameras(
-        &mut self,
-        cameras: &[String],
-        state: &mut NightState,
-        dawn: DateTime<Utc>,
-    ) {
+    async fn check_cameras(&mut self, cameras: &[String], state: &mut NightState, dawn: Timestamp) {
         let mut checked = BTreeSet::new();
         for camera in cameras {
             if state.cameras_given_up.contains(camera) || !checked.insert(camera.clone()) {
@@ -293,7 +288,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         }
     }
 
-    async fn check_camera(&mut self, camera: &str, dawn: DateTime<Utc>) -> Verdict {
+    async fn check_camera(&mut self, camera: &str, dawn: Timestamp) -> Verdict {
         match self
             .call("check_camera", json!({ "camera_id": camera }), dawn)
             .await
@@ -320,7 +315,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         &mut self,
         camera: &str,
         state: &NightState,
-        dawn: DateTime<Utc>,
+        dawn: Timestamp,
     ) -> Result<Vec<String>, String> {
         let outputs: Vec<MapOutput> = self
             .power_map(dawn)
@@ -403,7 +398,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// `open_cover` for each calibrator the power map lists on an output
     /// that does not read off. A cover that fails to open is recorded,
     /// and the runs phase tries it again every 5 minutes.
-    async fn open_covers(&mut self, state: &mut NightState, dawn: DateTime<Utc>) {
+    async fn open_covers(&mut self, state: &mut NightState, dawn: Timestamp) {
         let calibrators: BTreeSet<String> = self
             .power_map(dawn)
             .await
@@ -477,6 +472,8 @@ fn connected_cameras(answer: &Value) -> Vec<String> {
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use jiff::SignedDuration;
+
     use super::super::state::LeftOn;
     use super::super::test_rig::{at, date, done_up_to, Harness, Rig};
     use super::*;
@@ -526,7 +523,7 @@ mod tests {
         );
         assert_eq!(
             h.clock.now(),
-            at(24, 1) + chrono::TimeDelta::seconds(20),
+            at(24, 1) + SignedDuration::from_secs(20),
             "two safety polls"
         );
         assert_eq!(h.rp.args_of("power_up"), [json!({ "settle": "30s" })]);
@@ -552,7 +549,7 @@ mod tests {
         let mut schedule = h.schedule();
 
         schedule.tick().await;
-        assert!(h.clock.now() >= at(24, 14) + chrono::TimeDelta::minutes(31));
+        assert!(h.clock.now() >= at(24, 14) + SignedDuration::from_mins(31));
         assert_eq!(state(&h).phase, Phase::Waiting);
         assert_eq!(h.rp.called("power_up"), 0);
         assert!(!h.slot.held.load(Ordering::SeqCst));
@@ -618,7 +615,7 @@ mod tests {
 
         assert_eq!(h.rp.called("start_warmup"), 1);
         assert_eq!(h.rp.called("power_up"), 1);
-        assert!(h.clock.now() >= at(24, 1) + chrono::TimeDelta::minutes(45));
+        assert!(h.clock.now() >= at(24, 1) + SignedDuration::from_mins(45));
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@
 //! over arbitrary input. The dedicated cargo-fuzz target in `fuzz/`
 //! extends the no-panic property with coverage-guided input generation.
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -16,8 +16,8 @@ fn sp() -> Span {
     Span::new(0, 0)
 }
 
-fn fixed_now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 7, 3, 4, 0, 0).unwrap()
+fn fixed_now() -> Timestamp {
+    crate::test_time::utc(2026, 7, 3, 4, 0, 0)
 }
 
 const BINOPS: &[BinOp] = <BinOp as strum::VariantArray>::VARIANTS;

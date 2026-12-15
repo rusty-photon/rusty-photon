@@ -31,6 +31,7 @@ use crate::expr::{EvalContext, Expression};
 use super::{
     Clock, EngineEvent, EventIntake, PauseReason, ToolCallError, ToolClient, WorkflowError,
 };
+use jiff::SignedDuration;
 
 /// Why execution stopped early.
 #[derive(Debug)]
@@ -874,10 +875,9 @@ where
                 // Wall-clock on purpose: cooldowns survive resume. A
                 // negative elapsed (backwards clock step) extends the
                 // cooldown rather than firing early, as does a cooldown
-                // too large for chrono to represent.
-                let since = self.clock.now().signed_duration_since(last);
-                let cooldown =
-                    chrono::Duration::from_std(cooldown).unwrap_or(chrono::Duration::MAX);
+                // too large for a `SignedDuration` to represent.
+                let since = self.clock.now().duration_since(last);
+                let cooldown = SignedDuration::try_from(cooldown).unwrap_or(SignedDuration::MAX);
                 if since < cooldown {
                     debug!(trigger = %trigger.id, "trigger inside its cooldown");
                     return true;

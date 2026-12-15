@@ -931,8 +931,9 @@ to the second and `{ts:.3}` to the millisecond, so no stamp writer
 needs a format string. Local time that is handed to hardware takes its
 offset, date and time from one instant, so its UTC holds even when the
 offset is stale (ADR-031 § Consequences). `rp`, `rp-ephemeris`,
-`session-runner`, `planetarium-bridge`, `polar-align` and `bdd-infra`
-use `chrono` and `chrono-tz` until they move to `jiff`.
+`planetarium-bridge` and `polar-align` use `chrono` and `chrono-tz`
+until they move to `jiff`, and `bdd-infra`'s `ComputedSky` hands
+`rp-ephemeris` chrono values.
 
 ### Enum derives: which crate to reach for
 

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Map, Value};
 use tracing::{debug, warn};
 
@@ -21,6 +21,7 @@ use super::{NightStatus, Signals};
 use crate::engine::{Clock, ToolCallError, ToolClient};
 use crate::lease::HeldLease;
 use crate::runs::StartRefused;
+use jiff::civil::Date;
 
 /// First retry after `rp` fails at the request level; doubles up to
 /// [`MAX_BACKOFF`] (design § Night Schedule → Errors).
@@ -87,7 +88,7 @@ struct Nights {
 #[derive(Default)]
 pub(super) struct NightMemory {
     /// When the after-dawn checks run next.
-    pub(super) next_check: Option<DateTime<Utc>>,
+    pub(super) next_check: Option<Timestamp>,
     /// The re-parks the after-dawn checks have called.
     pub(super) parks: u32,
     /// The re-closes the after-dawn checks have called, per calibrator.
@@ -104,7 +105,7 @@ pub(super) struct NightMemory {
     /// previous process left.
     pub(super) runs_taken_up: bool,
     /// When the covers still to open are tried next.
-    pub(super) next_cover_retry: Option<DateTime<Utc>>,
+    pub(super) next_cover_retry: Option<Timestamp>,
     /// The operator's run whose wait has been logged.
     pub(super) logged_wait_for: Option<String>,
     /// Whether the night ended with its lease (design § The night's
@@ -138,7 +139,7 @@ pub struct Schedule<'a, C, K, S> {
     /// The last tool error logged at `warn!`, so a repeat is not.
     logged_tool_error: Option<String>,
     /// The nights without civil darkness already logged.
-    logged_dark_less: BTreeSet<NaiveDate>,
+    logged_dark_less: BTreeSet<Date>,
     /// The night's train lease; `None` holds no lease.
     pub(super) lease: Option<&'a HeldLease>,
 }
@@ -330,7 +331,7 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
     /// The nights around `now`: the one whose dawn passed latest, and
     /// the first whose dawn is still ahead, skipping a night without
     /// civil darkness.
-    async fn nights(&mut self, now: DateTime<Utc>) -> Result<Nights, ReadFailure> {
+    async fn nights(&mut self, now: Timestamp) -> Result<Nights, ReadFailure> {
         let mut nights = Nights {
             latest: None,
             ahead: None,
@@ -408,7 +409,7 @@ impl<'a, C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'a, C, K, S
 /// unless it is past an end that began at or after that dawn; a file
 /// moved to a later night shows it done. A night that ended with its
 /// lease is in `after_end` with no end begun, and owes its dawn.
-fn dawn_owed(latest: NaiveDate, state: Option<&NightState>) -> bool {
+fn dawn_owed(latest: Date, state: Option<&NightState>) -> bool {
     state.is_none_or(|s| {
         let dawns_end_done =
             s.phase == Phase::AfterEnd && s.end_began_at.is_some_and(|began| began >= s.dawn);
@@ -417,16 +418,13 @@ fn dawn_owed(latest: NaiveDate, state: Option<&NightState>) -> bool {
 }
 
 /// How long from `now` until `then`, zero once it has passed.
-pub(super) fn until(now: DateTime<Utc>, then: DateTime<Utc>) -> Duration {
-    then.signed_duration_since(now)
-        .to_std()
-        .unwrap_or(Duration::ZERO)
+pub(super) fn until(now: Timestamp, then: Timestamp) -> Duration {
+    Duration::try_from(then.duration_since(now)).unwrap_or(Duration::ZERO)
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use chrono::TimeZone;
 
     use super::super::config::SignedDuration;
     use super::super::test_rig::{at, date, done_up_to, Harness};
@@ -452,7 +450,7 @@ mod tests {
             dawn_owed(date(23), Some(&after)),
             "a night that ended with its lease ran no end"
         );
-        after.end_began_at = Some(after.dawn - chrono::TimeDelta::hours(3));
+        after.end_began_at = Some(after.dawn - jiff::SignedDuration::from_hours(3));
         assert!(
             dawn_owed(date(23), Some(&after)),
             "an end before dawn leaves dawn's owed"
@@ -478,8 +476,8 @@ mod tests {
             (state.night, state.dusk, state.dawn),
             (
                 date(23),
-                Utc.with_ymd_and_hms(2026, 11, 24, 0, 58, 0).unwrap(),
-                Utc.with_ymd_and_hms(2026, 11, 24, 14, 31, 0).unwrap(),
+                crate::test_time::utc(2026, 11, 24, 0, 58, 0),
+                crate::test_time::utc(2026, 11, 24, 14, 31, 0),
             )
         );
         assert_eq!(h.rp.called("power_down"), 0, "no dawn ran");
@@ -487,10 +485,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_night_in_progress_is_the_night_ahead_until_its_dawn() {
-        let h = Harness::with_runs(
-            Utc.with_ymd_and_hms(2026, 11, 24, 14, 0, 0).unwrap(),
-            &["deep_sky"],
-        );
+        let h = Harness::with_runs(crate::test_time::utc(2026, 11, 24, 14, 0, 0), &["deep_sky"]);
         h.status.publish(done_up_to(23));
         let mut schedule = h.schedule();
 
@@ -574,10 +569,7 @@ mod tests {
         schedule.tick().await;
 
         let state = h.status.snapshot().unwrap();
-        assert_eq!(
-            state.dusk,
-            Utc.with_ymd_and_hms(2026, 11, 24, 0, 43, 0).unwrap()
-        );
+        assert_eq!(state.dusk, crate::test_time::utc(2026, 11, 24, 0, 43, 0));
         assert_eq!(
             state.phase,
             Phase::AfterEnd,

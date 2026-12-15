@@ -24,7 +24,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::info;
@@ -208,7 +208,7 @@ async fn start_run(
             "no `mcp_server_url` configured — a run cannot reach rp",
         );
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     let session_id = request.session_id.unwrap_or_else(|| mint_session_id(now));
     if !valid_session_id(&session_id) {
         return error_response(
@@ -643,7 +643,7 @@ mod tests {
 
         let token = state
             .runs
-            .start("run-1", "session-1", "flats", Utc::now())
+            .start("run-1", "session-1", "flats", Timestamp::now())
             .unwrap();
         state.runs.mark_paused("run-1", "safety", "clouds");
 
@@ -673,7 +673,7 @@ mod tests {
             "run-1",
             runs::RunState::Stopped,
             json!({ "outcome": "stopped" }),
-            Utc::now(),
+            Timestamp::now(),
         );
         let (status, response) = post_json(&format!("{base}/runs/run-1/stop"), json!({})).await;
         assert_eq!(status, StatusCode::CONFLICT, "{response}");

@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{json, Map, Value};
 use tracing::{debug, info, warn};
 
@@ -27,6 +27,7 @@ use super::schedule::{
 };
 use super::state::{LeftOn, NightState, OutputRef, Phase};
 use crate::engine::{Clock, ToolCallError, ToolClient};
+use jiff::SignedDuration;
 
 /// How long dawn waits for the active run to end once asked to stop.
 const RUN_END_WAIT: Duration = Duration::from_mins(10);
@@ -129,11 +130,11 @@ pub(super) fn parse_power_map(answer: &Value) -> Result<Vec<MapOutput>, String> 
         .collect()
 }
 
-/// `then` moved on by `d`, or `then` itself past chrono's range.
-pub(super) fn later(then: DateTime<Utc>, d: Duration) -> DateTime<Utc> {
-    chrono::TimeDelta::from_std(d)
+/// `then` moved on by `d`, or `then` itself past jiff's range.
+pub(super) fn later(then: Timestamp, d: Duration) -> Timestamp {
+    SignedDuration::try_from(d)
         .ok()
-        .and_then(|d| then.checked_add_signed(d))
+        .and_then(|d| then.checked_add(d).ok())
         .unwrap_or(then)
 }
 
@@ -189,7 +190,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     async fn end_session(
         &mut self,
         mut state: NightState,
-        deadline: DateTime<Utc>,
+        deadline: Timestamp,
         why: &str,
     ) -> NightState {
         self.status.set_run(None);
@@ -276,7 +277,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// how long until the next pass.
     pub(super) async fn checks_after_end(
         &mut self,
-        deadline: DateTime<Utc>,
+        deadline: Timestamp,
         move_to: Option<NightWindow>,
     ) -> Duration {
         let now = self.clock.now();
@@ -346,11 +347,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
 
     /// The power map's view of the outputs left on that still need a
     /// check: one no longer in the map, or one that reads off, is done.
-    async fn watched_outputs(
-        &mut self,
-        watched: &[LeftOn],
-        deadline: DateTime<Utc>,
-    ) -> Vec<MapOutput> {
+    async fn watched_outputs(&mut self, watched: &[LeftOn], deadline: Timestamp) -> Vec<MapOutput> {
         let map = self.power_map(deadline).await;
         watched
             .iter()
@@ -377,7 +374,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// cut failed or whose box could not be read: `power_down` held their
     /// devices out before the cut, and a mount still held out fails every
     /// park and every pose read. Whether any was connected.
-    async fn reconnect_held_out(&mut self, outputs: &[MapOutput], deadline: DateTime<Utc>) -> bool {
+    async fn reconnect_held_out(&mut self, outputs: &[MapOutput], deadline: Timestamp) -> bool {
         let held_out: BTreeSet<String> = outputs
             .iter()
             .flat_map(|o| o.devices.iter())
@@ -406,7 +403,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     /// parked, and close again a cover that does not read closed, three
     /// times each at most; after that the output stays on until dusk.
     /// After an `rp` restart, warm once the cameras whose cooler runs.
-    async fn retry_park_and_covers(&mut self, outputs: &[MapOutput], deadline: DateTime<Utc>) {
+    async fn retry_park_and_covers(&mut self, outputs: &[MapOutput], deadline: Timestamp) {
         let readings = self.readings(outputs, deadline).await;
         let mount_outputs: Vec<OutputRef> = outputs
             .iter()
@@ -499,7 +496,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     pub(super) async fn wait_for_coolers(
         &mut self,
         map: &[MapOutput],
-        warmed_by: DateTime<Utc>,
+        warmed_by: Timestamp,
     ) -> Vec<String> {
         loop {
             let running = self.running_coolers(map, warmed_by).await;
@@ -523,7 +520,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     pub(super) async fn running_coolers(
         &mut self,
         map: &[MapOutput],
-        deadline: DateTime<Utc>,
+        deadline: Timestamp,
     ) -> Vec<String> {
         let cameras: BTreeSet<String> = map
             .iter()
@@ -558,7 +555,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         outputs: &[MapOutput],
         when: When,
         state: &NightState,
-        deadline: DateTime<Utc>,
+        deadline: Timestamp,
     ) -> Vec<LeftOn> {
         if outputs.is_empty() {
             return Vec::new();
@@ -644,7 +641,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     pub(super) async fn readings(
         &mut self,
         outputs: &[MapOutput],
-        deadline: DateTime<Utc>,
+        deadline: Timestamp,
     ) -> Readings {
         let mut readings = Readings::default();
         let cameras: Vec<MapDevice> = dedup(outputs.iter().flat_map(|o| o.of_kind("camera")));
@@ -711,7 +708,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     }
 
     /// `rp`'s power map, or none when it cannot be read.
-    pub(super) async fn power_map(&mut self, deadline: DateTime<Utc>) -> Vec<MapOutput> {
+    pub(super) async fn power_map(&mut self, deadline: Timestamp) -> Vec<MapOutput> {
         match self.call("get_power_map", json!({}), deadline).await {
             Ok(answer) => parse_power_map(&answer).unwrap_or_else(|e| {
                 warn!(error = %e, "rp's power map does not read; nothing is cut");
@@ -726,7 +723,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
 
     /// A step of the night: a failure is logged at `warn!` and the night
     /// goes on.
-    pub(super) async fn step(&mut self, tool: &str, args: Value, deadline: DateTime<Utc>) {
+    pub(super) async fn step(&mut self, tool: &str, args: Value, deadline: Timestamp) {
         if let Err(e) = self.call(tool, args, deadline).await {
             warn!(tool, error = %e, "a step of the night failed; the night goes on");
         }
@@ -742,7 +739,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         &mut self,
         tool: &str,
         args: Value,
-        deadline: DateTime<Utc>,
+        deadline: Timestamp,
     ) -> Result<Value, String> {
         let args = match args {
             Value::Object(map) => map,
@@ -832,8 +829,6 @@ pub(super) fn dedup<'a>(devices: impl Iterator<Item = &'a MapDevice>) -> Vec<Map
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::atomic::Ordering;
-
-    use chrono::TimeZone;
 
     use super::super::test_rig::{at, date, Harness};
     use super::*;
@@ -1270,7 +1265,7 @@ mod tests {
         schedule.tick().await;
 
         assert!(
-            h.clock.now() >= Utc.with_ymd_and_hms(2026, 11, 25, 0, 58, 0).unwrap(),
+            h.clock.now() >= crate::test_time::utc(2026, 11, 25, 0, 58, 0),
             "park was retried until the next dusk, {}",
             h.clock.now()
         );

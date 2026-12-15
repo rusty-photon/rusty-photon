@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::TimeDelta;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -12,7 +11,7 @@ use crate::document::{bind_parameters, resolve_workflow_path, Document};
 use crate::runs::issue_messages;
 
 /// The farthest an offset may move dusk or dawn from civil twilight.
-const MAX_OFFSET: TimeDelta = TimeDelta::hours(6);
+const MAX_OFFSET: jiff::SignedDuration = jiff::SignedDuration::from_hours(6);
 
 /// The longest `settle` `rp`'s `power_up` takes.
 const MAX_SETTLE: Duration = Duration::from_mins(5);
@@ -72,7 +71,7 @@ pub struct NightRun {
 /// A duration with a sign: `"-30m"` is thirty minutes earlier, `"1h"`
 /// or `"+1h"` an hour later.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SignedDuration(pub TimeDelta);
+pub struct SignedDuration(pub jiff::SignedDuration);
 
 impl SignedDuration {
     /// Parse `[+|-]<humantime duration>`.
@@ -80,19 +79,16 @@ impl SignedDuration {
     /// # Errors
     ///
     /// A message naming the text when the duration does not parse or
-    /// does not fit a [`TimeDelta`].
+    /// does not fit a [`jiff::SignedDuration`].
     pub fn parse(text: &str) -> Result<Self, String> {
         let out_of_range = || format!("`{text}` is out of range for a duration");
         let negative = text.starts_with('-');
         let magnitude = text.strip_prefix(['-', '+']).unwrap_or(text);
         let duration = humantime::parse_duration(magnitude)
             .map_err(|e| format!("`{text}` is not a signed duration: {e}"))?;
-        let delta = TimeDelta::from_std(duration).map_err(|_| out_of_range())?;
+        let delta = jiff::SignedDuration::try_from(duration).map_err(|_| out_of_range())?;
         if negative {
-            TimeDelta::zero()
-                .checked_sub(&delta)
-                .map(Self)
-                .ok_or_else(out_of_range)
+            delta.checked_neg().map(Self).ok_or_else(out_of_range)
         } else {
             Ok(Self(delta))
         }
@@ -191,8 +187,14 @@ mod tests {
     #[test]
     fn an_empty_block_takes_the_defaults() {
         let night = night("{}");
-        assert_eq!(night.dusk_offset, SignedDuration(TimeDelta::zero()));
-        assert_eq!(night.dawn_offset, SignedDuration(TimeDelta::zero()));
+        assert_eq!(
+            night.dusk_offset,
+            SignedDuration(jiff::SignedDuration::ZERO)
+        );
+        assert_eq!(
+            night.dawn_offset,
+            SignedDuration(jiff::SignedDuration::ZERO)
+        );
         assert_eq!(night.settle, Duration::from_secs(30));
         assert_eq!(night.warmup_timeout, Duration::from_mins(45));
         assert!(night.runs.is_empty());
@@ -202,15 +204,15 @@ mod tests {
     fn an_offset_reads_with_its_sign() {
         assert_eq!(
             SignedDuration::parse("-30m").unwrap(),
-            SignedDuration(TimeDelta::minutes(-30))
+            SignedDuration(jiff::SignedDuration::from_mins(-30))
         );
         assert_eq!(
             SignedDuration::parse("+1h 15m").unwrap(),
-            SignedDuration(TimeDelta::minutes(75))
+            SignedDuration(jiff::SignedDuration::from_mins(75))
         );
         assert_eq!(
             SignedDuration::parse("45s").unwrap(),
-            SignedDuration(TimeDelta::seconds(45))
+            SignedDuration(jiff::SignedDuration::from_secs(45))
         );
         let err = SignedDuration::parse("soon").unwrap_err();
         assert!(err.contains("soon"), "{err}");
