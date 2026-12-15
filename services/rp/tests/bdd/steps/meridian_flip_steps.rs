@@ -96,6 +96,11 @@ async fn reports_pier_east(_world: &mut RpWorld) {
     assert_side(PIER_EAST, "pier East").await;
 }
 
+#[then("the simulated mount should report pier West")]
+async fn reports_pier_west(_world: &mut RpWorld) {
+    assert_side(PIER_WEST, "pier West").await;
+}
+
 /// Track and slew to the point at `hour_angle` hours (positive west of
 /// the meridian) on the simulator's own sidereal clock.
 async fn place_at_hour_angle(hour_angle: f64) {

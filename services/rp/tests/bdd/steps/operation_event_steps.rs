@@ -49,6 +49,20 @@ async fn rp_with_mount_and_plugin(world: &mut RpWorld) {
     crate::steps::tool_steps::start_rp(world).await;
 }
 
+/// rp's site is the simulator's own, so the connect check of the
+/// mount's site passes and a slew across the pier is sized over the pole
+/// above that site's horizon (rp.md § Slew Tool Details).
+#[given("rp is running with a mount at the simulator's site and the operation-event plugin")]
+async fn rp_with_mount_at_site_and_plugin(world: &mut RpWorld) {
+    crate::steps::tool_steps::ensure_omnisim(world).await;
+    world.site = Some(
+        bdd_infra::rp_harness::OmniSimHandle::get_telescope_site()
+            .await
+            .expect("failed to read the simulated mount's site"),
+    );
+    rp_with_mount_and_plugin(world).await;
+}
+
 #[given("rp is running with a camera and the operation-event plugin")]
 async fn rp_with_camera_and_plugin(world: &mut RpWorld) {
     crate::steps::tool_steps::ensure_omnisim(world).await;
@@ -100,6 +114,36 @@ async fn operator_slews(world: &mut RpWorld, ra: f64, dec: f64) {
     let _ = world
         .mcp()
         .call_tool("slew", serde_json::json!({ "ra": ra, "dec": dec }))
+        .await;
+}
+
+/// Slew `hours` of right ascension `direction` (`east` or `west`) of
+/// where the mount points, at its declination. Right ascension grows
+/// eastward, so a slew east lowers the target's hour angle by `hours`.
+#[when(
+    expr = "the operator slews the mount {int} hour of right ascension {word} of where it points"
+)]
+async fn operator_slews_by_right_ascension(world: &mut RpWorld, hours: i32, direction: String) {
+    let sign: f64 = match direction.as_str() {
+        "east" => 1.0,
+        "west" => -1.0,
+        other => panic!("expected east|west for the slew's direction, got {other}"),
+    };
+    let position = world
+        .mcp()
+        .call_tool("get_mount_position", serde_json::json!({}))
+        .await
+        .expect("get_mount_position should succeed before the slew");
+    let ra = position["ra"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("get_mount_position carries no ra: {position}"));
+    let dec = position["dec"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("get_mount_position carries no dec: {position}"));
+    let target_ra = sign.mul_add(f64::from(hours), ra).rem_euclid(24.0);
+    let _ = world
+        .mcp()
+        .call_tool("slew", serde_json::json!({ "ra": target_ra, "dec": dec }))
         .await;
 }
 
@@ -283,6 +327,30 @@ async fn event_carries_max_duration(world: &mut RpWorld, event_type: String, exp
         ev.max_duration_ms,
         Some(expected),
         "'{event_type}' max_duration_ms mismatch"
+    );
+}
+
+/// A deadline field within `tolerance` ms of `expected`: the simulated
+/// mount's pointing, read twice, can differ by a fraction of an
+/// arcsecond, and the slew's travel with it.
+#[then(expr = "the {string} event should carry a {word} of {int}, give or take {int}")]
+async fn event_carries_deadline_near(
+    world: &mut RpWorld,
+    event_type: String,
+    field: String,
+    expected: u64,
+    tolerance: u64,
+) {
+    let ev = find_event(world, &event_type).await;
+    let value = match field.as_str() {
+        "predicted_duration_ms" => ev.predicted_duration_ms,
+        "max_duration_ms" => ev.max_duration_ms,
+        other => panic!("expected predicted_duration_ms|max_duration_ms, got {other}"),
+    }
+    .unwrap_or_else(|| panic!("'{event_type}' must carry {field}"));
+    assert!(
+        value.abs_diff(expected) <= tolerance,
+        "'{event_type}' {field} is {value}, expected {expected} ± {tolerance}"
     );
 }
 

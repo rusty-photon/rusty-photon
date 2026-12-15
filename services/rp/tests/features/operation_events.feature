@@ -18,6 +18,22 @@ Feature: Operation event envelopes
   headroom; rp does not enforce it (the camera driver does), so it always
   rides `exposure_started`.
 
+  The slew deadline is sized from how far the mount's axes turn: the
+  larger of the right ascension and declination moves, at
+  `mount.slew_rate_arcsec_per_sec` (2°/s by default), plus the settle,
+  with three times that as `max_duration_ms` and 30 s as its floor. A
+  slew that can change pier side, because the target's hour angle or
+  the driver's `DestinationSideOfPier` puts it on the other side, is
+  sized for the flip: the right ascension axis turns half a turn less
+  the difference in hour angle, and the declination axis goes over the
+  pole above the site's horizon. With the mount on pier East at
+  declination 20°, 30 minutes west of the meridian, a slew one hour of
+  right ascension east crosses the meridian: 180° − 15° = 165° of right
+  ascension travel against 180° − 2 × 20° = 140° over the pole, so the
+  predicted duration is 165° at 2°/s, 82.5 s, and the deadline 247.5 s.
+  The same slew west stays on pier East and travels 15°, so its
+  deadline is the 30 s floor.
+
   The envelope adds to the body every event carries: the `event_id`,
   `event`, `timestamp`, and `payload` keys mean the same on an
   operation's events as on a point event, so the started payload
@@ -53,6 +69,31 @@ Feature: Operation event envelopes
     And the "slew_started" event carries the deadline fields
     And the "slew_started" event payload includes "ra"
     And the "slew_complete" event payload includes "actual_ra"
+
+  Scenario: A short slew across the meridian carries a deadline sized for the flip it makes
+    Given a running Alpaca simulator
+    And a webhook subscriber for the "slew" operation
+    And rp is running with a mount at the simulator's site and the operation-event plugin
+    And an MCP client connected to rp
+    And the simulated mount slews onto pier East, to a point 30 minutes past the meridian
+    When the operator slews the mount 1 hour of right ascension east of where it points
+    Then the webhook delivers the "slew_started" event
+    And the webhook delivers the "slew_complete" event
+    And the "slew_started" event should carry a predicted_duration_ms of 82500, give or take 100
+    And the "slew_started" event should carry a max_duration_ms of 247500, give or take 100
+    And the simulated mount should report pier West
+
+  Scenario: A slew that stays on its side of the pier keeps the floor deadline
+    Given a running Alpaca simulator
+    And a webhook subscriber for the "slew" operation
+    And rp is running with a mount at the simulator's site and the operation-event plugin
+    And an MCP client connected to rp
+    And the simulated mount slews onto pier East, to a point 30 minutes past the meridian
+    When the operator slews the mount 1 hour of right ascension west of where it points
+    Then the webhook delivers the "slew_started" event
+    And the webhook delivers the "slew_complete" event
+    And the "slew_started" event should carry a max_duration_ms of 30000
+    And the simulated mount should report pier East
 
   Scenario: Slew failure emits a started and failed event under one operation_id
     Given a running Alpaca simulator
