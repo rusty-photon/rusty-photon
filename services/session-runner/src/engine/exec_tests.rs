@@ -834,6 +834,104 @@ async fn test_wait_duration_sleeps_once() {
 }
 
 #[tokio::test]
+async fn test_wait_duration_computed_from_a_duration_parameter_sleeps_its_length() {
+    let tools = MockTools::none();
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let doc = make_doc(json!({
+        "version": 1, "name": "test",
+        "parameters": { "pause": { "type": "duration", "default": "5m" } },
+        "root": { "wait": { "duration": { "$expr": "params.pause" } } }
+    }));
+    let params = bind_parameters(&doc.parameters, Some(&json!({ "pause": "45s" }))).unwrap();
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &clock).await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(clock.sleeps(), vec![Duration::from_secs(45)]);
+}
+
+#[tokio::test]
+async fn test_wait_duration_is_computed_as_the_wait_begins() {
+    let tools = MockTools::none();
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let doc = doc_with_root(json!({ "sequence": [
+        { "set": { "session.pause": "'1m'" } },
+        { "wait": { "duration": { "$expr": "session.pause" } } },
+        { "set": { "session.pause": "'2m'" } },
+        { "wait": { "duration": { "$expr": "session.pause" } } }
+    ] }));
+    let (outcome, _) = run_in(&dir, &doc, &json!({}), &tools, &clock).await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        clock.sleeps(),
+        vec![Duration::from_mins(1), Duration::from_mins(2)]
+    );
+}
+
+/// The failure of a one-wait document whose duration computes as
+/// `value` (an expression), raised at the wait before any sleep.
+async fn computed_wait_failure(value: &str) -> super::WorkflowError {
+    let tools = MockTools::none();
+    let clock = MockClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let doc = doc_with_root(json!({ "sequence": [
+        { "set": { "session.pause": value } },
+        { "id": "pause", "wait": { "duration": { "$expr": "session.pause" } } }
+    ] }));
+    let (outcome, _) = run_in(&dir, &doc, &json!({}), &tools, &clock).await;
+    assert_eq!(clock.sleeps(), Vec::<Duration>::new(), "nothing is slept");
+    let error = failure(outcome);
+    assert_eq!(error.instruction_id.as_deref(), Some("pause"));
+    error
+}
+
+#[tokio::test]
+async fn test_a_computed_wait_duration_that_is_not_a_string_fails_at_the_wait() {
+    let error = computed_wait_failure("30").await;
+    assert!(
+        error
+            .message
+            .contains("`wait` `duration` `session.pause` must yield a duration string, got 30"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn test_a_computed_wait_duration_that_is_no_duration_fails_at_the_wait() {
+    let error = computed_wait_failure("'soon'").await;
+    assert!(
+        error.message.contains("`soon` is not a valid duration"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn test_a_computed_wait_duration_longer_than_a_night_fails_at_the_wait() {
+    let error = computed_wait_failure("'25h'").await;
+    assert!(
+        error
+            .message
+            .contains("exceeds the maximum document duration"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn test_a_computed_wait_duration_that_fails_to_evaluate_fails_at_the_wait() {
+    let error = computed_wait_failure("null").await;
+    assert!(
+        error
+            .message
+            .contains("must yield a duration string, got null"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
 async fn test_wait_until_polls_until_the_condition_turns_true() {
     // The mock clock starts at 2026-07-01T22:00:00Z; the condition turns
     // true one minute later. Six 10 s polls get there.
@@ -3588,8 +3686,6 @@ async fn test_golden_deep_sky_fails_before_the_slew_when_the_train_has_no_filter
         tools.call_names(),
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             "get_next_target",
             "set_filter",
@@ -3634,8 +3730,6 @@ async fn test_golden_deep_sky_ends_the_session_when_the_planner_says_end_of_sess
         tools.call_names(),
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             "get_next_target",
             "start_warmup"
@@ -3646,20 +3740,20 @@ async fn test_golden_deep_sky_ends_the_session_when_the_planner_says_end_of_sess
 
 /// The imaging train's cover as `rp` reports it: `get_train_info` names
 /// the train's cover calibrator, `get_cover_state` answers `cover_state`,
-/// and each `open_cover` takes the next of `opens`. The planner ends the
-/// session at once, so only the start's steps run.
+/// and each `open_cover` takes the next of `opens`. The planner names a
+/// plan-less target, so with [`cover_params`]' budget of one frame the
+/// run makes the start's steps, one acquisition, whose unpark follows
+/// them, and one frame.
 fn cover_tools(
     cover_state: Result<Value, ToolCallError>,
     opens: Vec<Result<Value, ToolCallError>>,
 ) -> MockTools {
     let opens = Mutex::new(VecDeque::from(opens));
     MockTools::new(move |_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" => Ok(json!({})),
-        "get_next_target" => Ok(json!({
-            "target": null,
-            "reason": "end_of_session",
-            "exposure": null
-        })),
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
         "get_train_info" => Ok(json!({
             "train_id": "main",
             "camera_id": "main-cam",
@@ -3714,10 +3808,13 @@ async fn test_golden_deep_sky_opens_a_closed_cover_before_it_unparks() {
             "get_train_info",
             "get_cover_state",
             "open_cover",
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
             "start_warmup"
         ]
     );
@@ -3743,7 +3840,7 @@ async fn test_golden_deep_sky_leaves_an_open_or_absent_cover_alone() {
         assert_eq!(outcome, RunOutcome::Completed, "cover {state}");
         assert_eq!(
             &tools.call_names()[..3],
-            ["get_train_info", "get_cover_state", "unpark"],
+            ["get_train_info", "get_cover_state", "start_cooldown"],
             "a cover reading {state} is not opened"
         );
     }
@@ -3768,7 +3865,12 @@ async fn test_golden_deep_sky_opens_a_cover_it_cannot_read_once_and_goes_on() {
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(
         &tools.call_names()[..4],
-        ["get_train_info", "get_cover_state", "open_cover", "unpark"],
+        [
+            "get_train_info",
+            "get_cover_state",
+            "open_cover",
+            "start_cooldown"
+        ],
         "one open, no retry, and the run goes on"
     );
     assert_eq!(clock.sleeps(), Vec::<Duration>::new(), "no retry backoff");
@@ -3862,15 +3964,16 @@ async fn test_golden_sky_flat_opens_a_closed_cover_before_it_unparks() {
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_start_whose_unpark_fails_warms_the_camera() {
-    // A resume's earlier start may have begun the cooldown, and a safety
-    // pause runs no finally: the start's own steps sit in the try whose
-    // finally warms the camera, so a start that fails warms it too.
+async fn test_golden_deep_sky_an_acquisition_whose_unpark_fails_warms_the_camera() {
+    // The start has begun the cooldown: the acquisition's unpark sits in
+    // the try whose finally warms the camera, so a run that fails there
+    // warms it too.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let tools = MockTools::new(|_, tool, _| match tool {
         "get_train_info" => Ok(main_train_info()),
+        "start_cooldown" | "start_warmup" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "unpark" => Err(ToolCallError::Failed("the mount refused".to_owned())),
-        "start_warmup" => Ok(json!({})),
         "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
         other => panic!("unexpected tool call `{other}`"),
     });
@@ -3880,8 +3983,14 @@ async fn test_golden_deep_sky_a_start_whose_unpark_fails_warms_the_camera() {
     assert_eq!(failure(outcome).tool.as_deref(), Some("unpark"));
     assert_eq!(
         tools.call_names(),
-        vec!["get_train_info", "unpark", "start_warmup"],
-        "the failed start warms the camera"
+        vec![
+            "get_train_info",
+            "start_cooldown",
+            "get_next_target",
+            "unpark",
+            "start_warmup"
+        ],
+        "the failed acquisition warms the camera"
     );
 }
 
@@ -3960,12 +4069,12 @@ async fn test_golden_deep_sky_follows_plan_rotation_and_records_each_frame() {
         tools.call_names(),
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             // Pass 1: new filter + new target.
             "get_next_target",
             "set_filter",
+            "unpark",
+            "set_tracking",
             "slew",
             "capture",
             "record_exposure",
@@ -4053,7 +4162,7 @@ fn plan_turn_tools(script: PlanTurnScript) -> (MockTools, EventIntake) {
         }
         match tool {
             "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
-            | "set_filter" | "center_on_target" | "record_exposure" => Ok(json!({})),
+            | "set_filter" | "center_on_target" | "record_exposure" | "park" => Ok(json!({})),
             "get_train_info" => Ok(main_train_info()),
             "get_meridian_status" => Ok(json!({ "time_to_flip_seconds": null })),
             "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
@@ -4110,13 +4219,13 @@ async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_tar
         vec![
             "get_train_info", // the focuser's
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             // Pass 1: a filter change on a target change — the
             // acquisition's focus is the only one.
             "get_next_target",
             "set_filter",
+            "unpark",
+            "set_tracking",
             "slew",
             "focus_train",
             "capture",
@@ -4272,18 +4381,21 @@ async fn test_golden_deep_sky_the_sweep_after_a_filter_change_wakes_no_imaging_l
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_target_back_after_a_target_less_pass_has_its_imaging_loop_rules() {
-    // M31, a pass with no target above its floor, then M31 again: the
-    // document keeps the target it never left, and the frame of it
-    // wakes the frame-count rule.
+async fn test_golden_deep_sky_a_target_back_after_a_target_less_wait_is_acquired_again_with_its_imaging_loop_rules(
+) {
+    // M31, a pass with no target above its floor, then M31 twice more:
+    // the wait parked the mount, so the target is acquired again in
+    // full, and a frame after that acquisition wakes the frame-count
+    // rule.
     let script = PlanTurnScript {
         planner: vec![
             planned_recommendation(json!("Red"), json!(120)),
             json!({ "target": null, "reason": "all_below_min_altitude", "exposure": null }),
             planned_recommendation(json!("Red"), json!(120)),
+            planned_recommendation(json!("Red"), json!(120)),
         ],
         focus: Vec::new(),
-        events_during: vec![("capture", 2, "exposure_complete", light_frame("doc-1"))],
+        events_during: vec![("capture", 3, "exposure_complete", light_frame("doc-1"))],
     };
     let (tools, outcome, _) = run_plan_turn(
         script,
@@ -4292,16 +4404,494 @@ async fn test_golden_deep_sky_a_target_back_after_a_target_less_pass_has_its_ima
     .await;
 
     assert_eq!(outcome, RunOutcome::Completed);
-    let names = tools.call_names();
+    let names: Vec<String> = tools
+        .call_names()
+        .into_iter()
+        .filter(|name| name != "get_meridian_status")
+        .collect();
     assert_eq!(
-        calls_to(&tools, "slew").len(),
-        1,
-        "the target was never left, so it is not acquired again: {names:?}"
+        names,
+        vec![
+            "get_train_info", // the focuser's
+            "get_train_info", // the cover's read: this train names no cover calibrator
+            "start_cooldown",
+            "get_next_target",
+            "set_filter",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "focus_train",
+            "capture",
+            "record_exposure",
+            // No target: the mount parks for the wait.
+            "get_next_target",
+            "park",
+            // The target is back, and the mount has left it.
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "focus_train",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "capture",
+            // The frame-count rule, on the frame after the acquisition.
+            "focus_train",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+    );
+}
+
+/// What a target-less-wait test scripts.
+#[derive(Default)]
+struct WaitScript {
+    /// `get_next_target`'s answers in call order; past the last, the
+    /// planner ends the session.
+    planner: Vec<Value>,
+    /// `park`'s answers in call order; past the last, success.
+    parks: Vec<Result<Value, ToolCallError>>,
+    /// `stop_guiding`'s answers in call order; past the last, success.
+    stops: Vec<Result<Value, ToolCallError>>,
+}
+
+/// The planner's answer with no target, for `reason`.
+fn no_target(reason: &str) -> Value {
+    json!({ "target": null, "reason": reason, "exposure": null })
+}
+
+/// A plan-less recommendation of the target `name`.
+fn plan_less(name: &str) -> Value {
+    let mut recommendation = planned_recommendation(Value::Null, Value::Null);
+    recommendation["target"]["name"] = json!(name);
+    recommendation
+}
+
+fn wait_tools(script: WaitScript) -> MockTools {
+    let planner = Mutex::new(VecDeque::from(script.planner));
+    let parks = Mutex::new(VecDeque::from(script.parks));
+    let stops = Mutex::new(VecDeque::from(script.stops));
+    MockTools::new(move |_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" | "start_guiding" => Ok(json!({})),
+        "get_train_info" => Ok(main_train_info()),
+        // The meridian poll trigger's reads, on its interval through the
+        // wait: a mount east of the meridian.
+        "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "park" => parks
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(json!({}))),
+        "stop_guiding" => stops
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(json!({}))),
+        "get_next_target" => Ok(planner
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| no_target("end_of_session"))),
+        other => panic!("unexpected tool call `{other}`"),
+    })
+}
+
+/// What a run against [`wait_tools`] did: its calls with the meridian
+/// poll's reads left out, its time asleep, its outcome and its session.
+struct WaitRun {
+    names: Vec<String>,
+    slept: Duration,
+    outcome: RunOutcome,
+    session: Value,
+}
+
+/// Run the golden document against [`wait_tools`] in `dir`, with focus
+/// and centering off, no frame budget, a `no_target_wait` of 2 minutes
+/// and no park at the finish, `overrides` on top. An `_recovery` among
+/// them is injected as the engine injects it on a resume.
+async fn run_wait_in(dir: &tempfile::TempDir, script: WaitScript, overrides: Value) -> WaitRun {
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut supplied = json!({
+        "focus": false,
+        "centering": false,
+        "max_frames": 0,
+        "no_target_wait": "2m",
+        "park_on_finish": false
+    });
+    if let (Some(base), Some(extra)) = (supplied.as_object_mut(), overrides.as_object()) {
+        for (k, v) in extra {
+            if k != "_recovery" {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let mut params = deep_sky_params(&doc, supplied);
+    if let Some(recovery) = overrides.get("_recovery") {
+        params["_recovery"] = recovery.clone();
+    }
+    let tools = wait_tools(script);
+    let clock = MockClock::new();
+    let (outcome, session) = run_in(dir, &doc, &params, &tools, &clock).await;
+    WaitRun {
+        names: tools
+            .call_names()
+            .into_iter()
+            .filter(|name| name != "get_meridian_status")
+            .collect(),
+        slept: clock.sleeps().iter().sum(),
+        outcome,
+        session,
+    }
+}
+
+async fn run_wait(script: WaitScript, overrides: Value) -> WaitRun {
+    let dir = tempfile::tempdir().unwrap();
+    run_wait_in(&dir, script, overrides).await
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_target_less_pass_stops_guiding_and_parks_and_the_next_target_is_acquired_from_an_unpark(
+) {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        run.names,
+        vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
+            "start_cooldown",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            // No target: guiding stops, then the mount parks.
+            "get_next_target",
+            "stop_guiding",
+            "park",
+            // The target is back: unpark, tracking, and the whole
+            // acquisition.
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            // Shutdown stops guiding; park_on_finish is off.
+            "stop_guiding",
+            "start_warmup",
+        ],
     );
     assert_eq!(
-        calls_to(&tools, "focus_train").len(),
-        2,
-        "the acquisition's focus and the frame-count rule's: {names:?}"
+        run.slept,
+        Duration::from_mins(2),
+        "the pass waits no_target_wait"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_wait_over_several_target_less_passes_parks_once() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+            ],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[3..],
+        [
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "park",
+            "get_next_target",
+            "get_next_target",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(
+        run.slept,
+        Duration::from_mins(6),
+        "three waits of 2 minutes"
+    );
+    assert_eq!(run.session["parked"], json!(true));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_run_that_starts_target_less_parks_without_unparking() {
+    // A run the night starts at civil dusk: twilight first, then the
+    // target. The start does not unpark, so the mount never tracks
+    // while it waits.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![no_target("wait_for_twilight"), plan_less("M31")],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        run.names,
+        vec![
+            "get_train_info", // the cover's read: this train names no cover calibrator
+            "start_cooldown",
+            "get_next_target",
+            "park",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_target_change_unparks_nothing_after_the_first_acquisition() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M42")],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            // The mount is known unparked: the switch only slews.
+            "get_next_target",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_park_is_made_again_at_the_next_target_less_pass() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+                no_target("all_below_min_altitude"),
+            ],
+            parks: vec![Err(ToolCallError::Failed("the park timed out".to_owned()))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(
+        run.outcome,
+        RunOutcome::Completed,
+        "a failed park ends nothing"
+    );
+    assert_eq!(
+        &run.names[8..],
+        [
+            "get_next_target",
+            "park",
+            "get_next_target",
+            "park",
+            "get_next_target",
+            // The planner ends the session.
+            "get_next_target",
+            "start_warmup",
+        ],
+        "the second pass parks again, and the third finds the mount parked: {:?}",
+        run.names
+    );
+    assert_eq!(run.slept, Duration::from_mins(6), "each pass waits");
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_an_acquisition_after_a_failed_park_unparks() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            parks: vec![Err(ToolCallError::Failed("the park timed out".to_owned()))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[8..],
+        [
+            "get_next_target",
+            "park",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "a failed park leaves the mount's state unknown: {:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_stop_before_the_wait_parks_and_the_next_acquisition_stops_again(
+) {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            stops: vec![Err(ToolCallError::Failed(
+                "the guider did not answer".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "stop_guiding",
+            "park",
+            "get_next_target",
+            // session.guiding is still set, so the acquisition stops
+            // guiding again before it moves the mount.
+            "stop_guiding",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_shutdown_parks_no_mount_the_wait_has_parked() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), no_target("all_below_min_altitude")],
+            ..WaitScript::default()
+        },
+        json!({ "park_on_finish": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[8..],
+        ["get_next_target", "park", "get_next_target", "start_warmup"],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_unparks_at_its_first_acquisition() {
+    // The run knew the mount unparked before the interruption, and rp's
+    // unsafe transition has parked it since: every start forgets what
+    // the run knew of the mount.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["parked".to_owned()], json!(false))
+            .unwrap();
+        blackboard
+            .set_path(&["target_name".to_owned()], json!("M31"))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_wait_in(
+        &dir,
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            ..WaitScript::default()
+        },
+        json!({ "_recovery": { "reason": "safety_interruption" } }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..6],
+        ["get_next_target", "unpark", "set_tracking", "slew"],
+        "{:?}",
+        run.names
     );
 }
 
@@ -4365,11 +4955,11 @@ async fn test_golden_deep_sky_guided_session_runs_the_guide_lifecycle() {
         tools.call_names(),
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             // Pass 1: acquisition ends with the guide loop starting.
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "start_guiding",
             "capture",
@@ -5141,8 +5731,15 @@ async fn test_golden_deep_sky_a_resume_runs_a_guide_refocus_put_off_before_the_i
     assert_eq!(outcome, RunOutcome::Completed);
     let names = tools.call_names();
     assert_eq!(
-        &names[4..8],
-        ["get_next_target", "slew", "start_guiding", "focus_train"],
+        &names[2..8],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "focus_train"
+        ],
         "the resumed acquisition's start of guiding runs the put-off walk: {names:?}"
     );
     assert_eq!(
@@ -5917,10 +6514,10 @@ async fn test_golden_deep_sky_a_lost_star_starts_guiding_again_where_the_mount_p
         tools.call_names(),
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "center_on_target",
             "start_guiding",
@@ -6000,10 +6597,10 @@ async fn test_golden_deep_sky_a_run_the_guider_stopped_is_acquired_again_from_th
         tools.call_names(),
         vec![
             "get_train_info", // the cover's read: this train names no cover calibrator
-            "unpark",
-            "set_tracking",
             "start_cooldown",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "center_on_target",
             "start_guiding",

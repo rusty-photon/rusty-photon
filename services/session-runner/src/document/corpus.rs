@@ -200,6 +200,7 @@ pub(super) fn cases() -> Vec<Case> {
             "wait_variants",
             doc(json!({ "sequence": [
                 { "wait": { "duration": "30s" } },
+                { "wait": { "duration": { "$expr": "params.pause" } } },
                 { "wait": { "until_event": "guide_settled", "timeout": "5m" } },
                 { "wait": { "until": "seconds_until(session.flip_at) <= 0", "poll_interval": "10s", "timeout": "2h" } },
                 { "wait": { "until": "session.ready == true", "timeout": "1m" } }
@@ -767,6 +768,37 @@ pub(super) fn cases() -> Vec<Case> {
             "wait_unknown_key",
             doc(json!({ "wait": { "duration": "1s", "jitter": "1s" } })),
             &[("/root/wait/jitter", "unknown key `jitter` in `wait`")],
+        ),
+        invalid(
+            "wait_duration_a_number",
+            doc(json!({ "wait": { "duration": 30 } })),
+            &[(
+                "/root/wait/duration",
+                "must be a duration string (e.g. \"300s\", \"1h30m\") or an {\"$expr\": …} wrapper",
+            )],
+        ),
+        invalid(
+            "wait_duration_an_object_without_expr",
+            doc(json!({ "wait": { "duration": { "secs": 30 } } })),
+            &[(
+                "/root/wait/duration",
+                "`duration` must be a literal or an {\"$expr\": …} wrapper",
+            )],
+        ),
+        invalid(
+            "wait_duration_expr_with_a_bad_expression",
+            doc(json!({ "wait": { "duration": { "$expr": "params.pause +" } } })),
+            &[("/root/wait/duration/$expr", "invalid expression")],
+        ),
+        invalid(
+            "wait_duration_expr_out_of_scope",
+            doc(json!({ "wait": { "duration": { "$expr": "event.pause" } } })),
+            &[("/root/wait/duration/$expr", "`event` is not in scope here")],
+        ),
+        invalid(
+            "wait_duration_not_a_duration",
+            doc(json!({ "wait": { "duration": "soon" } })),
+            &[("/root/wait/duration", "not a valid duration")],
         ),
         // ---- invalid: log --------------------------------------------------
         invalid(

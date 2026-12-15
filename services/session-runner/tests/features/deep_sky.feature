@@ -2,10 +2,13 @@
 Feature: Deep-sky workflow document
   The shipped deep_sky.json drives a full night cycle against rp's real
   planner: open the imaging train's cover, which rp's unsafe transition
-  closes and opens none again, then unpark, start tracking and start cooling the camera
+  closes and opens none again, then start cooling the camera
   (start_cooldown — idempotent, so a resume adopts the rung the cooler
   already holds), then a dispatch loop that asks
-  get_next_target after every frame — on a target change it slews,
+  get_next_target after every frame — while the planner names no target
+  it stops guiding and parks the mount, once, and asks again every
+  no_target_wait; on a target change it unparks the mount and starts
+  tracking unless it knows the mount unparked, slews,
   optionally plate-solve-centers and auto-focuses, optionally starts
   guiding; on a filter change that keeps the target it focuses through
   the new filter; after a meridian flip rp makes, it focuses the
@@ -38,8 +41,9 @@ Feature: Deep-sky workflow document
   wall-clock now, every scenario computes its observing site to fit the
   clock: an equatorial site at the anti-solar longitude is always in
   deep astronomical night, and celestial-equator targets placed by hour
-  angle sink at a constant 0.25 degrees per minute — which makes "this
-  target drops below its floor in N seconds" exact. The dawn scenario
+  angle sink in the west and rise in the east at a constant 0.25
+  degrees per minute — which makes "this target drops below its floor,
+  or rises above it, in N seconds" exact. The dawn scenario
   flips the trick: a site 45 degrees west of the sub-solar longitude
   has a risen, still-climbing morning sun at any moment, so the planner
   answers end_of_session. The simulated mount
@@ -230,8 +234,10 @@ Feature: Deep-sky workflow document
     When a run is started
     # The planner sees a bright rising Sun and no viable target, so its
     # first answer is end_of_session and the document ends the session
-    # before slewing or capturing anything.
+    # before unparking, slewing or capturing anything: only an
+    # acquisition unparks the mount.
     Then the run ends within 30 seconds
+    And the SSE stream should show exactly 0 "unpark_complete" events
     And the SSE stream should show exactly 0 "slew_complete" events
     And the SSE stream should show exactly 0 "exposure_complete" events
 
@@ -252,6 +258,36 @@ Feature: Deep-sky workflow document
     Then a second "slew_complete" event should be observed within 300 seconds
     And at least 1 "exposure_complete" event should precede the second "slew_complete" on the stream
     And at least 1 "exposure_complete" event should follow the second "slew_complete" on the stream
+
+  Scenario: A run whose only target sets stops guiding and waits parked, then unparks to acquire the target that rises
+    Given a running Alpaca simulator
+    And an observing site where it is astronomical night, the only viable planner target sinks below its floor after 60 seconds and a second rises above its floor after 90 seconds
+    And the simulated mount matches the site and points at the first target
+    And a stub guider in state "idle"
+    And rp is running with a camera, a mount, and session-runner running the "deep_sky" workflow with parameters:
+      | exposure_duration | 2s    |
+      | max_frames        | 0     |
+      | focus             | false |
+      | centering         | false |
+      | park_on_finish    | false |
+      | guide             | true  |
+      | no_target_wait    | 10s   |
+    And an SSE client is watching rp's event stream
+    When a run is started
+    # Between the two the planner answers all_below_min_altitude: the
+    # run stops guiding and parks rather than track the setting target,
+    # and asks again every 10 seconds. The target that rises is acquired
+    # in full, from an unpark, since the mount has left the sky.
+    Then a second "slew_complete" event should be observed within 240 seconds
+    And at least 1 "exposure_complete" event should precede the second "slew_complete" on the stream
+    And at least 1 "exposure_complete" event should follow the second "slew_complete" on the stream
+    # The wait parks once, however many passes it spans; park_on_finish
+    # is off, so no other park comes.
+    And the SSE stream should show exactly 1 "park_complete" event
+    And at least 1 "park_complete" event should follow the first "guide_stopped" on the stream
+    And the SSE stream should show exactly 2 "unpark_complete" events
+    And at least 1 "unpark_complete" event should follow the first "park_complete" on the stream
+    And the SSE stream should show exactly 2 "guide_settled" events
 
   Scenario: The refocus trigger re-runs focus_train after the configured number of frames
     Given a running Alpaca simulator
