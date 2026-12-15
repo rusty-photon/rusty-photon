@@ -4490,6 +4490,9 @@ struct WaitScript {
     parks: Vec<Result<Value, ToolCallError>>,
     /// `stop_guiding`'s answers in call order; past the last, success.
     stops: Vec<Result<Value, ToolCallError>>,
+    /// Events pushed while the n-th call (from 1) of a tool is in
+    /// flight: `(tool, n, event, payload)`.
+    events_during: Vec<(&'static str, usize, &'static str, Value)>,
 }
 
 /// The planner's answer with no target, for `reason`.
@@ -4504,35 +4507,59 @@ fn plan_less(name: &str) -> Value {
     recommendation
 }
 
-fn wait_tools(script: WaitScript) -> MockTools {
+fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
     let planner = Mutex::new(VecDeque::from(script.planner));
     let parks = Mutex::new(VecDeque::from(script.parks));
     let stops = Mutex::new(VecDeque::from(script.stops));
-    MockTools::new(move |_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
-        | "record_exposure" | "start_guiding" => Ok(json!({})),
-        "get_train_info" => Ok(main_train_info()),
-        // The meridian poll trigger's reads, on its interval through the
-        // wait: a mount east of the meridian.
-        "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
-        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
-        "park" => parks
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Ok(json!({}))),
-        "stop_guiding" => stops
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Ok(json!({}))),
-        "get_next_target" => Ok(planner
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| no_target("end_of_session"))),
-        other => panic!("unexpected tool call `{other}`"),
-    })
+    let calls_per_tool = Mutex::new(std::collections::HashMap::<String, usize>::new());
+    let tools = MockTools::new(move |_, tool, _| {
+        let n = {
+            let mut calls = calls_per_tool.lock().unwrap();
+            let count = calls.entry(tool.to_owned()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        for (during, at, event, payload) in &script.events_during {
+            if *during == tool && *at == n {
+                tx.try_send(EngineEvent {
+                    event: (*event).to_owned(),
+                    payload: payload.clone(),
+                })
+                .expect("the intake must accept the event");
+            }
+        }
+        match tool {
+            "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+            | "record_exposure" | "start_guiding" => Ok(json!({})),
+            "get_train_info" => Ok(main_train_info()),
+            // A guider that has lost its stars, for the guide-run rules' read.
+            "get_guiding_stats" => Ok(json!({ "state": "star_lost", "guiding": false })),
+            // A walk of the guiding train, for the guide-focus rule.
+            "focus_train" => Ok(walk_through_the_guide_camera()),
+            // The meridian poll trigger's reads, on its interval through the
+            // wait: a mount east of the meridian.
+            "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
+            "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+            "park" => parks
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(json!({}))),
+            "stop_guiding" => stops
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(json!({}))),
+            "get_next_target" => Ok(planner
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| no_target("end_of_session"))),
+            other => panic!("unexpected tool call `{other}`"),
+        }
+    });
+    (tools, EventIntake::new(rx))
 }
 
 /// What a run against [`wait_tools`] did: its calls with the meridian
@@ -4568,9 +4595,13 @@ async fn run_wait_in(dir: &tempfile::TempDir, script: WaitScript, overrides: Val
     if let Some(recovery) = overrides.get("_recovery") {
         params["_recovery"] = recovery.clone();
     }
-    let tools = wait_tools(script);
+    let (tools, events) = wait_tools(script);
     let clock = MockClock::new();
-    let (outcome, session) = run_in(dir, &doc, &params, &tools, &clock).await;
+    let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+        .await
+        .unwrap();
+    let outcome = run(&doc, &params, &mut blackboard, &tools, &clock, events).await;
+    let session = blackboard.value().clone();
     WaitRun {
         names: tools
             .call_names()
@@ -4893,6 +4924,134 @@ async fn test_golden_deep_sky_a_failed_stop_before_the_wait_parks_and_the_next_a
             "slew",
             "start_guiding",
             "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_guide_rules_stand_down_while_the_run_waits_for_a_target() {
+    // The wait's stop_guiding fails, so the guider runs on against the
+    // parked mount: it loses its stars, its focus watch degrades and it
+    // stops its run by itself. The events land at the safe point after
+    // the park, before the park is recorded, and during the wait.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            stops: vec![Err(ToolCallError::Failed(
+                "the guider did not answer".to_owned(),
+            ))],
+            events_during: vec![
+                ("park", 1, "guide_star_lost", star_lost()),
+                ("park", 1, "guide_focus_degraded", degraded("guide")),
+                (
+                    "park",
+                    1,
+                    "guide_stopped",
+                    stopped_by_the_guider("mount_parked"),
+                ),
+                ("get_meridian_status", 1, "guide_star_lost", star_lost()),
+            ],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            "get_next_target",
+            "stop_guiding",
+            "park",
+            // Nothing through the wait: no new guide stars, no walk.
+            "get_next_target",
+            "stop_guiding",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            // The degraded guide focus is walked after the acquisition's
+            // start of guiding, at the target it acquired.
+            "focus_train",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(run.session["guide_refocus_due"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_guider_stop_during_the_wait_asks_for_no_reacquisition() {
+    // The planner ends the session after the wait, so nothing after it
+    // clears what the stop would have set.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), no_target("all_below_min_altitude")],
+            stops: vec![Err(ToolCallError::Failed(
+                "the guider did not answer".to_owned(),
+            ))],
+            events_during: vec![(
+                "park",
+                1,
+                "guide_stopped",
+                stopped_by_the_guider("mount_parked"),
+            )],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(run.session["reacquire"], json!(false));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_guide_rules_answer_again_once_a_pass_names_a_target() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M31"),
+            ],
+            events_during: vec![("capture", 2, "guide_star_lost", star_lost())],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[12..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            // The star lost during the frame after the wait gets a new
+            // selection where the mount points.
+            "get_guiding_stats",
+            "start_guiding",
             "record_exposure",
             "get_next_target",
             "stop_guiding",
