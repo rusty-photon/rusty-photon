@@ -9,9 +9,12 @@ Feature: Round-trippable file-naming template config-load validation
   `{uuid8}` — rp appends every frame's UUID-8 after the rendered pattern
   itself, so per-frame uniqueness never depends on the pattern and
   `{frame_number}` is optional; it must compile to an
-  unambiguous anchored regex — two variable-width tokens can't sit
-  adjacent with no literal separator excluded from both charsets; and
-  unknown tokens are rejected. `session.directory_pattern` shares the
+  unambiguous anchored regex — no two tokens adjacent, each literal
+  between two tokens placed by its first character (one the token
+  before it cannot contain) or by its last (one the token after it
+  cannot contain), and none placed only by its first anywhere after one
+  placed only by its last; and unknown tokens are rejected.
+  `session.directory_pattern` shares the
   same unambiguous-regex check but not the quota-token
   requirement (its default, `"{target}/{night_date}/{frame_type}"`, has
   none). *(This feature covers config-load validation only —
@@ -33,9 +36,8 @@ Feature: Round-trippable file-naming template config-load validation
     When rp attempts to start
     Then rp should fail to start
 
-  # {frame_number} and {exposure_duration} are both purely-numeric charsets with
-  # no literal separator between them here — the doc's own canonical
-  # example of an unresolvable split.
+  # No literal separates {frame_number} from {exposure_duration} here — the
+  # doc's own canonical example of an unresolvable split.
   Scenario: A pattern placing two ambiguous variable-width tokens adjacent is rejected at config load
     Given an rp config with file_naming_pattern "{target}_{filter}_{binning}_{frame_number}{exposure_duration}_fpos_{filter_position}_{sensor_temp}"
     When rp attempts to start
@@ -65,3 +67,21 @@ Feature: Round-trippable file-naming template config-load validation
     Given an rp config with file_naming_pattern "{target}_{filter}_{binning}_{exposure_duration}"
     When rp attempts to start
     Then rp should start successfully
+
+  Scenario: A pattern introducing each camera setting with a letter after an underscore starts successfully
+    Given an rp config with file_naming_pattern "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_g{gain}_o{offset}_fpos_{filter_position}_{sensor_temp}"
+    When rp attempts to start
+    Then rp should start successfully
+
+  # {filter} can contain "0" and so can {gain}: a001 reads as a/01 and as a0/1.
+  Scenario: A separator both neighbouring tokens can contain is rejected at config load
+    Given an rp config with file_naming_pattern "{target}_{binning}_{exposure_duration}_{filter}0{gain}"
+    When rp attempts to start
+    Then rp should fail to start
+
+  # {readout_mode} can contain "g" and {filter} can contain "x", so nothing
+  # fixes {gain}: ag1xg2xb reads as a/1/g2xb and as ag1x/2/b.
+  Scenario: A separator placed only by its first character after one placed only by its last is rejected at config load
+    Given an rp config with file_naming_pattern "{target}_{binning}_{exposure_duration}_{readout_mode}g{gain}x{filter}"
+    When rp attempts to start
+    Then rp should fail to start

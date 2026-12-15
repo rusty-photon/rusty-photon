@@ -67,20 +67,18 @@ enum Token {
     Offset,
 }
 
-/// A [`Token`]'s regex-facing data: its canonical `{name}`, the leading/
-/// trailing character classes a rendered value can start/end with — each
-/// a `regex` character-class fragment, e.g. `"[a-z0-9-]"` or a single
-/// literal like `"C"` (the adjacent-token ambiguity check compiles and
-/// matches these the same way it does `shape`) — and its regex shape
-/// (rp-targets.md § File-naming template's shape table), whose named
-/// capture group [`CompiledTemplate::build`] builds and whose exact-match
-/// validator [`CompiledTemplate::render`] checks a formatted value
-/// against before ever emitting it.
+/// A [`Token`]'s regex-facing data: its canonical `{name}`, its
+/// alphabet — every character its shape admits anywhere in a value, as a
+/// `regex` character-class fragment such as `"[a-z0-9-]"`, which
+/// [`check_unambiguous`] matches separator characters against — and its
+/// regex shape (rp-targets.md § File-naming template's shape table),
+/// whose named capture group [`CompiledTemplate::build`] builds and
+/// whose exact-match validator [`CompiledTemplate::render`] checks a
+/// formatted value against before ever emitting it.
 #[derive(Debug, Clone, Copy)]
 struct TokenSpec {
     canonical: &'static str,
-    leading: &'static str,
-    trailing: &'static str,
+    alphabet: &'static str,
     shape: &'static str,
 }
 
@@ -91,26 +89,22 @@ impl Token {
         match self {
             Self::Target => TokenSpec {
                 canonical: "target",
-                leading: "[a-z0-9-]",
-                trailing: "[a-z0-9-]",
+                alphabet: "[a-z0-9-]",
                 shape: "[a-z0-9-]+",
             },
             Self::Filter => TokenSpec {
                 canonical: "filter",
-                leading: "[A-Za-z0-9]",
-                trailing: "[A-Za-z0-9]",
+                alphabet: "[A-Za-z0-9]",
                 shape: "[A-Za-z0-9]+",
             },
             Self::Binning => TokenSpec {
                 canonical: "binning",
-                leading: "[0-9]",
-                trailing: "[0-9]",
+                alphabet: r"[\dx]",
                 shape: r"\d+x\d+",
             },
             Self::FrameNumber => TokenSpec {
                 canonical: "frame_number",
-                leading: "[0-9]",
-                trailing: "[0-9]",
+                alphabet: r"\d",
                 shape: r"\d+",
             },
             Self::ExposureDuration => TokenSpec {
@@ -121,44 +115,30 @@ impl Token {
                 // inter-unit spaces stripped so it is a single token. Units
                 // are alternated longest-first so `ms`/`us`/`ns` win over
                 // the bare `s`.
-                //
-                // Even though a rendered value *ends* in a unit letter,
-                // the leading/trailing edge classes are `[0-9]`, not the
-                // letters: each `<int><unit>` group must start with a
-                // digit, so the only separator character this token could
-                // ambiguously absorb (at either end) is a digit — a
-                // letter can never extend the match. Using the letters
-                // here would spuriously reject the default pattern's
-                // `_fpos_` separator over the `s` in `fpos`.
                 canonical: "exposure_duration",
-                leading: "[0-9]",
-                trailing: "[0-9]",
+                alphabet: r"[\dnusmhd]",
                 shape: r"(?:\d+(?:ns|us|ms|s|m|h|d))+",
             },
             Self::FilterPosition => TokenSpec {
                 canonical: "filter_position",
-                leading: "[0-9]",
-                trailing: "[0-9]",
+                alphabet: r"\d",
                 shape: r"\d+",
             },
             // A reading in whole degrees (`-10C`), or `NA` from a camera
             // with no temperature sensor ([`SensorTemp`]).
             Self::SensorTemp => TokenSpec {
                 canonical: "sensor_temp",
-                leading: "[-0-9N]",
-                trailing: "[CA]",
+                alphabet: r"[-\dCNA]",
                 shape: r"-?\d+C|NA",
             },
             Self::NightDate => TokenSpec {
                 canonical: "night_date",
-                leading: "[0-9]",
-                trailing: "[0-9]",
+                alphabet: r"[-\d]",
                 shape: r"\d{4}-\d{2}-\d{2}",
             },
             Self::FrameType => TokenSpec {
                 canonical: "frame_type",
-                leading: "[LDFB]",
-                trailing: "[tks]",
+                alphabet: "[BDFLaghiklrst]",
                 shape: "Light|Dark|Flat|Bias",
             },
             // A readout mode's name in its filename form
@@ -166,21 +146,18 @@ impl Token {
             // the frame's mode is not known ([`CameraSetting`]).
             Self::ReadoutMode => TokenSpec {
                 canonical: "readout_mode",
-                leading: "[A-Za-z0-9]",
-                trailing: "[A-Za-z0-9]",
+                alphabet: "[A-Za-z0-9]",
                 shape: "[A-Za-z0-9]+",
             },
             // An integer the driver reported, or `NA` when it is not known.
             Self::Gain => TokenSpec {
                 canonical: "gain",
-                leading: "[-0-9N]",
-                trailing: "[0-9A]",
+                alphabet: r"[-\dNA]",
                 shape: r"-?\d+|NA",
             },
             Self::Offset => TokenSpec {
                 canonical: "offset",
-                leading: "[-0-9N]",
-                trailing: "[0-9A]",
+                alphabet: r"[-\dNA]",
                 shape: r"-?\d+|NA",
             },
         }
@@ -271,10 +248,9 @@ fn parse_segments(pattern: &str) -> Result<Vec<Segment<'_>>, String> {
 /// Every quota token (`target`, `filter`, `binning`,
 /// `exposure_duration`) must appear, every token must be known — and
 /// `{uuid8}` is refused by name, since the UUID-8 suffix is appended by
-/// [`frame_stem`] rather than placed by the pattern — and no two
-/// variable-width tokens may sit adjacent without a literal separator
-/// whose characters are excluded from both tokens' edge charsets. No
-/// uniqueness token is required: the suffix makes every frame name
+/// [`frame_stem`] rather than placed by the pattern — and the
+/// separators must split every name one way only ([`check_unambiguous`]).
+/// No uniqueness token is required: the suffix makes every frame name
 /// unique on its own.
 ///
 /// # Errors
@@ -510,6 +486,31 @@ fn validate_segments(segments: &[Segment<'_>]) -> Result<(), String> {
 /// The adjacent-token-ambiguity check shared by [`validate_segments`]
 /// (`file_naming_pattern`) and [`validate_directory_pattern`]
 /// (`directory_pattern`) — the only rule the latter needs.
+///
+/// A name is read by one anchored regex, so it parses one way only when
+/// the separators fix where every token starts and ends. A separator
+/// between two tokens fixes that boundary from one of its ends:
+///
+/// - **its first character**, when the token before it cannot contain
+///   that character: the token ends at the first one after its start;
+/// - **its last character**, when the token after it cannot contain
+///   that character: the token starts just after the last one before
+///   its end.
+///
+/// The anchors fix where the first token starts and where the last one
+/// ends (a file's UUID-8 suffix is fixed-width). So when the separators
+/// up to some point are each fixed by their first character and those
+/// after it by their last, the tokens before that point are fixed left
+/// to right, those after it right to left, and the token at the point
+/// from both sides. A separator fixed by neither end is refused, and so
+/// is one fixed only by its first character anywhere after one fixed
+/// only by its last: the tokens between them can split more than one way.
+/// `{readout_mode}g{gain}x{filter}` reads `ag1xg2xb` both as
+/// `a`/`1`/`g2xb` and as `ag1x`/`2`/`b`.
+///
+/// The rule looks at alphabets only, not at where in a value a
+/// character may sit, so it also refuses some patterns that a token's
+/// fixed width or structure would keep unambiguous (`{night_date}-{night_date}`).
 fn check_unambiguous(segments: &[Segment<'_>]) -> Result<(), String> {
     // Two tokens directly adjacent (no literal at all between them) are
     // always ambiguous.
@@ -522,33 +523,61 @@ fn check_unambiguous(segments: &[Segment<'_>]) -> Result<(), String> {
             ));
         }
     }
-    // Two tokens separated by a literal are ambiguous unless every
-    // character of that literal is excluded from both the left token's
-    // trailing charset and the right token's leading charset.
+    // The first separator fixed only by its last character, once one is
+    // seen: every separator after it must be fixed by its last too.
+    let mut fixed_from_the_right: Option<(&str, Token, char)> = None;
     for window in segments.windows(3) {
-        if let [Segment::Token(left), Segment::Literal(sep), Segment::Token(right)] = window {
-            let trailing_re = edge_class_regex(left.spec().trailing)?;
-            let leading_re = edge_class_regex(right.spec().leading)?;
-            if sep.chars().any(|c| {
-                trailing_re.is_match(&c.to_string()) || leading_re.is_match(&c.to_string())
-            }) {
+        let [Segment::Token(left), Segment::Literal(sep), Segment::Token(right)] = window else {
+            continue;
+        };
+        // `parse_segments` never yields an empty literal, so both ends
+        // exist; skip (rather than panic) if that ever changes.
+        let (Some(first), Some(last)) = (sep.chars().next(), sep.chars().next_back()) else {
+            continue;
+        };
+        let fixed_by_first = !alphabet_regex(*left)?.is_match(&first.to_string());
+        let fixed_by_last = !alphabet_regex(*right)?.is_match(&last.to_string());
+        if !fixed_by_first && !fixed_by_last {
+            return Err(format!(
+                "naming pattern's separator {sep:?} between {{{}}} and {{{}}} does not \
+                 unambiguously split them: {{{}}} can contain its first character {first:?} \
+                 and {{{}}} its last {last:?}",
+                left.canonical(),
+                right.canonical(),
+                left.canonical(),
+                right.canonical()
+            ));
+        }
+        if !fixed_by_last {
+            if let Some((earlier, earlier_left, earlier_first)) = fixed_from_the_right {
                 return Err(format!(
-                    "naming pattern's separator {sep:?} between {{{}}} and {{{}}} does not unambiguously split them",
-                    left.canonical(),
+                    "naming pattern's separators {earlier:?} and {sep:?} do not unambiguously \
+                     split the tokens between them: {{{}}} can contain {earlier_first:?}, so \
+                     {earlier:?} is placed only from its last character, and {{{}}} can contain \
+                     {last:?}, so {sep:?} is placed only from its first",
+                    earlier_left.canonical(),
                     right.canonical()
                 ));
             }
+        }
+        if !fixed_by_first && fixed_from_the_right.is_none() {
+            fixed_from_the_right = Some((*sep, *left, first));
         }
     }
 
     Ok(())
 }
 
-/// Compiles a [`TokenSpec::leading`]/[`TokenSpec::trailing`] character
-/// class into an exact-match single-character regex.
-fn edge_class_regex(class: &str) -> Result<Regex, String> {
-    Regex::new(&format!("^(?:{class})$"))
-        .map_err(|e| format!("internal: token edge-class {class:?} is invalid: {e}"))
+/// Compiles a token's [`TokenSpec::alphabet`] into an exact-match
+/// single-character regex.
+fn alphabet_regex(token: Token) -> Result<Regex, String> {
+    let class = token.spec().alphabet;
+    Regex::new(&format!("^(?:{class})$")).map_err(|e| {
+        format!(
+            "internal: token {{{}}}'s alphabet {class:?} is invalid: {e}",
+            token.canonical()
+        )
+    })
 }
 
 /// The regex shape of a frame's UUID-8 — the first 8 hex characters of
@@ -562,9 +591,9 @@ const UUID8_SHAPE: &str = "[0-9a-f]{8}";
 const UUID8_GROUP: &str = "uuid8";
 
 /// The literal between a rendered pattern and its UUID-8 suffix. `_` is
-/// outside every token's edge charset — the same property that makes it
+/// outside every token's alphabet — the same property that makes it
 /// the default pattern's separator — so no trailing token can absorb
-/// the suffix; `tests::suffix_separator_is_outside_every_token_edge_class`
+/// the suffix; `tests::suffix_separator_is_outside_every_token_alphabet`
 /// pins that for every token.
 const UUID8_SEPARATOR: char = '_';
 
@@ -1257,27 +1286,79 @@ mod tests {
     }
 
     #[test]
-    fn separator_matching_left_trailing_charset_is_rejected() {
-        // sensor_temp's own rendered value already ends in "C" (e.g.
-        // "-20C"), so a literal "C" separator can't unambiguously mark
-        // where it ends and the next token begins.
-        let err = validate_directory_pattern("{sensor_temp}C{target}").unwrap_err();
-        assert!(
-            err.contains("sensor_temp") && err.contains("target") && err.contains("\"C\""),
-            "{err}"
+    fn a_separator_both_neighbours_can_contain_is_rejected() {
+        // Neither end of each separator places its boundary, and each
+        // pattern has a name it reads two ways: `{filter}0{gain}` reads
+        // `a001` as `a`/`01` and as `a0`/`1`, and
+        // `{exposure_duration}s{exposure_duration}` reads `1ms2ms3s` as
+        // `1m`/`2ms3s` and as `1ms2m`/`3s`.
+        for pattern in ["{filter}0{gain}", "{exposure_duration}s{exposure_duration}"] {
+            let err = validate_directory_pattern(pattern).unwrap_err();
+            assert!(
+                err.contains("does not unambiguously split them"),
+                "{pattern}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rejected_separator_names_the_characters_its_tokens_can_contain() {
+        let err = validate_directory_pattern("{sensor_temp}C{filter}").unwrap_err();
+        assert_eq!(
+            err,
+            "naming pattern's separator \"C\" between {sensor_temp} and {filter} does not \
+             unambiguously split them: {sensor_temp} can contain its first character 'C' and \
+             {filter} its last 'C'"
         );
     }
 
     #[test]
-    fn separator_matching_right_leading_charset_is_rejected() {
-        // frame_type's shape starts with one of L/D/F/B, so a literal
-        // "D" separator can't unambiguously mark where target ends and
-        // frame_type begins.
-        let err = validate_directory_pattern("{target}D{frame_type}").unwrap_err();
-        assert!(
-            err.contains("target") && err.contains("frame_type") && err.contains("\"D\""),
-            "{err}"
+    fn a_separator_one_neighbour_cannot_contain_is_accepted() {
+        // Each separator is a character one neighbour can contain, but
+        // the other cannot, so the separator places that neighbour's
+        // edge: `{target}` is lowercase, so it ends at the first `D` and
+        // starts after the last `C` or `A`, and `{filter_position}` ends
+        // at the first `N`.
+        for pattern in [
+            "{target}D{frame_type}",
+            "{sensor_temp}C{target}",
+            "{filter_position}N{sensor_temp}",
+            "{sensor_temp}A{target}",
+        ] {
+            validate_directory_pattern(pattern).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_separator_placed_by_its_first_character_after_one_placed_by_its_last_is_rejected() {
+        // {readout_mode} can contain `g`, so only `g`'s last character
+        // places that boundary, and {filter} can contain `x`, so only
+        // `x`'s first places that one: nothing fixes {gain}, and
+        // `ag1xg2xb` reads as `a`/`1`/`g2xb` and as `ag1x`/`2`/`b`.
+        let err = validate_directory_pattern("{readout_mode}g{gain}x{filter}").unwrap_err();
+        assert_eq!(
+            err,
+            "naming pattern's separators \"g\" and \"x\" do not unambiguously split the tokens \
+             between them: {readout_mode} can contain 'g', so \"g\" is placed only from its last \
+             character, and {filter} can contain 'x', so \"x\" is placed only from its first"
         );
+    }
+
+    #[test]
+    fn a_separator_placed_by_its_last_character_after_one_placed_by_its_first_round_trips() {
+        // `x` ends {offset} and `g` starts {gain}, so {readout_mode} is
+        // fixed at both ends even when it holds both letters.
+        let template =
+            CompiledTemplate::compile_directory("{offset}x{readout_mode}g{gain}").unwrap();
+        let fields = TemplateFields {
+            readout_mode: Some(CameraSetting::Known("xgxg".to_string())),
+            gain: Some(CameraSetting::Known(7)),
+            offset: Some(CameraSetting::Known(5)),
+            ..Default::default()
+        };
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(rendered, "5xxgxgg7");
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
     }
 
     #[test]
@@ -1412,6 +1493,56 @@ mod tests {
         // `spec`'s match is exhaustive, to the table) without a matching
         // entry in the hand-written list fails here.
         assert_eq!(seen.len(), EXPECTED_TOKENS.len());
+    }
+
+    /// Pins each token's alphabet to values that between them hold every
+    /// character its shape admits. A character the alphabet missed would
+    /// let [`check_unambiguous`] accept a separator the token can
+    /// swallow; one it admitted needlessly would refuse a separator that
+    /// splits the token fine.
+    #[test]
+    fn each_token_alphabet_is_the_characters_its_values_hold() {
+        let values_of = |token: Token| -> &'static [&'static str] {
+            match token {
+                Token::Target => &["abcdefghijklmnopqrstuvwxyz-0123456789"],
+                Token::Filter | Token::ReadoutMode => {
+                    &["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"]
+                }
+                Token::Binning => &["0123456789x0123456789"],
+                Token::FrameNumber | Token::FilterPosition => &["0123456789"],
+                Token::ExposureDuration => &["1ns2us3ms4s5m6h7d8s9s0s"],
+                Token::SensorTemp => &["-0123456789C", "NA"],
+                Token::NightDate => &["0123-45-67", "8901-23-45"],
+                Token::FrameType => &["Light", "Dark", "Flat", "Bias"],
+                Token::Gain | Token::Offset => &["-0123456789", "NA"],
+            }
+        };
+        for token in <Token as strum::VariantArray>::VARIANTS.iter().copied() {
+            let name = token.canonical();
+            let shape = Regex::new(&format!("^(?:{})$", token.spec().shape)).unwrap();
+            let alphabet = alphabet_regex(token).unwrap();
+            let values = values_of(token);
+            for value in values {
+                assert!(
+                    shape.is_match(value),
+                    "{{{name}}}: {value:?} is not a value"
+                );
+                for c in value.chars() {
+                    assert!(
+                        alphabet.is_match(&c.to_string()),
+                        "{{{name}}}'s alphabet misses {c:?}, which {value:?} holds"
+                    );
+                }
+            }
+            for c in ' '..='~' {
+                if alphabet.is_match(&c.to_string()) {
+                    assert!(
+                        values.iter().any(|v| v.contains(c)),
+                        "{{{name}}}'s alphabet admits {c:?}, which no value holds"
+                    );
+                }
+            }
+        }
     }
 
     // --- CompiledTemplate: render / parse ---------------------------
@@ -1579,15 +1710,40 @@ mod tests {
         );
     }
 
+    /// Each camera setting introduced by a letter after a `_`: no token
+    /// can contain `_`, so every separator places its boundary from its
+    /// first character, whatever letters the readout mode holds.
+    const LETTER_PREFIXED_SETTINGS_PATTERN: &str = "{target}_{filter}_{binning}_{frame_number}_{exposure_duration}_{readout_mode}_g{gain}_o{offset}_fpos_{filter_position}_{sensor_temp}";
+
     #[test]
-    fn a_letter_beside_the_readout_mode_token_is_an_ambiguous_separator() {
-        // A readout mode's filename form is letters and digits, so a
-        // letter cannot tell where it ends.
-        let err = validate_pattern(
-            "{target}_{filter}_{binning}_{exposure_duration}_{readout_mode}_g{gain}",
-        )
-        .unwrap_err();
-        assert!(err.contains("readout_mode"), "{err}");
+    fn letter_prefixed_camera_settings_render_and_parse_back() {
+        let template = CompiledTemplate::compile(LETTER_PREFIXED_SETTINGS_PATTERN).unwrap();
+        let mut fields = documented_example_fields();
+        // The mode holds a `g` and an `o` of its own.
+        fields.readout_mode = Some(CameraSetting::Known("HighGainMode16BIT".to_string()));
+        fields.gain = Some(CameraSetting::Known(30));
+        fields.offset = Some(CameraSetting::Known(-5));
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(
+            rendered,
+            "m33_Ha_1x1_0002_2m_HighGainMode16BIT_g30_o-5_fpos_680_-20C_a1b2c3d4"
+        );
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
+    }
+
+    #[test]
+    fn letter_prefixed_unknown_camera_settings_render_and_parse_back() {
+        let template = CompiledTemplate::compile(LETTER_PREFIXED_SETTINGS_PATTERN).unwrap();
+        let mut fields = documented_example_fields();
+        fields.readout_mode = Some(CameraSetting::Unknown);
+        fields.gain = Some(CameraSetting::Unknown);
+        fields.offset = Some(CameraSetting::Unknown);
+        let rendered = template.render(&fields).unwrap();
+        assert_eq!(
+            rendered,
+            "m33_Ha_1x1_0002_2m_NA_gNA_oNA_fpos_680_-20C_a1b2c3d4"
+        );
+        assert_eq!(template.parse(&rendered).unwrap(), fields);
     }
 
     #[test]
@@ -1597,19 +1753,6 @@ mod tests {
         fields.sensor_temp = None;
         let err = template.render(&fields).unwrap_err();
         assert_eq!(err, "missing value for token {sensor_temp}");
-    }
-
-    #[test]
-    fn a_separator_holding_an_edge_letter_of_na_is_rejected() {
-        // `NA` starts with "N" and ends with "A", so neither letter can
-        // mark where {sensor_temp} begins or ends.
-        for pattern in ["{filter_position}N{sensor_temp}", "{sensor_temp}A{target}"] {
-            let err = validate_directory_pattern(pattern).unwrap_err();
-            assert!(
-                err.contains("does not unambiguously split"),
-                "{pattern}: {err}"
-            );
-        }
     }
 
     #[test]
@@ -1712,21 +1855,15 @@ mod tests {
 
     /// The suffix follows whatever token the pattern ends in, with no
     /// ambiguity check of its own — sound only because `_` sits outside
-    /// every token's edge charset, so this pins that for each token.
+    /// every token's alphabet, so this pins that for each token.
     #[test]
-    fn suffix_separator_is_outside_every_token_edge_class() {
+    fn suffix_separator_is_outside_every_token_alphabet() {
         let sep = UUID8_SEPARATOR.to_string();
         for token in <Token as strum::VariantArray>::VARIANTS.iter().copied() {
-            let spec = token.spec();
             assert!(
-                !edge_class_regex(spec.trailing).unwrap().is_match(&sep),
+                !alphabet_regex(token).unwrap().is_match(&sep),
                 "{{{}}} could absorb the suffix separator",
-                spec.canonical
-            );
-            assert!(
-                !edge_class_regex(spec.leading).unwrap().is_match(&sep),
-                "{{{}}} could absorb a preceding separator",
-                spec.canonical
+                token.canonical()
             );
         }
     }

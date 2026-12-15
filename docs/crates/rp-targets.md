@@ -620,19 +620,41 @@ pattern, so `{frame_number}` is optional. `directory_pattern` skips the
 quota requirement (its documented default,
 `"{target}/{night_date}/{frame_type}"`, has none of those tokens) but is
 checked against everything below. Both must compile to an
-unambiguous anchored regex: two tokens directly adjacent with no literal
-between them are always rejected, and between any two tokens separated
-by a literal, every character of that literal must be excluded from
-both the left token's trailing charset and the right token's leading
-charset — `_` qualifies because it appears in no token charset, which is
-exactly why the default pattern is unambiguous and never falls back to
-`split('_')`. (The implementation applies this edge-charset check to
-every adjacent token pair, not only nominally "variable-width" ones —
-a conservative superset of the strict rule that never mis-accepts an
-ambiguous pattern.) A pattern placing two such tokens adjacent (e.g.
-`{frame_number}{exposure_duration}`, or `{target}` immediately before
-`{night_date}`, whose hyphens/digits the `[a-z0-9-]+` slug would swallow)
-is rejected. Unknown tokens are rejected with the offending token named.
+unambiguous anchored regex, one that splits every name one way only.
+Two tokens directly adjacent with no literal between them are always
+rejected (e.g. `{frame_number}{exposure_duration}`, or `{target}`
+immediately before `{night_date}`, whose hyphens and digits the
+`[a-z0-9-]+` slug would swallow). A literal between two tokens places
+their boundary from one of its ends, judged against each token's
+**alphabet** — every character its shape in the table above admits
+anywhere in a value (`[A-Za-z0-9]` for `{readout_mode}`; `-`, digits,
+`N` and `A` for `{gain}` and `{offset}`):
+
+- **from its first character**, when the token before it cannot
+  contain that character: that token ends at the first one;
+- **from its last character**, when the token after it cannot contain
+  that character: that token starts just after the last one.
+
+A literal placed from neither end is rejected: `0` between `{filter}`
+and `{gain}` reads `a001` as `a`/`01` and as `a0`/`1`. Reading the
+pattern left to right, the literals must be placed from their first
+character up to some point and from their last after it, so a literal
+placed only from its first character may not follow, anywhere later, one
+placed only from its last: in `{readout_mode}g{gain}x{filter}`,
+`{readout_mode}` can contain `g` and `{filter}` can contain `x`, and
+`ag1xg2xb` reads as `a`/`1`/`g2xb` and as `ag1x`/`2`/`b`. The anchors fix
+where the first token starts and where the last one ends (the UUID-8
+suffix is fixed-width), so under this rule the tokens before that point
+are fixed left to right, the ones after it right to left, and the token
+at the point from both sides. `_` appears in no alphabet, so it places a
+boundary from either end; that is why the default pattern is
+unambiguous and never falls back to `split('_')`, and why
+`…_{readout_mode}_g{gain}_o{offset}_…` is accepted: each `_g`/`_o` is
+placed by its `_`. The rule looks at alphabets only, not at where in a
+value a character may sit, so it also rejects a few patterns a token's
+fixed width or structure would keep unambiguous, such as
+`{night_date}-{night_date}`. Unknown tokens are rejected with the
+offending token named.
 
 ### Progress derivation (the "actuals")
 
