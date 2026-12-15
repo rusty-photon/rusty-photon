@@ -9246,6 +9246,15 @@ registration in `rp`'s config.
 - `event:` — the event type (e.g. `slew_started`).
 - `data:` — the full [Event Envelope](#event-envelope) as JSON.
 
+After the replay, before the live tail, rp sends the stream's
+**cursor**: a frame with an `id:` alone — the `event_seq` of the last event
+emitted before the subscription, `0` before any — and no `event:` or
+`data:`. A client records it as its `Last-Event-ID`, so one that drops
+before its first event still reconnects with a cursor and is replayed
+every event it missed; an `EventSource` records it and dispatches nothing.
+Sent after the replay, it never moves a reconnecting client's cursor past
+an event still to come.
+
 A `:keep-alive` comment is sent every 15 s so idle connections survive
 middleboxes.
 

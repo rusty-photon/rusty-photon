@@ -292,6 +292,12 @@ pub struct Subscription {
     /// `oldest_retained_seq - 1`, history was evicted past it and the handler
     /// emits a `stream_gap` so the client knows it lost events.
     pub oldest_retained_seq: Option<u64>,
+    /// The `event_seq` of the last event emitted before this subscription,
+    /// `0` before any: the cursor a client holds once it has `replay`. The
+    /// SSE handler sends it between the replay and the live tail, so a
+    /// client that drops before its first event still reconnects with a
+    /// cursor, and is replayed every event it missed.
+    pub latest_seq: u64,
 }
 
 /// Fans an emitted event out to webhook subscribers and to in-process
@@ -409,10 +415,14 @@ impl EventBus {
         // emitted before now reaches the live receiver (it is in `replay`
         // instead) and nothing emitted after now is missed.
         let receiver = self.broadcast.subscribe();
+        // `dispatch` assigns each seq under the same lock, so the last one
+        // assigned is the last event `replay` or the live tail does not carry.
+        let latest_seq = self.next_seq.load(Ordering::Relaxed).saturating_sub(1);
         Subscription {
             replay,
             receiver,
             oldest_retained_seq,
+            latest_seq,
         }
     }
 
@@ -711,6 +721,30 @@ mod tests {
         let seqs: Vec<u64> = sub.replay.iter().map(|e| e.event_seq).collect();
         assert_eq!(seqs, vec![2, 3]);
         assert_eq!(sub.oldest_retained_seq, Some(1));
+    }
+
+    #[test]
+    fn a_subscription_carries_the_last_event_seq_before_it() {
+        let bus = bus();
+        assert_eq!(bus.subscribe_with_history(None).latest_seq, 0);
+        bus.emit("tick", json!({ "n": 1 }));
+        bus.emit("tick", json!({ "n": 2 }));
+
+        assert_eq!(bus.subscribe_with_history(None).latest_seq, 2);
+        assert_eq!(bus.subscribe_with_history(Some(1)).latest_seq, 2);
+    }
+
+    #[test]
+    fn a_reconnect_from_a_subscriptions_latest_seq_replays_every_event_after_it() {
+        let bus = bus();
+        bus.emit("tick", json!({ "n": 1 }));
+        let cursor = bus.subscribe_with_history(None).latest_seq;
+        bus.emit("tick", json!({ "n": 2 }));
+        bus.emit("tick", json!({ "n": 3 }));
+
+        let sub = bus.subscribe_with_history(Some(cursor));
+        let seqs: Vec<u64> = sub.replay.iter().map(|e| e.event_seq).collect();
+        assert_eq!(seqs, vec![2, 3]);
     }
 
     #[test]

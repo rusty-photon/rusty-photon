@@ -18,9 +18,10 @@ use tokio::task::JoinHandle;
 /// One parsed SSE frame from rp's event stream.
 #[derive(Debug, Clone)]
 pub struct SseFrame {
-    /// The SSE `id:` line — the envelope's `event_seq`. `None` on `stream_gap`
-    /// frames, which deliberately carry no id so they never become a reconnect
-    /// cursor.
+    /// The SSE `id:` line — the envelope's `event_seq`, or on rp's cursor
+    /// frame (an `id` alone) the last `event_seq` before the subscription.
+    /// `None` on `stream_gap` frames, which deliberately carry no id so they
+    /// never become a reconnect cursor.
     pub id: Option<u64>,
     /// The SSE `event:` line — the event type (e.g. `"slew_started"`,
     /// `"stream_gap"`).
@@ -125,6 +126,25 @@ impl SseClient {
         self.frames.read().await.iter().filter_map(|f| f.id).max()
     }
 
+    /// Poll up to ~10 s for rp's cursor frame (an `id` with no event),
+    /// returning its id (or `None` on timeout).
+    pub async fn wait_for_cursor(&self) -> Option<u64> {
+        for _ in 0..100 {
+            let cursor = self
+                .frames
+                .read()
+                .await
+                .iter()
+                .find(|f| f.event_type().is_none())
+                .and_then(|f| f.id);
+            if cursor.is_some() {
+                return cursor;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    }
+
     /// Poll up to ~10 s for a frame whose event type matches `event_type`,
     /// returning the first match (or `None` on timeout).
     pub async fn wait_for_event(&self, event_type: &str) -> Option<SseFrame> {
@@ -164,8 +184,9 @@ fn drain_frames(buffer: &mut String) -> Vec<SseFrame> {
 }
 
 /// Parse one `\n\n`-delimited SSE block into a frame. Comment lines
-/// (`:`-prefixed, e.g. keep-alives) are skipped; a block with no `event` and
-/// no `data` (a bare keep-alive) yields `None` per the SSE spec.
+/// (`:`-prefixed, e.g. keep-alives) are skipped; a block with no `id`, no
+/// `event` and no `data` (a bare keep-alive) yields `None` per the SSE
+/// spec. rp's cursor frame, an `id` alone, is a frame.
 fn parse_frame(block: &str) -> Option<SseFrame> {
     let mut id = None;
     let mut event = None;
@@ -186,7 +207,7 @@ fn parse_frame(block: &str) -> Option<SseFrame> {
             _ => {}
         }
     }
-    if event.is_none() && data_lines.is_empty() {
+    if id.is_none() && event.is_none() && data_lines.is_empty() {
         return None;
     }
     let data = data_lines.join("\n");
@@ -233,6 +254,14 @@ mod tests {
         let frames = drain_frames(&mut buf);
         assert_eq!(frames.len(), 1, "the keep-alive comment is dropped");
         assert_eq!(frames[0].event.as_deref(), Some("park_started"));
+    }
+
+    #[test]
+    fn keeps_rps_cursor_frame() {
+        let mut buf = "id: 41\n\n".to_string();
+        let frames = drain_frames(&mut buf);
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].id, frames[0].event_type()), (Some(41), None));
     }
 
     #[test]
