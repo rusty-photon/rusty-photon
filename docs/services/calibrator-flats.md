@@ -396,23 +396,53 @@ The records for a train, or for one filter — every binning and set of
 camera settings each is trained at — each judged against the live camera
 the way `take_flats` judges it before anything moves, so an operator can
 see what a filter is trained at and *why* a record counts as stale. Reads
-`get_train_info` and `get_camera_info`; touches no device.
+`get_train_info` and `get_camera_info`; touches no device. While the
+camera cannot be read, the records are still listed, their status
+`unknown`.
 
 ```jsonc
 {
   "train_id": "main",
   "camera": { "camera_id": "main-cam", "max_adu": 65535, "gain": 120, "offset": 10,
               "readout_mode": "PhotoGraphic DSO 16BIT" },
+  "camera_error": null,
   "records": [
     { "record": { …FlatRecord… }, "status": "stale",
-      "stale": [ "camera_id changed from guide-cam to main-cam" ] },
-    { "record": { …FlatRecord… }, "status": "trained", "stale": [] }
+      "stale": [ "camera_id changed from guide-cam to main-cam" ], "reason": null },
+    { "record": { …FlatRecord… }, "status": "trained", "stale": [], "reason": null }
   ]
 }
 ```
 
+**A camera `rp` cannot read lists the records as `unknown`.** The
+records are stored data and only their verdict needs the camera, so a
+failed `get_camera_info` — a camera that is not connected, which on a
+rig with a power map is the whole day, or any other error it answers —
+does not fail the call. `camera` is `null`, `camera_error` carries the
+failed read's message, and every record is listed with `status`
+`unknown`, an empty `stale` list and that message as its `reason`:
+
+```jsonc
+{
+  "train_id": "main",
+  "camera": null,
+  "camera_error": "get_camera_info: camera not connected: main-cam",
+  "records": [
+    { "record": { …FlatRecord… }, "status": "unknown", "stale": [],
+      "reason": "get_camera_info: camera not connected: main-cam" }
+  ]
+}
+```
+
+A camera that answers keeps the verdicts above, with `camera_error`
+and every `reason` `null`.
+
 A train with no records answers an empty `records` list. An unknown
-train is `rp`'s own error (`train not found: …`), relayed.
+train is `rp`'s own error (`train not found: …`), relayed, and a train
+without a camera, or whose filter wheel has no configured names, is an
+error as for the other tools ([Errors](#errors)): the camera's read is
+the only one whose failure the call outlives. A cancelled call answers
+`cancelled: …`, as every tool does.
 
 ### Errors
 
@@ -720,7 +750,9 @@ started before `rp` (it must answer `tools/list` on its own) with `rp`'s
 port pinned in advance. Scenarios: the tools appear in the catalog
 ungated; `train_flats` records a converged filter; an unconverged filter
 is reported and writes nothing; `take_flats` refuses an untrained filter
-and a stale record (naming the changed field) before actuating; it
+and a stale record (naming the changed field) before actuating;
+`get_flat_training` lists a stored record as `unknown`, naming the
+failed read, while `disconnect_device` holds the camera out of `rp`; it
 captures the requested frames and warns on an out-of-range median;
 `train_flats` stamps and keys a record with the binning and settings it
 names, not those a capture before it left on the camera, and
@@ -769,7 +801,8 @@ credential — and that `tools/list` answers with no `rp` running.
   actuating nothing, an untrained-at-these-settings filter's among
   them, the `max_adu` compared after the first flat, the
   cleanup guard on success, error and cancellation, the refused reopen
-  as a warning, unconverged-writes-nothing.
+  as a warning, unconverged-writes-nothing, `get_flat_training`'s
+  verdicts and its `unknown` records when `get_camera_info` fails.
 - Tools: the result shapes and the error text for the argument-level
   refusals.
 
