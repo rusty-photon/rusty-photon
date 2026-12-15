@@ -504,6 +504,11 @@ pub struct FocusRecord {
     /// one filter.
     #[serde(default)]
     pub coefficient_offsets: BTreeMap<String, i32>,
+    /// The cut-off the coefficient was fitted from, RFC 3339 UTC: the
+    /// runs recorded before it were left out. `None` when the fit
+    /// judged every run the record held.
+    #[serde(default)]
+    pub coefficient_since: Option<String>,
     /// One entry per filter, the most recent confirmed result on it.
     #[serde(default)]
     pub last_good: Vec<LastGood>,
@@ -538,6 +543,7 @@ impl FocusRecord {
             coefficient_runs: None,
             coefficient_span_c: None,
             coefficient_offsets: BTreeMap::new(),
+            coefficient_since: None,
             last_good: Vec::new(),
             runs: Vec::new(),
             updated_at: String::new(),
@@ -668,19 +674,21 @@ impl FocusRecord {
     }
 
     /// Write the temperature model: the coefficient, the runs and
-    /// span it was fitted over, and the offsets it subtracted to put
-    /// them on one scale.
+    /// span it was fitted over, the offsets it subtracted to put them
+    /// on one scale, and the cut-off it was fitted from.
     pub fn set_temperature_coefficient(
         &mut self,
         coefficient: Option<f64>,
         runs: usize,
         span_c: f64,
         offsets_used: BTreeMap<String, i32>,
+        since: Option<String>,
     ) {
         self.temperature_coefficient = coefficient;
         self.coefficient_runs = Some(runs);
         self.coefficient_span_c = Some(span_c);
         self.coefficient_offsets = offsets_used;
+        self.coefficient_since = since;
     }
 
     /// Forget the temperature model.
@@ -689,6 +697,7 @@ impl FocusRecord {
         self.coefficient_runs = None;
         self.coefficient_span_c = None;
         self.coefficient_offsets.clear();
+        self.coefficient_since = None;
     }
 
     /// Append a run, dropping the oldest once `runs_kept` is reached.
@@ -1670,6 +1679,7 @@ mod tests {
             6,
             4.5,
             [("L".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            Some("2026-09-01T00:00:00Z".to_owned()),
         );
 
         record.set_offsets(Some("L"), [("Ha".to_owned(), 60)].into());
@@ -1677,6 +1687,7 @@ mod tests {
         assert_eq!(record.temperature_coefficient, None);
         assert_eq!(record.coefficient_runs, None);
         assert_eq!(record.coefficient_span_c, None);
+        assert_eq!(record.coefficient_since, None);
         assert!(
             record.coefficient_offsets.is_empty(),
             "{:?}",
@@ -1694,6 +1705,7 @@ mod tests {
             6,
             4.5,
             [("L".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            None,
         );
 
         // The same two, plus one the fit never used.
@@ -1711,7 +1723,7 @@ mod tests {
     #[test]
     fn a_coefficient_that_used_no_offset_survives_any_offsets() {
         let mut record = record();
-        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new(), None);
 
         record.set_offsets(Some("Ha"), [("L".to_owned(), -46)].into());
 
@@ -1728,6 +1740,7 @@ mod tests {
             6,
             4.5,
             [("L".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            None,
         );
 
         record.set_offsets(Some("Ha"), [("L".to_owned(), -46)].into());
@@ -1739,7 +1752,7 @@ mod tests {
     fn a_reset_keeps_the_offsets_and_drops_the_measurements() {
         let mut record = record();
         record.set_offsets(Some("L"), [("Ha".to_owned(), 46)].into());
-        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new(), None);
         record.push_run(
             run(
                 "2026-09-10T22:00:00Z",

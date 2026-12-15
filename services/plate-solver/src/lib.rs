@@ -145,7 +145,8 @@ impl ServerBuilder {
             None => router,
         };
 
-        let listener = TcpListener::bind(config.server.socket_addr()).await?;
+        let listener =
+            rusty_photon_tls::server::bind_dual_stack_tokio(config.server.socket_addr()).await?;
         let local_addr = listener.local_addr()?;
 
         Ok(BoundServer {

@@ -270,10 +270,9 @@ impl ServerBuilder {
             None => router,
         };
 
-        // Shared dual-stack helper (IPv6 + IPv4) with SO_REUSEADDR, like every
-        // other Alpaca service. SO_REUSEADDR matters here because the in-process
-        // reload loop rebinds the same port; a raw bind could fail to rebind
-        // while a prior listener's TIME_WAIT lingers.
+        // The shared bind helper, as every service binds (docs/workspace.md
+        // § Listening sockets): the in-process reload loop rebinds the same
+        // port while a prior listener's connections linger in TIME_WAIT.
         let bind_addr = self.config.server.socket_addr();
         let listener = rusty_photon_tls::server::bind_dual_stack_tokio(bind_addr)
             .await
@@ -283,7 +282,7 @@ impl ServerBuilder {
             })?;
         let local_addr = listener.local_addr().map_err(|e| QhyCameraError::Bind {
             port: self.config.server.port,
-            source: rusty_photon_tls::error::TlsError::Io(e),
+            source: e,
         })?;
 
         // Opt-in Alpaca UDP discovery responder (config `discovery_port`);

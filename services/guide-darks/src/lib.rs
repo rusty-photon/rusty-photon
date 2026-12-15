@@ -116,7 +116,8 @@ impl ServerBuilder {
             None => router,
         };
 
-        let listener = tokio::net::TcpListener::bind(server.socket_addr()).await?;
+        let listener =
+            rusty_photon_tls::server::bind_dual_stack_tokio(server.socket_addr()).await?;
         let local_addr = listener.local_addr()?;
 
         // This println is parsed by BDD tests to discover the bound port.

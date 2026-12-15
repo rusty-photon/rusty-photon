@@ -65,7 +65,7 @@ use rusty_photon_tls::config::TlsConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The unified default bind address: all interfaces.
+/// The unified default bind address: every interface, in both families.
 const fn default_bind_address() -> IpAddr {
     IpAddr::V4(Ipv4Addr::UNSPECIFIED)
 }
@@ -78,7 +78,8 @@ const fn default_bind_address() -> IpAddr {
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub port: u16,
-    /// Interface to bind. `0.0.0.0` (the default) listens on all interfaces;
+    /// Interface to bind. `0.0.0.0` (the default) or `::` listens on every
+    /// interface over IPv4 and IPv6 (docs/workspace.md § Listening sockets);
     /// an `IpAddr` rather than a string so a malformed address fails at
     /// config load, not at bind time.
     #[serde(default = "default_bind_address")]
@@ -118,7 +119,8 @@ impl ServerConfig {
 #[serde(deny_unknown_fields)]
 pub struct AlpacaServerConfig {
     pub port: u16,
-    /// Interface to bind. `0.0.0.0` (the default) listens on all interfaces;
+    /// Interface to bind. `0.0.0.0` (the default) or `::` listens on every
+    /// interface over IPv4 and IPv6 (docs/workspace.md § Listening sockets);
     /// an `IpAddr` rather than a string so a malformed address fails at
     /// config load, not at bind time.
     #[serde(default = "default_bind_address")]
@@ -183,7 +185,8 @@ impl AlpacaServerConfig {
 #[serde(deny_unknown_fields)]
 pub struct AdvertisingServerConfig {
     pub port: u16,
-    /// Interface to bind. `0.0.0.0` (the default) listens on all interfaces;
+    /// Interface to bind. `0.0.0.0` (the default) or `::` listens on every
+    /// interface over IPv4 and IPv6 (docs/workspace.md § Listening sockets);
     /// an `IpAddr` rather than a string so a malformed address fails at
     /// config load, not at bind time.
     #[serde(default = "default_bind_address")]

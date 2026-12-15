@@ -35,8 +35,7 @@ use rusty_photon_server_config::doctor_toml::ServerClass;
 /// gets before a live service is misreported as dead. Measured on a
 /// 4-vCPU Windows host under CPU contention, a fresh process's request
 /// to a live loopback listener took up to ~4.8 s end to end (name
-/// resolution, the `localhost` → `::1` → `127.0.0.1` fallback that
-/// costs 300 ms there, connect, response), so 5 s produced false
+/// resolution, connect, response), so 5 s produced false
 /// "does not answer" failures; 15 s keeps 3× headroom over that.
 pub(crate) const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 

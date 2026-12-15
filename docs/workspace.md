@@ -534,6 +534,43 @@ sentinel/src/
   lib.rs / main.rs — Server bootstrap and entry point
 ```
 
+### Listening sockets
+
+Every service binds its HTTP listener with
+`rusty_photon_tls::server::bind_dual_stack_tokio`, from the `server`
+block's `bind_address` and `port`
+(`crates/rusty-photon-server-config`), never with tokio's
+`TcpListener::bind`.
+
+- **The unspecified address means every interface, in both families.**
+  `0.0.0.0` (the default) and `::` bind one `[::]` socket with
+  `IPV6_V6ONLY` off, which answers IPv4 and IPv6 alike. IPv4 and IPv6
+  are separate port spaces, so a listener on `0.0.0.0` alone leaves
+  `[::]:<port>` free. Any local process, under any account, can bind it
+  and answer every client that dials the service as `localhost`, which
+  resolves to `::1` first. On a host whose kernel has no IPv6, where
+  creating the `[::]` socket fails with `EAFNOSUPPORT`, the listener
+  binds `0.0.0.0`: nothing can hold the IPv6 half there either.
+- **Any other address binds as given.** A service bound to `127.0.0.1`
+  leaves `[::1]:<port>` to whoever takes it, so its clients dial
+  `127.0.0.1`, not `localhost`.
+- **Unix sets `SO_REUSEADDR`**, so a service that reloads in process
+  rebinds its port while the previous listener's connections linger in
+  `TIME_WAIT`. A second live listener on the port is still refused.
+- **Windows sets `SO_EXCLUSIVEADDRUSE`.** Windows refuses a process
+  under another account any bind that overlaps the port, and doing so
+  needs no option. A process under the *same* account, though, binds
+  the port's specific addresses (`127.0.0.1`, a LAN address, `::1`), or
+  `0.0.0.0` beside a `[::]` listener. It needs no `SO_REUSEADDR` of its
+  own, and it then answers every connection to that address. The MSI
+  runs every service as `LocalSystem`, so each one shares that account.
+  `SO_EXCLUSIVEADDRUSE` refuses those binds. An in-process rebind and a
+  fresh process's bind still succeed at once, while the old
+  connections are established or in `TIME_WAIT`
+  ([Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)).
+  Windows has no `SO_REUSEADDR` here: there it would let another
+  socket share the port.
+
 ## MSRV
 
 The minimum supported Rust version is pinned in `[workspace.package]` of the

@@ -20,7 +20,7 @@ pub enum ZwoFocuserError {
         addr: String,
         /// The underlying error from the dual-stack bind helper.
         #[source]
-        source: rusty_photon_tls::error::TlsError,
+        source: std::io::Error,
     },
 
     /// The blocking enumeration task panicked or was cancelled.

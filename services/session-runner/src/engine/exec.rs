@@ -22,8 +22,8 @@ use tracing::{debug, info, warn};
 
 use crate::blackboard::Blackboard;
 use crate::document::{
-    ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel, OnUnsafe, Repeat,
-    RepeatMode, SetEntry, ToolCall, Trigger, TriggerSource, Wait,
+    parse_duration, ArgValue, Bound, Document, Instruction, InstructionKind, Log, LogLevel,
+    OnUnsafe, Repeat, RepeatMode, SetEntry, ToolCall, Trigger, TriggerSource, Wait, WaitDuration,
 };
 use crate::expr::num::ExactInt;
 use crate::expr::{EvalContext, Expression};
@@ -627,8 +627,9 @@ where
     async fn exec_wait(&mut self, ins: &'a Instruction, wait: &'a Wait) -> ExecResult {
         match wait {
             Wait::Duration(duration) => {
-                debug!(duration = %humantime::format_duration(*duration), "waiting");
-                let mut remaining = *duration;
+                let duration = self.wait_duration(ins, duration)?;
+                debug!(duration = %humantime::format_duration(duration), "waiting");
+                let mut remaining = duration;
                 loop {
                     self.safe_point().await?;
                     if remaining.is_zero() {
@@ -699,6 +700,35 @@ where
                 }
             }
         }
+    }
+
+    /// A fixed wait's length. A computed one is held to a literal's
+    /// format: a document duration string of at most 24 hours.
+    fn wait_duration(
+        &self,
+        ins: &Instruction,
+        duration: &WaitDuration,
+    ) -> Result<Duration, Interrupt> {
+        let expr = match duration {
+            WaitDuration::Literal(duration) => return Ok(*duration),
+            WaitDuration::Expr(expr) => expr,
+        };
+        let value = self.eval(ins, expr, "`wait` `duration`")?;
+        let Value::String(text) = &value else {
+            return Err(Self::error_here(
+                ins,
+                format!(
+                    "`wait` `duration` `{}` must yield a duration string, got {value}",
+                    expr.source()
+                ),
+            ));
+        };
+        parse_duration(text).map_err(|message| {
+            Self::error_here(
+                ins,
+                format!("`wait` `duration` `{}`: {message}", expr.source()),
+            )
+        })
     }
 
     /// One sleep segment of a wait: at most `remaining`, clamped to the

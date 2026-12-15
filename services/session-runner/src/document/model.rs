@@ -246,7 +246,7 @@ impl SetEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wait {
-    Duration(Duration),
+    Duration(WaitDuration),
     UntilEvent {
         /// An `rp` event name.
         event: String,
@@ -258,6 +258,14 @@ pub enum Wait {
         poll_interval: Duration,
         timeout: Duration,
     },
+}
+
+/// A fixed wait's length: a literal duration, or an expression evaluated
+/// once as the wait begins, which must yield a document duration string.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WaitDuration {
+    Literal(Duration),
+    Expr(Expression),
 }
 
 #[derive(Clone, Debug, PartialEq)]

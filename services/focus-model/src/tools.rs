@@ -152,6 +152,19 @@ pub struct TrainArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CalibrateTemperatureArgs {
+    /// An `equipment.optical_trains[]` id.
+    pub train_id: String,
+    /// Fit only the runs recorded at or after this instant, an RFC 3339
+    /// timestamp with its offset such as `2026-11-30T00:00:00Z`: the
+    /// cut-off for a mechanical change to the train that moved focus at
+    /// the same temperature. Default every run the record holds.
+    #[serde(default)]
+    pub since: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GetFocusRunsArgs {
     /// An `equipment.optical_trains[]` id.
     pub train_id: String,
@@ -370,11 +383,11 @@ impl FocusHandler {
     }
 
     #[tool(
-        description = "Fit a train's temperature coefficient from the runs it has already recorded: the least-squares slope of focus position against temperature over every confirmed run carrying both, in focuser steps per °C, with the root-mean-square scatter of those runs about the line beside it. Filter offsets put runs taken through different filters on one scale; runs all taken through one filter need none, a constant shifting the line without tilting it. Refuses rather than write a coefficient nothing supports: too few runs or too narrow a temperature span, each naming its threshold, and a record whose camera, focuser or filters no longer match the train. Writes the coefficient with its run count, the temperature span and the filter offsets it subtracted, and nothing else; a later write that moves one of those offsets drops the coefficient with them, the runs staying for a re-fit. Takes the provider's one-focus-run-at-a-time claim, since a sweep in flight is about to append the run the fit wants. Touches no device. Ungated."
+        description = "Fit a train's temperature coefficient from the runs it has already recorded: the least-squares slope of focus position against temperature over every confirmed run carrying both, in focuser steps per °C, with the root-mean-square scatter of those runs about the line beside it. Filter offsets put runs taken through different filters on one scale; runs all taken through one filter need none, a constant shifting the line without tilting it. `since` (RFC 3339 with its offset) fits only the runs recorded at or after it — the cut-off for a mechanical change to the train, such as a re-seated focuser or an added spacer, that moved focus at the same temperature and would otherwise read as temperature — counting the earlier ones in `unused` and leaving them in the record. Refuses rather than write a coefficient nothing supports: too few runs or too narrow a temperature span, each naming its threshold, and a record whose camera, focuser or filters no longer match the train. Writes the coefficient with its run count, the temperature span, the filter offsets it subtracted and its cut-off, and nothing else; a later write that moves one of those offsets drops the coefficient with them, the runs staying for a re-fit. Takes the provider's one-focus-run-at-a-time claim, since a sweep in flight is about to append the run the fit wants. Touches no device. Ungated."
     )]
     async fn calibrate_temperature(
         &self,
-        Parameters(args): Parameters<TrainArgs>,
+        Parameters(args): Parameters<CalibrateTemperatureArgs>,
         ctx: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
         // The claim: a sweep in flight is about to append the run the
@@ -400,6 +413,7 @@ impl FocusHandler {
                     &run.store,
                     &run.config,
                     &args.train_id,
+                    args.since.as_deref(),
                 )
                 .await,
             )
