@@ -5109,6 +5109,84 @@ async fn test_golden_deep_sky_the_guide_rules_answer_again_once_a_pass_names_a_t
 }
 
 #[tokio::test]
+async fn test_golden_deep_sky_the_guide_rules_stand_down_for_shutdown() {
+    // Shutdown's stop_guiding fails, so the guider runs on as shutdown
+    // parks the mount: it loses its stars, its focus watch degrades and
+    // it stops its run by itself, all at the park's safe point.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            stops: vec![Err(ToolCallError::Failed(
+                "the guider did not answer".to_owned(),
+            ))],
+            events_during: vec![
+                ("park", 1, "guide_star_lost", star_lost()),
+                ("park", 1, "guide_focus_degraded", degraded("guide")),
+                (
+                    "park",
+                    1,
+                    "guide_stopped",
+                    stopped_by_the_guider("mount_parked"),
+                ),
+            ],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true, "park_on_finish": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[9..],
+        [
+            // The planner ends the session.
+            "get_next_target",
+            "stop_guiding",
+            "park",
+            // Nothing answers the guider: no new stars, no walk.
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(run.session["reacquire"], json!(false));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_start_clears_shutting_down() {
+    // A run resumed after its shutdown had begun, by a loop that ended
+    // without the session being over: its guide rules answer again.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["shutting_down".to_owned()], json!(true))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_wait_in(
+        &dir,
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            events_during: vec![("capture", 1, "guide_star_lost", star_lost())],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true, "_recovery": { "reason": "rp_outage" } }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[7..10],
+        ["capture", "get_guiding_stats", "start_guiding"],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
 async fn test_golden_deep_sky_shutdown_parks_no_mount_the_wait_has_parked() {
     let run = run_wait(
         WaitScript {
