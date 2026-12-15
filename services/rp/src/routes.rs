@@ -198,7 +198,7 @@ struct GapInfo {
     requested_after: u64,
     /// The first `event_seq` the stream delivers: the oldest still retained,
     /// or with none retained the next one rp assigns. For a stale cursor (one
-    /// from before an rp restart) it is below `requested_after`; otherwise
+    /// from before an rp restart) it is at or below `requested_after`; otherwise
     /// everything in `(requested_after, oldest_available)` was evicted.
     oldest_available: u64,
 }
@@ -252,9 +252,11 @@ fn cursor_event(latest_seq: u64) -> Event {
     Event::default().id(latest_seq.to_string())
 }
 
-/// A `stream_gap` frame telling a reconnecting client that events between its
-/// cursor and the oldest retained event were evicted. Carries no `id` (it is
-/// informational and must not become a reconnect cursor itself).
+/// A `stream_gap` frame telling a reconnecting client it missed events the
+/// stream cannot replay: those evicted between its cursor and the oldest
+/// retained event, or for a stale cursor those an earlier rp emitted after
+/// it ([`GapInfo`]). Carries no `id` (it is informational and must not
+/// become a reconnect cursor itself).
 fn gap_event(gap: &GapInfo) -> Event {
     let data = serde_json::json!({
         "event": "stream_gap",
