@@ -16,9 +16,10 @@
 //! `center_on_target` Contract.
 //!
 //! **BDD-author note.** `do_slew_blocking` sizes its deadline from the
-//! slew distance (`compute_slew_deadline`): a small inner-iteration
-//! corrective slew floors at `MIN_SLEW_DEADLINE` (30 s), and only a long
-//! slew gets a deadline of minutes, approaching the BDD client's
+//! slew's axis travel (`compute_slew_deadline`): a small inner-iteration
+//! corrective slew on its side of the pier floors at `MIN_SLEW_DEADLINE`
+//! (30 s), and only a long slew, or one that can change pier side, gets a
+//! deadline of minutes, approaching the BDD client's
 //! 6-minute `MCP_CALL_TIMEOUT`. Keeping BDD canned WCS values within ~2′
 //! of any prior synced position keeps iter-1's sync + slew traversal
 //! small (and fast) even under heavy CI load. See

@@ -80,6 +80,7 @@ pub mod internals;
 pub mod progress;
 pub mod providers;
 mod rig_state;
+mod slew_travel;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

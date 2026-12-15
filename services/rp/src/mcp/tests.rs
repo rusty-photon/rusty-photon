@@ -1186,6 +1186,12 @@ struct MockTelescope {
     /// `side_of_pier()`'s answer; `None` (the default) answers
     /// `NOT_IMPLEMENTED`.
     side_of_pier_value: Option<ascom_alpaca::api::telescope::PierSide>,
+    /// `sidereal_time()`'s answer, `0.0` by default; `None` answers
+    /// `NOT_IMPLEMENTED`.
+    sidereal_time_value: Option<f64>,
+    /// `destination_side_of_pier()`'s answer, whatever the target;
+    /// `None` (the default) answers `NOT_IMPLEMENTED`.
+    destination_side_of_pier_value: Option<ascom_alpaca::api::telescope::PierSide>,
     /// `altitude()` and `azimuth()`'s answers; `None` (the default)
     /// answers `NOT_IMPLEMENTED`.
     altitude_value: Option<f64>,
@@ -1232,6 +1238,8 @@ impl Default for MockTelescope {
             ra_value: 0.0,
             dec_value: 0.0,
             side_of_pier_value: None,
+            sidereal_time_value: Some(0.0),
+            destination_side_of_pier_value: None,
             altitude_value: None,
             azimuth_value: None,
             right_ascension_transient_errors: 0,
@@ -1323,7 +1331,7 @@ impl ascom_alpaca::api::Telescope for MockTelescope {
     }
 
     async fn sidereal_time(&self) -> ascom_alpaca::ASCOMResult<f64> {
-        Ok(0.0)
+        self.sidereal_time_value.ok_or(ASCOMError::NOT_IMPLEMENTED)
     }
 
     async fn tracking(&self) -> ascom_alpaca::ASCOMResult<bool> {
@@ -1337,6 +1345,15 @@ impl ascom_alpaca::api::Telescope for MockTelescope {
         &self,
     ) -> ascom_alpaca::ASCOMResult<ascom_alpaca::api::telescope::PierSide> {
         self.side_of_pier_value.ok_or(ASCOMError::NOT_IMPLEMENTED)
+    }
+
+    async fn destination_side_of_pier(
+        &self,
+        _ra: f64,
+        _dec: f64,
+    ) -> ascom_alpaca::ASCOMResult<ascom_alpaca::api::telescope::PierSide> {
+        self.destination_side_of_pier_value
+            .ok_or(ASCOMError::NOT_IMPLEMENTED)
     }
 
     async fn altitude(&self) -> ascom_alpaca::ASCOMResult<f64> {
@@ -7109,15 +7126,17 @@ async fn test_slew_alpaca_error_propagates() {
 /// Drives the timeout escalation path: `slewing()` returns `true`
 /// indefinitely, the predicted deadline expires, `abort_slew()` is
 /// called (best-effort, ignored result), and the tool returns the
-/// timeout error. With current pointing == target (distance 0) the
-/// deadline floors at `MIN_SLEW_DEADLINE` (30 s), so the test also
-/// asserts the failure lands far under the 300 s fallback ceiling —
-/// proof the deadline scales with the slew. `start_paused` lets
-/// tokio auto-advance virtual time so the test runs in real-time ms.
+/// timeout error. With current pointing == target on the mount's side
+/// of the pier (travel 0) the deadline floors at `MIN_SLEW_DEADLINE`
+/// (30 s), so the test also asserts the failure lands far under the
+/// 300 s fallback ceiling — proof the deadline scales with the slew.
+/// `start_paused` lets tokio auto-advance virtual time so the test runs
+/// in real-time ms.
 #[tokio::test(start_paused = true)]
 async fn test_slew_timeout_returns_error_after_abort() {
     let mount = MockTelescope {
         stuck_slewing: true,
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::East),
         ..Default::default()
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
@@ -7138,7 +7157,7 @@ async fn test_slew_timeout_returns_error_after_abort() {
     assert_tool_error(result, "timeout waiting for mount to settle");
     assert!(
         elapsed < Duration::from_mins(1),
-        "a zero-distance slew should hit the ~30 s MIN_SLEW_DEADLINE floor, \
+        "a zero-travel slew should hit the ~30 s MIN_SLEW_DEADLINE floor, \
          not the 300 s fallback ceiling; elapsed {elapsed:?}"
     );
 }
@@ -10186,11 +10205,13 @@ async fn do_slew_blocking_emits_progress_during_slew() {
     // 120 polls × 100 ms tick ≈ 12 s of simulated `slewing()==true`.
     // After 12 s of activity, `PROGRESS_INTERVAL == 5 s` produces a
     // tick at 5 s and at 10 s — assert ≥ 2 emissions. current == target
-    // (distance 0) so the deadline is the `MIN_SLEW_DEADLINE` floor
-    // (30 s), comfortably above the 12 s simulated slew — and a canary:
-    // a floor dropped below ~12 s would make this slew time out.
+    // on the mount's side of the pier (travel 0) so the deadline is the
+    // `MIN_SLEW_DEADLINE` floor (30 s), comfortably above the 12 s
+    // simulated slew — and a canary: a floor dropped below ~12 s would
+    // make this slew time out.
     let mount = MockTelescope {
         slewing_true_count: 120,
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::East),
         ..Default::default()
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
@@ -10646,9 +10667,12 @@ fn assert_end_mirrors_start(
 
 #[tokio::test]
 async fn slew_emits_started_complete_triple() {
+    // Sidereal time 0 h puts the target at hour angle 13.3 h, east of
+    // the meridian: imaged from pier West, the side the mount is on.
     let mount = MockTelescope {
         ra_value: 10.6847,
         dec_value: 41.2689,
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::West),
         ..Default::default()
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
@@ -10674,23 +10698,26 @@ async fn slew_emits_started_complete_triple() {
     assert_end_mirrors_start(&started, &complete);
 
     // current == target (the mock reports the slew target as its current
-    // pointing), so the great-circle distance is 0: predicted floors at
-    // 0 ms and max at the 30 s MIN_SLEW_DEADLINE floor.
+    // pointing) on the mount's side of the pier, so the travel is 0:
+    // predicted floors at 0 ms and max at the 30 s MIN_SLEW_DEADLINE
+    // floor.
     assert_eq!(started.predicted_duration_ms, Some(0));
     assert_eq!(started.max_duration_ms, Some(30000));
 }
 
-/// The `slew_started` envelope carries a deadline sized from the
-/// great-circle distance to the target. Current pointing (0h, 0°) →
-/// target (0h, 60°) is 60° = 216000″; at the default 7200″/s rate with no
-/// settle, predicted = 30 s and max = max(30 × 3, 30 s floor) = 90 s
-/// (target chosen large enough that `predicted × 3` clears the floor, so
-/// the distance scaling — not the floor — is what's asserted).
+/// The `slew_started` envelope carries a deadline sized from the axis
+/// travel to the target. Current pointing (0h, 0°) → target (0h, 60°) on
+/// pier East, the target on the meridian, turns the declination axis 60°
+/// = 216000″; at the default 7200″/s rate with no settle, predicted =
+/// 30 s and max = max(30 × 3, 30 s floor) = 90 s (target chosen large
+/// enough that `predicted × 3` clears the floor, so the travel scaling —
+/// not the floor — is what's asserted).
 #[tokio::test]
-async fn slew_started_carries_distance_scaled_deadline() {
+async fn slew_started_carries_travel_scaled_deadline() {
     let mount = MockTelescope {
         ra_value: 0.0,
         dec_value: 0.0,
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::East),
         ..Default::default()
     };
     let handler = test_handler(mount_registry(Arc::new(mount), None));
@@ -10713,6 +10740,120 @@ async fn slew_started_carries_distance_scaled_deadline() {
         Some(90000),
         "max = predicted × 3 = 90 s (above the 30 s floor)"
     );
+}
+
+/// A mount pointing at the California Nebula (RA 4.02 h, Dec +36.5°) on
+/// pier East, slewing to vdB 34 (RA 5.27 h, Dec +34.3°): 15.5° apart on
+/// the sky and 1.25 h apart in hour angle. Sidereal time 4.46 h puts the
+/// nebula 0.44 h west of the meridian and vdB 34 0.81 h east of it.
+fn mount_west_of_the_meridian_on_pier_east() -> MockTelescope {
+    MockTelescope {
+        ra_value: 4.02,
+        dec_value: 36.5,
+        side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::East),
+        sidereal_time_value: Some(4.46),
+        ..Default::default()
+    }
+}
+
+/// The `(predicted_duration_ms, max_duration_ms)` the `slew_started` of
+/// a slew to vdB 34 carries, from a handler at `site`.
+async fn deadline_of_slew_to_vdb_34(
+    mount: MockTelescope,
+    site: Option<rp_ephemeris::Site>,
+) -> (Option<u64>, Option<u64>) {
+    let handler = McpHandler::new(
+        Arc::new(mount_registry(Arc::new(mount), None)),
+        Arc::new(crate::events::EventBus::from_config(&[], None).unwrap()),
+        SessionConfig {
+            data_directory: std::env::temp_dir()
+                .join("rp-unit-test")
+                .to_string_lossy()
+                .to_string(),
+        },
+        ImageCache::new(64, 4, std::path::PathBuf::from("/nonexistent"), 0),
+        site,
+    );
+    let mut rx = handler.event_bus.subscribe();
+    handler
+        .do_slew_blocking(5.27, 34.3, Duration::ZERO, None, &Cancel::never())
+        .await
+        .unwrap();
+    let started = next_event(&mut rx).await;
+    assert_eq!(started.event, "slew_started");
+    (started.predicted_duration_ms, started.max_duration_ms)
+}
+
+/// A 15° slew across the meridian changes pier side, so its deadline is
+/// sized for the flip: the right ascension axis turns 180° − 18.75° =
+/// 161.25°, more than the declination axis's 109.2° over the north pole,
+/// so predicted = 161.25° / 2°/s = 80.625 s and max = 241.875 s.
+#[tokio::test]
+async fn slew_across_the_meridian_is_sized_for_the_flip() {
+    let deadline =
+        deadline_of_slew_to_vdb_34(mount_west_of_the_meridian_on_pier_east(), Some(test_site()))
+            .await;
+    assert_eq!(deadline, (Some(80_625), Some(241_875)));
+}
+
+/// The same 15° slew with both targets west of the meridian stays on
+/// pier East: 18.75° of right ascension, so the deadline is the 30 s
+/// floor, as a slew sized by its distance on the sky has.
+#[tokio::test]
+async fn slew_on_its_side_of_the_pier_keeps_the_floor() {
+    let mount = MockTelescope {
+        sidereal_time_value: Some(6.02),
+        ..mount_west_of_the_meridian_on_pier_east()
+    };
+    let deadline = deadline_of_slew_to_vdb_34(mount, Some(test_site())).await;
+    assert_eq!(deadline, (Some(9_375), Some(30_000)));
+}
+
+/// Without its sidereal time the driver's prediction of the other side
+/// is enough to size the slew for the flip.
+#[tokio::test]
+async fn slew_the_driver_predicts_across_the_pier_is_sized_for_the_flip() {
+    let mount = MockTelescope {
+        sidereal_time_value: None,
+        destination_side_of_pier_value: Some(ascom_alpaca::api::telescope::PierSide::West),
+        ..mount_west_of_the_meridian_on_pier_east()
+    };
+    let deadline = deadline_of_slew_to_vdb_34(mount, Some(test_site())).await;
+    assert_eq!(deadline, (Some(80_625), Some(241_875)));
+}
+
+/// With no `site` the pole the declination axis goes over is unknown, so
+/// the flip is sized over the farther one: 180° + 70.8° = 250.8°.
+#[tokio::test]
+async fn slew_across_the_meridian_without_a_site_goes_over_the_farther_pole() {
+    let deadline =
+        deadline_of_slew_to_vdb_34(mount_west_of_the_meridian_on_pier_east(), None).await;
+    assert_eq!(deadline, (Some(125_400), Some(376_200)));
+}
+
+/// A mount that reports no pier side cannot say which way round the pier
+/// the slew goes, so it is sized for `park`'s worst case, 180°: predicted
+/// = 90 s and max = 270 s.
+#[tokio::test]
+async fn slew_of_a_mount_reporting_no_side_is_sized_for_the_worst_case() {
+    let mount = MockTelescope {
+        side_of_pier_value: None,
+        ..mount_west_of_the_meridian_on_pier_east()
+    };
+    let deadline = deadline_of_slew_to_vdb_34(mount, Some(test_site())).await;
+    assert_eq!(deadline, (Some(90_000), Some(270_000)));
+}
+
+/// A mount that reports its side but neither its sidereal time nor a
+/// prediction for the target is sized for the worst case too.
+#[tokio::test]
+async fn slew_without_hour_angle_or_prediction_is_sized_for_the_worst_case() {
+    let mount = MockTelescope {
+        sidereal_time_value: None,
+        ..mount_west_of_the_meridian_on_pier_east()
+    };
+    let deadline = deadline_of_slew_to_vdb_34(mount, Some(test_site())).await;
+    assert_eq!(deadline, (Some(90_000), Some(270_000)));
 }
 
 /// When the pre-slew pointing read fails the deadline can't
@@ -10748,7 +10889,7 @@ async fn slew_started_omits_deadline_when_pointing_read_fails() {
 }
 
 /// A finite, positive, but absurdly small slew rate makes
-/// `distance / rate` a *finite* value far too large for `Duration` to hold
+/// `travel / rate` a *finite* value far too large for `Duration` to hold
 /// — the case a bare `is_finite()` check misses (it slips through to
 /// `Duration::from_secs_f64`, which panics on overflow). `compute_slew_deadline`
 /// rejects it via `try_from_secs_f64` and falls back (300 s ceiling,
@@ -10783,9 +10924,10 @@ async fn slew_deadline_overflow_falls_back_without_panic() {
     let handler = test_handler(registry);
     let mut rx = handler.event_bus.subscribe();
 
-    // current (0,0) → (0, 80°): 80° / 1e-20 arcsec·s⁻¹ ≈ 2.9e25 s —
-    // finite but far beyond Duration's range, so the prediction is
-    // rejected and the slew completes on the fallback deadline.
+    // The mock reports no pier side, so the travel is the 180° worst
+    // case: 180° / 1e-20 arcsec·s⁻¹ ≈ 6.5e25 s — finite but far beyond
+    // Duration's range, so the prediction is rejected and the slew
+    // completes on the fallback deadline.
     handler
         .do_slew_blocking(0.0, 80.0, Duration::ZERO, None, &Cancel::never())
         .await

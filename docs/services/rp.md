@@ -1304,7 +1304,7 @@ event carries only `event_id`, `event_seq`, `event`, `timestamp` and
 | `timestamp` | ISO-8601 emission time in whole seconds (`2026-05-19T20:14:33Z`). |
 | `started_at` / `ended_at` | RFC-3339 (millisecond) operation start / end. `started_at` is on the `*_started` event and the event that ends it; `ended_at` only on the ending event (`*_complete`, `*_failed` or `*_settled`). |
 | `elapsed_ms` | Wall-clock operation duration, on `*_complete`/`*_failed`/`*_settled`. |
-| `predicted_duration_ms` / `max_duration_ms` | The operation's expected duration and hard-ceiling deadline, in integer milliseconds (a boundary serialization of an internal `Duration`). Carried on: `slew_started` — `predicted = great-circle distance / mount.slew_rate_arcsec_per_sec + settle`, `max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)`; `park_started` — `predicted = 180° / mount.slew_rate_arcsec_per_sec + settle` (worst-case traverse; rp can't read the park position via Alpaca), `max = max(predicted × 2, MIN_PARK_DEADLINE = 60 s)`; `move_focuser_started` — per leg, `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` and a backlash-compensated move is the overshoot hop then the return hop (see [Focuser Tool Details](#focuser-tool-details)); `predicted` and `max` are the sums over the legs; `exposure_started` — `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom (advisory only — rp does not enforce it; the camera driver owns the exposure, and rp keeps a separate, more generous internal readout backstop); `centering_started` — outer-loop only (advisory; per-iteration slews/captures carry their own deadlines): `per_iter = duration + centering.solve_time_estimate (default 30 s) + centering.slew_overhead_estimate (default 10 s)`, `predicted = per_iter` (single-pass convergence), `max = max_attempts × per_iter`; and `guide_started` / `dither_started` when a settle timeout is resolved (see [Events](#events)). Every other event omits them, and so do a slew, a park and a focuser move whose prediction cannot be sized (a failed pre-move read, or no mount configured), which fall back to a fixed ceiling. |
+| `predicted_duration_ms` / `max_duration_ms` | The operation's expected duration and hard-ceiling deadline, in integer milliseconds (a boundary serialization of an internal `Duration`). Carried on: `slew_started` — `predicted = travel / mount.slew_rate_arcsec_per_sec + settle`, `max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)`, where `travel` is the larger of the two axes' turns, sized for a flip when the slew can change pier side and as 180° when rp cannot tell (see [Slew Tool Details](#slew-tool-details)); `park_started` — `predicted = 180° / mount.slew_rate_arcsec_per_sec + settle` (worst-case traverse; rp can't read the park position via Alpaca), `max = max(predicted × 2, MIN_PARK_DEADLINE = 60 s)`; `move_focuser_started` — per leg, `leg_predicted = hop / focuser.steps_per_sec` and `leg_max = max(leg_predicted × 2, MIN_FOCUSER_DEADLINE = 5 s)`, where a plain move is the single hop `\|target − current\|` and a backlash-compensated move is the overshoot hop then the return hop (see [Focuser Tool Details](#focuser-tool-details)); `predicted` and `max` are the sums over the legs; `exposure_started` — `predicted = duration + camera.readout_time_estimate` (default 15 s when unset), `max = predicted + 30 s` readout headroom (advisory only — rp does not enforce it; the camera driver owns the exposure, and rp keeps a separate, more generous internal readout backstop); `centering_started` — outer-loop only (advisory; per-iteration slews/captures carry their own deadlines): `per_iter = duration + centering.solve_time_estimate (default 30 s) + centering.slew_overhead_estimate (default 10 s)`, `predicted = per_iter` (single-pass convergence), `max = max_attempts × per_iter`; and `guide_started` / `dither_started` when a settle timeout is resolved (see [Events](#events)). Every other event omits them, and so do a slew, a park and a focuser move whose prediction cannot be sized (a failed pre-move read, or no mount configured), which fall back to a fixed ceiling. |
 | `payload` | Operation detail. For `*_started`, the inputs; for `*_complete`/`*_failed`/`*_settled`, the outcome (or `{"error": "..."}` on failure). |
 
 The deadline fields feed Sentinel's operation watchdog
@@ -1568,7 +1568,7 @@ Operators can move any tool across the line with `safety.gate`
 | `get_focuser_temperature` | Ungated | focuser_id | temperature_c | Read focuser temperature sensor. `temperature_c` is null for a focuser without a probe (its driver answers `Temperature` with `NOT_IMPLEMENTED`); any other failed read is a tool error. An id rp does not know is the tool error `focuser not found: <id>`, which focus-model reads as a mistyped stand-in sensor ([focus-model.md § The temperature source](focus-model.md#the-temperature-source)) |
 | `move_rotator` | Ungated | rotator_id *or* train_id (exactly one), angle, lease_id (optional, a held [train lease](#train-lease)) | rotator_id, angle, mechanical_angle, moved_trains | Move the rotator to an absolute **sky** angle in degrees (`0.0 ≤ angle < 360.0`, the ASCOM `Position` frame), blocking on `IsMoving` until idle (fixed 120 s ceiling; no predictive deadline — the rotator config has no rate to size one from). `train_id` resolves the train's sole rotator. `moved_trains` lists every train containing the rotator. Moves through one rotator run one at a time, and one that names no lease, of a rotator a [train lease](#train-lease) holds, is refused at once, naming the lease. See [Rotator Tool Details](#rotator-tool-details) |
 | `get_rotator_position` | Ungated | rotator_id *or* train_id (exactly one) | rotator_id, angle, mechanical_angle, is_moving | Read the rotator's sky angle, mechanical angle, and motion state |
-| `slew` | Gated | ra, dec, settle_after (optional), lease_id (optional, a held [train lease](#train-lease)) | actual_ra, actual_dec | Slew the singular mount to coordinates (blocks until `Slewing == false` plus configured / per-call settle). Tracking must be on; ASCOM error propagates otherwise. Bounded by a **predicted deadline**: `predicted = great-circle(current, target) / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)`. The current pointing is read before the slew to size the deadline; if that read fails it falls back to a 300 s ceiling. On timeout `slew` best-effort aborts (unlike `park`); `predicted`/`max` ride the `slew_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
+| `slew` | Gated | ra, dec, settle_after (optional), lease_id (optional, a held [train lease](#train-lease)) | actual_ra, actual_dec | Slew the singular mount to coordinates (blocks until `Slewing == false` plus configured / per-call settle). Tracking must be on; ASCOM error propagates otherwise. Bounded by a **predicted deadline** sized from the axis travel the slew can need, a flip's when it can change pier side: `predicted = travel / mount.slew_rate_arcsec_per_sec + settle`; `max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)` (see [Slew Tool Details](#slew-tool-details)). The current pointing is read before the slew to size the deadline; if that read fails it falls back to a 300 s ceiling. On timeout `slew` best-effort aborts (unlike `park`); `predicted`/`max` ride the `slew_started` envelope as `predicted_duration_ms`/`max_duration_ms`. Takes the [mount motion gate](#mount-motion-gate) exclusively — in-flight imaging-train exposures complete first |
 | `sync_mount` | Ungated | ra, dec, lease_id (optional, a held [train lease](#train-lease)) | — | Sync mount position to given coordinates |
 | `get_mount_position` | Ungated | — | ra, dec | Read the mount's current pointing |
 | `get_tracking` | Ungated | — | tracking, can_set_tracking | Read tracking state and `CanSetTracking` capability; fails loud on read error |
@@ -2871,6 +2871,60 @@ then arrive from the same side, and the sweep's own steps never
 trigger the overshoot. Enable a focuser hub's firmware
 compensation *or* this block, not both — stacked overshoots double
 the travel for no gain.
+
+#### Slew Tool Details
+
+`slew` is bounded by a deadline sized from how far the mount's axes
+turn, not from the distance on the sky. On a German equatorial mount
+the two part company: a slew that stays on its side of the pier turns
+the right ascension axis through the difference in hour angle and the
+declination axis through the difference in declination, but one that
+changes pier side turns the right ascension axis through half a turn
+less that difference and carries the declination axis over the pole.
+Two targets 15° apart on either side of the meridian can be a 15° slew
+on the sky and 160° of axis travel.
+
+Before the slew `rp` reads, all at once, where the mount points
+(`RightAscension`, `Declination`), its `SideOfPier`, its
+`SiderealTime`, and `DestinationSideOfPier` for the target. With the
+mount pointing at `(α₀, δ₀)`, the target at `(α₁, δ₁)` and `Δα` the
+difference in right ascension folded into `[0°, 180°]` (the difference
+in hour angle, which shares the sidereal time), the travel is the
+larger of the two axes' turns, since both axes move at once:
+
+- **On the same side**: `max(Δα, |δ₁ − δ₀|)`.
+- **Across the pier**: `max(180° − Δα, pole)`, where `pole`, the
+  declination axis's turn over the pole, is `180° − (δ₀ + δ₁)` over
+  the north celestial pole and `180° + (δ₀ + δ₁)` over the south. A
+  mount flips over the pole above its horizon: the north for a
+  configured `site.latitude_degrees` ≥ 0, the south below; with no
+  `site` configured, the larger of the two.
+- **Unknown**: 180°, `park`'s worst case.
+
+The slew is sized across the pier when it can change pier side: the
+mount reports pier East or West, and either the target's hour angle
+(`SiderealTime − α₁`, folded into `[0 h, 24 h)`) puts it on the other
+side — `[0 h, 12 h)`, west of the meridian, is imaged from pier East
+and `[12 h, 24 h)` from pier West — or `DestinationSideOfPier` names
+the other side. Either is enough: the driver's prediction covers a
+mount that flips before the meridian, the hour angle a driver that
+cannot predict, and a deadline sized for a flip the mount does not
+make is only longer. The travel is unknown when the mount reports no
+side (`Unknown`, `NOT_IMPLEMENTED` or a failed read), or reports one
+but neither its sidereal time nor its prediction for the target can be
+read (`DestinationSideOfPier` answering `NOT_IMPLEMENTED` or `Unknown`
+predicts nothing).
+
+From the travel,
+`predicted = travel / mount.slew_rate_arcsec_per_sec + settle` and
+`max = max(predicted × 3, MIN_SLEW_DEADLINE = 30 s)`;
+`slew_started` carries both as `predicted_duration_ms` /
+`max_duration_ms`, so Sentinel's watchdog holds the slew to the same
+deadline. When the pointing read fails, or a slew rate small enough
+to overflow the deadline is configured, the slew runs on a fixed 300 s
+ceiling and `slew_started` omits the deadline fields. A slew that runs
+out its deadline is aborted, best-effort, and fails with `timeout
+waiting for mount to settle`.
 
 #### Observing Conditions Tool Details
 
@@ -8965,7 +9019,7 @@ failing is escalated as "rp unresponsive"
 | Operation | Starts on event | Expected completion | Timeout = |
 |-----------|----------------|--------------------|----|
 | Exposure | `exposure_started` | `exposure_complete` | `max_duration_ms` from the `exposure_started` envelope (rp-computed advisory: `duration + camera.readout_time_estimate + 30 s` readout headroom; rp does not itself enforce it) |
-| Slew | `slew_started` | `slew_complete` | `max_duration_ms` from the `slew_started` envelope (rp-computed: `(distance / rate + settle) × 3`, floored at `MIN_SLEW_DEADLINE`) |
+| Slew | `slew_started` | `slew_complete` | `max_duration_ms` from the `slew_started` envelope (rp-computed: `(axis travel / rate + settle) × 3`, floored at `MIN_SLEW_DEADLINE`; § [Slew Tool Details](#slew-tool-details)) |
 | Park | `park_started` | `park_complete` | `max_duration_ms` from the `park_started` envelope (rp-computed worst-case traverse: `(180° / rate + settle) × 2`, floored at `MIN_PARK_DEADLINE`) |
 | Move focuser | `move_focuser_started` | `move_focuser_complete` | `max_duration_ms` from the `move_focuser_started` envelope (rp-computed: `(\|target − current\| / steps_per_sec) × 2`, floored at `MIN_FOCUSER_DEADLINE`) |
 | Focus | `focus_started` | `focus_complete` | none: `focus_started` carries no `max_duration_ms`, so Sentinel tracks the run open with no timer ([sentinel.md § What it tracks](sentinel.md#what-it-tracks)) |
@@ -10163,6 +10217,12 @@ Testing follows the conventions in `docs/skills/testing.md`.
   cover close after it with the calibrators it skips).
 - **Document**: Serialization round-trips, section merging, atomic persistence.
 - **Configuration**: Deserialization, validation, defaults.
+- **Slew deadline** (§ [Slew Tool Details](#slew-tool-details)): the
+  axis travel on the same side, across the pier over either pole and
+  unknown; which of them the mount's side, the target's hour angle and
+  the driver's prediction choose; and the `slew_started` deadline a
+  short slew across the meridian carries against one that stays on its
+  side.
 - **Config-time validation**: a required tool missing from the merged
   catalog, a tool name offered twice.
 - **Sky calculations**: covered by `rp-ephemeris`'s own tests,
@@ -10217,6 +10277,11 @@ Behavioral specifications for `rp`'s responsibilities:
   unsafe spell. The choice between a slew and `SideOfPier`, the due
   rule over drivers that keep their side or cannot predict, and the
   failed and cancelled flips are unit tests of `meridian_flip.rs`
+- A slew's deadline (`operation_events.feature`, § [Slew Tool
+  Details](#slew-tool-details)), against OmniSim at its own site: a
+  15° slew from a point west of the meridian to one east of it carries
+  a deadline sized for the flip it makes, and the same slew west, on
+  its side of the pier, the 30 s floor
 - Device identity pins (`device_identity.feature`): every device kind
   binds only the device that reports its pinned `UniqueID`, the
   equipment status names the bound device, a pinned camera whose
