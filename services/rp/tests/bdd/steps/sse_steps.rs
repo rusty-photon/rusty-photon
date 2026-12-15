@@ -17,6 +17,18 @@ async fn subscribe(world: &mut RpWorld) {
     world.sse_client = Some(SseClient::connect(&base, None).await);
 }
 
+#[given("the event stream delivers its cursor")]
+async fn stream_delivers_cursor(world: &mut RpWorld) {
+    let client = world
+        .sse_client
+        .as_ref()
+        .expect("no active SSE subscription");
+    assert!(
+        client.wait_for_cursor().await.is_some(),
+        "expected rp's cursor frame (an SSE id with no event) on the stream"
+    );
+}
+
 #[when("the operator disconnects from the event stream")]
 async fn disconnect(world: &mut RpWorld) {
     let cursor = world

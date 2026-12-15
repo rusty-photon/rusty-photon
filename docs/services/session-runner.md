@@ -923,10 +923,14 @@ Implementation pins (`src/events.rs`):
   ends. Reconnects after a dropped stream or refused connect retry every
   1 s, indefinitely, carrying the cursor; a session with a dead stream
   keeps running — tool calls, not events, decide whether `rp` is alive
-  (§ Safety Behavior).
+  (§ Safety Behavior). The cursor is there from the first connect on:
+  `rp` sends it, an `id:` alone, ahead of the live tail (`rp.md`
+  § Real-Time Stream), so a stream that drops before its first event
+  reconnects with it and is replayed what it missed. Only a first connect
+  that never succeeds leaves the pass with no cursor.
 - What the engine sees of an envelope is its event-type name plus its
   `payload` (the `event.*` value). Stream-control frames (`stream_gap`,
-  `stream_error`) and malformed frames never reach the engine.
+  `stream_error`, the cursor) and malformed frames never reach the engine.
 - The intake buffers up to 256 events (matching `rp`'s own broadcast
   buffer) while an instruction runs; if the engine falls further behind,
   backpressure reaches the socket and `rp`'s slow-consumer cutoff +

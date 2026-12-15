@@ -485,7 +485,8 @@ The stream doubles as a heartbeat on rp. If the connection drops — rp
 crashed, wedged, or restarted — the watchdog:
 
 1. Reconnects with `Last-Event-ID` set to the highest `event_seq` it has
-   seen, so rp replays everything buffered since (see
+   seen, rp's cursor frame included, so it has one from its first connect
+   on, and rp replays everything buffered since (see
    [rp.md §Real-Time Stream](rp.md#real-time-stream) — rp keeps a 512-event
    history ring). Reconnect uses a fixed `reconnect_backoff` delay, up to
    `reconnect_max_attempts` times.

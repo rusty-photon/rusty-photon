@@ -595,8 +595,9 @@ fn drain_frames(buffer: &mut String) -> Vec<SseFrame> {
 }
 
 /// Parse one `\n\n`-delimited SSE block. Comment lines (`:`-prefixed
-/// keep-alives) are skipped; a block with no `event` and no `data` yields
-/// `None`.
+/// keep-alives) are skipped; a block with no `id`, no `event` and no
+/// `data` yields `None`. rp's cursor frame, an `id` alone, is a frame: the
+/// reconnect carries its cursor even before the first event.
 fn parse_frame(block: &str) -> Option<SseFrame> {
     let mut id = None;
     let mut event = None;
@@ -617,7 +618,7 @@ fn parse_frame(block: &str) -> Option<SseFrame> {
             _ => {}
         }
     }
-    if event.is_none() && data_lines.is_empty() {
+    if id.is_none() && event.is_none() && data_lines.is_empty() {
         return None;
     }
     Some(SseFrame {
@@ -681,6 +682,15 @@ mod tests {
         let frames = drain_frames(&mut buf);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].event.as_deref(), Some("park_started"));
+    }
+
+    #[test]
+    fn keeps_rps_cursor_frame_and_ignores_it() {
+        let mut buf = "id: 41\n\n".to_string();
+        let frames = drain_frames(&mut buf);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].id, Some(41));
+        assert_eq!(classify(&frames[0]), FrameAction::Ignore);
     }
 
     // ---- classification ------------------------------------------------

@@ -137,6 +137,7 @@ async fn subscribe_events(
     let Subscription {
         replay,
         mut receiver,
+        latest_seq,
         ..
     } = subscription;
     let shutdown = state.sse_shutdown;
@@ -151,6 +152,9 @@ async fn subscribe_events(
         for envelope in replay {
             yield Ok(envelope_event(&envelope));
         }
+        // The client's cursor from here on, so one that drops before its
+        // first live event reconnects with it and is replayed what it missed.
+        yield Ok(cursor_event(latest_seq));
         // Then the live tail until the client disconnects or rp shuts down.
         loop {
             tokio::select! {
@@ -223,6 +227,13 @@ fn envelope_event(envelope: &EventEnvelope) -> Event {
                 .event(envelope.event.clone())
         },
     )
+}
+
+/// The stream's cursor: an `id` with no `event` and no `data`, which a
+/// client records as its `Last-Event-ID` and an `EventSource` dispatches
+/// no event for.
+fn cursor_event(latest_seq: u64) -> Event {
+    Event::default().id(latest_seq.to_string())
 }
 
 /// A `stream_gap` frame telling a reconnecting client that events between its
