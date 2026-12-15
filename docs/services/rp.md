@@ -1721,7 +1721,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -7000,7 +7000,7 @@ tools:
 Orchestrator connects to rp MCP server
 
 Loop:
-  → tools/call get_next_target {}
+  → tools/call get_next_target {current_target: <the target being imaged, or null>}
   ← {target: {name: "M31", coord: {ra_hours: 10.6847, dec_degrees: 41.2689}},
      exposure: {filter: "Luminance", duration_secs: 300, binning: "1x1",
                 readout_mode: "High Gain Mode 16BIT"}, ...}
@@ -7031,7 +7031,8 @@ Loop:
     → check if temperature drifted → tools/call focus_train {...}
     → on meridian_flip_due → tools/call acknowledge_meridian_flip {} (rp stops guiding
       and flips the mount) → wait for meridian_flip_complete → re-center, start guide
-    → tools/call get_next_target → if target changed, break capture loop;
+    → tools/call get_next_target {current_target: "M31"} → if target changed,
+      break capture loop;
       if only the plan's filter changed, set_filter, then focus_train
       (set_filter moves no focuser, so the new filter's offset needs a focus run)
 
@@ -8387,7 +8388,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band, § Decision Logic; a slug that names no viable active target holds nothing and is no error) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -8437,7 +8438,10 @@ ranking.
 2. Among the survivors, prefer targets that are transiting —
    smallest absolute hour-angle from `compute_transit` against the
    current `get_local_sidereal_time` (highest altitude, best
-   seeing).
+   seeing). The target the caller is imaging (`current_target`)
+   holds while it transits as well as the best of them — inside the
+   tie band below — since staying on it costs nothing and leaving it
+   costs a full acquisition.
 3. Prefer targets with the least progress toward their integration
    goal (from the derived, on-disk progress — § Progress derivation).
 4. Minimize filter changes: among the remaining ties, prefer the
@@ -8488,7 +8492,7 @@ unless every goal is met.
 > **What `get_next_target` implements.** Five of the six bullets, some
 > in part: the Sun limit and the altitude half of bullet 1 (the
 > per-target floor and its fallbacks), bullet 2 (smallest-|HA|
-> transit preference), bullets 3–4 (progress + filter tie-breaking,
+> transit preference, and the current target's hold), bullets 3–4 (progress + filter tie-breaking,
 > below), and bullet 6 in full — when no target survives, either
 > **every** target has met its integration goal (all plans complete
 > per the derived progress) and the answer is `EndOfSession`, or the
@@ -8504,10 +8508,25 @@ unless every goal is met.
 > `total`: a rejected frame does not advance a plan, so a night of
 > poor seeing keeps the target in the rotation instead of retiring it
 > on frames that will never be stacked.
-> Bullets 3–4 break transit ties: targets whose |HA| is within
-> 0.5 h of the best candidate's count as equally transiting (near
-> culmination the altitude gain over half an hour of hour angle is
-> negligible), and among them the smallest good-to-desired
+> Targets whose |HA| is within 0.5 h of the best candidate's count as
+> equally transiting: near culmination the altitude gain over half an
+> hour of hour angle is negligible. The current target holds while it
+> is one of them: when the caller's `current_target` names a survivor
+> of bullet 1 inside the band, it is the recommendation, whatever its
+> progress and the filter in the wheel. By the band's own reasoning,
+> staying on it costs nothing, while leaving it costs a full
+> acquisition (slew, centring, focus, guiding). `get_next_target`
+> keeps no state between calls, and an orchestrator asks it after
+> every frame, so without the hold two tied targets whose progress
+> differs by less than one frame's share would trade the lead after
+> each frame. A target outside the band still loses on |HA|, so a
+> current target that sinks far past the meridian is left.
+> Bullets 3–4 break the tie when the current target is not in the
+> band: it left the band, sank below its floor or met its goal, the
+> caller named none (a run's first pass), or the slug names no
+> active target. A slug that names none is no error and holds
+> nothing, so a target paused or deleted while it is being imaged is
+> simply left. Among the tied targets the smallest good-to-desired
 > fraction wins (bullet 3; a target without goals counts as 0),
 > then the target whose next exposure matches the filter in the wheel
 > (bullet 4), then target-store list order. For bullet 4
@@ -8574,7 +8593,9 @@ nothing else — because nothing else was `rp`'s to keep.
   restarted `rp` reports the true count rather than zero and a plan
   spans nights without bookkeeping.
 - **The planner's tie-break** reads the filter wheel (§ Dynamic
-  Planner); there is no last-filter record to lose.
+  Planner); there is no last-filter record to lose. The current target
+  the tie band holds is the caller's `current_target`, passed on every
+  call, so there is no last-target record either.
 - **Cooling** is re-issued by the workflow: `start_cooldown` adopts a
   cooler still regulating at its rung without a thermal cycle (§ Camera
   Cooling → [Across an rp restart](#across-an-rp-restart)). `rp`

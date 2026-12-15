@@ -3,17 +3,19 @@
 //!
 //! Pure function over (target list, current time, site, `Ephemeris`
 //! impl, default min-altitude, the Sun limit, the progress derived from
-//! the frames on disk, the filter in the wheel); a hand-rolled mock
-//! `Ephemeris` can drive it deterministically in tests.
+//! the frames on disk, the filter in the wheel, the caller's current
+//! target); a hand-rolled mock `Ephemeris` can drive it
+//! deterministically in tests.
 //!
 //! It implements five of the six decision-logic bullets of rp.md
 //! § Decision Logic (inside `get_next_target`): the Sun limit and
 //! altitude elimination (bullet 1 but its set-time half), transit
-//! preference (bullet 2),
-//! progress + filter tie-breaking (bullets 3–4: survivors within
-//! [`TRANSIT_TIE_BAND_HOURS`] of the best |HA| count as equally
-//! transiting, and among them least completed-to-goal fraction wins,
-//! then a next-exposure filter matching the filter in the wheel, then
+//! preference (bullet 2: survivors within [`TRANSIT_TIE_BAND_HOURS`] of
+//! the best |HA| count as equally transiting, and the caller's current
+//! target holds while it is one of them), progress + filter
+//! tie-breaking (bullets 3–4: when the current target does not hold,
+//! least completed-to-goal fraction wins among the tied survivors, then
+//! a next-exposure filter matching the filter in the wheel, then
 //! target-store list order), and bullet 6 in full — an exhausted target
 //! (every plan entry's `count` met by its derived good frames) is
 //! eliminated, all targets exhausted is `EndOfSession`, and otherwise
@@ -53,11 +55,13 @@ pub const DEFAULT_MAX_SUN_ALTITUDE_DEG: f64 = -18.0;
 const SUN_TREND_SAMPLE_SECS: i64 = 60;
 
 /// Survivors whose |HA| is within this band of the best candidate's
-/// count as equally transiting, letting the progress and filter
+/// count as equally transiting: the caller's current target holds while
+/// it is one of them, and otherwise the progress and filter
 /// tie-breakers (rp.md §"Dynamic Planner" bullets 3–4) choose among
 /// them. Half an hour of hour angle costs a negligible fraction of a
-/// degree of altitude near culmination, so trading it for balanced
-/// integration (and fewer filter changes) is free.
+/// degree of altitude near culmination, so trading it for one
+/// acquisition fewer, balanced integration or fewer filter changes is
+/// free.
 const TRANSIT_TIE_BAND_HOURS: f64 = 0.5;
 
 /// A planner decision candidate: a target's stable identity (`name` =
@@ -167,7 +171,10 @@ pub struct NextTargetRecommendation {
 /// in the imaging train's wheel
 /// (read by the tool at its boundary — this function never touches a
 /// device), `None` when the rig has no wheel or the read failed, which
-/// leaves the bullet-4 tie-break neutral.
+/// leaves the bullet-4 tie-break neutral. `current_target` is the slug
+/// of the target the caller is imaging: when it names a survivor inside
+/// the transit tie band, that target is recommended whatever its
+/// progress and filter; a slug that names no survivor holds nothing.
 #[expect(
     clippy::too_many_arguments,
     reason = "the decision is a pure function of exactly these inputs; bundling them would hide the arity, not reduce it"
@@ -182,6 +189,7 @@ pub fn next_target(
     train_default_position_angle_deg: Option<f64>,
     progress: &PlanProgress,
     current_filter: Option<&str>,
+    current_target: Option<&str>,
 ) -> NextTargetRecommendation {
     if targets.is_empty() {
         return none_with(NextTargetReason::NoTargetsConfigured);
@@ -206,12 +214,9 @@ pub fn next_target(
 
     // Step 2: prefer transiting — smallest |HA| from the current LST
     // (bullet 2), with survivors inside `TRANSIT_TIE_BAND_HOURS` of
-    // that best |HA| treated as ties for the progress and filter
-    // tie-breakers (bullets 3–4) to order: least completed-to-goal
-    // fraction first, then a next exposure whose filter matches the
-    // one in the wheel, then target-store list order (survivors keep
-    // the store's list order, so the scan's strict `<` is that final
-    // tie-break).
+    // that best |HA| treated as ties: the current target holds among
+    // them, and otherwise the progress and filter tie-breakers
+    // (bullets 3–4) order them.
     let lst = eph.sidereal_time(site, now).lst_hours;
     let abs_ha = |t: &PlannerTarget| signed_hour_angle(lst, t.coord.ra_hours()).abs();
     let Some(best_ha) = survivors
@@ -225,8 +230,78 @@ pub fn next_target(
         // panicking.
         return none_with(NextTargetReason::AllBelowMinAltitude);
     };
+    // The current target holds while it is in the band (bullet 2):
+    // near culmination staying on it costs nothing, and leaving it
+    // costs a full acquisition. Without the hold, two tied targets
+    // whose progress differs by less than one frame's share would trade
+    // the lead after every frame, since this function keeps no state
+    // and the orchestrator asks it after each one.
+    let held = current_target.and_then(|name| {
+        let Some(t) = survivors.iter().copied().find(|t| t.name == name) else {
+            tracing::debug!(
+                current_target = %name,
+                "the current target is not a viable active target; it holds nothing"
+            );
+            return None;
+        };
+        let ha = abs_ha(t);
+        if ha > best_ha + TRANSIT_TIE_BAND_HOURS {
+            tracing::debug!(
+                current_target = %name,
+                abs_hour_angle = ha,
+                best_abs_hour_angle = best_ha,
+                "the current target left the transit tie band"
+            );
+            return None;
+        }
+        tracing::debug!(
+            current_target = %name,
+            "the current target holds inside the transit tie band"
+        );
+        Some(t)
+    });
+    let chosen = match held {
+        Some(t) => t,
+        None => match break_transit_tie(&survivors, abs_ha, best_ha, progress, current_filter) {
+            Some(t) => t,
+            // Unreachable for the same reason as above: at least the
+            // best-|HA| survivor is inside its own band.
+            None => return none_with(NextTargetReason::AllBelowMinAltitude),
+        },
+    };
+
+    // The three-layer effective angle (rp.md § Target Store → Position
+    // angle): target value → the caller's train default → 0.0 north-up.
+    let position_angle_degrees = Some(
+        chosen
+            .position_angle_degrees
+            .or(train_default_position_angle_deg)
+            .unwrap_or(0.0),
+    );
+    NextTargetRecommendation {
+        target: Some(chosen.clone()),
+        reason: NextTargetReason::BestTransitingCandidate,
+        exposure: progress.next_incomplete_entry(chosen).cloned(),
+        position_angle_degrees,
+    }
+}
+
+/// Bullets 3–4: among the survivors whose |HA| is within
+/// [`TRANSIT_TIE_BAND_HOURS`] of `best_ha`, the least completed-to-goal
+/// fraction wins, then a next exposure whose filter matches
+/// `current_filter`, then the closer transit, then target-store list
+/// order (survivors keep the store's list order, so the scan's strict
+/// `<` is that final tie-break). `None` only when no survivor is in the
+/// band, which the best-|HA| survivor always is.
+fn break_transit_tie<'a>(
+    survivors: &[&'a PlannerTarget],
+    abs_ha: impl Fn(&PlannerTarget) -> f64,
+    best_ha: f64,
+    progress: &PlanProgress,
+    current_filter: Option<&str>,
+) -> Option<&'a PlannerTarget> {
     let mut chosen: Option<(&PlannerTarget, (f64, bool, f64))> = None;
-    for t in &survivors {
+    for &t in survivors {
         let ha = abs_ha(t);
         if ha > best_ha + TRANSIT_TIE_BAND_HOURS {
             continue;
@@ -257,26 +332,7 @@ pub fn next_target(
             chosen = Some((t, key));
         }
     }
-    let Some((chosen, _)) = chosen else {
-        // Unreachable for the same reason as above: at least the
-        // best-|HA| survivor is inside its own band.
-        return none_with(NextTargetReason::AllBelowMinAltitude);
-    };
-
-    // The three-layer effective angle (rp.md § Target Store → Position
-    // angle): target value → the caller's train default → 0.0 north-up.
-    let position_angle_degrees = Some(
-        chosen
-            .position_angle_degrees
-            .or(train_default_position_angle_deg)
-            .unwrap_or(0.0),
-    );
-    NextTargetRecommendation {
-        target: Some(chosen.clone()),
-        reason: NextTargetReason::BestTransitingCandidate,
-        exposure: progress.next_incomplete_entry(chosen).cloned(),
-        position_angle_degrees,
-    }
+    chosen.map(|(t, _)| t)
 }
 
 /// A target-less recommendation carrying only `reason`.
@@ -618,6 +674,7 @@ mod tests {
             None,
             &PlanProgress::default(),
             None,
+            None,
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::NoTargetsConfigured);
@@ -648,6 +705,7 @@ mod tests {
             None,
             &PlanProgress::default(),
             None,
+            None,
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
@@ -677,6 +735,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert!(rec.target.is_none());
@@ -711,6 +770,7 @@ mod tests {
             None,
             &PlanProgress::default(),
             None,
+            None,
         );
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
     }
@@ -742,6 +802,7 @@ mod tests {
             None,
             &PlanProgress::default(),
             None,
+            None,
         );
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
     }
@@ -772,6 +833,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert!(rec.target.is_none());
@@ -805,6 +867,7 @@ mod tests {
             None,
             &PlanProgress::default(),
             None,
+            None,
         );
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
     }
@@ -837,6 +900,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
@@ -872,6 +936,7 @@ mod tests {
             max_sun_altitude_deg,
             None,
             progress,
+            None,
             None,
         )
     }
@@ -1002,6 +1067,7 @@ mod tests {
             None,
             &PlanProgress::default(),
             None,
+            None,
         );
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
     }
@@ -1025,6 +1091,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
@@ -1056,6 +1123,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
@@ -1097,6 +1165,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         let target = rec.target.expect("expected a target");
@@ -1156,6 +1225,7 @@ mod tests {
             Some(254.0),
             &PlanProgress::default(),
             None,
+            None,
         );
         assert_eq!(rec.position_angle_degrees, Some(121.25));
     }
@@ -1174,6 +1244,7 @@ mod tests {
             Some(254.0),
             &PlanProgress::default(),
             None,
+            None,
         );
         assert_eq!(rec.position_angle_degrees, Some(254.0));
         let rec = next_target(
@@ -1185,6 +1256,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert_eq!(rec.position_angle_degrees, Some(0.0));
@@ -1201,6 +1273,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             Some(254.0),
             &PlanProgress::default(),
+            None,
             None,
         );
         assert_eq!(rec.position_angle_degrees, None);
@@ -1226,6 +1299,7 @@ mod tests {
             None,
             &p,
             None,
+            None,
         );
         assert_eq!(rec.target.expect("expected a target").name, "M42");
     }
@@ -1247,6 +1321,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &p,
+            None,
             None,
         );
         assert!(rec.target.is_none());
@@ -1280,6 +1355,7 @@ mod tests {
             None,
             &p,
             None,
+            None,
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
@@ -1304,6 +1380,7 @@ mod tests {
             None,
             &p,
             None,
+            None,
         );
         assert_eq!(
             rec.exposure.expect("plan entry").filter.as_deref(),
@@ -1319,6 +1396,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &p,
+            None,
             None,
         );
         assert_eq!(
@@ -1349,6 +1427,7 @@ mod tests {
             None,
             &p,
             None,
+            None,
         );
         assert_eq!(rec.target.expect("expected a target").name, "fresh");
     }
@@ -1375,6 +1454,7 @@ mod tests {
             None,
             &p,
             Some("Red"),
+            None,
         );
         assert_eq!(rec.target.expect("expected a target").name, "red next");
     }
@@ -1398,6 +1478,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &p,
+            None,
             None,
         );
         assert_eq!(rec.target.expect("expected a target").name, "blue next");
@@ -1424,6 +1505,7 @@ mod tests {
             None,
             &p,
             Some("Red"),
+            None,
         );
         assert_eq!(rec.target.expect("expected a target").name, "closer");
     }
@@ -1449,8 +1531,193 @@ mod tests {
             None,
             &p,
             None,
+            None,
         );
         assert_eq!(rec.target.expect("expected a target").name, "transiting");
+    }
+
+    /// `next_target` at the tests' night with the caller naming
+    /// `current` — the band and tie-break tests' shape.
+    fn decide_holding(
+        eph: &MockEphemeris,
+        targets: &[PlannerTarget],
+        progress: &PlanProgress,
+        current_filter: Option<&str>,
+        current: Option<&str>,
+    ) -> String {
+        next_target(
+            eph,
+            &site(),
+            now(),
+            targets,
+            20.0,
+            DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            None,
+            progress,
+            current_filter,
+            current,
+        )
+        .target
+        .expect("expected a target")
+        .name
+    }
+
+    #[test]
+    fn the_current_target_holds_against_less_progress_inside_the_tie_band() {
+        // The tie of `least_progress_wins_inside_the_transit_tie_band`,
+        // which hands "fresh" the recommendation: the caller imaging
+        // "closer" keeps it.
+        let eph = night_eph(&[12.0, 11.7]);
+        let targets = vec![
+            target_with_plan("closer", 12.0, vec![spec("L", 2)]),
+            target_with_plan("fresh", 11.7, vec![spec("L", 2)]),
+        ];
+        let p = met(&[("closer", &[1])]);
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, None, Some("closer")),
+            "closer"
+        );
+    }
+
+    #[test]
+    fn the_current_target_holds_against_the_filter_in_the_wheel() {
+        // Red is in the wheel, which hands "red next" a tie of equal
+        // progress: the caller imaging "blue next" keeps it.
+        let eph = night_eph(&[12.0, 11.7]);
+        let targets = vec![
+            target_with_plan("blue next", 12.0, vec![spec("Blue", 5)]),
+            target_with_plan("red next", 11.7, vec![spec("Red", 5)]),
+        ];
+        let p = PlanProgress::default();
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, Some("Red"), Some("blue next")),
+            "blue next"
+        );
+    }
+
+    #[test]
+    fn a_current_target_outside_the_tie_band_yields_to_the_closer_transit() {
+        // "far" is 0.6 h of hour angle from the transiting target, past
+        // the 0.5 h band: transit preference wins over the hold.
+        let eph = night_eph(&[12.0, 11.4]);
+        let targets = vec![
+            target_with_plan("transiting", 12.0, vec![spec("L", 10)]),
+            target_with_plan("far", 11.4, vec![spec("L", 10)]),
+        ];
+        let p = PlanProgress::default();
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, None, Some("far")),
+            "transiting"
+        );
+    }
+
+    #[test]
+    fn a_current_target_that_met_its_goal_is_not_held() {
+        let eph = night_eph(&[12.0, 11.7]);
+        let targets = vec![
+            target_with_plan("done", 12.0, vec![spec("L", 2)]),
+            target_with_plan("other", 11.7, vec![spec("L", 2)]),
+        ];
+        let p = met(&[("done", &[2])]);
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, None, Some("done")),
+            "other"
+        );
+    }
+
+    #[test]
+    fn a_current_target_below_its_floor_is_not_held() {
+        // "sinking" stands at 10°, under the 20° floor.
+        let eph = MockEphemeris {
+            alt_overrides: vec![((12.0, 0.0), 10.0), ((11.7, 0.0), 50.0)],
+            ..night_eph(&[])
+        };
+        let targets = vec![
+            target_with_plan("sinking", 12.0, vec![spec("L", 2)]),
+            target_with_plan("up", 11.7, vec![spec("L", 2)]),
+        ];
+        let p = PlanProgress::default();
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, None, Some("sinking")),
+            "up"
+        );
+    }
+
+    #[test]
+    fn a_current_target_that_names_no_target_holds_nothing() {
+        // A slug no survivor carries — a target paused or deleted while
+        // it was imaged — leaves the tie to bullet 3.
+        let eph = night_eph(&[12.0, 11.7]);
+        let targets = vec![
+            target_with_plan("closer", 12.0, vec![spec("L", 2)]),
+            target_with_plan("fresh", 11.7, vec![spec("L", 2)]),
+        ];
+        let p = met(&[("closer", &[1])]);
+        assert_eq!(
+            decide_holding(&eph, &targets, &p, None, Some("paused")),
+            "fresh"
+        );
+    }
+
+    /// Image two untouched targets, "first" at RA 12 h and "second" at
+    /// `second_ra`, one 8-minute frame per pass from LST 11.8 h, the
+    /// caller naming the target of its last frame as `deep_sky` does
+    /// after every frame. Each pass's pick, with first's hour angle.
+    fn image_frame_by_frame(second_ra: f64, passes: u32) -> Vec<(f64, String)> {
+        let targets = vec![
+            target_with_plan("first", 12.0, vec![spec("L", 400)]),
+            target_with_plan("second", second_ra, vec![spec("L", 400)]),
+        ];
+        let frame_hours = 8.0 / 60.0;
+        let (mut first_frames, mut second_frames) = (0_u32, 0_u32);
+        let mut current: Option<String> = None;
+        let mut picks = Vec::new();
+        for pass in 0..passes {
+            let lst = f64::from(pass).mul_add(frame_hours, 11.8);
+            let eph = MockEphemeris {
+                lst_hours: lst,
+                ..night_eph(&[12.0, second_ra])
+            };
+            let p = met(&[("first", &[first_frames]), ("second", &[second_frames])]);
+            let name = decide_holding(&eph, &targets, &p, None, current.as_deref());
+            if name == "first" {
+                first_frames += 1;
+            } else {
+                second_frames += 1;
+            }
+            picks.push((lst - 12.0, name.clone()));
+            current = Some(name);
+        }
+        picks
+    }
+
+    #[test]
+    fn tied_targets_with_equal_progress_do_not_alternate_frame_by_frame() {
+        // 0.31 h of RA apart, the two stay in one another's band all
+        // night. "first" leads on |HA| at the first pass and holds for
+        // all 30 frames. Without the hold, the least-progress tie-break
+        // hands the lead to whichever has fewer frames, and the two
+        // alternate after every frame.
+        let picks = image_frame_by_frame(12.31, 30);
+        assert!(
+            picks.iter().all(|(_, name)| name == "first"),
+            "the first pass's target must hold every pass: {picks:?}"
+        );
+    }
+
+    #[test]
+    fn the_current_target_holds_until_it_leaves_the_tie_band() {
+        // An hour of RA apart: "first" holds until its |HA| exceeds
+        // "second"'s by more than the band, past first's HA 0.75 h, and
+        // "second" holds from then on — one change in 40 frames.
+        let picks = image_frame_by_frame(13.0, 40);
+        for (first_ha, name) in &picks {
+            let expected = if *first_ha <= 0.75 { "first" } else { "second" };
+            assert_eq!(
+                name, expected,
+                "at first's HA {first_ha:.3} h the pick must be {expected}: {picks:?}"
+            );
+        }
     }
 
     #[test]
@@ -1478,6 +1745,7 @@ mod tests {
             DEFAULT_MAX_SUN_ALTITUDE_DEG,
             None,
             &PlanProgress::default(),
+            None,
             None,
         );
         assert!(
