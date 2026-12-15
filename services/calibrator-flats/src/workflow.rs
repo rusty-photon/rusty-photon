@@ -81,6 +81,20 @@ pub struct CameraInfo {
     pub readout_modes: Option<Vec<String>>,
 }
 
+impl CameraInfo {
+    /// The facts a record is judged against, for the camera `camera_id`.
+    #[must_use]
+    pub fn facts(&self, camera_id: &str) -> CameraFacts {
+        CameraFacts {
+            camera_id: camera_id.to_owned(),
+            max_adu: self.max_adu,
+            gain: self.gain,
+            offset: self.offset,
+            readout_mode: self.readout_mode_name.clone(),
+        }
+    }
+}
+
 /// Result from the `capture` tool.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CaptureResult {
@@ -229,17 +243,24 @@ pub struct TakeFlatsOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct TrainingView {
     pub record: FlatRecord,
-    /// `"trained"` or `"stale"`.
+    /// `"trained"`, `"stale"`, or `"unknown"` while the camera cannot be
+    /// read.
     pub status: &'static str,
     /// Each changed field, `<field> changed from <recorded> to <current>`.
     pub stale: Vec<String>,
+    /// Why the status is `"unknown"`: the failed camera read's message.
+    pub reason: Option<String>,
 }
 
 /// The `get_flat_training` result.
 #[derive(Debug, Clone, Serialize)]
 pub struct TrainingOutcome {
     pub train_id: String,
-    pub camera: CameraFacts,
+    /// The train's camera as `rp` reports it; `None` when it could not be
+    /// read.
+    pub camera: Option<CameraFacts>,
+    /// The failed `get_camera_info`'s message, when it failed.
+    pub camera_error: Option<String>,
     pub records: Vec<TrainingView>,
 }
 
@@ -265,13 +286,7 @@ impl TrainContext {
     /// The camera facts a record is judged against.
     #[must_use]
     pub fn camera_facts(&self) -> CameraFacts {
-        CameraFacts {
-            camera_id: self.camera_id.clone(),
-            max_adu: self.camera.max_adu,
-            gain: self.camera.gain,
-            offset: self.camera.offset,
-            readout_mode: self.camera.readout_mode_name.clone(),
-        }
+        self.camera.facts(&self.camera_id)
     }
 
     /// The cover calibrator an actuating tool needs.
@@ -395,6 +410,33 @@ pub async fn resolve_train(
     train_id: &str,
     requested: Option<&[String]>,
 ) -> Result<TrainContext> {
+    let members = resolve_members(rig, train_id, requested).await?;
+    let camera = rig.get_camera_info(&members.camera_id).await?;
+    Ok(TrainContext {
+        train_id: train_id.to_owned(),
+        camera_id: members.camera_id,
+        calibrator_id: members.calibrator_id,
+        filter_wheel_id: members.filter_wheel_id,
+        filters: members.filters,
+        camera,
+    })
+}
+
+/// A train's members and capture groups, before its camera is read.
+struct TrainMembers {
+    camera_id: String,
+    calibrator_id: Option<String>,
+    filter_wheel_id: Option<String>,
+    filters: Vec<Option<String>>,
+}
+
+/// The `get_train_info` half of [`resolve_train`]: the members and the
+/// capture groups, with the same errors bar the camera's read.
+async fn resolve_members(
+    rig: &dyn FlatsRig,
+    train_id: &str,
+    requested: Option<&[String]>,
+) -> Result<TrainMembers> {
     let info = rig.get_train_info(train_id).await?;
     let camera_id = info.camera_id.ok_or_else(|| {
         CalibratorFlatsError::Workflow(format!("train '{train_id}' has no camera"))
@@ -434,14 +476,11 @@ pub async fn resolve_train(
         }
     };
 
-    let camera = rig.get_camera_info(&camera_id).await?;
-    Ok(TrainContext {
-        train_id: train_id.to_owned(),
+    Ok(TrainMembers {
         camera_id,
         calibrator_id: info.calibrator_id,
         filter_wheel_id: info.filter_wheel_id,
         filters,
-        camera,
     })
 }
 
@@ -1289,41 +1328,66 @@ fn verify_frame(
 /// at every binning and set of settings, each judged against the live
 /// camera as `take_flats` judges it before anything moves. Reads only.
 ///
+/// The records are stored data and only their verdict needs the camera,
+/// so a `get_camera_info` that fails does not fail the call: every record
+/// is listed `"unknown"`, its reason the failed read's message.
+///
 /// # Errors
 ///
-/// Returns the `rp` error of `get_train_info` / `get_camera_info`, a
-/// [`CalibratorFlatsError::Workflow`] for a train without a camera, or a
-/// store error.
+/// Returns the `rp` error of `get_train_info`, the resolution errors of
+/// [`resolve_train`] bar the camera's read, a store error, or
+/// [`CalibratorFlatsError::Cancelled`] when the caller cancelled.
 pub async fn get_flat_training(
     rig: &dyn FlatsRig,
     store: &FlatStore,
     train_id: &str,
     filter: Option<&str>,
 ) -> Result<TrainingOutcome> {
-    let ctx = resolve_train(rig, train_id, None).await?;
-    let facts = ctx.camera_facts();
+    let members = resolve_members(rig, train_id, None).await?;
+    let facts = match rig.get_camera_info(&members.camera_id).await {
+        Ok(camera) => Ok(camera.facts(&members.camera_id)),
+        Err(e @ CalibratorFlatsError::Cancelled(_)) => return Err(e),
+        Err(e) => {
+            debug!(train_id, error = %e, "camera unreadable; listing the records as unknown");
+            Err(e.tool_message())
+        }
+    };
     let mut records = store.list(train_id).await?;
     if let Some(filter) = filter {
         records.retain(|record| record.filter.as_deref() == Some(filter));
     }
     let records = records
         .into_iter()
-        .map(|record| {
-            let stale: Vec<String> = record
-                .stale_fields(&facts)
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-            TrainingView {
-                status: if stale.is_empty() { "trained" } else { "stale" },
-                stale,
-                record,
+        .map(|record| match &facts {
+            Ok(facts) => {
+                let stale: Vec<String> = record
+                    .stale_fields(facts)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                TrainingView {
+                    status: if stale.is_empty() { "trained" } else { "stale" },
+                    stale,
+                    reason: None,
+                    record,
+                }
             }
+            Err(reason) => TrainingView {
+                status: "unknown",
+                stale: Vec::new(),
+                reason: Some(reason.clone()),
+                record,
+            },
         })
         .collect();
+    let (camera, camera_error) = match facts {
+        Ok(facts) => (Some(facts), None),
+        Err(reason) => (None, Some(reason)),
+    };
     Ok(TrainingOutcome {
         train_id: train_id.to_owned(),
-        camera: facts,
+        camera,
+        camera_error,
         records,
     })
 }
@@ -3150,7 +3214,8 @@ mod tests {
         let rig = rig_resolving(train_info(true, true));
 
         let outcome = get_flat_training(&rig, &store, "main", None).await.unwrap();
-        assert_eq!(outcome.camera.camera_id, "main-cam");
+        assert_eq!(outcome.camera.unwrap().camera_id, "main-cam");
+        assert_eq!(outcome.camera_error, None);
         assert_eq!(outcome.records.len(), 2);
         assert_eq!(outcome.records[0].status, "trained");
         assert!(
@@ -3158,7 +3223,9 @@ mod tests {
             "{:?}",
             outcome.records[0].stale
         );
+        assert_eq!(outcome.records[0].reason, None);
         assert_eq!(outcome.records[1].status, "stale");
+        assert_eq!(outcome.records[1].reason, None);
         assert_eq!(
             outcome.records[1].stale,
             vec![
@@ -3216,6 +3283,142 @@ mod tests {
         let outcome = get_flat_training(&rig, &store, "main", None).await.unwrap();
         let json = serde_json::to_value(&outcome).unwrap();
         assert_eq!(json["camera"]["readout_mode"], MODE, "{json}");
+    }
+
+    /// A rig that resolves `main` to `info` and fails `get_camera_info`
+    /// with `error`.
+    fn rig_failing_camera_read(
+        info: TrainInfo,
+        error: fn() -> CalibratorFlatsError,
+    ) -> MockFlatsRig {
+        let mut rig = MockFlatsRig::new();
+        rig.expect_get_train_info()
+            .withf(|id| id == "main")
+            .returning(move |_| {
+                let info = info.clone();
+                Box::pin(async move { Ok(info) })
+            });
+        rig.expect_get_camera_info()
+            .returning(move |_| Box::pin(async move { Err(error()) }));
+        rig
+    }
+
+    fn camera_not_connected() -> CalibratorFlatsError {
+        CalibratorFlatsError::ToolCall("get_camera_info: camera not connected: main-cam".into())
+    }
+
+    #[tokio::test]
+    async fn get_flat_training_lists_every_record_as_unknown_while_the_camera_cannot_be_read() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        let mut stale = record(Some("Red"));
+        stale.camera_id = "old-cam".into();
+        store.put(stale).await.unwrap();
+        let rig = rig_failing_camera_read(train_info(true, true), camera_not_connected);
+
+        let outcome = get_flat_training(&rig, &store, "main", None).await.unwrap();
+        let reason = "get_camera_info: camera not connected: main-cam";
+        assert_eq!(outcome.camera, None);
+        assert_eq!(outcome.camera_error.as_deref(), Some(reason));
+        let listed: Vec<(Option<&str>, &str, usize, Option<&str>)> = outcome
+            .records
+            .iter()
+            .map(|view| {
+                (
+                    view.record.filter.as_deref(),
+                    view.status,
+                    view.stale.len(),
+                    view.reason.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                (Some("Luminance"), "unknown", 0, Some(reason)),
+                (Some("Red"), "unknown", 0, Some(reason)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn get_flat_training_lists_one_filters_records_while_the_camera_cannot_be_read() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        store.put(record(Some("Red"))).await.unwrap();
+        let rig = rig_failing_camera_read(train_info(true, true), camera_not_connected);
+
+        let outcome = get_flat_training(&rig, &store, "main", Some("Red"))
+            .await
+            .unwrap();
+        assert_eq!(outcome.records.len(), 1);
+        assert_eq!(outcome.records[0].record.filter.as_deref(), Some("Red"));
+        assert_eq!(outcome.records[0].status, "unknown");
+    }
+
+    #[tokio::test]
+    async fn get_flat_training_lists_the_records_as_unknown_when_the_camera_read_fails_with_a_device_error(
+    ) {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        let rig =
+            rig_failing_camera_read(train_info(true, true), || CalibratorFlatsError::Device {
+                code: 0x407,
+                message: "get_camera_info: failed to read max_adu: not connected".into(),
+            });
+
+        let outcome = get_flat_training(&rig, &store, "main", None).await.unwrap();
+        let reason = "get_camera_info: failed to read max_adu: not connected";
+        assert_eq!(outcome.camera_error.as_deref(), Some(reason));
+        assert_eq!(outcome.records[0].status, "unknown");
+        assert_eq!(outcome.records[0].reason.as_deref(), Some(reason));
+    }
+
+    #[tokio::test]
+    async fn get_flat_training_answers_null_camera_and_its_error_on_the_wire() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        let rig = rig_failing_camera_read(train_info(true, true), camera_not_connected);
+
+        let outcome = get_flat_training(&rig, &store, "main", None).await.unwrap();
+        let json = serde_json::to_value(&outcome).unwrap();
+        let reason = "get_camera_info: camera not connected: main-cam";
+        assert!(json["camera"].is_null(), "{json}");
+        assert_eq!(json["camera_error"], reason, "{json}");
+        assert_eq!(json["records"][0]["status"], "unknown", "{json}");
+        assert_eq!(json["records"][0]["stale"], serde_json::json!([]), "{json}");
+        assert_eq!(json["records"][0]["reason"], reason, "{json}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_camera_read_cancels_get_flat_training() {
+        let store = FlatStore::in_memory();
+        store.put(record(Some("Luminance"))).await.unwrap();
+        let rig = rig_failing_camera_read(train_info(true, true), || {
+            CalibratorFlatsError::Cancelled("the caller went away".into())
+        });
+
+        let err = get_flat_training(&rig, &store, "main", None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.tool_message(), "cancelled: the caller went away");
+    }
+
+    #[tokio::test]
+    async fn get_flat_training_of_a_train_without_a_camera_is_an_error() {
+        let mut no_camera = train_info(true, true);
+        no_camera.camera_id = None;
+        let mut rig = MockFlatsRig::new();
+        rig.expect_get_train_info().returning(move |_| {
+            let info = no_camera.clone();
+            Box::pin(async move { Ok(info) })
+        });
+        rig.expect_get_camera_info().never();
+
+        let err = get_flat_training(&rig, &FlatStore::in_memory(), "main", None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.tool_message(), "train 'main' has no camera");
     }
 
     // --- get_camera_info ---------------------------------------------

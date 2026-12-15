@@ -393,7 +393,7 @@ impl FlatsHandler {
     }
 
     #[tool(
-        description = "The flat-timing records of an optical train (or of one filter), at every binning and set of camera settings each is trained at, each judged against the train's live camera the way take_flats judges it before anything moves: `trained`, or `stale` with every changed field named (camera_id, and max_adu while the camera is in the record's readout mode). Touches no device. Ungated."
+        description = "The flat-timing records of an optical train (or of one filter), at every binning and set of camera settings each is trained at, each judged against the train's live camera the way take_flats judges it before anything moves: `trained`, or `stale` with every changed field named (camera_id, and max_adu while the camera is in the record's readout mode). While rp cannot read the camera (not connected, powered off), the records are still listed, each `unknown` with the failed read as its `reason`, and `camera` is null with `camera_error` naming it. Touches no device. Ungated."
     )]
     async fn get_flat_training(
         &self,

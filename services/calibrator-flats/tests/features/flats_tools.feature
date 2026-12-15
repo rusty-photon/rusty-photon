@@ -11,7 +11,10 @@ Feature: Flat-field tools served through rp
   the result and writes nothing. take_flats checks every requested
   filter against the store before touching anything and captures at
   the trained timing, measuring each frame after the fact and warning
-  when its median leaves the tolerance band. Both put the cover back
+  when its median leaves the tolerance band. get_flat_training lists
+  the stored records, each trained or stale against the live camera,
+  or unknown, naming the failed read, while rp cannot read the camera.
+  train_flats and take_flats put the cover back
   the way they found it and turn the panel off on every exit — success,
   error and cancellation alike — and a reopen that rp refuses for
   safety is a warning, not a failure. Every capture the provider makes,
@@ -119,6 +122,27 @@ Feature: Flat-field tools served through rp
     When the MCP client calls "get_flat_training" with {"train_id": "main"}
     Then the tool call should succeed
     And the tool result "/records/0/status" should be "stale"
+
+  # disconnect_device holds the camera out of rp, so get_camera_info
+  # answers "camera not connected", as it does all day for a camera a
+  # power map keeps off. The record is stored data: it is still listed,
+  # its verdict unknown rather than trained, and the call does not fail.
+  Scenario: get_flat_training lists the stored records as unknown while the camera is disconnected
+    Given a running Alpaca simulator
+    And a stored flat training record for train "main" filter "Luminance" trained on camera "main-cam"
+    And rp is running with an imaging train on the simulator and calibrator-flats registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "disconnect_device" with {"device_id": "main-cam"}
+    Then the tool call should succeed
+    When the MCP client calls "get_flat_training" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result "/camera" should be null
+    And the tool result "/camera_error" should be "get_camera_info: camera not connected: main-cam"
+    And the tool result "/records" should have 1 entries
+    And the tool result "/records/0/record/filter" should be "Luminance"
+    And the tool result "/records/0/status" should be "unknown"
+    And the tool result "/records/0/stale" should have 0 entries
+    And the tool result "/records/0/reason" should be "get_camera_info: camera not connected: main-cam"
 
   # A warning band of 0.0 marks every frame whose median is not exactly
   # the 50 % target, so the verification path is exercised on a
