@@ -33,6 +33,7 @@ use crate::equipment::{DeviceSlot, SlotGuard};
 use crate::events::{EventBus, EventEnvelope};
 use crate::imaging::tools::center_on_target::SolveFailure;
 use crate::imaging::{self, BackgroundStats, DetectionParams, Star};
+use crate::meridian_flip::Side;
 use crate::persistence::fits_header;
 use crate::persistence::{
     self, CachedImage, CachedPixels, ExposureDocument, MountPointing, ResolvedDocument,
@@ -46,6 +47,7 @@ use super::handler::McpHandler;
 use super::inflight::Cancel;
 use super::progress::{ProgressEmitter, PROGRESS_INTERVAL};
 use super::rig_state::{self, Framing, GuidingStartRead, RigState};
+use super::slew_travel;
 
 /// What a move, rotation or filter change holds while it runs (see
 /// [`McpHandler::device_hold`]); dropping it gives the slot back and
@@ -142,13 +144,13 @@ pub(crate) fn centering_deadlines(
 
 /// Floor on the predictive slew deadline. A short slew still gets at
 /// least this long before it's considered overrun, covering fixed
-/// overheads that `distance / rate` ignores: acceleration ramps and
+/// overheads that `travel / rate` ignores: acceleration ramps and
 /// controller/`IsSlewing` latency. The binding constraint is the
 /// `OmniSim` BDD simulator — it slews at 20°/s with a fixed
 /// deceleration tail, so a from-rest slew (its physical axes reset to a
 /// startup position each scenario, while `sync_mount` only moves the
 /// *reported* coordinates) takes up to ~12 s regardless of the small
-/// reported distance rp sizes the deadline from. A real mount's tiny slew
+/// reported travel rp sizes the deadline from. A real mount's tiny slew
 /// is far quicker, so this floor is slack in production. 30 s is ~2.5×
 /// `OmniSim`'s ~12 s worst case — margin for a contended CI runner dropping
 /// timer ticks (the goto-slew advances a fixed angle per tick, so a stalled
@@ -163,12 +165,12 @@ const MIN_SLEW_DEADLINE: Duration = Duration::from_secs(30);
 /// slew.
 const SLEW_DEADLINE_FALLBACK: Duration = Duration::from_mins(5);
 
-/// Worst-case axis traverse used to size the park deadline. The
+/// Worst-case axis traverse used to size the park deadline, and the
+/// deadline of a slew whose path round the pier rp cannot tell. The
 /// generic Alpaca `Telescope` trait exposes no park-position getter, so rp
-/// cannot compute a great-circle distance to the park position the way
-/// `slew` does. 180° is the maximum angular separation between any two
-/// points on the sphere — the honest upper bound on how far park can
-/// traverse without reading the park coordinates.
+/// cannot compute the axis travel to the park position the way `slew`
+/// does. 180° is a half turn, as far apart as two points on the sky lie:
+/// the travel rp sizes a move to a position it cannot read by.
 const PARK_WORST_CASE_TRAVERSE_DEG: f64 = 180.0;
 
 /// Headroom multiplier over the worst-case park `predicted`. Smaller than
@@ -525,6 +527,22 @@ pub(super) struct MountReading {
 /// Attempts the frame's mount read makes while RA, Dec or `Slewing`
 /// fails to read.
 const MOUNT_READ_ATTEMPTS: u32 = 3;
+
+/// A pier side read that sizes a slew (rp.md § Slew Tool Details):
+/// `None` when the mount names no side or the read fails, either of which
+/// leaves the slew's path to the other reads.
+fn pier_side_read(
+    what: &str,
+    read: ascom_alpaca::ASCOMResult<ascom_alpaca::api::telescope::PierSide>,
+) -> Option<Side> {
+    match read {
+        Ok(pier) => Side::of(pier),
+        Err(e) => {
+            debug!(read = what, error = %e, "pier side read failed; slew sized without it");
+            None
+        }
+    }
+}
 
 /// The frame's one mount read (rp.md § Core Fields, `pointing`, and
 /// § Rig state): RA, Dec, `SideOfPier`, `Tracking`, `Altitude`,
@@ -4336,11 +4354,16 @@ impl McpHandler {
         Ok((entry, device))
     }
 
-    /// Size the predictive slew deadline from the mount's current
-    /// pointing, the requested target, the configured slew rate, and the
-    /// settle time (rp.md § Event Envelope). `ra` is in hours (the
-    /// `slew` boundary unit), `dec` in degrees. Returns the poll deadline plus the
+    /// Size the predictive slew deadline from the axis travel the slew
+    /// can need, the configured slew rate, and the settle time (rp.md
+    /// § Slew Tool Details). `ra` is in hours (the `slew` boundary unit),
+    /// `dec` in degrees. Returns the poll deadline plus the
     /// `(predicted_ms, max_ms)` pair for the `slew_started` envelope.
+    ///
+    /// The mount's pointing, its `SideOfPier`, its `SiderealTime` and its
+    /// `DestinationSideOfPier` for the target are read at once. A slew
+    /// that can change pier side is sized for the flip; one whose path
+    /// the reads cannot tell is sized for `park`'s worst case.
     ///
     /// `Err` if the mount can't be resolved or a pre-slew pointing read
     /// fails; the caller then falls back to [`SLEW_DEADLINE_FALLBACK`] and
@@ -4353,22 +4376,38 @@ impl McpHandler {
     ) -> std::result::Result<(Duration, u64, u64), String> {
         let (entry, mount) = self.resolve_mount()?;
         let rate = entry.config.slew_rate_arcsec_per_sec.value();
-        let current_ra = mount
-            .right_ascension()
-            .await
-            .map_err(|e| format!("failed to read mount right_ascension: {e}"))?;
-        let current_dec = mount
-            .declination()
-            .await
-            .map_err(|e| format!("failed to read mount declination: {e}"))?;
-        // `haversine_arcsec` takes degrees for both coordinates; RA is in
-        // hours at this boundary, so scale both RA terms by 15 (matching
-        // `center_on_target`).
-        let distance_arcsec =
-            imaging::haversine_arcsec(current_ra * 15.0, current_dec, ra * 15.0, dec);
-        let predicted_secs = distance_arcsec / rate + settle_after.as_secs_f64();
+        let (current_ra, current_dec, side_of_pier, sidereal_time, destination) = tokio::join!(
+            mount.right_ascension(),
+            mount.declination(),
+            mount.side_of_pier(),
+            mount.sidereal_time(),
+            mount.destination_side_of_pier(ra, dec),
+        );
+        let current_ra =
+            current_ra.map_err(|e| format!("failed to read mount right_ascension: {e}"))?;
+        let current_dec =
+            current_dec.map_err(|e| format!("failed to read mount declination: {e}"))?;
+        let target_hour_angle = match sidereal_time {
+            Ok(lst) => Some(lst - ra),
+            Err(e) => {
+                debug!(error = %e, "SiderealTime read failed; slew sized without the hour angle");
+                None
+            }
+        };
+        let path = slew_travel::path(
+            pier_side_read("SideOfPier", side_of_pier),
+            target_hour_angle,
+            pier_side_read("DestinationSideOfPier", destination),
+        );
+        let travel_deg = path.map_or(PARK_WORST_CASE_TRAVERSE_DEG, |path| {
+            let pole =
+                slew_travel::Pole::above(self.site.as_ref().map(|site| site.latitude_degrees));
+            slew_travel::travel_deg((current_ra, current_dec), (ra, dec), path, pole)
+        });
+        let predicted_secs = travel_deg * 3600.0 / rate + settle_after.as_secs_f64();
         let max_secs = (predicted_secs * 3.0).max(MIN_SLEW_DEADLINE.as_secs_f64());
-        // An absurdly small (but config-valid) rate makes distance / rate
+        debug!(?path, travel_deg, max_secs, "slew deadline sized");
+        // An absurdly small (but config-valid) rate makes travel / rate
         // huge — either +inf, or finite-but-larger than a `Duration` can
         // hold. `try_from_secs_f64` rejects non-finite, negative, AND
         // overflowing values, so we fall back to the 300 s ceiling rather
@@ -4377,7 +4416,7 @@ impl McpHandler {
         let deadline = Duration::try_from_secs_f64(max_secs).map_err(|e| {
             format!(
                 "predicted slew deadline out of range \
-                 (slew_rate_arcsec_per_sec {rate}, distance {distance_arcsec} arcsec): {e}"
+                 (slew_rate_arcsec_per_sec {rate}, travel {travel_deg}°): {e}"
             )
         })?;
         #[expect(
@@ -5165,7 +5204,7 @@ const SLEWING_READ_ERROR_TOLERANCE: u32 = 5;
 
 /// Poll `mount.slewing()` every 100 ms until it returns `false`,
 /// bounded by `deadline`. `do_slew_blocking` sizes the deadline from the
-/// slew distance (see `compute_slew_deadline`); a flaky pre-slew read
+/// slew's axis travel (see `compute_slew_deadline`); a flaky pre-slew read
 /// falls back to `SLEW_DEADLINE_FALLBACK`. (The sibling
 /// `do_park_blocking` polls `at_park()` directly rather than
 /// `slewing()` because `IsSlewing` is sticky on `MoveAxis` rate
