@@ -1271,6 +1271,26 @@ impl ToolClient for LeaseNotice<'_> {
     }
 }
 
+/// A [`FrozenClock`] whose sleep tells of one more transition as the run
+/// enters it: the lease's refusal meets the run while it waits, never
+/// before the run subscribed to its notice.
+struct NoticeInTheWait(std::sync::Arc<tokio::sync::watch::Sender<u64>>);
+
+impl Clock for NoticeInTheWait {
+    fn now(&self) -> Timestamp {
+        FrozenClock.now()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        LeaseNotice::tell(&self.0);
+        FrozenClock.sleep(duration).await;
+    }
+
+    fn monotonic(&self) -> Duration {
+        FrozenClock.monotonic()
+    }
+}
+
 /// Run `doc` with the given tools, clock, intake and stop token against a
 /// fresh blackboard, bounded so a run that should have been cut short
 /// fails instead of hanging.
@@ -1424,11 +1444,7 @@ async fn test_the_runs_lease_ended_at_the_unsafe_transition_pauses_a_pause_run()
 async fn test_the_leases_notice_cuts_a_pause_runs_wait_short() {
     let mock = MockTools::ok(json!({}));
     let tools = LeaseNotice::new(&mock, "never_called", 0);
-    let seen = std::sync::Arc::clone(&tools.seen);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        LeaseNotice::tell(&seen);
-    });
+    let clock = NoticeInTheWait(std::sync::Arc::clone(&tools.seen));
     let doc = doc_with_root(json!({ "sequence": [
         { "tool": "a" }, { "wait": { "duration": "1h" } }, { "tool": "never" }
     ] }));
@@ -1436,7 +1452,7 @@ async fn test_the_leases_notice_cuts_a_pause_runs_wait_short() {
     let outcome = run_bounded(
         &doc,
         &tools,
-        &FrozenClock,
+        &clock,
         EventIntake::disconnected(),
         &CancellationToken::new(),
     )
