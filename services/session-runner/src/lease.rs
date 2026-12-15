@@ -23,7 +23,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tracing::{debug, info, warn};
 
-use crate::engine::{ToolCallError, ToolClient, UnsafeTransitions};
+use crate::engine::{ToolCallError, ToolClient};
 
 /// The idle window every lease `session-runner` takes asks for: five
 /// renewals.
@@ -111,10 +111,6 @@ struct LeaseState {
     /// The last id `rp` refused as ended at its unsafe transition, so the
     /// refusals a call and a renewal both meet count once.
     last_unsafe_end: Option<String>,
-    /// How many unsafe transitions the lease had told of before the pass
-    /// of the run working under it began: those beyond them are the
-    /// pass's to answer.
-    pass_from: u64,
 }
 
 impl HeldLease {
@@ -129,7 +125,6 @@ impl HeldLease {
                 dead: None,
                 ended: None,
                 last_unsafe_end: None,
-                pass_from: 0,
             }),
             unsafe_ends: tokio::sync::watch::Sender::new(0),
             persist,
@@ -200,13 +195,6 @@ impl HeldLease {
     #[must_use]
     pub fn watch_unsafe_transitions(&self) -> tokio::sync::watch::Receiver<u64> {
         self.unsafe_ends.subscribe()
-    }
-
-    /// Start the pass of the run working under the lease from `told`
-    /// unsafe transitions: those the lease tells of beyond them, from
-    /// whoever meets the refusal, are the pass's to answer.
-    pub fn start_pass_from(&self, told: u64) {
-        self.state().pass_from = told;
     }
 
     /// Count `rp`'s refusal of `id` for `why` when the unsafe transition
@@ -576,11 +564,8 @@ impl<'a, C> LeasedClient<'a, C> {
 }
 
 impl<C: ToolClient + Sync> ToolClient for LeasedClient<'_, C> {
-    fn unsafe_transitions(&self) -> Option<UnsafeTransitions> {
-        Some(UnsafeTransitions {
-            told: self.lease.watch_unsafe_transitions(),
-            before_the_pass: self.lease.state().pass_from,
-        })
+    fn unsafe_transitions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.lease.watch_unsafe_transitions())
     }
 
     async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
@@ -828,7 +813,6 @@ mod tests {
         let takes = takes();
         let night = LeasedClient::new(&rp, &held, &takes);
         let run = LeasedClient::new(&rp, &held, &takes);
-        held.start_pass_from(held.unsafe_transitions());
         rp.answer(
             "capture",
             Err(not_held("capture", "a", "ended at the unsafe transition")),
@@ -836,13 +820,7 @@ mod tests {
 
         night.call("capture", Map::new()).await.unwrap();
 
-        // Met before the engine asks, and still beyond the count the run's
-        // pass starts from.
-        let transitions = run.unsafe_transitions().unwrap();
-        assert_eq!(
-            (*transitions.told.borrow(), transitions.before_the_pass),
-            (1, 0)
-        );
+        assert_eq!(*run.unsafe_transitions().unwrap().borrow(), 1);
     }
 
     #[tokio::test]

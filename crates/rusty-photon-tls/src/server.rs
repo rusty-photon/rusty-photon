@@ -76,8 +76,9 @@ pub fn bind_dual_stack(addr: SocketAddr) -> Result<std::net::TcpListener> {
     // We deliberately do NOT set SO_REUSEADDR on Windows, where its semantics
     // differ — there it would let another process bind (hijack) the same port.
     // Windows already lets the original owner rebind, so the reload works there
-    // without it. (The exclusive-bind opt-in, SO_EXCLUSIVEADDRUSE, isn't exposed
-    // by socket2; the default Windows behaviour is the safe choice here.)
+    // without it. (socket2 offers the exclusive-bind opt-in, SO_EXCLUSIVEADDRUSE,
+    // only behind its `all` feature, which this crate does not enable; the
+    // default Windows behaviour is the safe choice here.)
     #[cfg(unix)]
     socket.set_reuse_address(true)?;
 
