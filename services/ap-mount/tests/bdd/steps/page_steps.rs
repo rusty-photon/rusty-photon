@@ -1,10 +1,22 @@
 //! The controller page, the state record and the service's log.
 
+use std::time::Duration;
+
 use cucumber::gherkin::Step;
 use cucumber::{given, then, when};
 use serde_json::Value;
+use tokio::time::sleep;
 
 use crate::world::{json_value, ApMountWorld};
+
+/// How long a step waits for a line the service has logged to come
+/// through the service handle's stderr pipe and forwarding task, on a
+/// runner that may be loaded.
+const LOG_LINE_DEADLINE: Duration = Duration::from_secs(15);
+
+/// The gap between two reads of the collected stderr while a step waits
+/// on it.
+const LOG_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 fn form(step: &Step) -> Vec<(String, String)> {
     step.table.as_ref().map_or_else(Vec::new, |table| {
@@ -109,21 +121,27 @@ async fn state_record_comes_to_hold(world: &mut ApMountWorld, path: String, valu
 }
 
 /// A line the service logged at `level` naming `text`, from the stderr
-/// the service handle collected.
+/// the service handle collects; waits for the line to come through the
+/// handle's pipe and forwarding task.
 #[then(regex = r#"^the service log holds an? (\w+) line naming "(.*)"$"#)]
-fn log_holds(world: &mut ApMountWorld, level: String, text: String) {
-    let lines = world
-        .service
-        .as_ref()
-        .expect("the service was not started")
-        .stderr_lines();
+async fn log_holds(world: &mut ApMountWorld, level: String, text: String) {
+    let service = world.service.as_ref().expect("the service was not started");
     let level = level.to_uppercase();
-    assert!(
-        lines
+    let until = tokio::time::Instant::now() + LOG_LINE_DEADLINE;
+    loop {
+        if service
+            .stderr_lines()
             .iter()
-            .any(|l| l.contains(&level) && l.contains(&text)),
-        "no {level} line names {text:?}"
-    );
+            .any(|l| l.contains(&level) && l.contains(&text))
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the service logged no {level} line naming {text:?} within {LOG_LINE_DEADLINE:?}"
+        );
+        sleep(LOG_POLL_INTERVAL).await;
+    }
 }
 
 /// The setup page last opened draws `name` as file-only, with an entry
