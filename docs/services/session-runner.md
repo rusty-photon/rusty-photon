@@ -899,8 +899,9 @@ sources and `until_event` waits. The SSE `id` is the envelope's `event_seq`;
 on reconnect the engine
 sends `Last-Event-ID`, and replay is exact within `rp`'s retention window
 (the most recent 512 envelopes — `rp.md` § Real-Time Stream). If the engine
-was gone long enough that its cursor was evicted, the stream leads with a
-`stream_gap` event instead: the engine logs the gap at `info!` and simply
+was gone long enough that its cursor was evicted, or its cursor predates a
+restart of `rp` (then every retained envelope is replayed), the stream leads
+with a `stream_gap` event: the engine logs the gap at `info!` and simply
 continues — poll triggers re-observe current state on their next cycle, and
 the re-entrancy contract already assumes events can be missed across an
 outage. Events that arrive while no trigger matches
