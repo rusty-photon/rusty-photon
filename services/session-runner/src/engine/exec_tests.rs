@@ -5231,9 +5231,11 @@ async fn test_golden_deep_sky_a_failed_slew_stops_the_mount_and_the_next_pass_ac
             // The mount is stopped, and the rest of the acquisition and
             // the frame are skipped.
             "abort_slew",
-            // The next pass asks again and acquires again from the slew:
-            // the mount is known unparked.
+            // The next pass asks again and acquires again in full: the
+            // mount may have parked itself or stopped tracking.
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "start_guiding",
             "capture",
@@ -5313,6 +5315,8 @@ async fn test_golden_deep_sky_a_failed_slew_of_a_re_acquisition_acquires_the_tar
             "slew",
             "abort_slew",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "capture",
             "record_exposure",
@@ -5343,8 +5347,16 @@ async fn test_golden_deep_sky_an_abort_slew_that_fails_after_a_failed_slew_is_pa
 
     assert_eq!(run.outcome, RunOutcome::Completed);
     assert_eq!(
-        &run.names[5..10],
-        ["slew", "abort_slew", "get_next_target", "slew", "capture"],
+        &run.names[5..12],
+        [
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture"
+        ],
         "{:?}",
         run.names
     );
@@ -5390,6 +5402,8 @@ async fn test_golden_deep_sky_a_second_failed_acquisition_in_a_row_fails_the_run
                 "slew",
                 "abort_slew",
                 "get_next_target",
+                "unpark",
+                "set_tracking",
                 "slew",
                 "abort_slew",
                 "start_warmup",
@@ -5431,6 +5445,8 @@ async fn test_golden_deep_sky_a_slew_that_succeeds_between_two_failed_ones_keeps
             "slew",
             "abort_slew",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "capture",
             "record_exposure",
@@ -5438,6 +5454,8 @@ async fn test_golden_deep_sky_a_slew_that_succeeds_between_two_failed_ones_keeps
             "slew",
             "abort_slew",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "capture",
             "record_exposure",
@@ -5491,6 +5509,8 @@ async fn test_golden_deep_sky_a_target_less_pass_between_two_failed_slews_starts
             "slew",
             "abort_slew",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "capture",
             "record_exposure",
@@ -5537,6 +5557,8 @@ async fn test_golden_deep_sky_a_resume_after_a_failed_acquisition_starts_the_cou
             "slew",
             "abort_slew",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "capture",
             "record_exposure",
@@ -5600,6 +5622,8 @@ async fn test_golden_deep_sky_a_failed_centring_stops_the_mount_and_the_next_pas
             // The centring's own slews may still be moving the mount.
             "abort_slew",
             "get_next_target",
+            "unpark",
+            "set_tracking",
             "slew",
             "center_on_target",
             "capture",
@@ -5679,6 +5703,10 @@ async fn test_golden_deep_sky_an_acquisition_that_cannot_guide_takes_no_frame_an
             "start_guiding",
             "start_guiding",
             "get_next_target",
+            // The guider may still be running: the acquisition stops it.
+            "stop_guiding",
+            "unpark",
+            "set_tracking",
             "slew",
             "start_guiding",
             "capture",
@@ -5799,7 +5827,9 @@ async fn test_golden_deep_sky_a_guider_that_cannot_start_in_two_acquisitions_fai
         }),
     );
     let tools = MockTools::new(|_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" => Ok(json!({})),
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "stop_guiding" => {
+            Ok(json!({}))
+        }
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "start_guiding" => Err(ToolCallError::Failed(
             "the guider could not be reached".to_owned(),
@@ -5837,6 +5867,9 @@ async fn test_golden_deep_sky_a_guider_that_cannot_start_in_two_acquisitions_fai
             "start_guiding",
             // No frame, and nothing aborted: the mount is not slewing.
             "get_next_target",
+            "stop_guiding",
+            "unpark",
+            "set_tracking",
             "slew",
             "start_guiding",
             "start_guiding",

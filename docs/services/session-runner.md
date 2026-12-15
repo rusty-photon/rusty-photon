@@ -2137,9 +2137,11 @@ The document keeps what it knows of the mount in `session.parked`:
 `true` once its park has succeeded, `false` once its unpark has, and
 `null` (unknown) at every start — a resume's included, since `rp`'s
 unsafe transition parks the mount and a crash leaves it wherever it
-was — while a park it asked for has not succeeded, and after a
+was — while a park it asked for has not succeeded, after a
 meridian flip that did not complete, which `rp` may have parked the
-mount for (`flip-when-due`, below). The start opens
+mount for (`flip-when-due`, below), and after a failed acquisition,
+whose mount may have parked itself or stopped tracking (**A failed
+acquisition is tried once more**, below). The start opens
 the cover and starts the cooldown but does not unpark: an acquisition
 is the one step that unparks, and it unparks the mount and turns
 tracking on (`unpark`, `set_tracking`)
@@ -2213,8 +2215,13 @@ the acquisition and the capture are skipped. The next pass asks the
 planner again, naming no current target, and makes the whole
 acquisition again for what it recommends, the same target or another;
 nulling the name makes it acquire even when the failed acquisition was
-a re-acquisition of the target the run was imaging. It unparks again
-unless the first unpark succeeded. `rp` sizes the slew's deadline from
+a re-acquisition of the target the run was imaging. It unparks and
+turns tracking on again, since the `catch` sets `session.parked` to
+`null`: a driver refuses a slew for a mount that parked itself or
+stopped tracking, at a limit or after its power was cut, and an unpark
+of an unparked mount is a no-op. After a failed start of guiding the
+`catch` sets `session.guiding`, so the acquisition stops the guider,
+which may still be running, before it slews. `rp` sizes the slew's deadline from
 where the mount stopped, so a slew that ran out of time because it was
 slow finishes on the second.
 
@@ -2418,8 +2425,10 @@ The full document lives in `workflows/deep_sky.json`; the shape:
            center_on_target (its own failure logged), then fails the
            run with the error when session.failed_acquisitions is
            already 1, and otherwise logs a warn and sets
-           session.failed_acquisitions = 1 and session.target_name =
-           null, the pass taking no frame;
+           session.failed_acquisitions = 1, session.target_name =
+           null, session.parked = null and, after a failed
+           start_guiding, session.guiding = true, the pass taking no
+           frame;
            a pass that keeps its target re-centres when
            session.recenter_due is set (clearing it and
            session.drift_frame, stop_guiding if active,

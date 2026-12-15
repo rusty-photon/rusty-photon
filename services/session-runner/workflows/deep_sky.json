@@ -1364,7 +1364,9 @@
                                       {
                                         "set": {
                                           "session.failed_acquisitions": "1",
-                                          "session.target_name": "null"
+                                          "session.target_name": "null",
+                                          "session.parked": "null",
+                                          "session.guiding": "error.instruction_id == 'acquisition-guiding' ? true : session.guiding"
                                         }
                                       }
                                     ]

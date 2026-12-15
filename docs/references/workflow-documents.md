@@ -266,9 +266,10 @@ subtleties:
            "values": { "total_frames": "session.report.total_frames" } } }
 ```
 
-`level` is `debug` (default) or `info`; use `info` only where the operator
-derives clear value (the workspace logging rule). `values` entries are
-expressions.
+`level` is `debug` (default), `info` or `warn`; use `info` only where the
+operator derives clear value, and `warn` for a failure the run goes on
+from that the operator should look into (the workspace logging rule).
+`values` entries are expressions.
 
 ### Reserved: `script`
 
