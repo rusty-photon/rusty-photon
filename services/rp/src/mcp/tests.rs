@@ -7945,6 +7945,7 @@ async fn get_next_target_errors_when_site_absent() {
         .get_next_target(Parameters(GetNextTargetParams {
             time: None,
             train_id: None,
+            current_target: None,
         }))
         .await;
     assert_tool_error(r, "site not configured");
@@ -7957,6 +7958,7 @@ async fn get_next_target_with_no_targets_returns_no_targets_configured() {
         .get_next_target(Parameters(GetNextTargetParams {
             time: None,
             train_id: None,
+            current_target: None,
         }))
         .await
         .expect("tool returned protocol error");
@@ -8204,6 +8206,7 @@ async fn get_next_target_rotates_the_plan_and_ends_when_goals_are_met() {
         h.get_next_target(Parameters(GetNextTargetParams {
             time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: None,
+            current_target: None,
         }))
     };
     let v = ok_json(next().await);
@@ -8263,6 +8266,7 @@ async fn a_rejected_frame_does_not_end_the_session() {
         h.get_next_target(Parameters(GetNextTargetParams {
             time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: None,
+            current_target: None,
         }))
         .await,
     );
@@ -15357,6 +15361,7 @@ async fn recommended(h: &McpHandler, train_id: Option<&str>) -> String {
         h.get_next_target(Parameters(GetNextTargetParams {
             time: Some(NIGHT_AT_TEST_SITE.to_string()),
             train_id: train_id.map(String::from),
+            current_target: None,
         }))
         .await,
     );

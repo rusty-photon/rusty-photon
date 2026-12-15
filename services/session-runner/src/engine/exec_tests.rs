@@ -4200,6 +4200,26 @@ async fn run_plan_turn(script: PlanTurnScript, overrides: Value) -> (MockTools, 
 }
 
 #[tokio::test]
+async fn test_golden_deep_sky_names_the_target_it_is_imaging_to_the_planner() {
+    // rp's planner holds the current target while it stays in the
+    // transit tie band (rp.md § Decision Logic), and learns it from
+    // the call: nothing before the first acquisition, then the target
+    // the run acquired.
+    let (tools, outcome, _) = run_plan_turn(
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let current: Vec<Value> = calls_to(&tools, "get_next_target")
+        .iter()
+        .map(|args| args["current_target"].clone())
+        .collect();
+    assert_eq!(current, vec![Value::Null, json!("M31"), json!("M31")]);
+}
+
+#[tokio::test]
 async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_target() {
     let (tools, outcome, _) = run_plan_turn(
         PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),
@@ -4477,6 +4497,32 @@ async fn test_golden_deep_sky_a_target_back_after_a_target_less_wait_is_acquired
             "get_next_target",
             "start_warmup",
         ],
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_names_no_current_target_to_the_planner_after_a_target_less_wait() {
+    // The wait parked the mount off M31, so the pass after it names no
+    // current target, and the planner chooses afresh.
+    let script = PlanTurnScript {
+        planner: vec![
+            planned_recommendation(json!("Red"), json!(120)),
+            json!({ "target": null, "reason": "all_below_min_altitude", "exposure": null }),
+            planned_recommendation(json!("Red"), json!(120)),
+        ],
+        focus: Vec::new(),
+        events_during: Vec::new(),
+    };
+    let (tools, outcome, _) = run_plan_turn(script, json!({})).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let current: Vec<Value> = calls_to(&tools, "get_next_target")
+        .iter()
+        .map(|args| args["current_target"].clone())
+        .collect();
+    assert_eq!(
+        current,
+        vec![Value::Null, json!("M31"), Value::Null, json!("M31")]
     );
 }
 
@@ -5186,6 +5232,46 @@ async fn test_golden_deep_sky_recovery_clears_the_flip_restart_flag() {
         json!(false),
         "recovery must clear the crashed flip's restart flag"
     );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resumed_run_names_no_current_target_at_its_first_pass() {
+    // A resume acquires its target again, so the target the crashed run
+    // was imaging is no longer the current one: the planner chooses
+    // afresh rather than holding a target the mount may have left.
+    let doc = make_doc(crate::document::corpus::golden_deep_sky());
+    let mut params = deep_sky_params(
+        &doc,
+        json!({
+            "focus": false,
+            "centering": false,
+            "max_frames": 1,
+            "park_on_finish": false
+        }),
+    );
+    params["_recovery"] = json!({ "reason": "safety_interruption" });
+    let tools = MockTools::new(|_, tool, _| match tool {
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
+        | "record_exposure" => Ok(json!({})),
+        "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
+        "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
+        "get_train_info" => Ok(main_train_info()),
+        other => panic!("unexpected tool call `{other}`"),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["target_name".to_owned()], json!("M31"))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let (outcome, _) = run_in(&dir, &doc, &params, &tools, &MockClock::new()).await;
+    assert_eq!(outcome, RunOutcome::Completed);
+    let next_target = calls_to(&tools, "get_next_target");
+    assert_eq!(next_target[0]["current_target"], Value::Null);
 }
 
 #[tokio::test]
