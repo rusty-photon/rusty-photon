@@ -1145,6 +1145,9 @@ where
             LogLevel::Info => {
                 info!(id = ins.id.as_deref(), values = %values, "{}", log.message);
             }
+            LogLevel::Warn => {
+                warn!(id = ins.id.as_deref(), values = %values, "{}", log.message);
+            }
         }
         Ok(())
     }

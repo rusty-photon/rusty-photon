@@ -465,6 +465,23 @@ fn test_log_level_defaults_to_debug() {
 }
 
 #[test]
+fn test_log_level_names_each_level() {
+    for (name, level) in [
+        ("debug", LogLevel::Debug),
+        ("info", LogLevel::Info),
+        ("warn", LogLevel::Warn),
+    ] {
+        let doc = parse(json!({
+            "version": 1, "name": "t", "root": { "log": { "level": name, "message": "x" } }
+        }));
+        let InstructionKind::Log(log) = &doc.root.kind else {
+            panic!("root is {:?}", doc.root.kind);
+        };
+        assert_eq!(log.level, level, "{name}");
+    }
+}
+
+#[test]
 fn test_trigger_model_captures_gates_and_bookkeeping_fields() {
     let doc = parse(json!({
         "version": 1, "name": "t", "root": { "sequence": [] },
