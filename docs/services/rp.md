@@ -349,11 +349,11 @@ library: the rung `rp` was regulating at when the frame was captured,
 and a best-effort `CCDTemperature` read at capture time. Both are
 omitted (absent, not `null`) when unavailable — no ladder configured,
 cooling skipped or unreachable, a camera with no temperature sensor,
-or the temperature read failed or answered a temperature no sensor can
-have. See
+or the temperature read failed, did not answer within 3 s or answered
+a temperature no sensor can have. See
 [Camera Cooling](#camera-cooling); like `optics`, both are auxiliary
-metadata, never gating capture, except that a failed temperature read
-fails a capture whose filename names `{sensor_temp}`
+metadata, never gating capture: a filename that names `{sensor_temp}`
+renders `NA` for a frame without a temperature
 ([Capture Tool Details](#capture-tool-details), *Sensor temperature*).
 
 **Per-frame acquisition facts** record what the rig was
@@ -2398,28 +2398,27 @@ the filter fields (`filter`, `filter_position` and
 *Sensor temperature.* `{sensor_temp}` is the camera's `CCDTemperature`,
 read once the exposure completes and rounded to whole degrees (`-10C`).
 The same read becomes the document's `sensor_temperature_c` and the
-header's `CCD-TEMP` card. A camera with no temperature sensor renders
-the fixed literal `"NA"`, as `{filter}` does on a train with no wheel,
-and its document and header carry no temperature. ASCOM tells the two
-cases apart: a camera that cannot report its temperature answers
-`CCDTemperature` with `PropertyNotImplementedException`
-(`NOT_IMPLEMENTED`, `0x400`), and one whose reading is unavailable
-with `InvalidOperationException`. So `NOT_IMPLEMENTED` renders `"NA"`,
-and any other failure fails a templated capture rather than mis-filing
-the frame, since a dark filed without the temperature its sensor had
-hides the fact dark matching depends on. A reading no sensor can have
-is a failed read too: one that is not a number, or lies below absolute
-zero (−273.15 °C) or above 100 °C, which no working sensor reaches —
-the range `qhy-camera` refuses ([qhy-camera.md K2](qhy-camera.md#cooling)).
-A driver can answer such a number as a success, and rendered it would
-file the frame under a temperature that looks real: `NaN` becomes `0C`.
-Every temperature `rp` reads from a camera passes the same test, so
-`get_camera_info` and the
-[cooling controller](#readings-no-sensor-can-have) refuse the same
-readings.
-The pattern is rp-wide, one for every camera, so an uncooled guide
-camera's frames carry the token as a cooled main camera's do. For a capture that renders no filename,
-a failed read only drops `sensor_temperature_c`.
+header's `CCD-TEMP` card. Like the frame's other reads it is bounded
+at 3 s, for every capture, so a stalled read never holds the camera
+past that bound or costs a cancelled capture its finished frame
+([In-Flight Tool Calls](#in-flight-tool-calls)). A frame with no
+reading renders the fixed literal `"NA"`, as `{filter}` does on a
+train with no wheel, and its document and header carry no
+temperature. That is a camera with no temperature sensor, which
+answers `CCDTemperature` with `PropertyNotImplementedException`
+(`NOT_IMPLEMENTED`, `0x400`), and a read that fails, does not answer
+within 3 s, or answers a reading no sensor can have: one that is not
+a number, or lies below absolute zero (−273.15 °C) or above 100 °C,
+which no working sensor reaches — the range `qhy-camera` refuses
+([qhy-camera.md K2](qhy-camera.md#cooling)). A driver can answer such
+a number as a success, and rendered it would file the frame under a
+temperature that looks real: `NaN` becomes `0C`. Every temperature
+`rp` reads from a camera passes the same test, so `get_camera_info`
+and the [cooling controller](#readings-no-sensor-can-have) refuse the
+same readings. A temperature read never fails a capture: `NA` says the
+frame's temperature is not known, and never files it under one it did
+not have. The pattern is rp-wide, one for every camera, so an uncooled
+guide camera's frames carry the token as a cooled main camera's do.
 
 *Camera settings.* `{readout_mode}`, `{gain}` and `{offset}` are the
 frame's readout mode, gain and offset as read once the frame is ready —
@@ -2432,8 +2431,8 @@ rig, and a name's spaces and punctuation cannot sit in a filename
 token. A value that is not known — the driver does not implement the
 property, its read failed, or the mode has no name in the camera's
 `ReadoutModes` — renders the literal `NA`; a setting the capture
-named is known from its read-back before the exposure. Unlike `{sensor_temp}`, a
-failed read does not fail the capture: a frame named `NA` counts only
+named is known from its read-back before the exposure. A failed read
+does not fail the capture: a frame named `NA` counts only
 toward a goal that leaves that setting unset, so it is never counted
 toward a goal it may not have been taken for. These tokens are how a
 goal that names a camera setting finds its frames, and a goal naming a
@@ -2454,12 +2453,10 @@ consistent with the "derive progress from disk" design (rp-targets.md
 § Progress derivation). Counting earlier frames by their names rather
 than their sidecars is deliberate ([Ground rules](#ground-rules)):
 after a pattern edit, the numbering starts again at 0001. A render
-failure (a missing field, a filter
-name outside its token shape, a failed sensor-temperature read on a
-camera that implements `CCDTemperature` when the pattern references
-`{sensor_temp}`) fails the whole `capture` call — after the exposure
-has already completed, since `{sensor_temp}` is measured at capture
-completion. This trades a
+failure (a missing field, or a filter name outside its token shape)
+fails the whole `capture` call — after the exposure has already
+completed, since what the filename renders is read once it does. This
+trades a
 wasted exposure on a misconfiguration for never silently mis-filing a
 frame; the operator fixes the configuration and retries.
 
@@ -6875,11 +6872,10 @@ re-selects, or the next `start_warmup` warms it.
   camera; absent when `rp` is not cooling it (empty ladder, skipped,
   or uncooled after `cooler_unreachable`).
 - `sensor_temperature_c` — a best-effort `CCDTemperature` read at
-  capture time; absent when the read fails, answers a temperature no
-  sensor can have, or the camera does not implement it. Read for every
-  camera, ladder or not. A filename that
-  names `{sensor_temp}` renders `NA` for a camera that does not
-  implement it, and fails on any other failed read
+  capture time; absent when the read fails, does not answer within
+  3 s, answers a temperature no sensor can have, or the camera does not
+  implement it. Read for every camera, ladder or not. A filename that
+  names `{sensor_temp}` renders `NA` wherever the field is absent
   ([Capture Tool Details](#capture-tool-details), *Sensor temperature*).
 - `cooler_power_pct` — `CoolerPower`, read at the same moment from a
   camera whose `CanGetCoolerPower` is true, ladder or not; absent

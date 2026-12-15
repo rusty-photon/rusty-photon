@@ -519,8 +519,8 @@ calibrator first ([rp.md § Optical Trains](rp.md#optical-trains)).
 `rp` files each dark under its `session.file_naming_pattern`. A pattern
 that names `{sensor_temp}` renders it `NA` for a guide camera with no
 temperature sensor, so the rig's one pattern files that camera's darks
-too, and a failed temperature read on a camera that has a sensor fails
-its capture
+too. It renders `NA` as well for a temperature read that fails or does
+not answer within 3 s
 ([rp.md § Capture Tool Details](rp.md#capture-tool-details), *Sensor
 temperature*).
 

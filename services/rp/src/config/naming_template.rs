@@ -125,8 +125,8 @@ impl Token {
                 alphabet: r"\d",
                 shape: r"\d+",
             },
-            // A reading in whole degrees (`-10C`), or `NA` from a camera
-            // with no temperature sensor ([`SensorTemp`]).
+            // A reading in whole degrees (`-10C`), or `NA` when there is
+            // none ([`SensorTemp`]).
             Self::SensorTemp => TokenSpec {
                 canonical: "sensor_temp",
                 alphabet: r"[-\dCNA]",
@@ -658,25 +658,26 @@ pub enum SensorTemp {
     /// `Display` already omits the sign for non-negatives and includes
     /// it for negatives, matching the `-?\d+C` shape exactly).
     Celsius(i32),
-    /// The camera has no temperature sensor; rendered as the literal
-    /// `NA`, as `{filter}` renders `NA` on a train with no wheel.
-    NoSensor,
+    /// Not known — the camera has no temperature sensor, or its read
+    /// gave no reading; rendered as the literal `NA`, as `{filter}`
+    /// renders `NA` on a train with no wheel.
+    Unknown,
 }
 
 impl SensorTemp {
-    /// The literal [`Self::NoSensor`] renders as.
-    const NO_SENSOR: &'static str = "NA";
+    /// The literal [`Self::Unknown`] renders as.
+    const UNKNOWN: &'static str = "NA";
 
     fn render(self) -> String {
         match self {
             Self::Celsius(c) => format!("{c}C"),
-            Self::NoSensor => Self::NO_SENSOR.to_string(),
+            Self::Unknown => Self::UNKNOWN.to_string(),
         }
     }
 
     fn parse(value: &str) -> Option<Self> {
-        if value == Self::NO_SENSOR {
-            return Some(Self::NoSensor);
+        if value == Self::UNKNOWN {
+            return Some(Self::Unknown);
         }
         value
             .strip_suffix('C')
@@ -1606,10 +1607,10 @@ mod tests {
     }
 
     #[test]
-    fn a_camera_with_no_sensor_renders_and_parses_sensor_temp_as_na() {
+    fn an_unknown_sensor_temp_renders_and_parses_as_na() {
         let template = CompiledTemplate::compile(DEFAULT_PATTERN).unwrap();
         let mut fields = documented_example_fields();
-        fields.sensor_temp = Some(SensorTemp::NoSensor);
+        fields.sensor_temp = Some(SensorTemp::Unknown);
         let rendered = template.render(&fields).unwrap();
         assert_eq!(rendered, "m33_Ha_1x1_0002_2m_fpos_680_NA_a1b2c3d4");
         assert_eq!(template.parse(&rendered).unwrap(), fields);

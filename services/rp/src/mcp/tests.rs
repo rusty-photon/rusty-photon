@@ -182,6 +182,8 @@ struct MockCamera {
     /// When set, `ccd_temperature()` fails with a non-`NOT_IMPLEMENTED`
     /// error — a camera with a sensor whose read failed.
     fail_ccd_temperature: bool,
+    /// How long `ccd_temperature()` takes to answer: a stalled read.
+    ccd_temperature_delay: Duration,
     /// `Some` ⇒ `last_exposure_start_time()` answers it, whenever the
     /// exposure ran — a stale or skewed driver clock.
     last_exposure_start: Option<std::time::SystemTime>,
@@ -581,6 +583,9 @@ impl ascom_alpaca::api::Camera for MockCamera {
     }
 
     async fn ccd_temperature(&self) -> ascom_alpaca::ASCOMResult<f64> {
+        if !self.ccd_temperature_delay.is_zero() {
+            tokio::time::sleep(self.ccd_temperature_delay).await;
+        }
         if self.fail_ccd_temperature {
             return Err(ASCOMError::invalid_operation("temperature unavailable"));
         }
@@ -3789,18 +3794,46 @@ async fn a_camera_with_a_temperature_sensor_files_its_frame_with_the_whole_degre
     assert_eq!(doc.sensor_temperature_c, Some(-9.6));
 }
 
+/// Asserts a [`templated_dark`] frame was filed with `{sensor_temp}` as
+/// `NA` and its document carries no temperature.
+fn assert_filed_without_a_temperature(outcome: std::result::Result<(String, String), String>) {
+    let (image_path, document_id) = outcome.unwrap();
+    assert!(
+        image_path.ends_with(&format!("_fpos_0_NA_{}.fits", &document_id[..8])),
+        "{image_path}"
+    );
+    let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
+    let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
+    assert_eq!(doc.sensor_temperature_c, None);
+}
+
 #[tokio::test]
-async fn a_failed_temperature_read_fails_a_capture_whose_filename_names_sensor_temp() {
+async fn a_failed_temperature_read_files_the_frame_with_sensor_temp_na() {
     let cam = MockCamera {
         fail_ccd_temperature: true,
         ..Default::default()
     };
     let (outcome, _tmp) = templated_dark(cam).await;
 
-    assert_eq!(
-        outcome.unwrap_err(),
-        "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}"
+    assert_filed_without_a_temperature(outcome);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_temperature_read_past_the_read_bound_files_the_frame_with_sensor_temp_na() {
+    let cam = MockCamera {
+        ccd_temperature: Some(-9.6),
+        ccd_temperature_delay: Duration::from_mins(1),
+        ..Default::default()
+    };
+    let started = tokio::time::Instant::now();
+    let (outcome, _tmp) = templated_dark(cam).await;
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_secs(4),
+        "the capture must give the read up at its 3 s bound, not wait it out: {elapsed:?}"
     );
+    assert_filed_without_a_temperature(outcome);
 }
 
 /// Readings a driver can answer as a success that no sensor can have:
@@ -3810,7 +3843,7 @@ const TEMPERATURES_NO_SENSOR_CAN_HAVE: [f64; 4] =
     [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5005.8];
 
 #[tokio::test]
-async fn a_temperature_no_sensor_can_have_fails_a_capture_whose_filename_names_sensor_temp() {
+async fn a_temperature_no_sensor_can_have_files_the_frame_with_sensor_temp_na() {
     for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
         let cam = MockCamera {
             ccd_temperature: Some(reading),
@@ -3818,11 +3851,7 @@ async fn a_temperature_no_sensor_can_have_fails_a_capture_whose_filename_names_s
         };
         let (outcome, _tmp) = templated_dark(cam).await;
 
-        assert_eq!(
-            outcome.unwrap_err(),
-            "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}",
-            "{reading}"
-        );
+        assert_filed_without_a_temperature(outcome);
     }
 }
 
@@ -13530,6 +13559,31 @@ async fn a_cancel_behind_a_bounded_read_keeps_the_frame_once_the_read_gives_up()
     let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
     let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
     assert_eq!(doc.filter, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_behind_a_stalled_temperature_read_keeps_the_frame_once_the_read_gives_up() {
+    // The temperature read is bounded like the frame's other reads: it
+    // gives up at the reads' deadline, the very instant the cancel's
+    // wait ends, and the reads win the tie — the frame is kept, without
+    // its temperature.
+    let cam = Arc::new(MockCamera {
+        ccd_temperature: Some(-9.6),
+        ccd_temperature_delay: Duration::from_mins(1),
+        ..Default::default()
+    });
+    let (handler, _tmp) = capture_handler(cam);
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::Safety);
+
+    let (image_path, _document_id) = handler
+        .do_capture(capture_request("cam", 1), None, &cancel)
+        .await
+        .unwrap();
+
+    let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
+    let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
+    assert_eq!(doc.sensor_temperature_c, None);
 }
 
 #[tokio::test(start_paused = true)]
