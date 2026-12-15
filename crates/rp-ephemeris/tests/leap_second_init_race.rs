@@ -41,7 +41,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 
 #[test]
@@ -56,10 +56,7 @@ fn concurrent_first_ephemeris_calls_do_not_race_the_leap_second_table() {
         ra_hours: 5.5,
         dec_degrees: 22.0,
     };
-    let time = Utc
-        .with_ymd_and_hms(2026, 1, 1, 8, 0, 0)
-        .single()
-        .expect("valid instant");
+    let time: Timestamp = "2026-01-01T08:00:00Z".parse().expect("valid instant");
 
     // The barrier releases every thread onto its first ERFA call at the
     // same instant, maximizing collision on the one-time table init.

@@ -19,6 +19,8 @@ use super::internals::CaptureRequest;
 use crate::persistence::{self, CachedPixels, ExposureDocument, ImageCache};
 use ascom_alpaca::api::cover_calibrator::{CalibratorStatus, CoverStatus};
 use ascom_alpaca::ASCOMError;
+use jiff::SignedDuration;
+use jiff::Timestamp;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use std::sync::Arc;
@@ -4907,10 +4909,8 @@ async fn capture_drops_a_max_adu_of_zero() {
 }
 
 /// The document's exposure start, parsed back.
-fn exposure_started_at(doc: &ExposureDocument) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(doc.exposure_started_at.as_deref().unwrap())
-        .unwrap()
-        .with_timezone(&chrono::Utc)
+fn exposure_started_at(doc: &ExposureDocument) -> Timestamp {
+    doc.exposure_started_at.as_deref().unwrap().parse().unwrap()
 }
 
 #[tokio::test]
@@ -4927,10 +4927,10 @@ async fn test_capture_records_the_drivers_exposure_start() {
     )
     .await;
     let driver_start = cam.stamped_exposure_start.lock().unwrap().unwrap();
-    let expected = chrono::DateTime::<chrono::Utc>::from(driver_start);
+    let expected = Timestamp::try_from(driver_start).unwrap();
     let recorded = exposure_started_at(&doc);
     assert!(
-        (recorded - expected).num_milliseconds().abs() <= 1,
+        (recorded - expected).as_millis().abs() <= 1,
         "recorded {recorded}, driver said {expected}"
     );
 }
@@ -4942,37 +4942,37 @@ async fn test_capture_falls_back_to_rp_clock_for_a_stale_driver_start() {
         last_exposure_start: Some(stale),
         ..Default::default()
     };
-    let before = chrono::Utc::now();
+    let before = Timestamp::now();
     let doc = capture_and_read_sidecar(
         camera_registry(Arc::new(cam)),
         crate::equipment::trains::TrainModel::default(),
     )
     .await;
-    let after = chrono::Utc::now();
+    let after = Timestamp::now();
     let recorded = exposure_started_at(&doc);
     // Millisecond precision: `before` may carry sub-millisecond digits
     // the record truncated.
     assert!(
-        recorded >= before - chrono::TimeDelta::milliseconds(1) && recorded <= after,
+        recorded >= before - SignedDuration::from_millis(1) && recorded <= after,
         "recorded {recorded} outside the call [{before}, {after}]"
     );
 }
 
 #[tokio::test]
 async fn test_capture_falls_back_to_rp_clock_when_the_driver_has_no_start_time() {
-    let before = chrono::Utc::now();
+    let before = Timestamp::now();
     let doc = capture_and_read_sidecar(
         camera_registry(Arc::new(MockCamera::default())),
         crate::equipment::trains::TrainModel::default(),
     )
     .await;
-    let after = chrono::Utc::now();
+    let after = Timestamp::now();
     let recorded = exposure_started_at(&doc);
     assert!(
-        recorded >= before - chrono::TimeDelta::milliseconds(1) && recorded <= after,
+        recorded >= before - SignedDuration::from_millis(1) && recorded <= after,
         "recorded {recorded} outside the call [{before}, {after}]"
     );
-    let captured = chrono::DateTime::parse_from_rfc3339(&doc.captured_at).unwrap();
+    let captured: Timestamp = doc.captured_at.parse().unwrap();
     assert!(
         recorded <= captured,
         "start {recorded} after capture {captured}"

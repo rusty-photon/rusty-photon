@@ -7,6 +7,7 @@ use cucumber::{given, then, when};
 use bdd_infra::rp_harness::WebhookReceiver;
 
 use crate::world::RpWorld;
+use jiff::SignedDuration;
 
 // --- Given steps ---
 
@@ -434,14 +435,14 @@ async fn event_started_after(world: &mut RpWorld, later: String, gap_ms: i64, ea
             .started_at
             .as_deref()
             .unwrap_or_else(|| panic!("the '{event_type}' event carries no started_at"));
-        chrono::DateTime::parse_from_rfc3339(at)
+        at.parse::<jiff::Timestamp>()
             .unwrap_or_else(|e| panic!("'{event_type}' started_at {at:?}: {e}"))
     };
     let gap = started(&later) - started(&earlier);
     assert!(
-        gap >= chrono::TimeDelta::milliseconds(gap_ms),
+        gap >= SignedDuration::from_millis(gap_ms),
         "expected '{later}' to start at least {gap_ms} ms after '{earlier}', it started {} ms after",
-        gap.num_milliseconds()
+        gap.as_millis()
     );
 }
 

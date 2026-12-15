@@ -83,10 +83,10 @@ require-sh = true
 ascom-alpaca = { workspace = true, features = ["server", "telescope"] }
 async-trait = { workspace = true }
 axum = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 erfars = { workspace = true }
 humantime-serde = { workspace = true }
+jiff = { workspace = true }
 rp-auth = { workspace = true }
 rp-ephemeris = { workspace = true }
 rp-mcp-client = { workspace = true }

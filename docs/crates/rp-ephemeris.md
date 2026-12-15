@@ -29,9 +29,9 @@ positions:
 ```text
 sidereal_time(site, time)                              -> LocalSiderealTime
 alt_az(site, target_icrs, time)                        -> Result<AltAz, EphemerisError>
-transit(site, target_icrs, date)                       -> Option<DateTime<Utc>>
+transit(site, target_icrs, date)                       -> Option<Timestamp>
 rise_set(site, target_icrs, date, min_alt_deg)         -> Option<RiseSet>
-meridian_flip(site, target_icrs, time, side_of_pier)   -> Option<Duration>
+meridian_flip(site, target_icrs, time, side_of_pier)   -> Option<SignedDuration>
 sun_position(site, time)                               -> SunInfo
 twilight(site, date, kind)                             -> TwilightWindow
 moon_position(site, time)                              -> MoonInfo
@@ -39,7 +39,8 @@ moon_separation(target_icrs, time)                     -> f64 (degrees)
 ```
 
 Methods borrow the `Site`, take the target and the time by value
-(`IcrsCoord` and `DateTime<Utc>` are `Copy`), and return owned values.
+(`IcrsCoord` and `jiff::Timestamp` are `Copy`), and return owned values.
+A `date` is a `jiff::civil::Date`.
 Implementations may not retain mutable state across calls — `&self` is
 reserved for caching only.
 
@@ -67,7 +68,8 @@ the transforms run at sea level, which
 [rp.md § Site Configuration](../services/rp.md#site-configuration)
 explains is enough. `Site::night_date(at)` names the observing night an
 instant belongs to — the night rolls at local noon, in the site's
-timezone under `chrono-tz`'s DST rules
+timezone under the DST rules of jiff's time zone database (the
+system's zoneinfo on Unix, the embedded `jiff-tzdb` on Windows)
 ([rp-targets.md § Progress derivation](rp-targets.md#progress-derivation-the-actuals)).
 
 ## `ErfarsEphemeris` Implementation
@@ -140,7 +142,7 @@ inconsistencies. Three layers, from innermost to outermost:
 
 1. **Documented ERFA failure paths.** `Dtf2d` (calendar →
    JD pair) returns `Err` for years outside ERFA's [-4799, +∞)
-   range; chrono accepts years down to -262144, so this path is
+   range; jiff accepts years down to -9999, so this path is
    reachable from safe code. We log via `tracing::error!` and
    produce a NaN-filled `TimeJds`.
 2. **Undocumented-but-typed ERFA failure paths.** `Utctai` and
@@ -377,8 +379,7 @@ code.
 
 | Crate | Purpose |
 |---|---|
-| `chrono` | calendar/time arithmetic, `DateTime<Utc>` |
-| `chrono-tz` | DST rules for `Site::night_date`'s local-time conversion |
+| `jiff` | instants, calendar dates and time arithmetic (`Timestamp`, `civil::Date`, `SignedDuration`), and the time zone database for `Site::night_date`'s local-time conversion |
 | `erfars` | Rust FFI for ERFA (the math) |
 | `rp-vocabulary` | validated plan `IcrsCoord`, for the `From`/`TryFrom` boundary bridge only |
 | `tzf-rs` | offline lat/lon → IANA timezone, used by `Site` |

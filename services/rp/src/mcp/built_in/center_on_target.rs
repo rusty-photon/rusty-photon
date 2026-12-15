@@ -15,6 +15,7 @@ use super::super::{resolve_device, tool_error, tool_success};
 use super::camera::DEFAULT_BINNING;
 use crate::imaging;
 use crate::train_lease::{Reach, CAMERA};
+use jiff::Timestamp;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["camera_id"]}, {"required": ["train_id"]}]))]
@@ -141,7 +142,7 @@ impl McpHandler {
         };
 
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         self.emit_centering_started(&operation_id, started_at, &camera_id, &cot_params);
 
         // Store the per-request sink and cancel handle on the adapter
@@ -223,7 +224,7 @@ impl McpHandler {
     fn emit_centering_started(
         &self,
         operation_id: &str,
-        started_at: chrono::DateTime<chrono::Utc>,
+        started_at: Timestamp,
         camera_id: &str,
         cot: &imaging::tools::center_on_target::CenterOnTargetParams,
     ) {

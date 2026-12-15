@@ -54,7 +54,7 @@ fn choreograph_solves_at(
 ) -> Vec<CannedWcs> {
     let site = Site::new(site_latitude_deg, site_longitude_deg).expect("test site");
     let eph = ErfarsEphemeris::new();
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
 
     let axis_alt = site_latitude_deg + alt_arcmin / 60.0;
     let axis_az = ((east_arcmin / 60.0_f64).to_radians().sin() / axis_alt.to_radians().cos())
@@ -191,7 +191,7 @@ async fn sync_mount_mid_sky(world: &mut PolarAlignWorld) {
         .expect("enable simulator tracking");
     let site = Site::new(SITE_LATITUDE_DEG, SITE_LONGITUDE_DEG).expect("test site");
     let eph = ErfarsEphemeris::new();
-    let lst_hours = eph.sidereal_time(&site, chrono::Utc::now()).lst_hours;
+    let lst_hours = eph.sidereal_time(&site, jiff::Timestamp::now()).lst_hours;
     // Hour angle +2h (30° west of the meridian) at declination 60:
     // circumpolar at the test latitude, so every sweep target clears
     // the workflow's altitude floor whatever the wall clock says.

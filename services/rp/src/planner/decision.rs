@@ -29,12 +29,13 @@
 //! The returned `NextTargetReason` is a structured discriminant so
 //! a planner plugin can branch without parsing free-form text.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, Site};
 use rp_targets::IcrsCoord;
 use serde::Serialize;
 
 use super::progress::PlanProgress;
+use jiff::SignedDuration;
 
 /// The default Sun limit: the Sun's altitude at astronomical twilight.
 ///
@@ -174,7 +175,7 @@ pub struct NextTargetRecommendation {
 pub fn next_target(
     eph: &impl Ephemeris,
     site: &Site,
-    now: DateTime<Utc>,
+    now: Timestamp,
     targets: &[PlannerTarget],
     default_min_altitude_deg: f64,
     max_sun_altitude_deg: f64,
@@ -301,7 +302,7 @@ const fn none_with(reason: NextTargetReason) -> NextTargetRecommendation {
 fn eliminate<'a>(
     eph: &impl Ephemeris,
     site: &Site,
-    now: DateTime<Utc>,
+    now: Timestamp,
     targets: &'a [PlannerTarget],
     default_min_altitude_deg: f64,
     sky_bright: bool,
@@ -368,7 +369,7 @@ fn eliminate<'a>(
 fn no_survivors_reason(
     eph: &impl Ephemeris,
     site: &Site,
-    now: DateTime<Utc>,
+    now: Timestamp,
     sun_alt: f64,
     sky_bright: bool,
     targets: &[PlannerTarget],
@@ -381,7 +382,7 @@ fn no_survivors_reason(
         // Unreachable overflow degrades to a flat trend, which falls
         // through to the recoverable wait branch below.
         let resample = now
-            .checked_add_signed(chrono::Duration::seconds(SUN_TREND_SAMPLE_SECS))
+            .checked_add(SignedDuration::from_secs(SUN_TREND_SAMPLE_SECS))
             .unwrap_or(now);
         let sun_alt_later = eph.sun_position(site, resample).alt_az.altitude_degrees;
         if sun_alt_later > sun_alt {
@@ -457,8 +458,9 @@ fn nearest_secs(d: std::time::Duration) -> f64 {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use jiff::civil::Date;
+
     use super::*;
-    use chrono::TimeZone;
     use rp_ephemeris::{
         AltAz, EphemerisError, IcrsCoord, LocalSiderealTime, MoonInfo, RiseSet, Site, SunInfo,
         TwilightKind, TwilightWindow,
@@ -498,7 +500,7 @@ mod tests {
     }
 
     impl Ephemeris for MockEphemeris {
-        fn sidereal_time(&self, _site: &Site, _t: DateTime<Utc>) -> LocalSiderealTime {
+        fn sidereal_time(&self, _site: &Site, _t: Timestamp) -> LocalSiderealTime {
             LocalSiderealTime {
                 lst_hours: self.lst_hours,
             }
@@ -507,7 +509,7 @@ mod tests {
             &self,
             _site: &Site,
             target: IcrsCoord,
-            _t: DateTime<Utc>,
+            _t: Timestamp,
         ) -> Result<AltAz, EphemerisError> {
             let alt = self
                 .alt_overrides
@@ -532,12 +534,7 @@ mod tests {
         // the impl block but are never called from these tests.
         // Mark them coverage-skip so they don't depress the patch %.
         #[cfg_attr(coverage_nightly, coverage(off))]
-        fn transit(
-            &self,
-            _site: &Site,
-            _target: IcrsCoord,
-            _date: chrono::NaiveDate,
-        ) -> Option<DateTime<Utc>> {
+        fn transit(&self, _site: &Site, _target: IcrsCoord, _date: Date) -> Option<Timestamp> {
             None
         }
         #[cfg_attr(coverage_nightly, coverage(off))]
@@ -545,7 +542,7 @@ mod tests {
             &self,
             _site: &Site,
             _target: IcrsCoord,
-            _date: chrono::NaiveDate,
+            _date: Date,
             _min: f64,
         ) -> Option<RiseSet> {
             None
@@ -555,13 +552,13 @@ mod tests {
             &self,
             _site: &Site,
             _target: IcrsCoord,
-            _t: DateTime<Utc>,
+            _t: Timestamp,
             _side: rp_ephemeris::SideOfPier,
-        ) -> Option<chrono::Duration> {
+        ) -> Option<SignedDuration> {
             None
         }
-        fn sun_position(&self, _site: &Site, t: DateTime<Utc>) -> SunInfo {
-            let minutes = (t - now()).num_seconds() as f64 / 60.0;
+        fn sun_position(&self, _site: &Site, t: Timestamp) -> SunInfo {
+            let minutes = (t - now()).as_secs() as f64 / 60.0;
             SunInfo {
                 coords: IcrsCoord {
                     ra_hours: 0.0,
@@ -574,19 +571,14 @@ mod tests {
             }
         }
         #[cfg_attr(coverage_nightly, coverage(off))]
-        fn twilight(
-            &self,
-            _site: &Site,
-            _date: chrono::NaiveDate,
-            _kind: TwilightKind,
-        ) -> TwilightWindow {
+        fn twilight(&self, _site: &Site, _date: Date, _kind: TwilightKind) -> TwilightWindow {
             TwilightWindow {
                 begin_utc: None,
                 end_utc: None,
             }
         }
         #[cfg_attr(coverage_nightly, coverage(off))]
-        fn moon_position(&self, _site: &Site, _t: DateTime<Utc>) -> MoonInfo {
+        fn moon_position(&self, _site: &Site, _t: Timestamp) -> MoonInfo {
             MoonInfo {
                 coords: IcrsCoord {
                     ra_hours: 0.0,
@@ -601,7 +593,7 @@ mod tests {
             }
         }
         #[cfg_attr(coverage_nightly, coverage(off))]
-        fn moon_separation(&self, _target: IcrsCoord, _t: DateTime<Utc>) -> f64 {
+        fn moon_separation(&self, _target: IcrsCoord, _t: Timestamp) -> f64 {
             0.0
         }
     }
@@ -610,8 +602,8 @@ mod tests {
         Site::new(47.6062, -122.3321).unwrap()
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 1, 6, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        crate::test_time::utc(2026, 11, 1, 6, 0, 0)
     }
 
     #[test]
@@ -994,7 +986,7 @@ mod tests {
     fn real_ephemeris_evening_twilight_is_wait_for_twilight() {
         let eph = rp_ephemeris::ErfarsEphemeris::new();
         let site = Site::new(51.0786, -0.2944).unwrap();
-        let t = Utc.with_ymd_and_hms(2026, 3, 20, 19, 20, 0).unwrap();
+        let t = crate::test_time::utc(2026, 3, 20, 19, 20, 0);
         let sun_alt = eph.sun_position(&site, t).alt_az.altitude_degrees;
         assert!(
             (-18.0..0.0).contains(&sun_alt),
@@ -1018,7 +1010,7 @@ mod tests {
     fn real_ephemeris_morning_twilight_is_end_of_session() {
         let eph = rp_ephemeris::ErfarsEphemeris::new();
         let site = Site::new(51.0786, -0.2944).unwrap();
-        let t = Utc.with_ymd_and_hms(2026, 3, 20, 5, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 3, 20, 5, 0, 0);
         let sun_alt = eph.sun_position(&site, t).alt_az.altitude_degrees;
         assert!(
             (-18.0..0.0).contains(&sun_alt),

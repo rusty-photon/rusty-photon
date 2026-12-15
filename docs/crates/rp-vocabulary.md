@@ -311,7 +311,7 @@ rules with `validate_plan` rather than restating them
 ## Naming: the deferred slice
 
 The file-naming template *engine* lives in `rp` — it is session-layer
-glue (regex + chrono + `SessionConfig`) with exactly one linker: no other
+glue (regex + jiff + `SessionConfig`) with exactly one linker: no other
 service renders or parses filenames (planetarium-bridge creates targets
 over MCP and never sees one). What *could* move here is the thin
 reusable slice a pattern-editor surface would want — a `NamingPattern`

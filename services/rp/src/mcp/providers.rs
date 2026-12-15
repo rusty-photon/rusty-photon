@@ -65,6 +65,7 @@ use crate::config::ToolProviderRegistration;
 use crate::equipment::FocuserEntry;
 use crate::error::{Result, RpError};
 use crate::events::{EventBus, EventEnvelope};
+use jiff::Timestamp;
 
 /// Startup connect budget per provider.
 ///
@@ -364,7 +365,7 @@ struct FocusBracket {
     camera_id: String,
     focuser_id: String,
     operation_id: String,
-    started_at: chrono::DateTime<chrono::Utc>,
+    started_at: Timestamp,
     event_bus: Arc<EventBus>,
 }
 
@@ -439,7 +440,7 @@ impl FocusBracket {
             None => (None, None),
         };
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         handler.event_bus.emit_operation(EventEnvelope::started(
             "focus",
             &operation_id,

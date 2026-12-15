@@ -55,7 +55,7 @@ rusty-photon-setup = { workspace = true }
 maud = { workspace = true }
 ndarray = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 ascom-alpaca = { workspace = true, features = ["client", "camera", "filter_wheel", "cover_calibrator", "focuser", "telescope", "safety_monitor", "switch", "rotator", "observing_conditions", "dome"] }
 rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
 schemars = { workspace = true }

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// J2000 mean equator/equinox (ICRS) target coordinate.
@@ -25,7 +25,7 @@ pub struct LocalSiderealTime {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolarHours(pub f64);
 
-impl From<SolarHours> for Duration {
+impl From<SolarHours> for SignedDuration {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
@@ -34,7 +34,7 @@ impl From<SolarHours> for Duration {
                   (to the extremes and 0 respectively) instead of wrapping"
     )]
     fn from(hours: SolarHours) -> Self {
-        Self::milliseconds((hours.0 * 3_600_000.0) as i64)
+        Self::from_millis((hours.0 * 3_600_000.0) as i64)
     }
 }
 
@@ -63,8 +63,8 @@ impl Default for RefractionConditions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RiseSet {
-    pub rise_utc: DateTime<Utc>,
-    pub set_utc: DateTime<Utc>,
+    pub rise_utc: Timestamp,
+    pub set_utc: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,9 +98,9 @@ impl TwilightKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TwilightWindow {
     /// Sun crosses the threshold going down (evening twilight begins).
-    pub begin_utc: Option<DateTime<Utc>>,
+    pub begin_utc: Option<Timestamp>,
     /// Sun crosses the threshold going up (morning twilight ends).
-    pub end_utc: Option<DateTime<Utc>>,
+    pub end_utc: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

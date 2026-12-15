@@ -86,10 +86,11 @@ async fn replayed_receipt_times(world: &mut BridgeWorld) {
             .as_str()
             .expect("source.received_at missing")
             .to_owned();
-        let parsed = chrono::DateTime::parse_from_rfc3339(&received_at)
+        let parsed: jiff::Timestamp = received_at
+            .parse()
             .unwrap_or_else(|e| panic!("received_at {received_at:?} is not RFC 3339: {e}"));
         assert!(
-            parsed.with_timezone(&chrono::Utc) < recovered_at,
+            parsed < recovered_at,
             "received_at {received_at} is not from before rp recovered at {recovered_at}"
         );
     }

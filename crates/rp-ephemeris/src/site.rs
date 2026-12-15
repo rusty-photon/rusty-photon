@@ -1,6 +1,8 @@
 use std::sync::OnceLock;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use tzf_rs::DefaultFinder;
 
 /// Observer site: geographic latitude and longitude. A site has no
@@ -70,31 +72,33 @@ impl Site {
     /// `at` is converted to this site's IANA timezone (DST-aware) via
     /// `tzf-rs`'s lookup, then `night_date = (local − 12h).date()`.
     ///
+    /// The zone's rules come from jiff's time zone database: the
+    /// system's zoneinfo on Unix, the embedded `jiff-tzdb` on Windows.
     /// Falls back to UTC (logged at `debug!`) on the practically
-    /// unreachable case where `tzf-rs`'s resolved zone name isn't one
-    /// `chrono-tz` recognizes — both crates track the same IANA
-    /// database, so a genuine mismatch would mean a stale build of one
-    /// of them, not a real per-site failure mode. The frame still
+    /// unreachable case where that database has no zone by `tzf-rs`'s
+    /// name — both track the same IANA database, so a genuine miss
+    /// would mean a host without its tzdata or a stale database, not a
+    /// real per-site failure mode. The frame still
     /// files correctly; only which calendar night it lands under could
     /// be off by less than a timezone's UTC offset.
     #[must_use]
-    pub fn night_date(&self, at: DateTime<Utc>) -> NaiveDate {
-        let tz: chrono_tz::Tz = self.iana_tz.parse().unwrap_or_else(|_| {
+    pub fn night_date(&self, at: Timestamp) -> Date {
+        let tz = TimeZone::get(self.iana_tz).unwrap_or_else(|e| {
             tracing::debug!(
                 iana_tz = self.iana_tz,
-                "unrecognized by chrono-tz; falling back to UTC for night_date"
+                error = %e,
+                "not in the time zone database; falling back to UTC for night_date"
             );
-            chrono_tz::UTC
+            TimeZone::UTC
         });
-        // The checked subtraction can only fail within 12 h of chrono's
+        // The checked subtraction can only fail within 12 h of jiff's
         // minimum representable instant; falling back to the unshifted
-        // local date there matches this method's graceful-degradation
+        // instant there matches this method's graceful-degradation
         // stance (see the UTC fallback above).
-        let local = at.with_timezone(&tz);
-        local
-            .checked_sub_signed(chrono::Duration::hours(12))
-            .unwrap_or(local)
-            .date_naive()
+        at.checked_sub(SignedDuration::from_hours(12))
+            .unwrap_or(at)
+            .to_zoned_datetime(tz)
+            .date()
     }
 }
 
@@ -171,13 +175,21 @@ mod tests {
         // 2026-07-21T22:00 local (still the 21st's evening) — belongs
         // to the night that started the 21st.
         let s = Site::new(47.6062, -122.3321).unwrap();
-        let before_local_noon = DateTime::parse_from_rfc3339("2026-07-22T05:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let before_local_noon: Timestamp = "2026-07-22T05:00:00Z".parse().unwrap();
         assert_eq!(
             s.night_date(before_local_noon),
-            NaiveDate::from_ymd_opt(2026, 7, 21).unwrap()
+            jiff::civil::date(2026, 7, 21)
         );
+    }
+
+    #[test]
+    fn night_date_follows_the_site_s_zone_not_utc() {
+        let s = Site::new(47.6062, -122.3321).unwrap();
+        // 2026-07-22T15:00:00Z is 08:00 PDT, before local noon: the
+        // night of the 21st. Read in UTC it would be past noon, the 22nd,
+        // so this holds only while the zone's rules are found.
+        let morning: Timestamp = "2026-07-22T15:00:00Z".parse().unwrap();
+        assert_eq!(s.night_date(morning), jiff::civil::date(2026, 7, 21));
     }
 
     #[test]
@@ -185,12 +197,10 @@ mod tests {
         let s = Site::new(47.6062, -122.3321).unwrap();
         // 2026-07-22T22:00:00Z is 2026-07-22T15:00 local (PDT) — after
         // local noon, so tonight's date is the 22nd.
-        let after_local_noon = DateTime::parse_from_rfc3339("2026-07-22T22:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let after_local_noon: Timestamp = "2026-07-22T22:00:00Z".parse().unwrap();
         assert_eq!(
             s.night_date(after_local_noon),
-            NaiveDate::from_ymd_opt(2026, 7, 22).unwrap()
+            jiff::civil::date(2026, 7, 22)
         );
     }
 }

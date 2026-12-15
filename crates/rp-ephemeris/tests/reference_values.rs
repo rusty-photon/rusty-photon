@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, Site};
 use serde::Deserialize;
 
@@ -129,7 +129,7 @@ fn alt_az_matches_astropy_within_tight_tolerance() {
     let eph = ErfarsEphemeris::new();
     for refs in load_refvals().unwrap() {
         let site = Site::new(refs.site.latitude_degrees, refs.site.longitude_degrees).unwrap();
-        let when: DateTime<Utc> = refs.time_utc.parse().unwrap();
+        let when: Timestamp = refs.time_utc.parse().unwrap();
         for (name, target) in refs.targets {
             // Each entry carries the catalog ICRS place `gen.py` gave
             // Astropy, which the trait's alt_az takes as given.
@@ -170,7 +170,7 @@ fn moon_alt_az_matches_astropy_de440s_within_10_arcsec() {
     let eph = ErfarsEphemeris::new();
     for refs in load_refvals().unwrap() {
         let site = Site::new(refs.site.latitude_degrees, refs.site.longitude_degrees).unwrap();
-        let when: DateTime<Utc> = refs.time_utc.parse().unwrap();
+        let when: Timestamp = refs.time_utc.parse().unwrap();
         let ours = eph.moon_position(&site, when).alt_az;
         let theirs = &refs.moon.alt_az;
         let off_arcsec = separation_degrees(

@@ -38,6 +38,8 @@
 mod derived;
 mod erfars_impl;
 mod site;
+#[cfg(test)]
+mod test_time;
 mod types;
 mod vocabulary;
 
@@ -48,7 +50,8 @@ pub use types::{
     SideOfPier, SunInfo, TwilightKind, TwilightWindow,
 };
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 
 /// Pure-function astronomical math.
 ///
@@ -59,7 +62,7 @@ pub trait Ephemeris {
     /// Local apparent sidereal time at `site` for `time`, in hours
     /// `[0, 24)`. ΔUT1 is treated as zero (UT1 ≈ UTC, error ≤ 0.9 s
     /// = ≤ 13″ of LST).
-    fn sidereal_time(&self, site: &Site, time: DateTime<Utc>) -> LocalSiderealTime;
+    fn sidereal_time(&self, site: &Site, time: Timestamp) -> LocalSiderealTime;
 
     /// Topocentric altitude/azimuth of an ICRS target. Refraction is
     /// modelled with default amateur-rig conditions (1013.25 mb, 10 °C,
@@ -74,7 +77,7 @@ pub trait Ephemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        time: DateTime<Utc>,
+        time: Timestamp,
     ) -> Result<AltAz, EphemerisError>;
 
     /// UTC time of upper transit on the given UTC `date`, or `None` if
@@ -82,7 +85,7 @@ pub trait Ephemeris {
     /// that date (i.e. the south circumpolar limit of the southern
     /// hemisphere). For practical observing latitudes this returns
     /// `Some` for every target every day.
-    fn transit(&self, site: &Site, target: IcrsCoord, date: NaiveDate) -> Option<DateTime<Utc>>;
+    fn transit(&self, site: &Site, target: IcrsCoord, date: Date) -> Option<Timestamp>;
 
     /// Rise and set times above `min_alt_deg` on the given UTC date.
     /// `None` if the target never reaches `min_alt_deg` (always-down
@@ -91,7 +94,7 @@ pub trait Ephemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        date: NaiveDate,
+        date: Date,
         min_alt_deg: f64,
     ) -> Option<RiseSet>;
 
@@ -103,32 +106,32 @@ pub trait Ephemeris {
         &self,
         site: &Site,
         target: IcrsCoord,
-        time: DateTime<Utc>,
+        time: Timestamp,
         side: SideOfPier,
-    ) -> Option<Duration>;
+    ) -> Option<SignedDuration>;
 
     /// Geocentric astrometric position of the Sun, plus topocentric
     /// alt/az at `site`. Annual aberration is not applied (sub-arcmin
     /// effect; below the resolution that matters for "is the Sun
     /// up?").
-    fn sun_position(&self, site: &Site, time: DateTime<Utc>) -> SunInfo;
+    fn sun_position(&self, site: &Site, time: Timestamp) -> SunInfo;
 
     /// Civil/nautical/astronomical twilight window centred on the
     /// local night that covers `date` (UTC). Either bound is `None`
     /// if the Sun never crosses the threshold altitude (polar day
     /// or polar night).
-    fn twilight(&self, site: &Site, date: NaiveDate, kind: TwilightKind) -> TwilightWindow;
+    fn twilight(&self, site: &Site, date: Date, kind: TwilightKind) -> TwilightWindow;
 
     /// Geocentric Moon position, topocentric alt/az, plus phase
     /// (Sun-Earth-Moon elongation, 0–180°) and illumination fraction.
     /// The alt/az includes the Moon's parallax: seen from `site` rather
     /// than the geocentre, the Moon sits lower, by up to about 1° at the
     /// horizon.
-    fn moon_position(&self, site: &Site, time: DateTime<Utc>) -> MoonInfo;
+    fn moon_position(&self, site: &Site, time: Timestamp) -> MoonInfo;
 
     /// Angular separation between an ICRS target and the Moon, in
     /// degrees. Geocentric — does not depend on `site` — so it differs
     /// from the separation seen at a site by up to the Moon's parallax,
     /// about 1°.
-    fn moon_separation(&self, target: IcrsCoord, time: DateTime<Utc>) -> f64;
+    fn moon_separation(&self, target: IcrsCoord, time: Timestamp) -> f64;
 }
