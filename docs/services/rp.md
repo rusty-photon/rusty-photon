@@ -1775,7 +1775,12 @@ had its exposure aborted, and the capture ends then too. The readout
 backstop, `duration` + 120 s from the moment the camera accepts the
 exposure, fails a capture whose camera stays in any other state —
 `Waiting`, `Exposing`, `Reading` or `Download` — without reporting the
-frame ready.
+frame ready. A read of `ImageReady` that fails ends the capture as
+well. In those two ends the camera may still be exposing, so the
+capture sends `AbortExposure` and keeps the camera while it winds down
+(Concurrency, below): the exposure is `rp`'s own, and the next one
+through the camera would otherwise start into it and be refused as
+busy.
 
 **Pixel geometry.** Alpaca's `image_array` is width-major — the
 `[x][y]` array of the ASCOM specification, `x` varying slowest on the
@@ -2014,22 +2019,27 @@ Captures through different cameras never wait for each other.
   enforcer's `AbortExposure` goes straight to the device, except to a
   camera exposing a dark, a bias or a panel flat, which it leaves
   alone (§ [SafetyMonitor Polling](#safetymonitor-polling), step 3).
-- **Kept while a cancelled exposure winds down.** A capture cancelled
-  mid-exposure sends `AbortExposure`, gives its motion-gate permit
-  back at once, and answers its caller at once with
-  `cancelled: <reason>`. It keeps its camera's slot until the camera
+- **Kept while an abandoned exposure winds down.** A capture that
+  gives up on its frame while the camera may still be exposing it —
+  cancelled mid-exposure, past its readout backstop, or unable to read
+  `ImageReady` — sends `AbortExposure`, gives its motion-gate permit
+  back at once, and answers its caller at once: with
+  `cancelled: <reason>` when it was cancelled, otherwise with the
+  reason it gave up. It keeps its camera's slot until the camera
   reads `Idle` or `Error`, neither of which is exposing, and at most
   until its readout backstop (`duration` + 120 s from the exposure's
-  start), reading the camera's state every 250 ms. A driver that ignores the abort
-  goes on exposing to the frame's end, and the next capture through
-  the camera would start into that frame. At the backstop the slot is
-  released with a warning naming the camera's state, so every wait
-  behind the slot stays bounded. The frame is discarded, so
+  start) or 5 s after the abort, whichever is later, reading the
+  camera's state every 250 ms. A driver that ignores the abort goes on
+  exposing to the frame's end, and the next capture through the camera
+  would start into that frame and be refused as busy. At that bound
+  the slot is released with a warning naming the camera's state, so
+  every wait behind the slot stays bounded. The frame is discarded, so
   mount motion during the rest of it harms nothing, and a recovery
   slew after the safety transition goes at once, even on a camera
-  whose driver ignores a stop. A capture cancelled before its
-  exposure started, or after the frame was ready, has nothing to wind
-  down and gives the slot back at once.
+  whose driver ignores a stop. A capture that ends before its exposure
+  started, or after the frame was ready, or whose camera reads `Error`
+  or reads `Idle` with no image, has nothing to wind down and gives
+  the slot back at once.
 - **Under a train lease.** A capture that names a held
   [train lease](#train-lease) runs under the lease's slot instead of
   taking one, and takes the motion gate shared as any capture does. One
@@ -5255,11 +5265,16 @@ exposure never started.
   at least one pixel is not 0.
 - **`wedged`**: the frame was ready later than that, it was not ready
   by `capture`'s readout backstop (`duration` + 120 s), or every pixel
-  reads 0. At the backstop `check_camera` aborts the exposure and gives
-  the slot back.
+  reads 0.
 - **`unavailable`**: anything else. The camera is not connected or is
   held out, the exposure is refused or fails (a camera that reads
-  `Error`), or the download fails.
+  `Error`), `ImageReady` cannot be read, or the download fails.
+
+A check that gives up on its frame while the camera may still be
+exposing it — at the readout backstop, or when `ImageReady` cannot be
+read — aborts the exposure and keeps the camera's slot while the
+camera winds down, as a capture does ([Capture Tool
+Details](#capture-tool-details), Concurrency).
 
 #### The guider across a power cycle
 
@@ -5628,10 +5643,11 @@ Queueing semantics:
   its own: every holder is already deadline-bounded (captures by
   `duration` plus the readout backstop, slews and dithers by their
   own predictive deadlines and settle timeouts), so the longest
-  possible wait is the sum of the holders' own ceilings. A
-  **cancelled** capture gives its permit back as soon as its abort
-  is sent, whatever its camera then does (Capture Tool Details,
-  Concurrency). An **aborted** exposure releases much sooner than the backstop: the
+  possible wait is the sum of the holders' own ceilings. A capture
+  that **gives up** on its frame — cancelled, past its readout
+  backstop, or unable to read `ImageReady` — gives its permit back as
+  soon as its abort is sent, whatever its camera then does (Capture
+  Tool Details, Concurrency). An **aborted** exposure releases much sooner than the backstop: the
   capture poll treats a camera back at `Idle` with no image (two
   consecutive reads, plus a final `ImageReady` re-check) as an
   aborted exposure and fails the capture promptly — otherwise the
