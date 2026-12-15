@@ -1178,10 +1178,7 @@ service answers in milliseconds and a dead port refuses at once, so the
 deadline only ever runs out against a service that accepts the connection
 and never answers — or against a host too busy to complete a request. On
 Windows the second case is real: the OS takes ~2 s to report a loopback
-refusal, and every `localhost` probe pays a fixed ~300 ms because the
-resolver returns `::1` first, services bind IPv4 `0.0.0.0` only, and the
-client falls back to `127.0.0.1` on a timer rather than a refusal.
-Measured on a 4-vCPU Windows host under CPU contention (64 fresh probe
+refusal. Measured on a 4-vCPU Windows host under CPU contention (64 fresh probe
 processes against a live listener, 32 busy-loop hogs), a single probe
 took up to ~4.8 s end to end where the same host idle takes ~0.3 s and
 Linux ~0.05 s — so a 5 s deadline misreported live services as dead

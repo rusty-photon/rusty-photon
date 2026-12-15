@@ -788,7 +788,7 @@ fn spawn_focus_watch_if_configured(
 /// the Windows SCM, and the only stdout consumer (bdd-infra's port
 /// parser) never runs services with `--service`.
 async fn bind_listener(bind_addr: SocketAddr) -> Result<(tokio::net::TcpListener, SocketAddr)> {
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let listener = rusty_photon_tls::server::bind_dual_stack_tokio(bind_addr).await?;
     let local_addr = listener.local_addr()?;
 
     if !rusty_photon_service_lifecycle::is_scm_service() {

@@ -57,8 +57,8 @@ pub async fn has_ipv6_loopback() -> bool {
 /// transport error, an HTTP one as the wrong status. Owning both halves
 /// makes the stub the only thing `localhost:<port>` can reach. Note that
 /// `rusty_photon_tls::server::bind_dual_stack` does not do this: it
-/// widens an IPv6 bind and returns a plain IPv4 socket for an IPv4
-/// address.
+/// widens only the unspecified address, to every interface, and returns
+/// a plain IPv4 socket for `127.0.0.1`.
 ///
 /// A host with no IPv6 loopback ([`has_ipv6_loopback`]) gets an
 /// IPv4-only stub: nothing else can hold `[::1]` there either, and the

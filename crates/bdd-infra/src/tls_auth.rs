@@ -366,10 +366,10 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// credentials.
 ///
 /// `url` names the address the service bound, `127.0.0.1`, and never
-/// `localhost`. A service under test owns only the IPv4 half of its port,
-/// and `localhost` resolves to `::1` first, where any other process in the
-/// run may hold the same port number and answer instead
-/// (`docs/skills/testing.md` §5.15).
+/// `localhost`. A service under test bound to `127.0.0.1` owns only the
+/// IPv4 half of its port, and `localhost` resolves to `::1` first, where
+/// any other process in the run may hold the same port number and answer
+/// instead (`docs/skills/testing.md` §5.15).
 ///
 /// # Panics
 ///

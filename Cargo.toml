@@ -247,7 +247,7 @@ instant-acme = { version = "0.8", features = ["hyper-rustls", "rcgen"] }
 rustls = "0.23"
 rustls-pemfile = "2"
 tokio-rustls = "0.26"
-socket2 = "0.6"
+socket2 = "0.6.7"
 cucumber = "0.23.0"
 tempfile = "3.27.0"
 uuid = { version = "1", features = ["v4", "serde"] }

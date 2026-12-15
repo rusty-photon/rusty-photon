@@ -153,7 +153,9 @@ fn main() -> ServiceResult {
                 None => app,
             };
 
-            let listener = tokio::net::TcpListener::bind(config.server.socket_addr()).await?;
+            let listener =
+                rusty_photon_tls::server::bind_dual_stack_tokio(config.server.socket_addr())
+                    .await?;
             let bound = listener.local_addr()?;
             // Print to stdout (not just `info!`) so port discovery works regardless
             // of log level/output — matching the drivers' `bound_addr=` line.
