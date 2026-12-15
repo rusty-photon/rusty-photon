@@ -65,6 +65,19 @@ impl Site {
         self.iana_tz
     }
 
+    /// The site's time zone, with its DST rules, from jiff's time zone
+    /// database: the system's zoneinfo on Unix, the embedded `jiff-tzdb`
+    /// on Windows. `rp` looks it up once at startup to warn when the
+    /// host cannot supply it.
+    ///
+    /// # Errors
+    ///
+    /// The database has no zone by `tzf-rs`'s name for the site: a host
+    /// without its tzdata, or a stale database.
+    pub fn time_zone(&self) -> Result<TimeZone, jiff::Error> {
+        TimeZone::get(self.iana_tz)
+    }
+
     /// The observing-night date `at` belongs to: the night rolls at
     /// local noon, so an instant before local noon belongs to the
     /// night that started the previous evening
@@ -72,18 +85,16 @@ impl Site {
     /// `at` is converted to this site's IANA timezone (DST-aware) via
     /// `tzf-rs`'s lookup, then `night_date = (local − 12h).date()`.
     ///
-    /// The zone's rules come from jiff's time zone database: the
-    /// system's zoneinfo on Unix, the embedded `jiff-tzdb` on Windows.
-    /// Falls back to UTC (logged at `debug!`) on the practically
-    /// unreachable case where that database has no zone by `tzf-rs`'s
-    /// name — both track the same IANA database, so a genuine miss
-    /// would mean a host without its tzdata or a stale database, not a
-    /// real per-site failure mode. The frame still
+    /// The zone's rules come from [`Self::time_zone`]. Falls back to
+    /// UTC (logged at `debug!`, and once at `rp`'s startup at `warn!`)
+    /// when that database has no zone by `tzf-rs`'s name — both track
+    /// the same IANA database, so a miss means a host without its
+    /// tzdata or a stale database, not a per-site failure mode. The frame still
     /// files correctly; only which calendar night it lands under could
     /// be off by less than a timezone's UTC offset.
     #[must_use]
     pub fn night_date(&self, at: Timestamp) -> Date {
-        let tz = TimeZone::get(self.iana_tz).unwrap_or_else(|e| {
+        let tz = self.time_zone().unwrap_or_else(|e| {
             tracing::debug!(
                 iana_tz = self.iana_tz,
                 error = %e,
@@ -180,6 +191,14 @@ mod tests {
             s.night_date(before_local_noon),
             jiff::civil::date(2026, 7, 21)
         );
+    }
+
+    #[test]
+    fn the_time_zone_is_the_one_tzf_names_with_its_rules() {
+        let zone = Site::new(47.6062, -122.3321).unwrap().time_zone().unwrap();
+        assert_eq!(zone.iana_name(), Some("America/Los_Angeles"));
+        let summer: Timestamp = "2026-07-22T15:00:00Z".parse().unwrap();
+        assert_eq!(zone.to_offset(summer).seconds(), -7 * 3_600);
     }
 
     #[test]
