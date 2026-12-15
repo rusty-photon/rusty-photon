@@ -109,21 +109,12 @@ async fn state_record_comes_to_hold(world: &mut ApMountWorld, path: String, valu
 }
 
 /// A line the service logged at `level` naming `text`, from the stderr
-/// the service handle collected.
+/// the service handle collects; waits for the line to arrive.
 #[then(regex = r#"^the service log holds an? (\w+) line naming "(.*)"$"#)]
-fn log_holds(world: &mut ApMountWorld, level: String, text: String) {
-    let lines = world
-        .service
-        .as_ref()
-        .expect("the service was not started")
-        .stderr_lines();
-    let level = level.to_uppercase();
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains(&level) && l.contains(&text)),
-        "no {level} line names {text:?}"
-    );
+async fn log_holds(world: &mut ApMountWorld, level: String, text: String) {
+    world
+        .wait_for_service_log(&level.to_uppercase(), &text)
+        .await;
 }
 
 /// The setup page last opened draws `name` as file-only, with an entry

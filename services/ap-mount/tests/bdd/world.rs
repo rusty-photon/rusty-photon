@@ -57,6 +57,15 @@ const DEBUG_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// up to the service's own bound.
 const RECORD_WRITE_DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long a step waits for a line the service has logged to reach the
+/// stderr its handle collects: the line crosses a pipe and a forwarding
+/// task, which a loaded runner can hold up.
+const SERVICE_LOG_DEADLINE: Duration = Duration::from_secs(15);
+
+/// The gap between two reads of the collected stderr while a step waits
+/// on it.
+const SERVICE_LOG_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// The ASCOM error codes the feature files name.
 pub const ERROR_CODES: [(&str, u16); 7] = [
     ("NOT_IMPLEMENTED", 0x400),
@@ -728,6 +737,30 @@ impl ApMountWorld {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&text).expect("the state record parses")
+    }
+
+    /// Waits until the service has logged a line at `level` naming `text`,
+    /// as its handle collects stderr. A line the service has just written
+    /// may not have arrived yet (`ServiceHandle::stderr_lines`), and the
+    /// log only grows, so the wait cannot pass a line the service never
+    /// logged.
+    pub async fn wait_for_service_log(&self, level: &str, text: &str) {
+        let service = self.service.as_ref().expect("the service was not started");
+        let until = tokio::time::Instant::now() + SERVICE_LOG_DEADLINE;
+        loop {
+            if service
+                .stderr_lines()
+                .iter()
+                .any(|line| line.contains(level) && line.contains(text))
+            {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < until,
+                "no {level} line names {text:?} within {SERVICE_LOG_DEADLINE:?}"
+            );
+            sleep(SERVICE_LOG_POLL_INTERVAL).await;
+        }
     }
 
     /// Reads the state record until the dotted `path` holds `value`, within
