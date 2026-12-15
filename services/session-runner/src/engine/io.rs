@@ -54,15 +54,25 @@ pub trait ToolClient {
         args: Map<String, Value>,
     ) -> impl Future<Output = Result<Value, ToolCallError>> + Send;
 
-    /// A watch on how many unsafe transitions `rp` has told of by
-    /// refusing the run's train lease as ended at the transition (design
-    /// § Safety Behavior): a count that grows tells a run of a transition
-    /// whose `safety_changed` event it missed, and wakes its `wait`.
-    /// `None` for a client that carries no lease and learns of none this
-    /// way.
-    fn unsafe_transitions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+    /// The unsafe transitions `rp` has told of by refusing the run's
+    /// train lease as ended at the transition (design § Safety Behavior):
+    /// a count beyond the one the pass starts from tells a run of a
+    /// transition whose `safety_changed` event it missed, and wakes its
+    /// `wait`. `None` for a client that carries no lease and learns of
+    /// none this way.
+    fn unsafe_transitions(&self) -> Option<UnsafeTransitions> {
         None
     }
+}
+
+/// The unsafe transitions `rp` tells of through the run's train lease.
+pub struct UnsafeTransitions {
+    /// How many `rp` has told of, as the count grows.
+    pub told: tokio::sync::watch::Receiver<u64>,
+    /// How many it had told of before the pass began: the transitions
+    /// beyond them are the pass's to answer, those told of before it
+    /// are not.
+    pub before_the_pass: u64,
 }
 
 /// The engine clock — one seam for the engine's time needs, so engine

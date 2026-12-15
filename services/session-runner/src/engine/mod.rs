@@ -25,7 +25,9 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
-pub use io::{Clock, EngineEvent, EventIntake, SystemClock, ToolCallError, ToolClient};
+pub use io::{
+    Clock, EngineEvent, EventIntake, SystemClock, ToolCallError, ToolClient, UnsafeTransitions,
+};
 
 use crate::blackboard::Blackboard;
 use crate::document::Document;
