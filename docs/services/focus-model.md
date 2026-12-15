@@ -272,6 +272,17 @@ it, or, if it stopped guiding, re-centres the target and starts guiding
 again ([Guiding](#guiding)), releases the lease if it took one, and
 answers.
 
+Every run the history keeps leaves two lines at `info`, whatever ended
+it: `focusing` as it starts — the train, the focuser, the filter, the
+sweep's size and the predicted start — and `focus run ended` as it is
+recorded — the outcome, where the focuser was left and the HFR there,
+the fit's vertex and R², the attempts, the confirmation frame's
+position, HFR, listed stars measured and verdict, and the error of a
+run that has one. The record is the whole account ([Store](#store));
+the two lines are what a log kept at `info` holds of every run, the
+attempts that failed to fit and a rejected confirmation being logged
+at `warn` ([The sweep](#the-sweep), steps 5 and 7).
+
 All steps are checked before anything moves: the walk reads each run
 train's `get_train_info` and refuses a plan with a step whose focuser
 is not its run train's terminal focuser, since a sweep moves its
@@ -330,7 +341,8 @@ Result:
   "attempts": 1, "wing_slope": 3.9,
   "attempts_log": [],                      // one entry per attempt that failed before this one
   "reference": { "position": 29771, "document_id": "…", "listed": 236 },
-  "confirmation": { "document_id": "…", "hfr": 1.04, "star_count": 231, "accepted": true,
+  "confirmation": { "position": 29771, "document_id": "…", "hfr": 1.04, "star_count": 231,
+                    "accepted": true,
                     "rejected": null },     // "starless", "sparse" or "worse" when not accepted
   "curve_points": [ { "position": 29663, "hfr": 4.1, "star_count": 240,
                       "document_id": "…", "rejected": null } ],
@@ -363,6 +375,9 @@ document that retried it would sweep a train that is already there.
 result — where it was taken and how many stars it listed for the
 sweep to measure ([The sweep](#the-sweep), step 2); `star_count` in
 `confirmation` and `curve_points` counts those listed stars measured.
+`confirmation` is the frame taken at the vertex and its verdict ([The
+sweep](#the-sweep), step 5), `position` being where it was taken: the
+vertex, unless the focuser settled short of it.
 `attempts_log` is the account of the attempts that failed before the
 one that produced the result ([The sweep](#the-sweep), the attempts
 log), empty when the first fit held; `curve_points` carries every
@@ -1408,7 +1423,12 @@ camera, follows these rules:
    empty — on rig2, `min_area` 40 drops the compact stars at focus,
    and the 2026-09-26 sizing sweep's confirmation frame detects 2 —
    still measures its six listed stars, at 0.93 px against the lowest
-   sample's 1.03. Rejected → the focuser moves to that lowest sample's
+   sample's 1.03. A rejected confirmation is logged at `warn` — the
+   vertex, where the frame was taken, its HFR and listed stars
+   measured, the reason, the lowest accepted sample, the HFR the frame
+   had to come in under and the frame's document — and the run records
+   the frame and its verdict whatever happens next ([Store](#store)).
+   Rejected → the focuser moves to that lowest sample's
    position and the result says `confirmed: false`; a fallback move
    that settles short takes one more frame, measured with the list, so
    the reported position and HFR are always a pair that was measured
@@ -1583,7 +1603,7 @@ file written by a newer build.
 - **A run.** `{at, filter, outcome, error, position, hfr, best_position,
   best_hfr, fit_r_squared, samples_used, attempts, wing_slope,
   temperature_c, step_size, half_width, sweep_source, prediction,
-  attempts_log, reference, curve_points}`. `outcome` is `confirmed`, `fallback`,
+  attempts_log, reference, confirmation, curve_points}`. `outcome` is `confirmed`, `fallback`,
   `not_enough_stars`, `monotonic_curve`, `poor_fit`, `cancelled` or
   `error` (the text in `error`); a failed run is null where it
   measured nothing, and a `poor_fit` run carries the `fit_r_squared`
@@ -1598,6 +1618,16 @@ file written by a newer build.
   reference frame a device error or a cancellation stopped, the earlier
   attempts' `centre` and `listed` being in `attempts_log` — and on a
   run recorded before the star list existed.
+  `confirmation` is the result's `{position, document_id, hfr,
+  star_count, accepted, rejected}`: the frame at the vertex and its
+  verdict, on every run that took one — `confirmed` and `fallback`,
+  and a run a device error or a cancellation stopped after it, on the
+  fallback move or the frame a short landing takes. A `fallback` run's
+  `hfr` is that of the lowest sample it fell back to, so this is the
+  only place the frame that was rejected, and why, is kept. It is null
+  on a run whose fit never held, on a run stopped before its
+  confirmation frame was measured, and on a run recorded before the
+  record kept it.
   The curve points are `{position, hfr, star_count, document_id,
   rejected}` as the sweep measured them — every attempt's, and the
   partial walk of a run a device error or a cancellation stopped; the
@@ -1923,7 +1953,9 @@ credential — and that `tools/list` answers with no `rp` running.
   optical fact unknown on either side compared on nothing, an omitted
   obstruction or wavelength compared as a value, the temperature
   sensor compared as written and read as the train's own focuser on a
-  record that predates it — the identity filling in on a write, reset.
+  record that predates it — the identity filling in on a write, reset,
+  a run's confirmation round-tripping and absent on a run that predates
+  it.
 - Sizing: the worked example, the blur constant from the obstruction
   ratio, the CFZ floor on the step — exact on a zone of whole steps,
   `cfz_steps` reported without residue — a ceiling that absorbs
@@ -1945,7 +1977,9 @@ credential — and that `tools/list` answers with no `rp` running.
   and the 2026-09-26 sized ones, each placed where its replay through
   `rp`'s `measure_stars` places it — the confirmation
   verdict and its reason, the 2026-09-26 sizing sweep's confirmation
-  frame accepted on its listed stars, the retry centre — the shift onto a monotonic curve's
+  frame accepted on its listed stars, the frame kept where it was taken
+  and as it measured, through a fallback and a failure after it, the
+  retry centre — the shift onto a monotonic curve's
   extrapolated vertex and its cap, rig2's 2026-11-05 sweeps started off
   focus each centring the next grid on focus, the shift after a sweep
   starved on one side, and each way the samples can fail to agree on a
@@ -1958,7 +1992,9 @@ credential — and that `tools/list` answers with no `rp` running.
   switch, the sweep plan's refusal of a wheel it cannot read — a
   cancellation staying one — and a named filter's plan reading no
   wheel, the guard on failure and cancellation, the guiding
-  handshake and its skips, the record written for each outcome, the
+  handshake and its skips, the record written for each outcome — the
+  confirmation on a confirmed run, a fallback and a failure after the
+  frame, and in the model's last run beside the reference — the
   walk — every topology's steps in order, the top-level fields taken
   from the imaging step, the call's `filter` passed only to steps
   through a wheel — its stop-at-failure, and its refusal of a step
