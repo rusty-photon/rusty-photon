@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::equipment::EquipmentRegistry;
-use crate::events::{EventEnvelope, Subscription};
+use crate::events::{is_stale_cursor, EventEnvelope, Subscription};
 use crate::mcp::McpHandler;
 use crate::persistence::{CachedPixels, ImageCache};
 
@@ -121,8 +121,9 @@ struct SubscribeParams {
 ///
 /// On reconnect the client sends its last seen `event_seq` (the `Last-Event-ID`
 /// header, or `?last_event_id=`); buffered events after it are replayed
-/// oldest-first before the live tail. If history was evicted past the cursor a
-/// leading `stream_gap` event signals the loss. A consumer that lags the live
+/// oldest-first before the live tail. If history was evicted past the cursor,
+/// or the cursor predates an rp restart (every retained event is replayed
+/// then), a leading `stream_gap` event signals the loss. A consumer that lags the live
 /// channel is sent a final `stream_gap` and disconnected so it reconnects and
 /// replays from history. The stream ends when the client goes away or rp shuts
 /// down (cancelling `state.sse_shutdown`).
@@ -133,7 +134,11 @@ async fn subscribe_events(
 ) -> impl IntoResponse {
     let last_seq = parse_last_event_id(&headers, &params);
     let subscription = state.mcp.event_bus.subscribe_with_history(last_seq);
-    let gap = detect_gap(last_seq, subscription.oldest_retained_seq);
+    let gap = detect_gap(
+        last_seq,
+        subscription.oldest_retained_seq,
+        subscription.latest_seq,
+    );
     let Subscription {
         replay,
         mut receiver,
@@ -144,7 +149,7 @@ async fn subscribe_events(
 
     let stream = async_stream::stream! {
         // Lead with a stream_gap if the reconnect cursor predates retained
-        // history, so the client knows it lost events.
+        // history or this rp, so the client knows it lost events.
         if let Some(gap) = gap {
             yield Ok::<Event, std::convert::Infallible>(gap_event(&gap));
         }
@@ -187,24 +192,35 @@ fn parse_last_event_id(headers: &HeaderMap, params: &SubscribeParams) -> Option<
         .or(params.last_event_id)
 }
 
-/// The events a reconnecting client missed that history can no longer replay.
+/// The events a reconnecting client missed that the stream cannot replay.
 struct GapInfo {
     /// The client's reconnect cursor (`Last-Event-ID`).
     requested_after: u64,
-    /// The oldest `event_seq` still retained; everything in
-    /// `(requested_after, oldest_available)` was evicted.
+    /// The first `event_seq` the stream delivers: the oldest still retained,
+    /// or with none retained the next one rp assigns. For a stale cursor (one
+    /// from before an rp restart) it is at or below `requested_after`; otherwise
+    /// everything in `(requested_after, oldest_available)` was evicted.
     oldest_available: u64,
 }
 
-/// Decide whether a reconnecting client missed events that the history ring no
-/// longer holds. A gap exists when the client's cursor is below the oldest
-/// retained seq minus one — i.e. the very next event it expected was already
-/// evicted.
+/// Decide whether a reconnecting client missed events the stream cannot
+/// replay. A gap exists when the client's cursor is below the oldest retained
+/// seq minus one — i.e. the very next event it expected was already evicted —
+/// and when the cursor is stale ([`is_stale_cursor`]): it was handed out by an
+/// rp from before a restart, whose events after it are gone with that rp.
 const fn detect_gap(
     requested_last_seq: Option<u64>,
     oldest_retained_seq: Option<u64>,
+    latest_seq: u64,
 ) -> Option<GapInfo> {
     match (requested_last_seq, oldest_retained_seq) {
+        (Some(after), oldest) if is_stale_cursor(after, latest_seq) => Some(GapInfo {
+            requested_after: after,
+            oldest_available: match oldest {
+                Some(oldest) => oldest,
+                None => latest_seq.saturating_add(1),
+            },
+        }),
         // `saturating_add` guards against a client sending a near-`u64::MAX`
         // `Last-Event-ID` (which would otherwise overflow-panic in debug).
         (Some(after), Some(oldest)) if oldest > after.saturating_add(1) => Some(GapInfo {
@@ -236,9 +252,11 @@ fn cursor_event(latest_seq: u64) -> Event {
     Event::default().id(latest_seq.to_string())
 }
 
-/// A `stream_gap` frame telling a reconnecting client that events between its
-/// cursor and the oldest retained event were evicted. Carries no `id` (it is
-/// informational and must not become a reconnect cursor itself).
+/// A `stream_gap` frame telling a reconnecting client it missed events the
+/// stream cannot replay: those evicted between its cursor and the oldest
+/// retained event, or for a stale cursor those an earlier rp emitted after
+/// it ([`GapInfo`]). Carries no `id` (it is informational and must not
+/// become a reconnect cursor itself).
 fn gap_event(gap: &GapInfo) -> Event {
     let data = serde_json::json!({
         "event": "stream_gap",
@@ -1011,39 +1029,59 @@ mod tests {
     #[test]
     fn detect_gap_none_without_cursor() {
         // A fresh subscriber (no Last-Event-ID) never has a gap.
-        assert!(detect_gap(None, Some(5)).is_none());
-        assert!(detect_gap(None, None).is_none());
+        assert!(detect_gap(None, Some(5), 9).is_none());
+        assert!(detect_gap(None, None, 0).is_none());
     }
 
     #[test]
     fn detect_gap_none_when_next_expected_event_retained() {
         // Cursor 5, oldest retained 6 → the next event (6) is still buffered.
-        assert!(detect_gap(Some(5), Some(6)).is_none());
+        assert!(detect_gap(Some(5), Some(6), 9).is_none());
         // Cursor 0, oldest retained 1 → event 1 still buffered.
-        assert!(detect_gap(Some(0), Some(1)).is_none());
+        assert!(detect_gap(Some(0), Some(1), 9).is_none());
+        // Cursor at the latest seq → caught up, nothing missed.
+        assert!(detect_gap(Some(9), Some(1), 9).is_none());
     }
 
     #[test]
     fn detect_gap_some_when_history_evicted_past_cursor() {
         // Cursor 5, oldest retained 10 → events 6..=9 were evicted.
-        let gap = detect_gap(Some(5), Some(10)).unwrap();
+        let gap = detect_gap(Some(5), Some(10), 600).unwrap();
         assert_eq!(gap.requested_after, 5);
         assert_eq!(gap.oldest_available, 10);
         // Boundary: cursor 5, oldest 7 → event 6 evicted, still a gap.
-        assert!(detect_gap(Some(5), Some(7)).is_some());
+        assert!(detect_gap(Some(5), Some(7), 600).is_some());
     }
 
     #[test]
-    fn detect_gap_none_when_history_empty() {
-        // Nothing retained → cannot assert a gap; the client just resumes live.
-        assert!(detect_gap(Some(42), None).is_none());
+    fn detect_gap_some_when_the_cursor_predates_an_rp_restart() {
+        // Cursor 42 from an earlier rp; this one has emitted 1..=9.
+        let gap = detect_gap(Some(42), Some(1), 9).unwrap();
+        assert_eq!(gap.requested_after, 42);
+        assert_eq!(gap.oldest_available, 1);
+        // Boundary: one above the latest seq is already stale.
+        assert!(detect_gap(Some(10), Some(1), 9).is_some());
+    }
+
+    #[test]
+    fn detect_gap_some_when_the_cursor_predates_an_rp_that_has_emitted_nothing() {
+        let gap = detect_gap(Some(42), None, 0).unwrap();
+        assert_eq!(gap.requested_after, 42);
+        // Nothing retained: the first event the stream delivers is seq 1.
+        assert_eq!(gap.oldest_available, 1);
+    }
+
+    #[test]
+    fn detect_gap_none_for_cursor_zero_before_any_event() {
+        // rp's cursor before any event is 0; reconnecting with it is no gap.
+        assert!(detect_gap(Some(0), None, 0).is_none());
     }
 
     #[test]
     fn detect_gap_does_not_overflow_on_max_cursor() {
         // A near-`u64::MAX` client cursor must not overflow-panic on `after + 1`.
-        assert!(detect_gap(Some(u64::MAX), Some(10)).is_none());
-        assert!(detect_gap(Some(u64::MAX - 1), Some(u64::MAX)).is_none());
+        assert!(detect_gap(Some(u64::MAX), Some(10), u64::MAX).is_none());
+        assert!(detect_gap(Some(u64::MAX - 1), Some(u64::MAX), u64::MAX).is_none());
     }
 
     #[test]

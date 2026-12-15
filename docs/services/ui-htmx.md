@@ -466,9 +466,16 @@ terminates the browser's `EventSource` and holds its own connection to rp's
   card in that rare race is preferred over a silently missing one).
 - **`stream_gap`** (rp signalling replay loss or a lagging consumer) renders
   as a feed divider card ("events were missed"), with no `id`, mirroring rp.
-- **rp's cursor frame** (an `id:` alone) is not forwarded: the browser's
-  cursor advances only with the feed frames' ids, and a page with no cursor
-  subscribes from `0`.
+  The gap rp sends for a cursor from before its restart — its
+  `oldest_available` at or below `requested_after`, which an eviction gap's
+  never is — reads "rp restarted after event N".
+- **rp's cursor frame** (an `id:` alone) is forwarded as an `id:` alone,
+  which the browser's `EventSource` records and dispatches nothing for, so
+  the browser's cursor follows rp's. rp sends it after the replay, so every
+  envelope before it has been delivered in full. rp numbers its events from
+  1 on every start, and answers a cursor from before a restart with a
+  `stream_gap`, so without the forwarded cursor a restarted rp that had
+  emitted nothing yet would draw that divider on every reconnect.
 - **rp connection loss** (initial failure or mid-stream): the proxy pushes a
   status-slot fragment ("rp unreachable — retrying"), then **ends the BFF
   stream**. The browser's `EventSource` auto-reconnects with its cursor, so

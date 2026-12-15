@@ -484,14 +484,16 @@ correct conservative behaviour.
 The stream doubles as a heartbeat on rp. If the connection drops — rp
 crashed, wedged, or restarted — the watchdog:
 
-1. Reconnects with `Last-Event-ID` set to the highest `event_seq` it has
-   seen, rp's cursor frame included, so it has one from its first connect
-   on, and rp replays everything buffered since (see
+1. Reconnects with `Last-Event-ID` set to the id of the last frame it
+   received, rp's cursor frame included, so it has one from its first
+   connect on — and after an rp restart it is the new rp's, whose ids
+   start again from 1 — and rp replays everything buffered since (see
    [rp.md §Real-Time Stream](rp.md#real-time-stream) — rp keeps a 512-event
    history ring). Reconnect uses a fixed `reconnect_backoff` delay, up to
    `reconnect_max_attempts` times.
 2. If rp answers a reconnect with a leading `stream_gap` event (the
-   client's cursor predates the history ring, so some events were lost),
+   client's cursor predates the history ring, or rp restarted, so some
+   events were lost),
    the watchdog **escalates every operation it is currently tracking** —
    it can no longer be sure those operations completed — and then resumes
    from the live tail.

@@ -5,7 +5,7 @@
 //! mount setup, slew, and park triggers are reused from `mount_steps` /
 //! `operation_event_steps`.
 
-use bdd_infra::rp_harness::SseClient;
+use bdd_infra::rp_harness::{SseClient, SseFrame};
 use cucumber::{given, then, when};
 
 use crate::world::RpWorld;
@@ -62,10 +62,43 @@ async fn stream_delivers(world: &mut RpWorld, event_type: String) {
             .frames()
             .await
             .iter()
-            .filter_map(bdd_infra::rp_harness::SseFrame::event_type)
+            .filter_map(SseFrame::event_type)
             .collect();
         panic!("expected the SSE stream to deliver a '{event_type}' frame; saw: {seen:?}");
     }
+}
+
+#[then("the event stream leads with a stream_gap after the reconnect cursor")]
+async fn stream_leads_with_gap(world: &mut RpWorld) {
+    let cursor = world
+        .sse_reconnect_cursor
+        .expect("no reconnect cursor: the operator never disconnected");
+    let client = world
+        .sse_client
+        .as_ref()
+        .expect("no active SSE subscription");
+    let Some(gap) = client.wait_for_event("stream_gap").await else {
+        // A stale cursor is one above every event_seq rp has emitted; name
+        // rp's own cursor so a run where it was not stale reads as such.
+        panic!(
+            "expected a stream_gap for reconnect cursor {cursor}; rp's cursor on this stream is {:?}",
+            client.wait_for_cursor().await
+        );
+    };
+    let first = client.frames().await.first().and_then(SseFrame::event_type);
+    assert_eq!(
+        first.as_deref(),
+        Some("stream_gap"),
+        "the stream_gap must lead the stream"
+    );
+    assert_eq!(
+        gap.json()
+            .get("requested_after")
+            .and_then(serde_json::Value::as_u64),
+        Some(cursor),
+        "the stream_gap must name the reconnect cursor: {}",
+        gap.data
+    );
 }
 
 #[then(expr = "the {string} stream frame's SSE id equals its event_seq")]

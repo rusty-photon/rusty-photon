@@ -53,7 +53,8 @@ const BROADCAST_CAPACITY: usize = 256;
 /// live channel (256) can still recover its missed window on reconnect.
 /// Events older than the most recent `HISTORY_CAPACITY` are evicted; a
 /// reconnecting client whose cursor predates the ring learns it lost events
-/// via [`Subscription::oldest_retained_seq`].
+/// via [`Subscription::oldest_retained_seq`], and one whose cursor predates
+/// an rp restart via [`is_stale_cursor`].
 const HISTORY_CAPACITY: usize = 512;
 
 /// Total budget for one webhook delivery, connect included. Delivery is
@@ -274,12 +275,24 @@ impl EventEnvelope {
     }
 }
 
+/// Whether a replay `cursor` names an event this rp never emitted.
+///
+/// That is a cursor above `latest_seq`, the last `event_seq` it assigned. rp
+/// numbers its events from 1 on every start, so such a cursor was handed out
+/// by an rp from before a restart, and its client missed every event this rp
+/// emitted.
+#[must_use]
+pub const fn is_stale_cursor(cursor: u64, latest_seq: u64) -> bool {
+    cursor > latest_seq
+}
+
 /// The result of subscribing to the event stream with a replay cursor,
 /// returned by [`EventBus::subscribe_with_history`].
 pub struct Subscription {
     /// Buffered envelopes with `event_seq` greater than the requested cursor,
     /// oldest first — replayed to the client before the live tail. Empty when
-    /// no cursor was supplied.
+    /// no cursor was supplied; every buffered envelope for a stale cursor
+    /// ([`is_stale_cursor`]).
     pub replay: Vec<EventEnvelope>,
     /// The live tail. Delivers every envelope dispatched after this
     /// subscription was created, exactly once and with no overlap with
@@ -386,7 +399,8 @@ impl EventBus {
     }
 
     /// Subscribe with `Last-Event-ID` replay. Returns the buffered envelopes
-    /// after `last_seq` (oldest first) together with a live receiver, with a
+    /// after `last_seq` (oldest first, and all of them when `last_seq` is
+    /// stale — [`is_stale_cursor`]) together with a live receiver, with a
     /// race-free handoff: the history snapshot and `broadcast.subscribe()` are
     /// taken under the same lock that [`EventBus::dispatch`] holds across its
     /// history-append + broadcast-send, so every event is delivered via
@@ -403,10 +417,21 @@ impl EventBus {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let oldest_retained_seq = history.front().map(|e| e.event_seq);
+        // `dispatch` assigns each seq under the same lock, so the last one
+        // assigned is the last event `replay` or the live tail does not carry.
+        let latest_seq = self.next_seq.load(Ordering::Relaxed).saturating_sub(1);
         let replay = last_seq.map_or_else(Vec::new, |cursor| {
+            // A cursor above every seq this rp has assigned was handed out
+            // by an rp from before a restart: every retained event is one
+            // its client missed.
+            let after = if is_stale_cursor(cursor, latest_seq) {
+                0
+            } else {
+                cursor
+            };
             history
                 .iter()
-                .filter(|e| e.event_seq > cursor)
+                .filter(|e| e.event_seq > after)
                 .cloned()
                 .collect()
         });
@@ -415,9 +440,6 @@ impl EventBus {
         // emitted before now reaches the live receiver (it is in `replay`
         // instead) and nothing emitted after now is missed.
         let receiver = self.broadcast.subscribe();
-        // `dispatch` assigns each seq under the same lock, so the last one
-        // assigned is the last event `replay` or the live tail does not carry.
-        let latest_seq = self.next_seq.load(Ordering::Relaxed).saturating_sub(1);
         Subscription {
             replay,
             receiver,
@@ -745,6 +767,27 @@ mod tests {
         let sub = bus.subscribe_with_history(Some(cursor));
         let seqs: Vec<u64> = sub.replay.iter().map(|e| e.event_seq).collect();
         assert_eq!(seqs, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_cursor_from_before_an_rp_restart_replays_every_retained_event() {
+        let bus = bus();
+        bus.emit("tick", json!({ "n": 1 }));
+        bus.emit("tick", json!({ "n": 2 }));
+
+        // Cursor 42 was handed out by an earlier rp; this one emitted 1 and 2.
+        let sub = bus.subscribe_with_history(Some(42));
+        let seqs: Vec<u64> = sub.replay.iter().map(|e| e.event_seq).collect();
+        assert_eq!(seqs, vec![1, 2]);
+        assert_eq!(sub.latest_seq, 2);
+    }
+
+    #[test]
+    fn a_cursor_is_stale_only_above_the_latest_seq() {
+        assert!(!is_stale_cursor(0, 0));
+        assert!(!is_stale_cursor(9, 9));
+        assert!(is_stale_cursor(10, 9));
+        assert!(is_stale_cursor(1, 0));
     }
 
     #[test]

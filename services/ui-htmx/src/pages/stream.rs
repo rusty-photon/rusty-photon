@@ -456,6 +456,12 @@ pub(crate) fn gap_divider(gap: &Value) -> Markup {
     let oldest_available = gap.get("oldest_available").and_then(Value::as_u64);
     let lagged = gap.get("lagged").and_then(Value::as_u64);
     let note = match (requested_after, oldest_available, lagged) {
+        // rp answers a cursor from before its restart with an
+        // `oldest_available` at or below the cursor; an eviction gap's is
+        // always above it.
+        (Some(after), Some(oldest), _) if oldest <= after => {
+            format!("events were missed — rp restarted after event {after}")
+        }
         (Some(after), Some(oldest), _) => {
             format!("events were missed — requested after {after}, oldest available {oldest}")
         }
@@ -1181,6 +1187,27 @@ mod tests {
         assert!(html.contains("feed-gap"), "{html}");
         assert!(html.contains("requested after 5"), "{html}");
         assert!(html.contains("oldest available 9"), "{html}");
+    }
+
+    #[test]
+    fn gap_divider_renders_the_restart_shape() {
+        let html = gap_divider(
+            &json!({"event": "stream_gap", "requested_after": 42, "oldest_available": 1}),
+        )
+        .into_string();
+        assert!(html.contains("feed-gap"), "{html}");
+        assert!(html.contains("rp restarted after event 42"), "{html}");
+        assert!(!html.contains("oldest available"), "{html}");
+    }
+
+    #[test]
+    fn gap_divider_renders_a_restart_into_an_rp_that_has_emitted_nothing() {
+        // Cursor 1 against an rp with no events: oldest_available is 1 too.
+        let html = gap_divider(
+            &json!({"event": "stream_gap", "requested_after": 1, "oldest_available": 1}),
+        )
+        .into_string();
+        assert!(html.contains("rp restarted after event 1"), "{html}");
     }
 
     #[test]

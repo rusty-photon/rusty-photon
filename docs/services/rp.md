@@ -1298,7 +1298,7 @@ event carries only `event_id`, `event_seq`, `event`, `timestamp` and
 | Field | Meaning |
 |-------|---------|
 | `event_id` | Per-emission UUID. |
-| `event_seq` | Monotonically increasing per-emission counter. Total order across all events; the SSE `id` (and `Last-Event-ID` replay key) for the [Real-Time Stream](#real-time-stream). |
+| `event_seq` | Monotonically increasing per-emission counter, from 1 on every start of rp. Total order across all events; the SSE `id` (and `Last-Event-ID` replay key) for the [Real-Time Stream](#real-time-stream). |
 | `operation_id` | Correlation key shared by an operation's `*_started` event and the event that ends it: `*_complete` or `*_failed`, or `*_settled` for a guide start or a dither. Omitted for point events (e.g. `filter_switch`, `safety_changed`). |
 | `event` | The event-type string, e.g. `"slew_started"`. |
 | `timestamp` | ISO-8601 emission time in whole seconds (`2026-05-19T20:14:33Z`). |
@@ -9354,6 +9354,17 @@ enough that its next expected event was evicted), the stream leads with a
 `data: {"event":"stream_gap","requested_after":<cursor>,"oldest_available":<seq>}`
 — so the consumer knows it lost history. Sentinel treats a `stream_gap` as a
 trigger to escalate any operation it was tracking when the gap occurred.
+
+**Restarts.** rp numbers its events from 1 on every start and keeps its
+history in memory, so a cursor above every `event_seq` rp has emitted was
+handed out by an rp from before a restart. Such a cursor is **stale**: the
+stream leads with the same `stream_gap` frame, its `oldest_available` the
+first `event_seq` the stream delivers (`1` while rp has emitted nothing),
+and replays every retained event, since each was emitted after the client
+lost its stream. The events the earlier rp emitted after the cursor are
+gone with it. A cursor from before a restart that the new rp's own events
+have already passed cannot be told from one of its own, and is replayed
+from as one.
 
 **Slow consumers.** A consumer that falls more than the broadcast buffer
 (256 events) behind the live tail is sent a final `stream_gap`

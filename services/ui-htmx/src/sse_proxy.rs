@@ -13,8 +13,9 @@
 //!   browser's cursor only advances past fully-delivered envelopes
 //!   (at-least-once on a torn delivery).
 //! - rp's `stream_gap` frames (no `id`) render as a feed divider, still no `id`.
-//! - rp's cursor frame (an `id` alone) is dropped: the browser's cursor
-//!   advances only with the feed frames' ids.
+//! - rp's cursor frame (an `id` alone) is forwarded as one, so the browser's
+//!   cursor follows rp's — after an rp restart too, whose ids start again
+//!   from 1.
 //! - On rp connect failure or stream loss the proxy pushes an
 //!   `event: operation` "rp unreachable" slot fragment and **ends the stream**;
 //!   the browser's `EventSource` auto-reconnects with its cursor.
@@ -177,11 +178,17 @@ fn fragment_data(markup: Markup) -> String {
 /// a `stream_error` are skipped (logged at `debug!`) — rp's stream is the
 /// source of truth and the proxy must not invent cards for noise.
 fn translate(frame: &SseFrame) -> Vec<Event> {
-    // rp's cursor frame carries no envelope. The browser's cursor advances
-    // only past an envelope it has fully received, and a page with no
-    // cursor subscribes from `0`, so the frame is not forwarded.
+    // rp's cursor frame carries no envelope and is forwarded as it came: an
+    // `id` alone, which the browser's EventSource records and dispatches
+    // nothing for. rp sends it after the replay, so every envelope before it
+    // has been forwarded in full. After an rp restart it replaces a cursor
+    // the new rp answers with a stream_gap on every reconnect.
     if frame.event.is_none() && frame.data.is_empty() {
-        return Vec::new();
+        return frame
+            .id
+            .as_deref()
+            .and_then(|id| id.trim().parse::<u64>().ok())
+            .map_or_else(Vec::new, |seq| vec![Event::default().id(seq.to_string())]);
     }
     // rp's synthetic stream_error frame (an envelope failed to serialize) may
     // carry no data at all — detect it by name and render the warn card.
@@ -714,11 +721,23 @@ mod tests {
         assert!(blocks[1].contains("rp unreachable"), "{collected}");
     }
 
-    /// rp's cursor frame (an `id` alone) is not forwarded: the browser's
-    /// cursor advances only with the feed frames' ids.
+    /// rp's cursor frame (an `id` alone) is forwarded as an `id` alone, so the
+    /// browser's cursor follows rp's.
     #[tokio::test]
-    async fn proxy_does_not_forward_rps_cursor_frame() {
+    async fn proxy_forwards_rps_cursor_frame_as_an_id_alone() {
         let (stub, _captured) = spawn_recording_stub("id: 7\n\n".to_string()).await;
+        let bff = spawn_bff(state_for(&stub)).await;
+        let collected = collect_stream(&bff, None).await;
+        let blocks = blocks(&collected);
+        assert_eq!(blocks.len(), 2, "{collected}");
+        assert_eq!(blocks[0].trim(), "id: 7", "{collected}");
+        assert!(blocks[1].contains("rp unreachable"), "{collected}");
+    }
+
+    /// A cursor frame whose `id` is not an `event_seq` is not forwarded.
+    #[tokio::test]
+    async fn proxy_drops_a_cursor_frame_with_a_non_numeric_id() {
+        let (stub, _captured) = spawn_recording_stub("id: seven\n\n".to_string()).await;
         let bff = spawn_bff(state_for(&stub)).await;
         let collected = collect_stream(&bff, None).await;
         let blocks = blocks(&collected);
