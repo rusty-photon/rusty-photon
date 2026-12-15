@@ -31,7 +31,7 @@ installed.
 | ppba-driver | 11112 | serial (dialout; deb adds plugdev) |
 | qhy-focuser | 11113 | serial (dialout; deb adds plugdev) |
 | sentinel | 11114 | dashboard: `/` |
-| rp | 11115 | orchestrator API |
+| rp | 11115 | orchestrator API; requires `tzdata`, the site's time zone rules |
 | sky-survey-camera | 11116 | config-gated (see below) |
 | star-adventurer-gti | 11117 | serial (dialout; deb adds plugdev) |
 | pa-falcon-rotator | 11118 | serial (dialout; deb adds plugdev) |

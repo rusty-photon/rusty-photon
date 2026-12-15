@@ -73,8 +73,10 @@ maintainer = "Igor von Nyssen <igor@vonnyssen.com>"
 extended-description = "Rusty Photon core service - equipment gateway, event bus, and safety enforcer."
 section = "science"
 priority = "optional"
-# $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst.
-depends = "$auto, adduser"
+# $auto = dpkg-shlibdeps (needs a Debian build host); adduser is used by postinst;
+# tzdata holds the site's time zone rules, which jiff reads from
+# /usr/share/zoneinfo for `night_date`.
+depends = "$auto, adduser, tzdata"
 assets = [
     ["target/release/rp", "usr/bin/rusty-photon-rp", "755"],
 ]
@@ -126,6 +128,11 @@ if [ "$1" -ge 1 ]; then
 fi
 """
 require-sh = true
+
+# Beside the automatic requires: tzdata holds the site's time zone rules,
+# which jiff reads from /usr/share/zoneinfo for `night_date`.
+[package.metadata.generate-rpm.requires]
+tzdata = "*"
 
 [dev-dependencies]
 # tls-auth: the shared PKI + credentials fixture backing the deep TLS + Basic
