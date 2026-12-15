@@ -866,8 +866,9 @@ per-token typed shapes and the compiled-anchored-regex requirement —
 lives in
 [`rp-targets.md` § File-naming template](../crates/rp-targets.md#file-naming-template-render--parse).
 Both patterns are parsed and validated at config-load time — an
-unknown token, or separators that could split a name more than one way,
-fails startup, not a session; `file_naming_pattern` additionally requires the quota tokens
+unknown token, two tokens with no literal between them, or separators
+that could split a name more than one way fails startup, not a session;
+`file_naming_pattern` additionally requires the quota tokens
 (`{target}`/`{filter}`/`{binning}`/`{exposure_duration}`), a stricter
 contract than `directory_pattern` (whose documented default,
 `"{target}/{night_date}/{frame_type}"`, has none of them). Each compiles
