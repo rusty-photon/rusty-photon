@@ -674,7 +674,7 @@ Progress: one tick per sweep, `total` the sweeps the procedure will run
 round, the filter and what the sweep measured, and marking the closing
 sweep as such.
 
-### `calibrate_temperature {train_id}`
+### `calibrate_temperature {train_id, since?}`
 
 Fits the train's temperature coefficient from what it has already
 measured: how far the focuser moves per degree, which is the term the
@@ -686,6 +686,20 @@ is a candidate when it confirmed, carries a position and carries a
 temperature reading; the coefficient is the slope of position against
 temperature, and `residual_steps` is the root mean square of the runs
 about the fitted line — the night-to-night scatter, in focuser steps.
+
+`since`, an RFC 3339 timestamp with its offset
+(`2026-11-30T00:00:00Z`), makes only the runs recorded at or after it
+candidates. It is the cut-off for a mechanical change to the train — a
+focuser re-seated, a spacer added, a camera re-mounted — that moved
+focus at the same temperature: a line through runs from both sides
+of the change reads its step as temperature and tilts with it. The
+runs before the cut-off stay
+in the record; the fit only leaves them out, and a run whose time
+does not read as a timestamp is left out with them, because nothing
+places it after the cut-off. Without `since` every run the record
+holds is judged, and no run's time is read. A `since` that does not
+parse as an RFC 3339 timestamp — a date alone, or a time without its
+offset, names no instant — is refused before anything is read.
 
 Filters are put on one scale first. A run's position counts as its
 measured position less its filter's offset, because two filters focus
@@ -712,10 +726,15 @@ Result: `train_id`, `coefficient_steps_per_c`, `runs` (how many the
 fit used), `span_c` (the temperature range they cover),
 `residual_steps`, `filters` (the names those runs were taken
 through), `offsets_used` (what the fit subtracted, empty when it
-needed nothing) and `unused` (`{why, runs}`, one entry per reason, for
-the recorded runs the fit left out). The write is the coefficient with
-its run count, span and offsets, onto the record as it stands at write
-time; nothing else in the record is touched.
+needed nothing), `since` (the cut-off in UTC, null without one) and
+`unused` (`{why, runs}`, one entry per reason, for the recorded runs
+the fit left out — `ran before 2026-11-30T00:00:00Z` and `recorded no
+readable time` among them when a cut-off was named). The write is the
+coefficient with its run count, span, offsets and cut-off, onto the
+record as it stands at write time; nothing else in the record is
+touched. A fit without `since` writes no cut-off, so the record says
+whether its coefficient was fitted over the whole record or from a
+date on.
 
 The coefficient stands on the offsets it was fitted with, so a later
 write that moves one of them drops it rather than leave a number
@@ -775,7 +794,8 @@ The model, judged against the live train: `model` (`fresh`, `stale:
 (`focuser_id`, `camera_id`, `filters`, `optics`,
 `temperature_sensor`), `reference_filter`,
 `offsets`, `temperature_coefficient` with `coefficient_runs`,
-`coefficient_span_c` and `coefficient_offsets`, `last_good` (one entry
+`coefficient_span_c`, `coefficient_offsets` and `coefficient_since`,
+`last_good` (one entry
 per filter), the run
 count as `runs_recorded`, and `last_run` — never the history. The
 last run comes without its samples: every field of a run except
@@ -986,6 +1006,8 @@ Tool errors (`isError: true`, one text block) name the cause:
 | The caller cancelled after the last sweep | `cancelled: the caller cancelled the procedure`, after the put-back, with nothing written |
 | The train changed mid-procedure | `train 'main' changed under the procedure: the camera was 'qhy600' and is 'asi2600'; what it measured are differences through the rig it started on, and no offset is written from them` |
 | `calibrate_temperature` with too few runs to fit | `a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 3: of the 12 recorded, 7 did not confirm and 2 carried no temperature reading` |
+| `calibrate_temperature` with too few runs since its cut-off | `a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 2: of the 186 recorded, 180 ran before 2026-12-14T00:00:00Z and 4 did not confirm` |
+| `calibrate_temperature` with a `since` that names no instant | `since '2026-11-30' is not an RFC 3339 timestamp such as 2026-11-30T00:00:00Z: …`, the parser's reason after the colon |
 | `calibrate_temperature` over too narrow a span | `a coefficient needs a temperature span of 3 °C (min_calibration_span_c) and the 6 runs of train 'main' span 1.4 °C` |
 | `calibrate_temperature` on runs no line fits — readings far enough apart that no probe reports them | `the 5 runs of train 'main' do not fit a line: their temperatures span no finite range`, or `… lie too far apart for the sums a line is fitted from` |
 | `calibrate_temperature` on a stale record | `train 'main' has a stale focus model: camera_id changed from qhy600 to asi2600; no run measured through the old rig fits this one` |
@@ -1226,7 +1248,7 @@ temperature term, `missing: ["temperature_coefficient"]` or
 `["temperature"]`. The offsets are
 whole steps; the temperature term is rounded to the nearest step. The
 coefficient is what `calibrate_temperature` fits over the record's
-confirmed runs.
+confirmed runs, or over those since the cut-off its call named.
 
 The move is one `move_focuser`, so the backlash rules apply and the
 sweep's samples and the predicted start are approached from the same
@@ -1573,8 +1595,10 @@ file written by a newer build.
   null); `offsets` (filter name → steps
   relative to the reference, the reference at 0);
   `temperature_coefficient` (steps per °C, or null) with
-  `coefficient_runs`, `coefficient_span_c` and `coefficient_offsets`
-  (the offsets the fit subtracted, empty when it needed none);
+  `coefficient_runs`, `coefficient_span_c`, `coefficient_offsets`
+  (the offsets the fit subtracted, empty when it needed none) and
+  `coefficient_since` (the cut-off the fit was given, RFC 3339 UTC, or
+  null when it was fitted over every run);
   `last_good`, a list of
   `{filter, position, temperature_c, hfr, at}` with one entry per
   filter (`filter` null on a filterless train), the most recent
@@ -1667,8 +1691,8 @@ file written by a newer build.
   offsets already stored when the reference is the one they were
   measured against, replacing them when it is not.
   `calibrate_temperature` writes the
-  coefficient with the run count, the temperature span and the
-  offsets it was fitted with, and touches nothing else. A write that
+  coefficient with the run count, the temperature span, the
+  offsets it was fitted with and its cut-off, and touches nothing else. A write that
   moves one of those offsets — by hand or at the end of an offsets
   procedure — drops the coefficient with them: the fit subtracted
   them to put its runs on one scale, so under new ones it describes a
@@ -1875,8 +1899,10 @@ how many sweeps did not confirm; and `calibrate_temperature` fits a
 seeded record's runs, writes the coefficient `get_focus_model` then reports,
 fits runs whose readings span exactly the threshold — in tenths of a
 degree, or as an EAF's `f32` widened — reporting that span as the
-readings show it, and refuses a history too short and one too narrow
-in temperature, naming each threshold.
+readings show it, fits only the runs since a `since` cut-off, counting
+the earlier ones and keeping the cut-off on the record, refuses a
+`since` that names no instant, and refuses a history too short and
+one too narrow in temperature, naming each threshold.
 
 `guide_training.feature` runs sweeps through the guide camera. Its
 camera is the simulator's camera, a roster camera of `rp`'s like any

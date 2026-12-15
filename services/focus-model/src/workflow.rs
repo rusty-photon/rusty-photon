@@ -408,6 +408,9 @@ pub struct ModelView {
     /// The offsets the coefficient was fitted with; a write that
     /// moves one of them drops the coefficient.
     pub coefficient_offsets: BTreeMap<String, i32>,
+    /// The cut-off the coefficient was fitted from; null when it was
+    /// fitted over every run.
+    pub coefficient_since: Option<String>,
     pub last_good: Vec<LastGood>,
     pub runs_recorded: usize,
     /// The most recent run without its samples: this tool answers with
@@ -2482,6 +2485,7 @@ fn model_view(train_id: &str, record: Option<&FocusRecord>, stale: Vec<String>) 
             coefficient_runs: None,
             coefficient_span_c: None,
             coefficient_offsets: BTreeMap::new(),
+            coefficient_since: None,
             last_good: Vec::new(),
             runs_recorded: 0,
             last_run: None,
@@ -2503,6 +2507,7 @@ fn model_view(train_id: &str, record: Option<&FocusRecord>, stale: Vec<String>) 
         coefficient_runs: record.coefficient_runs,
         coefficient_span_c: record.coefficient_span_c,
         coefficient_offsets: record.coefficient_offsets.clone(),
+        coefficient_since: record.coefficient_since.clone(),
         last_good: record.last_good.clone(),
         runs_recorded: record.runs.len(),
         last_run: record.runs.last().map(RunSummary::from),
@@ -3918,6 +3923,7 @@ mod tests {
             6,
             4.5,
             [("Luminance".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            None,
         );
         store.put(record).await.unwrap();
 
@@ -3959,7 +3965,7 @@ mod tests {
             Some(wheel_filters()),
         );
         record.set_offsets(Some("Luminance"), [("Ha".to_owned(), 46)].into());
-        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new(), None);
         record.set_last_good(LastGood {
             filter: None,
             position: 25_100,
