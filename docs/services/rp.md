@@ -7648,7 +7648,10 @@ rules: the system's zoneinfo on Unix, the copy of the IANA database
 embedded as `jiff-tzdb` on Windows. Startup logs an `info!`
 line, `site lat=… lon=… tz=…`, carrying lat/lon and the derived
 timezone, so a misconfigured location surfaces as a visibly-wrong
-timezone before it produces wrong twilight times.
+timezone before it produces wrong twilight times. When the host's time
+zone database has no zone by that name, startup also logs a `warn!`
+naming it and carries on: each frame's `{night_date}` then rolls at
+noon UTC rather than the site's local noon, until the database has it.
 
 Building `tzf-rs`'s finder over its default polygon dataset takes the
 process to ≈46 MiB peak RSS (release build, x86_64 Linux). That is a

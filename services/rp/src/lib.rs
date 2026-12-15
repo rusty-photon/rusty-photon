@@ -534,9 +534,23 @@ fn build_site(config: &Config) -> Result<Option<rp_ephemeris::Site>> {
                 rp_ephemeris::Site::new(site_cfg.latitude_degrees, site_cfg.longitude_degrees)
                     .map_err(|e| crate::error::RpError::Config(format!("site: {e}")))?;
             tracing::info!("{}", site);
+            if let Err(e) = site.time_zone() {
+                tracing::warn!("{}", zone_warning(site.iana_timezone(), &e));
+            }
             Ok(site)
         })
         .transpose()
+}
+
+/// The warning startup logs when this host's time zone database has no
+/// zone `zone`, the lookup failing with `error`: the night dates frames
+/// file under then roll at noon UTC, not at the site's local noon.
+fn zone_warning(zone: &str, error: &jiff::Error) -> String {
+    format!(
+        "the site's time zone {zone} is not in this host's time zone database ({error}); \
+         frames file under night dates that roll at noon UTC, not local noon, until \
+         the database (the tzdata package) has it"
+    )
 }
 
 /// Warn about the progress the scan cannot count: every target's, with no
@@ -995,6 +1009,16 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_zone_the_host_lacks_is_warned_of_naming_it_and_what_follows() {
+        let missing = jiff::tz::TimeZone::get("Nowhere/Atlantis").unwrap_err();
+        let warning = zone_warning("America/Chicago", &missing);
+        assert!(warning.contains("America/Chicago"), "{warning}");
+        assert!(warning.contains("Nowhere/Atlantis"), "{warning}");
+        assert!(warning.contains("noon UTC"), "{warning}");
+        assert!(warning.contains("tzdata"), "{warning}");
     }
 
     #[test]

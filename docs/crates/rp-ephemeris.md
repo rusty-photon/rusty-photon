@@ -66,10 +66,13 @@ timezone once via `tzf-rs`. The timezone is stored as a `&'static
 str` borrowed from a process-static finder. A site has no elevation:
 the transforms run at sea level, which
 [rp.md § Site Configuration](../services/rp.md#site-configuration)
-explains is enough. `Site::night_date(at)` names the observing night an
+explains is enough. `Site::time_zone()` looks the zone up in jiff's
+time zone database, an error when the host's database lacks it; `rp`
+calls it once at startup to warn. `Site::night_date(at)` names the observing night an
 instant belongs to — the night rolls at local noon, in the site's
 timezone under the DST rules of jiff's time zone database (the
-system's zoneinfo on Unix, the embedded `jiff-tzdb` on Windows)
+system's zoneinfo on Unix, the embedded `jiff-tzdb` on Windows), and in
+UTC when that database lacks the zone
 ([rp-targets.md § Progress derivation](rp-targets.md#progress-derivation-the-actuals)).
 
 ## `ErfarsEphemeris` Implementation
