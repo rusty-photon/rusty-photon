@@ -5451,12 +5451,13 @@ async fn test_golden_deep_sky_a_slew_that_succeeds_between_two_failed_ones_keeps
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_target_less_wait_between_two_failed_slews_leaves_them_in_a_row() {
+async fn test_golden_deep_sky_a_target_less_pass_between_two_failed_slews_starts_the_count_again() {
     let run = run_wait(
         WaitScript {
             planner: vec![
                 plan_less("M31"),
                 no_target("all_below_min_altitude"),
+                plan_less("M42"),
                 plan_less("M42"),
             ],
             slews: vec![slew_timed_out(), slew_timed_out()],
@@ -5467,8 +5468,9 @@ async fn test_golden_deep_sky_a_target_less_wait_between_two_failed_slews_leaves
     .await;
 
     assert_eq!(
-        failure(run.outcome).message,
-        "tool `slew` failed: timeout waiting for mount to settle"
+        run.outcome,
+        RunOutcome::Completed,
+        "the wait puts the count back"
     );
     assert_eq!(
         &run.names[2..],
@@ -5478,15 +5480,67 @@ async fn test_golden_deep_sky_a_target_less_wait_between_two_failed_slews_leaves
             "set_tracking",
             "slew",
             "abort_slew",
-            // No target: the run parks and waits. The mount has not
-            // slewed since its slew failed.
+            // No target: the run parks and waits.
             "get_next_target",
             "park",
+            // The first acquisition after the wait fails, and the pass
+            // after it acquires again.
             "get_next_target",
             "unpark",
             "set_tracking",
             "slew",
             "abort_slew",
+            "get_next_target",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_after_a_failed_acquisition_starts_the_count_again() {
+    // The run's slew failed before a safety pause: the acquisition
+    // after the resume is made under another sky.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["failed_acquisitions".to_owned()], json!(1.0))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_wait_in(
+        &dir,
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            slews: vec![slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({ "_recovery": { "reason": "safety_interruption" } }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
             "start_warmup",
         ],
         "{:?}",

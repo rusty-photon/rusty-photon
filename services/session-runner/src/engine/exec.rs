@@ -53,8 +53,6 @@ pub(super) enum Interrupt {
 
 type ExecResult = Result<(), Interrupt>;
 
-/// Resolves once the watch tells of an unsafe transition since it was
-/// last looked at; never, without a watch, or once its lease is gone.
 /// The tool client's call, built in this frame and returned boxed. The
 /// client's future — an MCP request through the run's lease, kilobytes in
 /// a debug build — then sits on the heap, and the frames of the
@@ -71,6 +69,8 @@ fn call_boxed<'f, T: ToolClient>(
     Box::pin(tools.call(tool, args))
 }
 
+/// Resolves once the watch tells of an unsafe transition since it was
+/// last looked at; never, without a watch, or once its lease is gone.
 async fn unsafe_notice(notices: Option<&mut tokio::sync::watch::Receiver<u64>>) {
     if let Some(notices) = notices {
         if notices.changed().await.is_ok() {
