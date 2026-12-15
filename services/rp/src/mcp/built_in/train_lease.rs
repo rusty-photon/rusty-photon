@@ -27,6 +27,7 @@ use super::super::{tool_error, tool_success};
 use crate::equipment::trains::TrainDeviceKind;
 use crate::equipment::SlotGuard;
 use crate::train_lease::{self, Lease, LeaseEnd, LeaseListing, LeasePlan, Terms, CAMERA};
+use jiff::Timestamp;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AcquireTrainLeaseParams {
@@ -198,8 +199,7 @@ impl McpHandler {
 
 /// One lease as `list_train_leases` shows it.
 fn listing_json(lease: &LeaseListing) -> serde_json::Value {
-    let rfc3339 =
-        |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let rfc3339 = |at: Timestamp| format!("{at:.0}");
     serde_json::json!({
         "handle": lease.handle,
         "trains": lease.trains,

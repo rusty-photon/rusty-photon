@@ -3,7 +3,7 @@
 //! for a client that does not consume the `safety_changed` SSE
 //! stream.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use rmcp::model::CallToolResult;
 use rmcp::{tool, tool_router};
 use tracing::debug;
@@ -19,8 +19,8 @@ const fn state_name(safe: bool) -> &'static str {
     }
 }
 
-fn stamp(at: &DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn stamp(at: &Timestamp) -> String {
+    format!("{at:.0}")
 }
 
 #[tool_router(router = tool_router_safety, vis = "pub")]

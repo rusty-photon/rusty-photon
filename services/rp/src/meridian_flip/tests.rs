@@ -4,6 +4,7 @@ use ascom_alpaca::api::telescope::{DriveRate, EquatorialCoordinateType, Telescop
 
 use super::*;
 use crate::mcp::inflight::CancelReason;
+use jiff::Timestamp;
 
 // -----------------------------------------------------------------------
 // The due rule, the method, the verdict
@@ -188,8 +189,8 @@ fn a_rate_too_small_for_a_deadline_falls_back() {
 // The state machine
 // -----------------------------------------------------------------------
 
-fn at(seconds: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp(1_800_000_000 + seconds, 0).unwrap()
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + seconds).unwrap()
 }
 
 fn core() -> Core {
@@ -756,7 +757,7 @@ fn acknowledged(mount: FlipMount, guider: Option<Arc<dyn rp_guider::GuiderClient
     let flip = MeridianFlip::new(&MeridianFlipConfig::default());
     {
         let mut core = flip.core();
-        core.observe(&Pass::Due(Side::West), 0, Utc::now());
+        core.observe(&Pass::Due(Side::West), 0, Timestamp::now());
         core.acknowledge().unwrap();
     }
     Rig {
@@ -775,7 +776,7 @@ async fn an_hour_angle_driver_is_flipped_by_a_slew() {
         &rig.flip,
         Side::West,
         "op-1",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -819,7 +820,7 @@ async fn a_flip_that_misses_a_read_after_the_move_still_completes() {
         &rig.flip,
         Side::West,
         "op-10",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -841,7 +842,7 @@ async fn a_flip_whose_reads_keep_failing_after_the_move_fails() {
         &rig.flip,
         Side::West,
         "op-11",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -867,7 +868,7 @@ async fn a_driver_that_keeps_its_side_is_flipped_through_side_of_pier() {
         &rig.flip,
         Side::West,
         "op-2",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -888,7 +889,7 @@ async fn a_driver_that_cannot_predict_is_flipped_by_a_slew() {
         &rig.flip,
         Side::West,
         "op-3",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -907,7 +908,7 @@ async fn a_driver_with_no_way_to_flip_fails_the_flip_without_moving() {
         &rig.flip,
         Side::West,
         "op-4",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -936,7 +937,7 @@ async fn a_driver_whose_prediction_disagrees_with_its_side_fails_the_flip() {
         &rig.flip,
         Side::West,
         "op-5",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;
@@ -966,7 +967,15 @@ async fn a_flip_cancelled_for_safety_aborts_the_move_and_fails() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         canceller.cancel(CancelReason::Safety);
     });
-    run_flip(&rig.ctx, &rig.flip, Side::West, "op-6", Utc::now(), &cancel).await;
+    run_flip(
+        &rig.ctx,
+        &rig.flip,
+        Side::West,
+        "op-6",
+        Timestamp::now(),
+        &cancel,
+    )
+    .await;
 
     assert_eq!(rig.mount.aborts.load(Ordering::SeqCst), 1);
     assert_eq!(rig.flip.state(), FlipState::Failed);
@@ -991,7 +1000,15 @@ async fn a_flip_cancelled_while_it_stops_guiding_never_moves_the_mount() {
         FlipMount::west_at(Driver::HourAngle, 0.05),
         Some(Arc::new(guider)),
     );
-    run_flip(&rig.ctx, &rig.flip, Side::West, "op-8", Utc::now(), &cancel).await;
+    run_flip(
+        &rig.ctx,
+        &rig.flip,
+        Side::West,
+        "op-8",
+        Timestamp::now(),
+        &cancel,
+    )
+    .await;
 
     assert_eq!(rig.mount.slews.load(Ordering::SeqCst), 0);
     assert_eq!(rig.mount.side_sets.load(Ordering::SeqCst), 0);
@@ -1018,7 +1035,7 @@ async fn the_flip_stops_guiding_before_it_moves_the_mount() {
         &rig.flip,
         Side::West,
         "op-7",
-        Utc::now(),
+        Timestamp::now(),
         &Cancel::never(),
     )
     .await;

@@ -32,6 +32,7 @@ use super::super::handler::McpHandler;
 use super::super::inflight::Cancel;
 use super::super::{resolve_device, tool_error, tool_success};
 use crate::events::EventEnvelope;
+use jiff::Timestamp;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(extend("oneOf" = [{"required": ["calibrator_id"]}, {"required": ["train_id"]}]))]
@@ -457,7 +458,7 @@ impl McpHandler {
         motion: impl Future<Output = Result<(), String>> + Send,
     ) -> CallToolResult {
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         self.event_bus.emit_operation(EventEnvelope::started(
             tool,
             &operation_id,

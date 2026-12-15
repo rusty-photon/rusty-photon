@@ -7643,8 +7643,9 @@ load with a named field.
 
 The IANA timezone (`America/Los_Angeles`, `Europe/Madrid`,
 `America/Santiago`, …) is derived once at startup from `(lat, lon)`
-via the `tzf-rs` crate. The copy of the IANA database built into the
-`chrono-tz` crate then supplies DST rules. Startup logs an `info!`
+via the `tzf-rs` crate. jiff's time zone database then supplies DST
+rules: the system's zoneinfo on Unix, the copy of the IANA database
+embedded as `jiff-tzdb` on Windows. Startup logs an `info!`
 line, `site lat=… lon=… tz=…`, carrying lat/lon and the derived
 timezone, so a misconfigured location surfaces as a visibly-wrong
 timezone before it produces wrong twilight times.

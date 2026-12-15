@@ -14,7 +14,7 @@
 //! one longer than a card) drops only that card — no header problem fails a capture. `DOC_ID` is not built here: [`super::fits`] stamps
 //! it on every write.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use rp_fits::writer::{real_as_written, Keyword, KeywordValue};
 use rp_vocabulary::{fold_to_ascii, FrameType};
 use tracing::debug;
@@ -32,8 +32,8 @@ const FITS_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3f";
 /// `exposure_started_at`: RFC 3339 at millisecond precision, the same
 /// precision `DATE-OBS` carries.
 #[must_use]
-pub fn document_timestamp(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, false)
+pub fn document_timestamp(at: Timestamp) -> String {
+    format!("{:.3}", at.display_with_offset(jiff::tz::Offset::UTC))
 }
 
 /// The standard keyword cards for one frame, in header order.
@@ -431,12 +431,8 @@ const fn pier_side_name(side: PierSide) -> &'static str {
 /// `exposure_started_at` (RFC 3339) in `DATE-OBS`'s FITS form. `None`
 /// for a value that does not parse — the card is then left out.
 fn fits_timestamp(rfc3339: &str) -> Option<String> {
-    match DateTime::parse_from_rfc3339(rfc3339) {
-        Ok(at) => Some(
-            at.with_timezone(&Utc)
-                .format(FITS_TIMESTAMP_FORMAT)
-                .to_string(),
-        ),
+    match rfc3339.parse::<Timestamp>() {
+        Ok(at) => Some(at.strftime(FITS_TIMESTAMP_FORMAT).to_string()),
         Err(e) => {
             debug!(value = rfc3339, error = %e, "exposure_started_at is not RFC 3339; omitting DATE-OBS");
             None
@@ -1252,9 +1248,7 @@ mod tests {
 
     #[test]
     fn document_timestamp_round_trips_through_date_obs_at_millisecond_precision() {
-        let at = DateTime::parse_from_rfc3339("2026-03-02T01:15:00.412987654Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let at: Timestamp = "2026-03-02T01:15:00.412987654Z".parse().unwrap();
         let stored = document_timestamp(at);
         assert_eq!(stored, "2026-03-02T01:15:00.412+00:00");
         assert_eq!(

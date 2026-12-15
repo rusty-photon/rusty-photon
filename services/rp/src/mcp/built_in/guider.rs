@@ -44,6 +44,7 @@ use super::super::handler::McpHandler;
 use super::super::inflight::Cancel;
 use super::super::{tool_error, tool_success};
 use crate::events::EventEnvelope;
+use jiff::Timestamp;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartGuidingParams {
@@ -294,7 +295,7 @@ impl McpHandler {
         };
 
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         let (amount_px, amount_arcsec) = match amount {
             rp_guider::DitherAmount::Px(px) => (Some(px), None),
             rp_guider::DitherAmount::Arcsec(arcsec) => (None, Some(arcsec)),
@@ -496,7 +497,7 @@ impl McpHandler {
         checked.map_err(|e| format!("{what}: {e}"))?;
 
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Utc::now();
+        let started_at = Timestamp::now();
         let settle = request.settle.as_ref();
         let started_payload = serde_json::json!({
             "recalibrate": request.recalibrate,

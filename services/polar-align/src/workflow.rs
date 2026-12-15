@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use tokio::sync::{Notify, RwLock};
 use tracing::{debug, info, warn};
@@ -57,7 +57,7 @@ pub struct MeasurementStatus {
     /// the alternate method had nothing to work with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_check_arcsec: Option<f64>,
-    pub measured_at: DateTime<Utc>,
+    pub measured_at: Timestamp,
 }
 
 /// A detected star paired with the pixel it will occupy once the
@@ -74,7 +74,7 @@ pub struct StarTarget {
 /// The adjustment block of `/status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct AdjustmentStatus {
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     pub image_path: String,
     pub in_frame: bool,
     pub stars: Vec<StarTarget>,
@@ -179,7 +179,7 @@ fn measurement_status(
     axis_azimuth_deg: f64,
     axis_altitude_deg: f64,
     errors: &AlignmentErrors,
-    measured_at: DateTime<Utc>,
+    measured_at: Timestamp,
 ) -> MeasurementStatus {
     MeasurementStatus {
         axis_azimuth_deg,
@@ -401,7 +401,7 @@ async fn run_inner(
                 }
                 let mut status = shared.status.write().await;
                 let adjustment = status.adjustment.get_or_insert_with(|| AdjustmentStatus {
-                    updated_at: Utc::now(),
+                    updated_at: Timestamp::now(),
                     image_path: String::new(),
                     in_frame: false,
                     stars: Vec::new(),
@@ -409,7 +409,7 @@ async fn run_inner(
                     consecutive_solve_failures: 0,
                     iterations: 0,
                 });
-                adjustment.updated_at = Utc::now();
+                adjustment.updated_at = Timestamp::now();
                 adjustment.last_solve = "failed".to_string();
                 adjustment.consecutive_solve_failures = consecutive_failures;
                 adjustment.iterations = iterations;
@@ -492,7 +492,7 @@ async fn plan_measurement(
     config: &PolarAlignConfig,
     eph: &EphemerisCtx,
 ) -> Result<MeasurementPlan> {
-    let planned_at = Utc::now();
+    let planned_at = Timestamp::now();
     let plan = match config.measurement.mode {
         MeasurementMode::NearPole => {
             // Equal-declination points on one side of the meridian,
@@ -688,7 +688,7 @@ async fn publish_measured_axis(
     axis: Vec3,
     cross_check_arcsec: Option<f64>,
 ) -> Result<MeasurementStatus> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let observed = eph.observed_of(axis, now)?;
     let pole = eph.pole_target_alt_az();
     let errors = alignment_errors(
@@ -833,7 +833,7 @@ fn current_position_targets(
 /// the mount moves at all.
 fn require_targets_above_horizon(
     eph: &EphemerisCtx,
-    at: DateTime<Utc>,
+    at: Timestamp,
     targets: &[(f64, f64)],
 ) -> Result<()> {
     for (point, &(ra_deg, dec_deg)) in (1u8..).zip(targets) {
@@ -889,7 +889,7 @@ async fn adjustment_iteration(
     }
     *attitude_prev = Some(attitude_now);
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let observed = eph.observed_of(*axis, now)?;
     let pole = eph.pole_target_alt_az();
     let errors = alignment_errors(
@@ -1019,7 +1019,7 @@ mod tests {
             altitude_error_deg: -0.2,
             total_error_deg: 0.4,
         };
-        let status = measurement_status(0.5, 48.2, &errors, Utc::now());
+        let status = measurement_status(0.5, 48.2, &errors, Timestamp::now());
         assert!((status.azimuth_error_arcmin - 21.0).abs() < 1e-9);
         assert!((status.altitude_error_arcmin + 12.0).abs() < 1e-9);
         assert!((status.total_error_arcmin - 24.0).abs() < 1e-9);
@@ -1136,7 +1136,7 @@ mod tests {
     #[test]
     fn test_targets_above_horizon_rejects_a_sunken_point() {
         let eph = test_eph();
-        let at = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 8, 1, 8, 0, 0).unwrap();
+        let at = "2026-08-01T08:00:00Z".parse::<jiff::Timestamp>().unwrap();
         // Dec −80 never rises above ~−38° at latitude 48.
         let err =
             require_targets_above_horizon(&eph, at, &[(10.0, 85.0), (100.0, -80.0)]).unwrap_err();
@@ -1147,7 +1147,7 @@ mod tests {
     #[test]
     fn test_targets_above_horizon_accepts_a_circumpolar_sweep() {
         let eph = test_eph();
-        let at = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 8, 1, 8, 0, 0).unwrap();
+        let at = "2026-08-01T08:00:00Z".parse::<jiff::Timestamp>().unwrap();
         // Dec 60 at latitude 48 never dips below ~18°.
         let targets = current_position_targets(100.0, 60.0, 30.0, 15.0);
         require_targets_above_horizon(&eph, at, &targets).unwrap();

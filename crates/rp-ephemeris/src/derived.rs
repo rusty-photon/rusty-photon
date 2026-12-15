@@ -1,7 +1,9 @@
 //! Operations not in ERFA's surface — small root-finders over the
 //! ERFA-supplied positions in `erfars_impl`.
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use jiff::civil::{Date, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::erfars_impl::{alt_az_at, lst_hours, time_jds};
 use crate::site::Site;
@@ -10,18 +12,13 @@ use crate::types::{IcrsCoord, RiseSet, SideOfPier, SolarHours, TwilightKind, Twi
 /// 1 sidereal hour in solar hours.
 const SIDEREAL_TO_SOLAR: f64 = 0.997_269_566_3;
 
-/// Bisect a function over a `DateTime<Utc>` interval looking for a
+/// Bisect a function over a `Timestamp` interval looking for a
 /// sign change of `f`. Returns `None` if the function does not change
 /// sign on the bracket; an exact zero at an endpoint is a root and
 /// returns that endpoint. Tolerance is in whole seconds.
-fn bisect_dt<F>(
-    mut f: F,
-    lo: DateTime<Utc>,
-    hi: DateTime<Utc>,
-    tol_secs: i64,
-) -> Option<DateTime<Utc>>
+fn bisect_dt<F>(mut f: F, lo: Timestamp, hi: Timestamp, tol_secs: i64) -> Option<Timestamp>
 where
-    F: FnMut(DateTime<Utc>) -> f64,
+    F: FnMut(Timestamp) -> f64,
 {
     let flo = f(lo);
     let fhi = f(hi);
@@ -46,11 +43,11 @@ where
     // Halving in whole milliseconds (i64 division by a literal) is
     // total, and sub-millisecond precision is irrelevant against the
     // whole-second tolerance.
-    let midpoint = |lo: DateTime<Utc>, hi: DateTime<Utc>| {
-        let half = Duration::milliseconds(hi.signed_duration_since(lo).num_milliseconds() / 2);
-        lo.checked_add_signed(half)
+    let midpoint = |lo: Timestamp, hi: Timestamp| {
+        let half = i64::try_from(hi.duration_since(lo).as_millis() / 2).ok()?;
+        lo.checked_add(SignedDuration::from_millis(half)).ok()
     };
-    while hi.signed_duration_since(lo).num_seconds() > tol_secs {
+    while hi.duration_since(lo).as_secs() > tol_secs {
         let mid = midpoint(lo, hi)?;
         let fmid = f(mid);
         if fmid.is_nan() {
@@ -72,8 +69,10 @@ where
 /// UT of upper transit on the given UTC date. Closed-form via LST,
 /// refined by one Newton step against the actual computed LST at the
 /// candidate time.
-pub fn transit(site: &Site, target: IcrsCoord, date: NaiveDate) -> Option<DateTime<Utc>> {
-    let start = date.and_time(NaiveTime::MIN).and_utc();
+pub fn transit(site: &Site, target: IcrsCoord, date: Date) -> Option<Timestamp> {
+    let start = Offset::UTC
+        .to_timestamp(date.to_datetime(Time::midnight()))
+        .ok()?;
     let lst0 = lst_hours(site, &time_jds(start));
     // NaN propagates through `rem_euclid` but `as i64` saturates NaN
     // to 0, which would silently collapse the computation to "start".
@@ -84,7 +83,9 @@ pub fn transit(site: &Site, target: IcrsCoord, date: NaiveDate) -> Option<DateTi
     }
     let delta_sidereal = (target.ra_hours - lst0).rem_euclid(24.0);
     let delta_solar = delta_sidereal * SIDEREAL_TO_SOLAR;
-    let candidate = start.checked_add_signed(SolarHours(delta_solar).into())?;
+    let candidate = start
+        .checked_add(SignedDuration::from(SolarHours(delta_solar)))
+        .ok()?;
 
     // One Newton iteration: re-evaluate LST at the candidate, take
     // the residual mod 24 (signed: residual > 12h means we overshot).
@@ -96,7 +97,11 @@ pub fn transit(site: &Site, target: IcrsCoord, date: NaiveDate) -> Option<DateTi
     if residual > 12.0 {
         residual -= 24.0;
     }
-    candidate.checked_add_signed(SolarHours(residual * SIDEREAL_TO_SOLAR).into())
+    candidate
+        .checked_add(SignedDuration::from(SolarHours(
+            residual * SIDEREAL_TO_SOLAR,
+        )))
+        .ok()
 }
 
 /// Rise/set times above `min_alt_deg`.
@@ -104,16 +109,16 @@ pub fn rise_set(
     _eph: &impl crate::Ephemeris, // unused: altitude comes from `alt_az_at`
     site: &Site,
     target: IcrsCoord,
-    date: NaiveDate,
+    date: Date,
     min_alt_deg: f64,
 ) -> Option<RiseSet> {
     let transit_t = transit(site, target, date)?;
     // Antitransit is 12 sidereal hours away; use 11h57.97m solar.
-    let half_sidereal_day_solar: Duration = SolarHours(12.0 * SIDEREAL_TO_SOLAR).into();
-    let antitransit_before = transit_t.checked_sub_signed(half_sidereal_day_solar)?;
-    let antitransit_after = transit_t.checked_add_signed(half_sidereal_day_solar)?;
+    let half_sidereal_day_solar: SignedDuration = SolarHours(12.0 * SIDEREAL_TO_SOLAR).into();
+    let antitransit_before = transit_t.checked_sub(half_sidereal_day_solar).ok()?;
+    let antitransit_after = transit_t.checked_add(half_sidereal_day_solar).ok()?;
 
-    let alt_minus_thresh = |t: DateTime<Utc>| -> f64 {
+    let alt_minus_thresh = |t: Timestamp| -> f64 {
         alt_az_at(site, target, &time_jds(t))
             .map_or(f64::NAN, |aa| aa.altitude_degrees - min_alt_deg)
     };
@@ -148,9 +153,9 @@ pub fn rise_set(
 pub fn meridian_flip(
     site: &Site,
     target: IcrsCoord,
-    time: DateTime<Utc>,
+    time: Timestamp,
     pier_side: SideOfPier,
-) -> Option<Duration> {
+) -> Option<SignedDuration> {
     let lst = lst_hours(site, &time_jds(time));
     if !lst.is_finite() {
         return None;
@@ -192,41 +197,43 @@ fn sidereal_hours_to_flip(ha: f64, side: SideOfPier) -> f64 {
 pub fn twilight(
     eph: &impl crate::Ephemeris,
     site: &Site,
-    date: NaiveDate,
+    date: Date,
     kind: TwilightKind,
 ) -> TwilightWindow {
     let threshold = kind.sun_altitude_threshold_degrees();
     // Approximate local solar noon: noon UTC shifted by 4 minutes per
     // degree of longitude, spelled `longitude / 15` solar hours.
     // longitude_degrees is positive east, so local solar noon is
-    // *earlier* in UTC for eastern longitudes. Built via
-    // `NaiveDate::and_time(NaiveTime::MIN)` (infallible) + a 12-hour
-    // Duration so there's no `from_hms_opt` Option-unwrap to dodge for
-    // the panic-deny lint. The checked adds can only fail at chrono's
-    // extreme date boundary, where "no twilight computable" is the
-    // honest answer — the window's existing empty shape.
+    // *earlier* in UTC for eastern longitudes. Built from the date's
+    // UTC midnight + a 12-hour `SignedDuration`. The conversions and
+    // checked adds can only fail at jiff's extreme date boundary, where
+    // "no twilight computable" is the honest answer — the window's
+    // existing empty shape.
     let empty = TwilightWindow {
         begin_utc: None,
         end_utc: None,
     };
-    let Some(solar_noon) = date
-        .and_time(NaiveTime::MIN)
-        .and_utc()
-        .checked_add_signed(Duration::hours(12))
-        .and_then(|noon| noon.checked_sub_signed(SolarHours(site.longitude_degrees / 15.0).into()))
+    let Ok(solar_noon) = Offset::UTC
+        .to_timestamp(date.to_datetime(Time::midnight()))
+        .and_then(|midnight| midnight.checked_add(SignedDuration::from_hours(12)))
+        .and_then(|noon| {
+            noon.checked_sub(SignedDuration::from(SolarHours(
+                site.longitude_degrees / 15.0,
+            )))
+        })
     else {
         return empty;
     };
-    let (Some(midnight), Some(next_noon)) = (
-        solar_noon.checked_add_signed(Duration::hours(12)),
-        solar_noon.checked_add_signed(Duration::hours(24)),
+    let (Ok(midnight), Ok(next_noon)) = (
+        solar_noon.checked_add(SignedDuration::from_hours(12)),
+        solar_noon.checked_add(SignedDuration::from_hours(24)),
     ) else {
         return empty;
     };
 
     // Sun altitude relative to threshold, as a sign-changing function
     // of time, read through the trait's `sun_position`.
-    let f = |t: DateTime<Utc>| eph.sun_position(site, t).alt_az.altitude_degrees - threshold;
+    let f = |t: Timestamp| eph.sun_position(site, t).alt_az.altitude_degrees - threshold;
 
     let begin_utc = bisect_dt(f, solar_noon, midnight, 1);
     let end_utc = bisect_dt(f, midnight, next_noon, 1);
@@ -238,8 +245,8 @@ pub fn twilight(
 mod tests {
     use super::*;
     use crate::erfars_impl::ErfarsEphemeris;
+    use crate::test_time::utc;
     use crate::Ephemeris;
-    use chrono::{NaiveDateTime, TimeZone};
 
     fn site_seattle() -> Site {
         Site::new(47.6062, -122.3321).unwrap()
@@ -247,19 +254,19 @@ mod tests {
 
     #[test]
     fn bisect_returns_lo_when_the_root_is_exactly_at_lo() {
-        let lo = Utc.with_ymd_and_hms(2026, 5, 3, 0, 0, 0).unwrap();
-        let hi = lo + Duration::hours(12);
+        let lo = utc(2026, 5, 3, 0, 0, 0);
+        let hi = lo + SignedDuration::from_hours(12);
         // Exact zero at `lo`, strictly positive inside the bracket:
         // the only root is the endpoint itself.
-        let f = |t: DateTime<Utc>| if t == lo { 0.0 } else { 1.0 };
+        let f = |t: Timestamp| if t == lo { 0.0 } else { 1.0 };
         assert_eq!(bisect_dt(f, lo, hi, 1), Some(lo));
     }
 
     #[test]
     fn bisect_returns_hi_when_the_root_is_exactly_at_hi() {
-        let lo = Utc.with_ymd_and_hms(2026, 5, 3, 0, 0, 0).unwrap();
-        let hi = lo + Duration::hours(12);
-        let f = |t: DateTime<Utc>| if t == hi { 0.0 } else { -1.0 };
+        let lo = utc(2026, 5, 3, 0, 0, 0);
+        let hi = lo + SignedDuration::from_hours(12);
+        let f = |t: Timestamp| if t == hi { 0.0 } else { -1.0 };
         assert_eq!(bisect_dt(f, lo, hi, 1), Some(hi));
     }
 
@@ -270,7 +277,7 @@ mod tests {
             ra_hours: 2.530_194_4,
             dec_degrees: 89.264_111_1,
         };
-        let date = NaiveDate::from_ymd_opt(2026, 5, 3).unwrap();
+        let date = jiff::civil::date(2026, 5, 3);
         // Polaris never sets at Seattle (lat ~47.6°), so above
         // min_alt_deg = 10° is always-up.
         assert!(rise_set(&eph, &site_seattle(), polaris, date, 10.0).is_none());
@@ -285,7 +292,7 @@ mod tests {
             ra_hours: 12.0,
             dec_degrees: -85.0,
         };
-        let date = NaiveDate::from_ymd_opt(2026, 5, 3).unwrap();
+        let date = jiff::civil::date(2026, 5, 3);
         assert!(rise_set(&eph, &site_seattle(), target, date, 10.0).is_none());
     }
 
@@ -296,13 +303,13 @@ mod tests {
             ra_hours: 0.7122,
             dec_degrees: 41.2689,
         };
-        let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let date = jiff::civil::date(2026, 11, 1);
         let rs = rise_set(&eph, &site_seattle(), m31, date, 30.0)
             .expect("M31 should rise above 30° at Seattle in autumn");
         assert!(rs.set_utc > rs.rise_utc, "set must follow rise");
         let span = rs.set_utc - rs.rise_utc;
-        assert!(span > Duration::hours(1));
-        assert!(span < Duration::hours(24));
+        assert!(span > SignedDuration::from_hours(1));
+        assert!(span < SignedDuration::from_hours(24));
     }
 
     #[test]
@@ -311,12 +318,13 @@ mod tests {
             ra_hours: 0.7122,
             dec_degrees: 41.2689,
         };
-        let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let date = jiff::civil::date(2026, 11, 1);
         let t = transit(&site_seattle(), m31, date).unwrap();
-        let window_start =
-            NaiveDateTime::new(date, NaiveTime::from_hms_opt(0, 0, 0).unwrap()).and_utc();
+        let window_start = Offset::UTC
+            .to_timestamp(date.to_datetime(Time::midnight()))
+            .unwrap();
         assert!(t >= window_start);
-        assert!(t < window_start + Duration::hours(24));
+        assert!(t < window_start + SignedDuration::from_hours(24));
     }
 
     #[test]
@@ -326,7 +334,7 @@ mod tests {
         // a full sidereal day.
         let eph = ErfarsEphemeris::new();
         let site = site_seattle();
-        let t = Utc.with_ymd_and_hms(2026, 5, 3, 12, 0, 0).unwrap();
+        let t = utc(2026, 5, 3, 12, 0, 0);
         let lst = eph.sidereal_time(&site, t).lst_hours;
         let target = IcrsCoord {
             ra_hours: lst,
@@ -334,12 +342,12 @@ mod tests {
         };
         let d = meridian_flip(&site, target, t, SideOfPier::Unknown).unwrap();
         // Allow ~1 minute slack for the f64 roundtrip through
-        // chrono::Duration::milliseconds; should be far below a full
+        // whole milliseconds; should be far below a full
         // sidereal day.
         assert!(
-            d.num_seconds().abs() < 60,
+            d.as_secs().abs() < 60,
             "expected ~0s at HA=0, got {}s",
-            d.num_seconds()
+            d.as_secs()
         );
     }
 
@@ -350,10 +358,10 @@ mod tests {
             ra_hours: 0.7122,
             dec_degrees: 41.2689,
         };
-        let t = Utc.with_ymd_and_hms(2026, 5, 3, 12, 0, 0).unwrap();
+        let t = utc(2026, 5, 3, 12, 0, 0);
         let d = meridian_flip(&site_seattle(), m31, t, SideOfPier::Unknown).unwrap();
-        assert!(d > Duration::zero());
-        assert!(d <= Duration::hours(24));
+        assert!(d > SignedDuration::ZERO);
+        assert!(d <= SignedDuration::from_hours(24));
         // sanity: trait dispatch matches direct call, side included
         for side in [SideOfPier::Unknown, SideOfPier::East, SideOfPier::West] {
             let via_trait = eph.meridian_flip(&site_seattle(), m31, t, side).unwrap();
@@ -397,7 +405,7 @@ mod tests {
     fn meridian_flip_on_pier_west_past_the_meridian_is_zero() {
         let eph = ErfarsEphemeris::new();
         let site = site_seattle();
-        let t = Utc.with_ymd_and_hms(2026, 5, 3, 12, 0, 0).unwrap();
+        let t = utc(2026, 5, 3, 12, 0, 0);
         let lst = eph.sidereal_time(&site, t).lst_hours;
         // Ten minutes past the meridian.
         let target = IcrsCoord {
@@ -405,15 +413,15 @@ mod tests {
             dec_degrees: 30.0,
         };
         let d = meridian_flip(&site, target, t, SideOfPier::West).unwrap();
-        assert_eq!(d, Duration::zero());
+        assert_eq!(d, SignedDuration::ZERO);
         let unknown = meridian_flip(&site, target, t, SideOfPier::Unknown).unwrap();
-        assert!(unknown > Duration::hours(23));
+        assert!(unknown > SignedDuration::from_hours(23));
     }
 
     #[test]
     fn astronomical_twilight_at_seattle_in_summer_has_both_bounds() {
         let eph = ErfarsEphemeris::new();
-        let date = NaiveDate::from_ymd_opt(2026, 6, 21).unwrap();
+        let date = jiff::civil::date(2026, 6, 21);
         let w = twilight(&eph, &site_seattle(), date, TwilightKind::Astronomical);
         // At Seattle's latitude (47.6°) astronomical twilight does not
         // technically end on the longest summer day — sun stays above
@@ -429,7 +437,7 @@ mod tests {
     #[test]
     fn civil_twilight_at_seattle_in_winter_brackets_evening() {
         let eph = ErfarsEphemeris::new();
-        let date = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let date = jiff::civil::date(2026, 12, 21);
         let w = twilight(&eph, &site_seattle(), date, TwilightKind::Civil);
         let begin = w
             .begin_utc
@@ -437,7 +445,7 @@ mod tests {
         let end = w.end_utc.expect("civil twilight end must exist in winter");
         assert!(end > begin);
         // The night should be at least 8 hours in late December at 47.6N
-        assert!(end - begin > Duration::hours(8));
+        assert!(end - begin > SignedDuration::from_hours(8));
     }
 
     #[test]
@@ -445,7 +453,7 @@ mod tests {
         // After bisection completes, the sun's altitude at the begin
         // time should be very close to -6° (civil threshold).
         let eph = ErfarsEphemeris::new();
-        let date = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let date = jiff::civil::date(2026, 12, 21);
         let w = twilight(&eph, &site_seattle(), date, TwilightKind::Civil);
         let begin = w.begin_utc.unwrap();
         let sun = eph.sun_position(&site_seattle(), begin);

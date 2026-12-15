@@ -46,6 +46,7 @@ pub mod meridian_flip;
 pub mod motion_gate;
 pub mod persistence;
 pub mod planner;
+pub mod rfc3339;
 pub mod routes;
 pub mod safety;
 pub mod setup;
@@ -54,6 +55,8 @@ pub mod temperature_watch;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod test_guider;
+#[cfg(test)]
+mod test_time;
 pub mod train_lease;
 
 use std::future::Future;

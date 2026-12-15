@@ -180,7 +180,7 @@ impl Inner {
     fn record_stop(&mut self, reason: &str) {
         self.last_stop = Some(json!({
             "reason": reason,
-            "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "at": format!("{:.0}", jiff::Timestamp::now()),
             "message": format!("the run stopped: {reason}"),
         }));
     }

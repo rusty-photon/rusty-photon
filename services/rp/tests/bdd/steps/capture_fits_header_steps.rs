@@ -16,6 +16,7 @@ use crate::steps::tool_steps::{
     add_camera, add_filter_wheel, ensure_mcp_client, ensure_omnisim, start_rp,
 };
 use crate::world::RpWorld;
+use jiff::Timestamp;
 
 /// The FITS form `DATE-OBS` is written in (rp.md § FITS header).
 const FITS_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3f";
@@ -121,15 +122,14 @@ const fn last_document(world: &RpWorld) -> &Value {
         .expect("no document fetched — add an 'I fetch the document ...' step first")
 }
 
-fn document_timestamp(world: &RpWorld, field: &str) -> chrono::DateTime<chrono::Utc> {
+fn document_timestamp(world: &RpWorld, field: &str) -> Timestamp {
     let doc = last_document(world);
     let raw = doc
         .get(field)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("document field '{field}' missing or not a string: {doc}"));
-    chrono::DateTime::parse_from_rfc3339(raw)
+    raw.parse()
         .unwrap_or_else(|e| panic!("document field '{field}' = {raw:?} is not RFC 3339: {e}"))
-        .with_timezone(&chrono::Utc)
 }
 
 /// Smallest angle between two right ascensions, in degrees — the pair
@@ -234,7 +234,7 @@ fn header_is_fits_timestamp(world: &mut RpWorld, key: String, form: String) {
         form.len(),
         "{key} = {value:?} is not of the form {form}"
     );
-    chrono::NaiveDateTime::parse_from_str(&value, FITS_TIMESTAMP_FORMAT)
+    jiff::civil::DateTime::strptime(FITS_TIMESTAMP_FORMAT, &value)
         .unwrap_or_else(|e| panic!("{key} = {value:?} is not of the form {form}: {e}"));
 }
 
@@ -272,7 +272,7 @@ fn header_date_obs_mirrors_document(world: &mut RpWorld) {
     let date_obs = header_string(world, "DATE-OBS");
     assert_eq!(
         date_obs,
-        started.format(FITS_TIMESTAMP_FORMAT).to_string(),
+        started.strftime(FITS_TIMESTAMP_FORMAT).to_string(),
         "DATE-OBS does not mirror exposure_started_at"
     );
 }

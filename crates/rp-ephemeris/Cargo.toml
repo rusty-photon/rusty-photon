@@ -12,9 +12,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
-chrono-tz = { workspace = true }
 erfars = { workspace = true }
+jiff = { workspace = true, features = ["serde"] }
 rp-vocabulary = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

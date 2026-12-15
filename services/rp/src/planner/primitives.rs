@@ -12,26 +12,25 @@
 //! lets the convenience tools reuse the same parsers and site check
 //! (`parse_time_or_now`, `validate_icrs`, `site_required_error`).
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use rp_ephemeris::{Ephemeris, ErfarsEphemeris, IcrsCoord, SideOfPier, Site, TwilightKind};
 use serde_json::{json, Value};
 
-/// Parse an RFC3339 timestamp, defaulting to `Utc::now()` when the
+/// Parse an RFC3339 timestamp, defaulting to `Timestamp::now()` when the
 /// caller omits it.
 ///
 /// # Errors
 ///
 /// Returns a message if a supplied `s` is not RFC3339 (humantime
 /// durations like `"5m"` are not accepted here).
-pub fn parse_time_or_now(s: Option<&str>) -> Result<DateTime<Utc>, String> {
+pub fn parse_time_or_now(s: Option<&str>) -> Result<Timestamp, String> {
     s.map_or_else(
-        || Ok(Utc::now()),
+        || Ok(Timestamp::now()),
         |raw| {
-            DateTime::parse_from_rfc3339(raw)
-                .map(|dt| dt.with_timezone(&Utc))
-                .map_err(|e| {
-                    format!("invalid time {raw:?}: {e} (expect RFC3339, e.g. 2026-05-03T22:00:00Z)")
-                })
+            raw.parse::<Timestamp>().map_err(|e| {
+                format!("invalid time {raw:?}: {e} (expect RFC3339, e.g. 2026-05-03T22:00:00Z)")
+            })
         },
     )
 }
@@ -41,8 +40,8 @@ pub fn parse_time_or_now(s: Option<&str>) -> Result<DateTime<Utc>, String> {
 /// # Errors
 ///
 /// Returns a message if `s` is not a `YYYY-MM-DD` date.
-pub fn parse_date(s: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d")
+pub fn parse_date(s: &str) -> Result<Date, String> {
+    Date::strptime("%Y-%m-%d", s)
         .map_err(|e| format!("invalid date {s:?}: {e} (expect YYYY-MM-DD)"))
 }
 
@@ -121,11 +120,7 @@ pub fn site_required_error() -> String {
 ///
 /// Returns a message if the alt/az transform fails (invalid site or
 /// target inputs).
-pub fn compute_alt_az(
-    site: &Site,
-    target: IcrsCoord,
-    time: DateTime<Utc>,
-) -> Result<Value, String> {
+pub fn compute_alt_az(site: &Site, target: IcrsCoord, time: Timestamp) -> Result<Value, String> {
     let aa = ErfarsEphemeris::new()
         .alt_az(site, target, time)
         .map_err(|e| format!("alt/az transform failed: {e}"))?;
@@ -136,20 +131,15 @@ pub fn compute_alt_az(
 }
 
 #[must_use]
-pub fn compute_transit(site: &Site, target: IcrsCoord, date: NaiveDate) -> Value {
+pub fn compute_transit(site: &Site, target: IcrsCoord, date: Date) -> Value {
     let result = ErfarsEphemeris::new().transit(site, target, date);
     json!({
-        "transit_utc": result.map(|t| t.to_rfc3339()),
+        "transit_utc": result.map(crate::rfc3339::utc),
     })
 }
 
 #[must_use]
-pub fn compute_rise_set(
-    site: &Site,
-    target: IcrsCoord,
-    date: NaiveDate,
-    min_alt_degrees: f64,
-) -> Value {
+pub fn compute_rise_set(site: &Site, target: IcrsCoord, date: Date, min_alt_degrees: f64) -> Value {
     let result = ErfarsEphemeris::new().rise_set(site, target, date, min_alt_degrees);
     result.map_or_else(
         || {
@@ -160,8 +150,8 @@ pub fn compute_rise_set(
         },
         |rs| {
             json!({
-                "rise_utc": rs.rise_utc.to_rfc3339(),
-                "set_utc": rs.set_utc.to_rfc3339(),
+                "rise_utc": crate::rfc3339::utc(rs.rise_utc),
+                "set_utc": crate::rfc3339::utc(rs.set_utc),
             })
         },
     )
@@ -171,17 +161,17 @@ pub fn compute_rise_set(
 pub fn compute_meridian_flip(
     site: &Site,
     target: IcrsCoord,
-    time: DateTime<Utc>,
+    time: Timestamp,
     pier_side: SideOfPier,
 ) -> Value {
     let result = ErfarsEphemeris::new().meridian_flip(site, target, time, pier_side);
     json!({
-        "time_to_flip_seconds": result.map(|d| d.num_seconds()),
+        "time_to_flip_seconds": result.map(|d| d.as_secs()),
     })
 }
 
 #[must_use]
-pub fn get_sun_position(site: &Site, time: DateTime<Utc>) -> Value {
+pub fn get_sun_position(site: &Site, time: Timestamp) -> Value {
     let info = ErfarsEphemeris::new().sun_position(site, time);
     json!({
         "ra_hours": info.coords.ra_hours,
@@ -206,7 +196,7 @@ fn finite_or_null(v: f64) -> Value {
 }
 
 #[must_use]
-pub fn get_twilight(site: &Site, date: NaiveDate, kind: TwilightKind) -> Value {
+pub fn get_twilight(site: &Site, date: Date, kind: TwilightKind) -> Value {
     let w = ErfarsEphemeris::new().twilight(site, date, kind);
     json!({
         "kind": match kind {
@@ -214,13 +204,13 @@ pub fn get_twilight(site: &Site, date: NaiveDate, kind: TwilightKind) -> Value {
             TwilightKind::Nautical => "nautical",
             TwilightKind::Astronomical => "astronomical",
         },
-        "begin_utc": w.begin_utc.map(|t| t.to_rfc3339()),
-        "end_utc": w.end_utc.map(|t| t.to_rfc3339()),
+        "begin_utc": w.begin_utc.map(crate::rfc3339::utc),
+        "end_utc": w.end_utc.map(crate::rfc3339::utc),
     })
 }
 
 #[must_use]
-pub fn get_moon_position(site: &Site, time: DateTime<Utc>) -> Value {
+pub fn get_moon_position(site: &Site, time: Timestamp) -> Value {
     let info = ErfarsEphemeris::new().moon_position(site, time);
     json!({
         "ra_hours": info.coords.ra_hours,
@@ -235,7 +225,7 @@ pub fn get_moon_position(site: &Site, time: DateTime<Utc>) -> Value {
 }
 
 #[must_use]
-pub fn compute_moon_separation(target: IcrsCoord, time: DateTime<Utc>) -> Value {
+pub fn compute_moon_separation(target: IcrsCoord, time: Timestamp) -> Value {
     let sep = ErfarsEphemeris::new().moon_separation(target, time);
     json!({
         "separation_degrees": sep,
@@ -243,7 +233,7 @@ pub fn compute_moon_separation(target: IcrsCoord, time: DateTime<Utc>) -> Value 
 }
 
 #[must_use]
-pub fn get_local_sidereal_time(site: &Site, time: DateTime<Utc>) -> Value {
+pub fn get_local_sidereal_time(site: &Site, time: Timestamp) -> Value {
     let lst = ErfarsEphemeris::new().sidereal_time(site, time);
     json!({
         "lst_hours": lst.lst_hours,
@@ -262,9 +252,9 @@ mod tests {
     #[test]
     fn parses_rfc3339_or_uses_now() {
         let parsed = parse_time_or_now(Some("2026-05-03T22:00:00Z")).unwrap();
-        assert_eq!(parsed.to_rfc3339(), "2026-05-03T22:00:00+00:00");
+        assert_eq!(crate::rfc3339::utc(parsed), "2026-05-03T22:00:00+00:00");
         let now = parse_time_or_now(None).unwrap();
-        assert!(now.timestamp() > 0);
+        assert!(now.as_second() > 0);
     }
 
     #[test]
@@ -276,7 +266,7 @@ mod tests {
     #[test]
     fn parse_date_round_trips() {
         let d = parse_date("2026-05-03").unwrap();
-        assert_eq!(d.format("%Y-%m-%d").to_string(), "2026-05-03");
+        assert_eq!(d.strftime("%Y-%m-%d").to_string(), "2026-05-03");
     }
 
     #[test]
@@ -322,7 +312,7 @@ mod tests {
             ra_hours: 0.7123,
             dec_degrees: 41.27,
         };
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 11, 1, 6, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 11, 1, 6, 0, 0);
         let v = compute_alt_az(&site, m31, t).unwrap();
         let alt = v["altitude_degrees"].as_f64().unwrap();
         assert!(alt.is_finite() && (-90.0..=90.0).contains(&alt));
@@ -331,7 +321,7 @@ mod tests {
     #[test]
     fn lst_in_canonical_range() {
         let site = site_seattle();
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 0, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 0, 0, 0);
         let v = get_local_sidereal_time(&site, t);
         let lst = v["lst_hours"].as_f64().unwrap();
         assert!((0.0..24.0).contains(&lst));
@@ -342,7 +332,7 @@ mod tests {
         // ERFA refuses lat = 90° (the pole, where azimuth is
         // singular). compute_alt_az propagates that as a String error.
         let site = Site::new(90.0, 0.0).unwrap();
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 0, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 0, 0, 0);
         let target = IcrsCoord {
             ra_hours: 0.0,
             dec_degrees: 0.0,
@@ -355,7 +345,7 @@ mod tests {
     #[test]
     fn transit_emits_expected_keys_for_typical_target() {
         let site = site_seattle();
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let date = jiff::civil::date(2026, 11, 1);
         let target = IcrsCoord {
             ra_hours: 0.7123,
             dec_degrees: 41.27,
@@ -368,7 +358,7 @@ mod tests {
     #[test]
     fn rise_set_circumpolar_target_returns_null_bounds() {
         let site = site_seattle();
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let date = jiff::civil::date(2026, 11, 1);
         // Polaris at Seattle is circumpolar above 10°.
         let polaris = IcrsCoord {
             ra_hours: 2.530_194_4,
@@ -382,7 +372,7 @@ mod tests {
     #[test]
     fn rise_set_typical_target_emits_iso_strings() {
         let site = site_seattle();
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let date = jiff::civil::date(2026, 11, 1);
         let m31 = IcrsCoord {
             ra_hours: 0.7123,
             dec_degrees: 41.27,
@@ -399,7 +389,7 @@ mod tests {
     #[test]
     fn meridian_flip_emits_seconds() {
         let site = site_seattle();
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 12, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 12, 0, 0);
         let target = IcrsCoord {
             ra_hours: 0.7123,
             dec_degrees: 41.27,
@@ -412,7 +402,7 @@ mod tests {
     #[test]
     fn sun_position_emits_all_fields() {
         let site = site_seattle();
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 18, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 18, 0, 0);
         let v = get_sun_position(&site, t);
         for k in [
             "ra_hours",
@@ -427,7 +417,7 @@ mod tests {
     #[test]
     fn twilight_emits_kind_label() {
         let site = site_seattle();
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let date = jiff::civil::date(2026, 12, 21);
         for kind in [
             TwilightKind::Civil,
             TwilightKind::Nautical,
@@ -441,7 +431,7 @@ mod tests {
     #[test]
     fn moon_position_phase_in_canonical_range() {
         let site = site_seattle();
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 18, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 18, 0, 0);
         let v = get_moon_position(&site, t);
         let phase = v["phase_degrees"].as_f64().unwrap();
         let illum = v["illumination_fraction"].as_f64().unwrap();
@@ -469,7 +459,7 @@ mod tests {
         // NaN alt/az when the transform errors. Without `finite_or_null`,
         // `json!` would panic. This pin asserts we just emit JSON null.
         let pole = Site::new(90.0, 0.0).unwrap();
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 12, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 12, 0, 0);
         let v = get_sun_position(&pole, t);
         // ra_hours / dec_degrees come from Epv00 (geocentric); they're
         // always finite. alt/az may be null if the transform errored.
@@ -487,7 +477,7 @@ mod tests {
 
     #[test]
     fn moon_separation_for_target_at_moon_position_is_zero() {
-        let t = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 5, 3, 18, 0, 0).unwrap();
+        let t = crate::test_time::utc(2026, 5, 3, 18, 0, 0);
         // Compute the moon position via the trait, then ask for the
         // separation of *that* point — should be ~0 by construction.
         let site = site_seattle();

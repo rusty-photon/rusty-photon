@@ -387,7 +387,7 @@ fn listing_carries_granted_at(world: &mut RpWorld) {
     let text = granted_at
         .as_str()
         .unwrap_or_else(|| panic!("expected granted_at to be a string, got: {granted_at}"));
-    chrono::DateTime::parse_from_rfc3339(text)
+    text.parse::<jiff::Timestamp>()
         .unwrap_or_else(|e| panic!("granted_at {text:?} is not RFC 3339: {e}"));
 }
 

@@ -159,7 +159,7 @@ impl ServerBuilder {
             config.site.site_latitude_deg.degrees(),
             config.site.site_longitude_deg.degrees(),
         )?;
-        let lst = ephemeris.sidereal_time(&site, chrono::Utc::now());
+        let lst = ephemeris.sidereal_time(&site, jiff::Timestamp::now());
         debug!(lst_hours = lst.lst_hours, "ERFA warmed up");
 
         let spool_path = resolve_spool_path(&config)?;
