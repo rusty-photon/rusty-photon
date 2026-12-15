@@ -272,6 +272,19 @@ it, or, if it stopped guiding, re-centres the target and starts guiding
 again ([Guiding](#guiding)), releases the lease if it took one, and
 answers.
 
+Every run the history keeps leaves two lines at `info`, whatever ended
+it: `focusing` as it starts — the train, the focuser, the filter, the
+sweep's size and the predicted start — and `focus run ended` as it is
+recorded — the outcome, the position the run focused at and the HFR
+there (null on a run that failed, whose focuser is put back: [Put-back
+and cancellation](#put-back-and-cancellation)), the fit's vertex and
+R², the attempts, the confirmation frame's
+position, HFR, listed stars measured and verdict, and the error of a
+run that has one. The record is the whole account ([Store](#store));
+the two lines are what a log kept at `info` holds of every run, the
+attempts that failed to fit and a rejected confirmation being logged
+at `warn` ([The sweep](#the-sweep), steps 5 and 7).
+
 All steps are checked before anything moves: the walk reads each run
 train's `get_train_info` and refuses a plan with a step whose focuser
 is not its run train's terminal focuser, since a sweep moves its
@@ -330,7 +343,8 @@ Result:
   "attempts": 1, "wing_slope": 3.9,
   "attempts_log": [],                      // one entry per attempt that failed before this one
   "reference": { "position": 29771, "document_id": "…", "listed": 236 },
-  "confirmation": { "document_id": "…", "hfr": 1.04, "star_count": 231, "accepted": true,
+  "confirmation": { "position": 29771, "document_id": "…", "hfr": 1.04, "star_count": 231,
+                    "accepted": true,
                     "rejected": null },     // "starless", "sparse" or "worse" when not accepted
   "curve_points": [ { "position": 29663, "hfr": 4.1, "star_count": 240,
                       "document_id": "…", "rejected": null } ],
@@ -363,6 +377,9 @@ document that retried it would sweep a train that is already there.
 result — where it was taken and how many stars it listed for the
 sweep to measure ([The sweep](#the-sweep), step 2); `star_count` in
 `confirmation` and `curve_points` counts those listed stars measured.
+`confirmation` is the frame taken at the vertex and its verdict ([The
+sweep](#the-sweep), step 5), `position` being where it was taken: the
+vertex, unless the focuser settled short of it.
 `attempts_log` is the account of the attempts that failed before the
 one that produced the result ([The sweep](#the-sweep), the attempts
 log), empty when the first fit held; `curve_points` carries every
@@ -674,7 +691,7 @@ Progress: one tick per sweep, `total` the sweeps the procedure will run
 round, the filter and what the sweep measured, and marking the closing
 sweep as such.
 
-### `calibrate_temperature {train_id}`
+### `calibrate_temperature {train_id, since?}`
 
 Fits the train's temperature coefficient from what it has already
 measured: how far the focuser moves per degree, which is the term the
@@ -686,6 +703,20 @@ is a candidate when it confirmed, carries a position and carries a
 temperature reading; the coefficient is the slope of position against
 temperature, and `residual_steps` is the root mean square of the runs
 about the fitted line — the night-to-night scatter, in focuser steps.
+
+`since`, an RFC 3339 timestamp with its offset
+(`2026-11-30T00:00:00Z`), makes only the runs recorded at or after it
+candidates. It is the cut-off for a mechanical change to the train — a
+focuser re-seated, a spacer added, a camera re-mounted — that moved
+focus at the same temperature: a line through runs from both sides
+of the change reads its step as temperature and tilts with it. The
+runs before the cut-off stay
+in the record; the fit only leaves them out, and a run whose time
+does not read as a timestamp is left out with them, because nothing
+places it after the cut-off. Without `since` every run the record
+holds is judged, and no run's time is read. A `since` that does not
+parse as an RFC 3339 timestamp — a date alone, or a time without its
+offset, names no instant — is refused before anything is read.
 
 Filters are put on one scale first. A run's position counts as its
 measured position less its filter's offset, because two filters focus
@@ -712,10 +743,15 @@ Result: `train_id`, `coefficient_steps_per_c`, `runs` (how many the
 fit used), `span_c` (the temperature range they cover),
 `residual_steps`, `filters` (the names those runs were taken
 through), `offsets_used` (what the fit subtracted, empty when it
-needed nothing) and `unused` (`{why, runs}`, one entry per reason, for
-the recorded runs the fit left out). The write is the coefficient with
-its run count, span and offsets, onto the record as it stands at write
-time; nothing else in the record is touched.
+needed nothing), `since` (the cut-off in UTC, null without one) and
+`unused` (`{why, runs}`, one entry per reason, for the recorded runs
+the fit left out — `ran before 2026-11-30T00:00:00Z` and `recorded no
+readable time` among them when a cut-off was named). The write is the
+coefficient with its run count, span, offsets and cut-off, onto the
+record as it stands at write time; nothing else in the record is
+touched. A fit without `since` writes no cut-off, so the record says
+whether its coefficient was fitted over the whole record or from a
+date on.
 
 The coefficient stands on the offsets it was fitted with, so a later
 write that moves one of them drops it rather than leave a number
@@ -775,7 +811,8 @@ The model, judged against the live train: `model` (`fresh`, `stale:
 (`focuser_id`, `camera_id`, `filters`, `optics`,
 `temperature_sensor`), `reference_filter`,
 `offsets`, `temperature_coefficient` with `coefficient_runs`,
-`coefficient_span_c` and `coefficient_offsets`, `last_good` (one entry
+`coefficient_span_c`, `coefficient_offsets` and `coefficient_since`,
+`last_good` (one entry
 per filter), the run
 count as `runs_recorded`, and `last_run` — never the history. The
 last run comes without its samples: every field of a run except
@@ -986,6 +1023,8 @@ Tool errors (`isError: true`, one text block) name the cause:
 | The caller cancelled after the last sweep | `cancelled: the caller cancelled the procedure`, after the put-back, with nothing written |
 | The train changed mid-procedure | `train 'main' changed under the procedure: the camera was 'qhy600' and is 'asi2600'; what it measured are differences through the rig it started on, and no offset is written from them` |
 | `calibrate_temperature` with too few runs to fit | `a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 3: of the 12 recorded, 7 did not confirm and 2 carried no temperature reading` |
+| `calibrate_temperature` with too few runs since its cut-off | `a coefficient needs 5 runs (min_calibration_runs) and train 'main' has 2: of the 186 recorded, 180 ran before 2026-12-14T00:00:00Z and 4 did not confirm` |
+| `calibrate_temperature` with a `since` that names no instant | `since '2026-11-30' is not an RFC 3339 timestamp such as 2026-11-30T00:00:00Z: …`, the parser's reason after the colon |
 | `calibrate_temperature` over too narrow a span | `a coefficient needs a temperature span of 3 °C (min_calibration_span_c) and the 6 runs of train 'main' span 1.4 °C` |
 | `calibrate_temperature` on runs no line fits — readings far enough apart that no probe reports them | `the 5 runs of train 'main' do not fit a line: their temperatures span no finite range`, or `… lie too far apart for the sums a line is fitted from` |
 | `calibrate_temperature` on a stale record | `train 'main' has a stale focus model: camera_id changed from qhy600 to asi2600; no run measured through the old rig fits this one` |
@@ -1226,7 +1265,7 @@ temperature term, `missing: ["temperature_coefficient"]` or
 `["temperature"]`. The offsets are
 whole steps; the temperature term is rounded to the nearest step. The
 coefficient is what `calibrate_temperature` fits over the record's
-confirmed runs.
+confirmed runs, or over those since the cut-off its call named.
 
 The move is one `move_focuser`, so the backlash rules apply and the
 sweep's samples and the predicted start are approached from the same
@@ -1408,7 +1447,12 @@ camera, follows these rules:
    empty — on rig2, `min_area` 40 drops the compact stars at focus,
    and the 2026-09-26 sizing sweep's confirmation frame detects 2 —
    still measures its six listed stars, at 0.93 px against the lowest
-   sample's 1.03. Rejected → the focuser moves to that lowest sample's
+   sample's 1.03. A rejected confirmation is logged at `warn` — the
+   vertex, where the frame was taken, its HFR and listed stars
+   measured, the reason, the lowest accepted sample, the HFR the frame
+   had to come in under and the frame's document — and the run records
+   the frame and its verdict whatever happens next ([Store](#store)).
+   Rejected → the focuser moves to that lowest sample's
    position and the result says `confirmed: false`; a fallback move
    that settles short takes one more frame, measured with the list, so
    the reported position and HFR are always a pair that was measured
@@ -1573,8 +1617,10 @@ file written by a newer build.
   null); `offsets` (filter name → steps
   relative to the reference, the reference at 0);
   `temperature_coefficient` (steps per °C, or null) with
-  `coefficient_runs`, `coefficient_span_c` and `coefficient_offsets`
-  (the offsets the fit subtracted, empty when it needed none);
+  `coefficient_runs`, `coefficient_span_c`, `coefficient_offsets`
+  (the offsets the fit subtracted, empty when it needed none) and
+  `coefficient_since` (the cut-off the fit was given, RFC 3339 UTC, or
+  null when it was fitted over every run);
   `last_good`, a list of
   `{filter, position, temperature_c, hfr, at}` with one entry per
   filter (`filter` null on a filterless train), the most recent
@@ -1583,11 +1629,17 @@ file written by a newer build.
 - **A run.** `{at, filter, outcome, error, position, hfr, best_position,
   best_hfr, fit_r_squared, samples_used, attempts, wing_slope,
   temperature_c, step_size, half_width, sweep_source, prediction,
-  attempts_log, reference, curve_points}`. `outcome` is `confirmed`, `fallback`,
+  attempts_log, reference, confirmation, curve_points}`. `outcome` is `confirmed`, `fallback`,
   `not_enough_stars`, `monotonic_curve`, `poor_fit`, `cancelled` or
   `error` (the text in `error`); a failed run is null where it
   measured nothing, and a `poor_fit` run carries the `fit_r_squared`
-  its last attempt was refused on.
+  its last attempt was refused on. A run a device error or a
+  cancellation stopped after its fit held — on the move to the vertex,
+  the confirmation frame, the fallback move or the frame a short
+  landing takes — keeps the fit: `best_position`, `best_hfr`,
+  `fit_r_squared`, `samples_used`, `attempts` and `wing_slope`, its
+  `position` and `hfr` null, since the focuser is put back ([Put-back
+  and cancellation](#put-back-and-cancellation)).
   `outcome` and `error` name how the run ended; `attempts_log` names,
   for every attempt that failed to fit, why it failed and what the
   sweep did next ([The sweep](#the-sweep), step 7) — empty for a run
@@ -1598,6 +1650,16 @@ file written by a newer build.
   reference frame a device error or a cancellation stopped, the earlier
   attempts' `centre` and `listed` being in `attempts_log` — and on a
   run recorded before the star list existed.
+  `confirmation` is the result's `{position, document_id, hfr,
+  star_count, accepted, rejected}`: the frame at the vertex and its
+  verdict, on every run that took one — `confirmed` and `fallback`,
+  and a run a device error or a cancellation stopped after it, on the
+  fallback move or the frame a short landing takes. A `fallback` run's
+  `hfr` is that of the lowest sample it fell back to, so this is the
+  only place the frame that was rejected, and why, is kept. It is null
+  on a run whose fit never held, on a run stopped before its
+  confirmation frame was measured, and on a run recorded before the
+  record kept it.
   The curve points are `{position, hfr, star_count, document_id,
   rejected}` as the sweep measured them — every attempt's, and the
   partial walk of a run a device error or a cancellation stopped; the
@@ -1667,8 +1729,8 @@ file written by a newer build.
   offsets already stored when the reference is the one they were
   measured against, replacing them when it is not.
   `calibrate_temperature` writes the
-  coefficient with the run count, the temperature span and the
-  offsets it was fitted with, and touches nothing else. A write that
+  coefficient with the run count, the temperature span, the
+  offsets it was fitted with and its cut-off, and touches nothing else. A write that
   moves one of those offsets — by hand or at the end of an offsets
   procedure — drops the coefficient with them: the fit subtracted
   them to put its runs on one scale, so under new ones it describes a
@@ -1875,8 +1937,10 @@ how many sweeps did not confirm; and `calibrate_temperature` fits a
 seeded record's runs, writes the coefficient `get_focus_model` then reports,
 fits runs whose readings span exactly the threshold — in tenths of a
 degree, or as an EAF's `f32` widened — reporting that span as the
-readings show it, and refuses a history too short and one too narrow
-in temperature, naming each threshold.
+readings show it, fits only the runs since a `since` cut-off, counting
+the earlier ones and keeping the cut-off on the record, refuses a
+`since` that names no instant, and refuses a history too short and
+one too narrow in temperature, naming each threshold.
 
 `guide_training.feature` runs sweeps through the guide camera. Its
 camera is the simulator's camera, a roster camera of `rp`'s like any
@@ -1923,7 +1987,9 @@ credential — and that `tools/list` answers with no `rp` running.
   optical fact unknown on either side compared on nothing, an omitted
   obstruction or wavelength compared as a value, the temperature
   sensor compared as written and read as the train's own focuser on a
-  record that predates it — the identity filling in on a write, reset.
+  record that predates it — the identity filling in on a write, reset,
+  a run's confirmation round-tripping and absent on a run that predates
+  it.
 - Sizing: the worked example, the blur constant from the obstruction
   ratio, the CFZ floor on the step — exact on a zone of whole steps,
   `cfz_steps` reported without residue — a ceiling that absorbs
@@ -1945,7 +2011,10 @@ credential — and that `tools/list` answers with no `rp` running.
   and the 2026-09-26 sized ones, each placed where its replay through
   `rp`'s `measure_stars` places it — the confirmation
   verdict and its reason, the 2026-09-26 sizing sweep's confirmation
-  frame accepted on its listed stars, the retry centre — the shift onto a monotonic curve's
+  frame accepted on its listed stars, the frame kept where it was taken
+  and as it measured, through a fallback and a failure after it, the
+  fit carried by a failure after it held and by none before, the
+  retry centre — the shift onto a monotonic curve's
   extrapolated vertex and its cap, rig2's 2026-11-05 sweeps started off
   focus each centring the next grid on focus, the shift after a sweep
   starved on one side, and each way the samples can fail to agree on a
@@ -1958,7 +2027,10 @@ credential — and that `tools/list` answers with no `rp` running.
   switch, the sweep plan's refusal of a wheel it cannot read — a
   cancellation staying one — and a named filter's plan reading no
   wheel, the guard on failure and cancellation, the guiding
-  handshake and its skips, the record written for each outcome, the
+  handshake and its skips, the record written for each outcome — the
+  confirmation on a confirmed run, a fallback and a failure after the
+  frame, that failure's run keeping the fit, and the confirmation in
+  the model's last run beside the reference — the
   walk — every topology's steps in order, the top-level fields taken
   from the imaging step, the call's `filter` passed only to steps
   through a wheel — its stop-at-failure, and its refusal of a step

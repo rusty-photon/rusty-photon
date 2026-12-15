@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::prediction::Prediction;
 use crate::sizing::{SweepSource, DEFAULT_WAVELENGTH_NM};
-use crate::sweep::{CurvePoint, FailedAttempt, Reference, SweepOutcome};
+use crate::sweep::{Confirmation, CurvePoint, FailedAttempt, Reference, SweepOutcome};
 
 /// The schema version this build writes for a fresh store.
 ///
@@ -62,6 +62,20 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// The name the record and the log carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Fallback => "fallback",
+            Self::NotEnoughStars => "not_enough_stars",
+            Self::MonotonicCurve => "monotonic_curve",
+            Self::PoorFit => "poor_fit",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+        }
+    }
+
     /// Whether this run measured a position worth remembering as the
     /// filter's last good focus.
     #[must_use]
@@ -131,6 +145,12 @@ pub struct FocusRun {
     /// run recorded before the star list existed.
     #[serde(default)]
     pub reference: Option<Reference>,
+    /// The frame taken at the vertex and its verdict, on every run that
+    /// took one — a run that fell back, or was stopped after it, among
+    /// them. `None` on a run whose fit never held, one stopped before
+    /// the frame, and one recorded before the record kept it.
+    #[serde(default)]
+    pub confirmation: Option<Confirmation>,
     /// The sweep's samples, exactly as it measured them.
     #[serde(default)]
     pub curve_points: Vec<CurvePoint>,
@@ -159,6 +179,8 @@ pub struct RunSummary {
     pub sweep_source: SweepSource,
     pub prediction: Option<Prediction>,
     pub attempts_log: Vec<FailedAttempt>,
+    pub reference: Option<Reference>,
+    pub confirmation: Option<Confirmation>,
     /// How many samples the run measured. The samples are read with
     /// `get_focus_runs`.
     pub curve_points_recorded: usize,
@@ -185,6 +207,8 @@ impl From<&FocusRun> for RunSummary {
             sweep_source: run.sweep_source,
             prediction: run.prediction.clone(),
             attempts_log: run.attempts_log.clone(),
+            reference: run.reference.clone(),
+            confirmation: run.confirmation.clone(),
             curve_points_recorded: run.curve_points.len(),
         }
     }
@@ -222,6 +246,7 @@ impl FocusRun {
             prediction: None,
             attempts_log: Vec::new(),
             reference: None,
+            confirmation: None,
             curve_points: Vec::new(),
         }
     }
@@ -244,6 +269,7 @@ impl FocusRun {
         self.wing_slope = outcome.wing_slope;
         self.attempts_log.clone_from(&outcome.attempts_log);
         self.reference = Some(outcome.reference.clone());
+        self.confirmation = Some(outcome.confirmation.clone());
         self.curve_points.clone_from(&outcome.curve_points);
         self
     }
@@ -504,6 +530,11 @@ pub struct FocusRecord {
     /// one filter.
     #[serde(default)]
     pub coefficient_offsets: BTreeMap<String, i32>,
+    /// The cut-off the coefficient was fitted from, RFC 3339 UTC: the
+    /// runs recorded before it were left out. `None` when the fit
+    /// judged every run the record held.
+    #[serde(default)]
+    pub coefficient_since: Option<String>,
     /// One entry per filter, the most recent confirmed result on it.
     #[serde(default)]
     pub last_good: Vec<LastGood>,
@@ -538,6 +569,7 @@ impl FocusRecord {
             coefficient_runs: None,
             coefficient_span_c: None,
             coefficient_offsets: BTreeMap::new(),
+            coefficient_since: None,
             last_good: Vec::new(),
             runs: Vec::new(),
             updated_at: String::new(),
@@ -668,19 +700,21 @@ impl FocusRecord {
     }
 
     /// Write the temperature model: the coefficient, the runs and
-    /// span it was fitted over, and the offsets it subtracted to put
-    /// them on one scale.
+    /// span it was fitted over, the offsets it subtracted to put them
+    /// on one scale, and the cut-off it was fitted from.
     pub fn set_temperature_coefficient(
         &mut self,
         coefficient: Option<f64>,
         runs: usize,
         span_c: f64,
         offsets_used: BTreeMap<String, i32>,
+        since: Option<String>,
     ) {
         self.temperature_coefficient = coefficient;
         self.coefficient_runs = Some(runs);
         self.coefficient_span_c = Some(span_c);
         self.coefficient_offsets = offsets_used;
+        self.coefficient_since = since;
     }
 
     /// Forget the temperature model.
@@ -689,6 +723,7 @@ impl FocusRecord {
         self.coefficient_runs = None;
         self.coefficient_span_c = None;
         self.coefficient_offsets.clear();
+        self.coefficient_since = None;
     }
 
     /// Append a run, dropping the oldest once `runs_kept` is reached.
@@ -1609,6 +1644,60 @@ mod tests {
     }
 
     #[test]
+    fn an_outcomes_log_name_is_its_record_name() {
+        for outcome in [
+            RunOutcome::Confirmed,
+            RunOutcome::Fallback,
+            RunOutcome::NotEnoughStars,
+            RunOutcome::MonotonicCurve,
+            RunOutcome::PoorFit,
+            RunOutcome::Cancelled,
+            RunOutcome::Error,
+        ] {
+            assert_eq!(
+                serde_json::to_value(outcome).unwrap(),
+                serde_json::json!(outcome.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_runs_confirmation_round_trips_through_its_json() {
+        let mut fallback = run(
+            "2026-12-07T01:09:00Z",
+            Some("R"),
+            RunOutcome::Fallback,
+            29_494,
+        );
+        fallback.confirmation = Some(Confirmation {
+            position: 29_491,
+            document_id: "doc-c".to_owned(),
+            hfr: Some(1.4),
+            star_count: 1_812,
+            accepted: false,
+            rejected: Some(crate::sweep::ConfirmationRejection::Worse),
+        });
+        let json = serde_json::to_value(&fallback).unwrap();
+        assert_eq!(json["confirmation"]["rejected"], "worse");
+        let read: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!(read, fallback);
+    }
+
+    #[test]
+    fn a_run_recorded_without_a_confirmation_reads_as_none() {
+        let mut json = serde_json::to_value(run(
+            "2026-11-01T22:00:00Z",
+            Some("L"),
+            RunOutcome::Confirmed,
+            29_766,
+        ))
+        .unwrap();
+        json.as_object_mut().unwrap().remove("confirmation");
+        let read: FocusRun = serde_json::from_value(json).unwrap();
+        assert_eq!(read.confirmation, None);
+    }
+
+    #[test]
     fn a_failed_run_is_kept_with_its_outcome_and_nothing_measured() {
         let mut record = record();
         let mut failed = FocusRun::new(
@@ -1670,6 +1759,7 @@ mod tests {
             6,
             4.5,
             [("L".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            Some("2026-09-01T00:00:00Z".to_owned()),
         );
 
         record.set_offsets(Some("L"), [("Ha".to_owned(), 60)].into());
@@ -1677,6 +1767,7 @@ mod tests {
         assert_eq!(record.temperature_coefficient, None);
         assert_eq!(record.coefficient_runs, None);
         assert_eq!(record.coefficient_span_c, None);
+        assert_eq!(record.coefficient_since, None);
         assert!(
             record.coefficient_offsets.is_empty(),
             "{:?}",
@@ -1694,6 +1785,7 @@ mod tests {
             6,
             4.5,
             [("L".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            None,
         );
 
         // The same two, plus one the fit never used.
@@ -1711,7 +1803,7 @@ mod tests {
     #[test]
     fn a_coefficient_that_used_no_offset_survives_any_offsets() {
         let mut record = record();
-        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new(), None);
 
         record.set_offsets(Some("Ha"), [("L".to_owned(), -46)].into());
 
@@ -1728,6 +1820,7 @@ mod tests {
             6,
             4.5,
             [("L".to_owned(), 0), ("Ha".to_owned(), 46)].into(),
+            None,
         );
 
         record.set_offsets(Some("Ha"), [("L".to_owned(), -46)].into());
@@ -1739,7 +1832,7 @@ mod tests {
     fn a_reset_keeps_the_offsets_and_drops_the_measurements() {
         let mut record = record();
         record.set_offsets(Some("L"), [("Ha".to_owned(), 46)].into());
-        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new());
+        record.set_temperature_coefficient(Some(-7.4), 6, 4.5, BTreeMap::new(), None);
         record.push_run(
             run(
                 "2026-09-10T22:00:00Z",

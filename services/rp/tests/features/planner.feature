@@ -8,9 +8,10 @@ Feature: Planner convenience tools
   (`target_store_progress.feature`). `get_next_target` implements
   bullets 1 (the Sun limit and the altitude half), 2, 3, 4, and 6 of
   rp.md § Decision Logic (eliminate every target under a bright sky,
-  eliminate below-floor and goal-met targets, prefer transiting, break
-  near-transit ties by least progress then filter batching, twilight /
-  end-of-session fallback).
+  eliminate below-floor and goal-met targets, prefer transiting, hold
+  the current target in the transit tie band, break near-transit ties
+  by least progress then filter batching, twilight / end-of-session
+  fallback).
 
   The sky is too bright while the Sun is above
   `planner.max_sun_altitude_degrees`, -18 degrees (astronomical
@@ -40,6 +41,15 @@ Feature: Planner convenience tools
   without a wheel, a disconnected wheel or a failed read leave the
   tie-break neutral and store order decides. Nothing is remembered from
   `record_exposure`.
+
+  The target the caller is imaging holds while it stays in the transit
+  tie band: `get_next_target` takes an optional `current_target` slug,
+  and when it names a viable target whose |HA| is within 0.5 h of the
+  best candidate's, that target is the recommendation whatever its
+  progress and the filter in the wheel. The progress and filter
+  tie-breaks choose only when the current target has left the band,
+  sunk below its floor or met its goal, or when the caller names none.
+  A slug that names no active target holds nothing and is no error.
 
   The reason discriminant for `get_next_target` is a structured
   string (`best_transiting_candidate`, `no_targets_configured`,
@@ -311,6 +321,50 @@ Feature: Planner convenience tools
       | path                                                                                | sidecar |
       | first-field/2026-07-30/Light/first-field_NA_1x1_0001_2s_fpos_0_-10C_aaaaaaa1.fits   | absent  |
     When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "second-field"
+
+  Scenario: The current target holds against a less-progressed target in the transit tie band
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is configured with frame naming
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible targets "First Field" and "Second Field", each wanting 2 unfiltered 2-second frames
+    # The tie and the frame of the scenario above, which recommends
+    # "Second Field" to a caller that names no current target.
+    And the data directory contains these frames:
+      | path                                                                                | sidecar |
+      | first-field/2026-07-30/Light/first-field_NA_1x1_0001_2s_fpos_0_-10C_aaaaaaa1.fits   | absent  |
+    When the MCP client calls "get_next_target" with current target "first-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "first-field"
+
+  Scenario: A current target outside the transit tie band yields to the transiting target
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    # At 22:00 UTC the site's local sidereal time is about 9.88 h: the
+    # field at RA 9.88 h transits, and the one at RA 0 h stands 9.9 h of
+    # hour angle west, far outside the 0.5 h band.
+    And the MCP client has added a target named "Far Field" at ra_hours 0.0 dec_degrees 0.0 with min_altitude_degrees -90.0
+    And the MCP client has added a target named "Transiting Field" at ra_hours 9.88 dec_degrees 0.0 with min_altitude_degrees -90.0
+    When the MCP client calls "get_next_target" with current target "far-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "transiting-field"
+
+  Scenario: A current target that names no active target holds nothing
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is configured with frame naming
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible targets "First Field" and "Second Field", each wanting 2 unfiltered 2-second frames
+    And the data directory contains these frames:
+      | path                                                                                | sidecar |
+      | first-field/2026-07-30/Light/first-field_NA_1x1_0001_2s_fpos_0_-10C_aaaaaaa1.fits   | absent  |
+    When the MCP client calls "get_next_target" with current target "paused-field" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "second-field"
 

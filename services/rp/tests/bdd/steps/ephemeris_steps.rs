@@ -93,6 +93,21 @@ async fn call_next_target_at(world: &mut RpWorld, time: String) {
     world.last_tool_result = Some(result);
 }
 
+#[when(
+    expr = "the MCP client calls \"get_next_target\" with current target {string} at time {string}"
+)]
+async fn call_next_target_with_current_at(world: &mut RpWorld, current: String, time: String) {
+    ensure_mcp_client(world).await;
+    let result = world
+        .mcp()
+        .call_tool(
+            "get_next_target",
+            serde_json::json!({ "current_target": current, "time": time }),
+        )
+        .await;
+    world.last_tool_result = Some(result);
+}
+
 #[when(expr = "the MCP client calls \"record_exposure\" for target {string} filter {string}")]
 async fn call_record_exposure(world: &mut RpWorld, target: String, filter: String) {
     ensure_mcp_client(world).await;

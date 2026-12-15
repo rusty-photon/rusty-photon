@@ -614,6 +614,50 @@ Feature: Focus tools served through rp
     And the tool result at "/temperature_coefficient" should be the JSON -20.0
     And the tool result at "/coefficient_runs" should be the JSON 5
     And the tool result at "/coefficient_span_c" should be the JSON 12.0
+    And the tool result at "/coefficient_since" should be the JSON null
+
+  # A mechanical change to the train — a focuser re-seated, a spacer
+  # added — moves focus at the same temperature, and a line through
+  # runs from both sides of it reads that step as temperature. The
+  # runs are seeded a day apart from 2026-09-01: the first three sit
+  # 60 steps out from the five after them, and a cut-off at the fourth
+  # night fits the five alone, −20 steps per °C with nothing left
+  # over. The three stay in the record, counted in unused, and the
+  # record keeps the cut-off beside the coefficient.
+  Scenario: A cut-off fits only the runs recorded since a mechanical shift
+    Given a running Alpaca simulator
+    And a stored focus model for train "main" with confirmed runs "11:24890, 14:24830, 17:24770, 5:24950, 8:24890, 11:24830, 14:24770, 17:24710"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "calibrate_temperature" with {"train_id": "main", "since": "2026-09-04T00:00:00Z"}
+    Then the tool call should succeed
+    And the tool result at "/coefficient_steps_per_c" should be the JSON -20.0
+    And the tool result at "/runs" should be the JSON 5
+    And the tool result at "/residual_steps" should be the JSON 0.0
+    And the tool result at "/since" should be the JSON "2026-09-04T00:00:00Z"
+    And the tool result "/unused" should have 1 entries
+    And the tool result at "/unused/0/why" should be the JSON "ran before 2026-09-04T00:00:00Z"
+    And the tool result at "/unused/0/runs" should be the JSON 3
+    When the MCP client calls "get_focus_model" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/temperature_coefficient" should be the JSON -20.0
+    And the tool result at "/coefficient_since" should be the JSON "2026-09-04T00:00:00Z"
+    And the tool result at "/runs_recorded" should be the JSON 8
+
+  # A cut-off is an instant: a date alone, or a time without its
+  # offset, names a different one in every time zone, and the call
+  # refuses it rather than guess.
+  Scenario: A cut-off that names no instant is refused before the fit
+    Given a running Alpaca simulator
+    And a stored focus model for train "main" with confirmed runs "5:24950, 8:24890, 11:24830, 14:24770, 17:24710"
+    And rp is running with a focus train on the simulator and focus-model registered as a tool provider
+    And an MCP client connected to rp
+    When the MCP client calls "calibrate_temperature" with {"train_id": "main", "since": "2026-09-04"}
+    Then the tool call should return an error
+    And the error message should contain "since '2026-09-04' is not an RFC 3339 timestamp such as 2026-11-30T00:00:00Z"
+    When the MCP client calls "get_focus_model" with {"train_id": "main"}
+    Then the tool call should succeed
+    And the tool result at "/temperature_coefficient" should be the JSON null
 
   # A probe reports short decimals, which binary floating point carries
   # inexactly: 5.1 − 2.1 computes as 2.9999999999999996, and an EAF's

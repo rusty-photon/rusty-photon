@@ -102,6 +102,14 @@ pub struct GetNextTargetParams {
     /// 0.0 north-up).
     #[serde(default)]
     pub train_id: Option<String>,
+    /// Slug of the target the caller is imaging (rp.md § Decision
+    /// Logic): it holds while it stays in the transit tie band, so two
+    /// equally transiting targets do not trade places after every
+    /// frame. Omitted, or a slug that names no viable active target,
+    /// holds nothing — never an error, so a target paused while it is
+    /// being imaged is simply left.
+    #[serde(default)]
+    pub current_target: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -632,7 +640,13 @@ impl McpHandler {
                        applies and so the filter-batching tie-break reads \
                        that train's filter wheel (without it, the rig's only \
                        wheel; no readable wheel leaves the tie-break \
-                       neutral). Requires `site`.")]
+                       neutral). Pass current_target, the slug of the \
+                       target being imaged: it is recommended again while \
+                       its |HA| stays within 0.5 h of the best candidate's, \
+                       whatever its progress, so equally transiting targets \
+                       do not alternate frame by frame; omitted, or naming \
+                       no viable active target, it holds nothing. Requires \
+                       `site`.")]
     pub(crate) async fn get_next_target(
         &self,
         Parameters(params): Parameters<GetNextTargetParams>,
@@ -690,6 +704,7 @@ impl McpHandler {
             train_default_position_angle_deg,
             &progress,
             current_filter.as_deref(),
+            params.current_target.as_deref(),
         );
         // The recommendation's derived `Serialize` is the wire contract
         // (see `PlannerTarget`): `target` nests its `coord`, and the

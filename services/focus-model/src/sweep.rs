@@ -83,6 +83,18 @@ pub enum ConfirmationRejection {
     Worse,
 }
 
+impl ConfirmationRejection {
+    /// The name the record and the log carry.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starless => "starless",
+            Self::Sparse => "sparse",
+            Self::Worse => "worse",
+        }
+    }
+}
+
 /// One measured point of the sweep, as the record keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CurvePoint {
@@ -119,8 +131,11 @@ pub struct Measurement {
 }
 
 /// The frame captured at the fitted position, and its verdict.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Confirmation {
+    /// Where the frame was taken: the vertex, unless the focuser settled
+    /// short of it.
+    pub position: i32,
     pub document_id: String,
     pub hfr: Option<f64>,
     pub star_count: u32,
@@ -323,8 +338,8 @@ pub enum SweepFailure {
     Grid(String),
     /// A primitive call failed or the caller cancelled, with whatever
     /// the run had measured by then and the attempts that had already
-    /// failed to fit. The error is boxed to keep the failure small
-    /// (`clippy::result_large_err`).
+    /// failed to fit. The error and the fit are boxed to keep the
+    /// failure small (`clippy::result_large_err`).
     #[error("{error}")]
     Rig {
         error: Box<FocusModelError>,
@@ -332,8 +347,25 @@ pub enum SweepFailure {
         /// The reference frame of the attempt that was running, when it
         /// had taken one.
         reference: Option<Reference>,
+        /// The fit, when the failure came after it held.
+        fit: Option<Box<HeldFit>>,
         curve_points: Vec<CurvePoint>,
     },
+}
+
+/// The fit a run held before a device error or a cancellation stopped
+/// it: on the move to the vertex, the confirmation frame, the fallback
+/// move or the frame a short landing takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldFit {
+    pub best_position: i32,
+    pub best_hfr: f64,
+    pub fit_r_squared: f64,
+    pub samples_used: usize,
+    pub attempts: u32,
+    pub wing_slope: Option<f64>,
+    /// The confirmation frame, when the failure came after it.
+    pub confirmation: Option<Confirmation>,
 }
 
 /// A sweep that produced a trusted position.
@@ -456,9 +488,17 @@ pub fn confirmation_verdict(
     match hfr {
         None => Some(ConfirmationRejection::Starless),
         Some(_) if star_count < MIN_SAMPLE_STARS => Some(ConfirmationRejection::Sparse),
-        Some(hfr) if hfr > lowest_hfr * (1.0 + tolerance) => Some(ConfirmationRejection::Worse),
+        Some(hfr) if hfr > confirmation_limit(lowest_hfr, tolerance) => {
+            Some(ConfirmationRejection::Worse)
+        }
         Some(_) => None,
     }
+}
+
+/// The HFR the confirmation frame must come in at or under: the lowest
+/// accepted sample's, `tolerance` worse.
+fn confirmation_limit(lowest_hfr: f64, tolerance: f64) -> f64 {
+    lowest_hfr * (1.0 + tolerance)
 }
 
 /// Ordinary least-squares slope of HFR against position, in pixels per
@@ -1024,14 +1064,14 @@ async fn walk<O: SweepOps + ?Sized>(
     Ok(())
 }
 
-/// Move to the fitted vertex, measure the confirmation frame on the
-/// list, and settle on the better of the two measured positions.
-async fn confirm<O: SweepOps + ?Sized>(
+/// Move to the fitted vertex and measure the confirmation frame on the
+/// list.
+async fn take_confirmation<O: SweepOps + ?Sized>(
     ops: &O,
     params: SweepParams,
     stage: FitStage,
     list: &mut Vec<ListedStar>,
-) -> Result<(Confirmation, i32, f64), FocusModelError> {
+) -> Result<Confirmation, FocusModelError> {
     ops.check_cancelled()?;
     let moved_to = ops.move_focuser(stage.best_position).await?;
     ops.check_cancelled()?;
@@ -1044,52 +1084,164 @@ async fn confirm<O: SweepOps + ?Sized>(
         stage.lowest_hfr,
         params.confirmation_tolerance,
     );
-    let accepted = rejected.is_none();
-    debug!(
-        best_position = stage.best_position,
-        confirmation_hfr = ?hfr,
-        confirmation_stars = measurement.star_count,
-        lowest_position = stage.lowest_position,
-        lowest_hfr = stage.lowest_hfr,
-        ?rejected,
-        "confirmation frame measured"
-    );
     let confirmation = Confirmation {
+        position: moved_to,
         document_id: measurement.document_id,
         hfr,
         star_count: measurement.star_count,
-        accepted,
+        accepted: rejected.is_none(),
         rejected,
     };
-    let (position, final_hfr) = if let (true, Some(hfr)) = (accepted, hfr) {
-        (moved_to, hfr)
-    } else {
-        ops.check_cancelled()?;
-        let position = ops.move_focuser(stage.lowest_position).await?;
-        if position == stage.lowest_position {
-            (position, stage.lowest_hfr)
-        } else {
-            // The focuser settled short of the sample this fell back
-            // to, so the HFR measured there is not this position's.
-            // One frame says what is true here rather than reporting
-            // a pair that was never measured together — and a frame
-            // with no stars leaves the run with no trustworthy
-            // position at all, which is a failed sweep, not a
-            // fallback wearing another position's focus quality.
-            ops.check_cancelled()?;
-            let measurement = ops.measure(list).await?;
-            ops.tick(position, &measurement).await;
-            let measured = finite_hfr(measurement.hfr).ok_or_else(|| {
-                FocusModelError::Workflow(format!(
-                    "the focuser settled at {position} instead of {}, and that position \
-                     measured no stars",
-                    stage.lowest_position
-                ))
-            })?;
-            (position, measured)
+    log_confirmation(&confirmation, stage, params.confirmation_tolerance);
+    Ok(confirmation)
+}
+
+/// The confirmation's line: `debug` when it vouched for the vertex,
+/// `warn` when it did not, with everything the verdict was reached on,
+/// since the run falls back and its own HFR is then the lowest
+/// sample's.
+fn log_confirmation(confirmation: &Confirmation, stage: FitStage, tolerance: f64) {
+    let Some(rejected) = confirmation.rejected else {
+        debug!(
+            vertex = stage.best_position,
+            position = confirmation.position,
+            hfr = ?confirmation.hfr,
+            stars = confirmation.star_count,
+            lowest_hfr = stage.lowest_hfr,
+            "confirmation frame accepted"
+        );
+        return;
+    };
+    let reason = rejected.as_str();
+    let limit = confirmation_limit(stage.lowest_hfr, tolerance);
+    warn!(
+        vertex = stage.best_position,
+        position = confirmation.position,
+        hfr = ?confirmation.hfr,
+        stars = confirmation.star_count,
+        rejected = reason,
+        lowest_position = stage.lowest_position,
+        lowest_hfr = stage.lowest_hfr,
+        limit,
+        document_id = %confirmation.document_id,
+        "confirmation frame rejected; falling back to the lowest sample"
+    );
+}
+
+/// Settle on the better of the two measured positions: the vertex when
+/// the confirmation vouched for it, the lowest accepted sample
+/// otherwise.
+async fn settle<O: SweepOps + ?Sized>(
+    ops: &O,
+    stage: FitStage,
+    confirmation: &Confirmation,
+    list: &mut Vec<ListedStar>,
+) -> Result<(i32, f64), FocusModelError> {
+    if let (true, Some(hfr)) = (confirmation.accepted, confirmation.hfr) {
+        return Ok((confirmation.position, hfr));
+    }
+    ops.check_cancelled()?;
+    let position = ops.move_focuser(stage.lowest_position).await?;
+    if position == stage.lowest_position {
+        return Ok((position, stage.lowest_hfr));
+    }
+    // The focuser settled short of the sample this fell back to, so
+    // the HFR measured there is not this position's. One frame says
+    // what is true here rather than reporting a pair that was never
+    // measured together — and a frame with no stars leaves the run
+    // with no trustworthy position at all, which is a failed sweep,
+    // not a fallback wearing another position's focus quality.
+    ops.check_cancelled()?;
+    let measurement = ops.measure(list).await?;
+    ops.tick(position, &measurement).await;
+    let measured = finite_hfr(measurement.hfr).ok_or_else(|| {
+        FocusModelError::Workflow(format!(
+            "the focuser settled at {position} instead of {}, and that position \
+             measured no stars",
+            stage.lowest_position
+        ))
+    })?;
+    Ok((position, measured))
+}
+
+/// An attempt whose fit held, and what the run carries into its
+/// confirmation.
+struct Fitted {
+    stage: FitStage,
+    attempts: u32,
+    attempts_log: Vec<FailedAttempt>,
+    reference: Reference,
+    wing_slope: Option<f64>,
+    curve_points: Vec<CurvePoint>,
+}
+
+/// Take the confirmation frame and settle: the run's outcome, or a rig
+/// failure carrying everything measured — the fit, and the confirmation
+/// frame when the failure came after the frame.
+async fn conclude<O: SweepOps + ?Sized>(
+    ops: &O,
+    params: SweepParams,
+    fitted: Fitted,
+    list: &mut Vec<ListedStar>,
+) -> Result<SweepOutcome, SweepFailure> {
+    let Fitted {
+        stage,
+        attempts,
+        attempts_log,
+        reference,
+        wing_slope,
+        curve_points,
+    } = fitted;
+    let held = |confirmation| {
+        Some(Box::new(HeldFit {
+            best_position: stage.best_position,
+            best_hfr: stage.best_hfr,
+            fit_r_squared: stage.r_squared,
+            samples_used: stage.samples_used,
+            attempts,
+            wing_slope,
+            confirmation,
+        }))
+    };
+    let confirmation = match take_confirmation(ops, params, stage, list).await {
+        Ok(confirmation) => confirmation,
+        Err(error) => {
+            return Err(SweepFailure::Rig {
+                error: Box::new(error),
+                attempts_log,
+                reference: Some(reference),
+                fit: held(None),
+                curve_points,
+            })
         }
     };
-    Ok((confirmation, position, final_hfr))
+    let (position, hfr) = match settle(ops, stage, &confirmation, list).await {
+        Ok(settled) => settled,
+        Err(error) => {
+            return Err(SweepFailure::Rig {
+                error: Box::new(error),
+                attempts_log,
+                reference: Some(reference),
+                fit: held(Some(confirmation)),
+                curve_points,
+            })
+        }
+    };
+    Ok(SweepOutcome {
+        position,
+        hfr,
+        best_position: stage.best_position,
+        best_hfr: stage.best_hfr,
+        fit_r_squared: stage.r_squared,
+        samples_used: stage.samples_used,
+        attempts,
+        attempts_log,
+        wing_slope,
+        confirmed: confirmation.accepted,
+        confirmation,
+        reference,
+        curve_points,
+    })
 }
 
 /// Run the V-curve around `centre`, where the focuser is when it starts.
@@ -1139,6 +1291,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
                     error: Box::new(error),
                     attempts_log,
                     reference: None,
+                    fit: None,
                     curve_points: measured,
                 })
             }
@@ -1150,6 +1303,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
                 error: Box::new(error),
                 attempts_log,
                 reference: Some(reference),
+                fit: None,
                 curve_points: measured,
             });
         }
@@ -1157,34 +1311,16 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
         let error = match gate_and_fit(&mut curve_points, params) {
             Ok(stage) => {
                 let wing_slope = wing_slope(&curve_points);
-                let confirmed = confirm(ops, params, stage, &mut list).await;
                 measured.append(&mut curve_points);
-                let (confirmation, position, hfr) = match confirmed {
-                    Ok(confirmed) => confirmed,
-                    Err(error) => {
-                        return Err(SweepFailure::Rig {
-                            error: Box::new(error),
-                            attempts_log,
-                            reference: Some(reference),
-                            curve_points: measured,
-                        })
-                    }
-                };
-                return Ok(SweepOutcome {
-                    position,
-                    hfr,
-                    best_position: stage.best_position,
-                    best_hfr: stage.best_hfr,
-                    fit_r_squared: stage.r_squared,
-                    samples_used: stage.samples_used,
+                let fitted = Fitted {
+                    stage,
                     attempts,
                     attempts_log,
-                    wing_slope,
-                    confirmed: confirmation.accepted,
-                    confirmation,
                     reference,
+                    wing_slope,
                     curve_points: measured,
-                });
+                };
+                return conclude(ops, params, fitted, &mut list).await;
             }
             Err(error) => error,
         };
@@ -1356,6 +1492,11 @@ mod tests {
         /// run is started on.
         start: Mutex<i32>,
         references: Mutex<Vec<i32>>,
+        /// The frames measured so far, reference frames apart.
+        frames: Mutex<usize>,
+        /// The frame, counted from 1, that reads 9 px whatever the curve
+        /// says there: one frame spoiled by seeing.
+        spoiled_frame: Mutex<Option<usize>>,
     }
 
     impl ScriptedRig {
@@ -1372,6 +1513,8 @@ mod tests {
                 short_by: Mutex::new(0),
                 start: Mutex::new(0),
                 references: Mutex::new(Vec::new()),
+                frames: Mutex::new(0),
+                spoiled_frame: Mutex::new(None),
             }
         }
 
@@ -1385,6 +1528,8 @@ mod tests {
                 short_by: Mutex::new(0),
                 start: Mutex::new(0),
                 references: Mutex::new(Vec::new()),
+                frames: Mutex::new(0),
+                spoiled_frame: Mutex::new(None),
             }
         }
 
@@ -1451,7 +1596,18 @@ mod tests {
             list: &mut Vec<ListedStar>,
         ) -> Result<Measurement, FocusModelError> {
             let position = self.position();
-            let hfr = (self.curve)(position).filter(|_| !list.is_empty());
+            let frame = {
+                let mut frames = self.frames.lock().unwrap();
+                *frames += 1;
+                *frames
+            };
+            let spoiled = *self.spoiled_frame.lock().unwrap() == Some(frame);
+            let hfr = if spoiled {
+                Some(9.0)
+            } else {
+                (self.curve)(position)
+            }
+            .filter(|_| !list.is_empty());
             Ok(Measurement {
                 hfr,
                 star_count: if hfr.is_some() {
@@ -2311,6 +2467,7 @@ mod tests {
                 serde_json::to_value(rejected).unwrap(),
                 serde_json::json!(name)
             );
+            assert_eq!(rejected.as_str(), name, "the log's name is the record's");
         }
     }
 
@@ -2363,13 +2520,7 @@ mod tests {
                     Some(1.0 + dx.abs() / 100.0)
                 }
             }),
-            star_count: 100,
-            moves: Mutex::new(Vec::new()),
-            cancel_after: Mutex::new(None),
-            fail_move_after: Mutex::new(None),
-            short_by: Mutex::new(0),
-            start: Mutex::new(0),
-            references: Mutex::new(Vec::new()),
+            ..ScriptedRig::hyperbola(100)
         };
         let outcome = sweep(&rig, 100, params()).await.unwrap();
         assert!(!outcome.confirmed);
@@ -2379,6 +2530,85 @@ mod tests {
         assert_eq!(
             outcome.confirmation.rejected,
             Some(ConfirmationRejection::Worse)
+        );
+    }
+
+    /// A clean V whose confirmation frame — the tenth, after nine
+    /// samples — is spoiled.
+    fn spoiled_confirmation() -> ScriptedRig {
+        let rig = ScriptedRig::hyperbola(100);
+        *rig.spoiled_frame.lock().unwrap() = Some(10);
+        rig
+    }
+
+    /// The outcome carries the frame that was rejected, not the sample
+    /// the sweep fell back to.
+    #[tokio::test]
+    async fn a_rejected_confirmation_is_kept_as_it_was_measured() {
+        let rig = spoiled_confirmation();
+        let outcome = sweep(&rig, 100, params()).await.unwrap();
+        assert!(!outcome.confirmed);
+        assert_eq!(outcome.hfr, 1.0, "the lowest sample's, at the vertex");
+        assert_eq!(
+            outcome.confirmation,
+            Confirmation {
+                position: 100,
+                document_id: "doc-100".to_owned(),
+                hfr: Some(9.0),
+                star_count: 100,
+                accepted: false,
+                rejected: Some(ConfirmationRejection::Worse),
+            }
+        );
+    }
+
+    /// A run stopped after its confirmation frame still carries the
+    /// frame: the fallback it never made does not unmeasure it.
+    #[tokio::test]
+    async fn a_failure_after_the_confirmation_frame_keeps_the_frame() {
+        let rig = spoiled_confirmation();
+        // Nine grid moves and the move to the vertex land; the
+        // fallback move does not.
+        *rig.fail_move_after.lock().unwrap() = Some(10);
+        let failure = sweep(&rig, 100, params()).await.unwrap_err();
+        let SweepFailure::Rig {
+            error,
+            fit,
+            curve_points,
+            ..
+        } = &failure
+        else {
+            panic!("expected a rig failure, got {failure:?}");
+        };
+        assert!(error.tool_message().contains("jammed"), "{error}");
+        let fit = fit.as_deref().unwrap();
+        assert_eq!(
+            fit.best_position, 100,
+            "the vertex the frame was taken to confirm"
+        );
+        assert_eq!(fit.attempts, 1);
+        assert_eq!(fit.samples_used, 9);
+        let confirmation = fit.confirmation.as_ref().unwrap();
+        assert_eq!(confirmation.position, 100);
+        assert_eq!(confirmation.hfr, Some(9.0));
+        assert_eq!(confirmation.rejected, Some(ConfirmationRejection::Worse));
+        assert_eq!(curve_points.len(), 9, "the walk the fit held on");
+    }
+
+    /// A focuser that settles short of the vertex takes the frame where
+    /// it landed, and the frame is recorded there.
+    #[tokio::test]
+    async fn the_confirmation_is_recorded_where_the_focuser_landed() {
+        let rig = ScriptedRig::hyperbola(58);
+        *rig.short_by.lock().unwrap() = 2;
+        let outcome = sweep(&rig, 100, params()).await.unwrap();
+        assert_eq!(outcome.best_position, 58);
+        assert_eq!(outcome.confirmation.position, 56, "two short of the vertex");
+        assert_eq!(outcome.confirmation.document_id, "doc-56");
+        assert!(outcome.confirmed);
+        assert_eq!(
+            outcome.position, 56,
+            "the focus stands where it was measured"
         );
     }
 
@@ -2475,6 +2705,7 @@ mod tests {
         let failure = sweep(&rig, 100, params()).await.unwrap_err();
         let SweepFailure::Rig {
             error,
+            fit,
             curve_points,
             ..
         } = &failure
@@ -2482,6 +2713,7 @@ mod tests {
             panic!("expected a rig failure, got {failure:?}");
         };
         assert!(error.is_cancelled(), "{error}");
+        assert_eq!(fit, &None, "no fit before the walk is done");
         assert!(rig.moves().len() < 9, "{:?}", rig.moves());
         assert_eq!(
             curve_points.len(),
@@ -2510,7 +2742,15 @@ mod tests {
             y: 1.0,
             radius: 3.0,
         }];
-        let err = confirm(&rig, params(), stage, &mut list).await.unwrap_err();
+        let rejected = Confirmation {
+            position: 100,
+            document_id: "doc-100".to_owned(),
+            hfr: None,
+            star_count: 0,
+            accepted: false,
+            rejected: Some(ConfirmationRejection::Starless),
+        };
+        let err = settle(&rig, stage, &rejected, &mut list).await.unwrap_err();
         assert!(err.tool_message().contains("measured no stars"), "{err}");
         assert!(
             err.tool_message().contains("settled at 88 instead of 90"),
@@ -2566,6 +2806,7 @@ mod tests {
         let failure = sweep(&rig, 100, params()).await.unwrap_err();
         let SweepFailure::Rig {
             error,
+            fit,
             curve_points,
             ..
         } = &failure
@@ -2574,6 +2815,9 @@ mod tests {
         };
         assert!(error.tool_message().contains("jammed"), "{error}");
         assert_eq!(curve_points.len(), 9, "the whole walk is recorded");
+        let fit = fit.as_deref().unwrap();
+        assert_eq!(fit.best_position, 100, "the fit held before the move");
+        assert_eq!(fit.confirmation, None, "no frame was taken at the vertex");
     }
 
     /// A rig whose stars run out at and above `edge`: the far wing of a
