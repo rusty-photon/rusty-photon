@@ -285,8 +285,9 @@ fn drain_frames(buffer: &mut String) -> Vec<SseFrame> {
 }
 
 /// Parse one `\n\n`-delimited SSE block. Comment lines (`:`-prefixed
-/// keep-alives) are skipped; a block with no `event` and no `data` yields
-/// `None`.
+/// keep-alives) are skipped; a block with no `id`, no `event` and no
+/// `data` yields `None`. `rp`'s cursor frame, an `id` alone, is a frame:
+/// the reconnect carries its cursor even before the first event.
 fn parse_frame(block: &str) -> Option<SseFrame> {
     let mut id = None;
     let mut event = None;
@@ -307,7 +308,7 @@ fn parse_frame(block: &str) -> Option<SseFrame> {
             _ => {}
         }
     }
-    if event.is_none() && data_lines.is_empty() {
+    if id.is_none() && event.is_none() && data_lines.is_empty() {
         return None;
     }
     Some(SseFrame {
@@ -583,6 +584,35 @@ mod tests {
     fn test_parse_frame_joins_multiple_data_lines() {
         let frame = parse_frame("data: line1\ndata: line2\n\n").unwrap();
         assert_eq!(frame.data, "line1\nline2");
+    }
+
+    #[tokio::test]
+    async fn test_a_stream_that_drops_before_its_first_event_resumes_from_rps_cursor() {
+        // rp's cursor alone, then the stream drops before any event.
+        let first = "id: 41\n\n";
+        let second = "id: 42\nevent: tick\ndata: {\"payload\":{\"n\":1}}\n\n";
+        let (url, mut heads) = spawn_sse_server(vec![
+            Connection {
+                status: "200 OK",
+                body: first,
+                hold: false,
+            },
+            Connection {
+                status: "200 OK",
+                body: second,
+                hold: true,
+            },
+        ])
+        .await;
+
+        let mut intake = subscribe(url, &RpConnection::default()).await;
+        assert_eq!(next_event(&mut intake).await.payload, json!({ "n": 1 }));
+        let _first_head = heads.recv().await.unwrap();
+        let second_head = heads.recv().await.unwrap().to_lowercase();
+        assert!(
+            second_head.contains("last-event-id: 41"),
+            "the reconnect must resume after rp's cursor: {second_head}"
+        );
     }
 
     #[test]

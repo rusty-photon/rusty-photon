@@ -13,6 +13,8 @@
 //!   browser's cursor only advances past fully-delivered envelopes
 //!   (at-least-once on a torn delivery).
 //! - rp's `stream_gap` frames (no `id`) render as a feed divider, still no `id`.
+//! - rp's cursor frame (an `id` alone) is dropped: the browser's cursor
+//!   advances only with the feed frames' ids.
 //! - On rp connect failure or stream loss the proxy pushes an
 //!   `event: operation` "rp unreachable" slot fragment and **ends the stream**;
 //!   the browser's `EventSource` auto-reconnects with its cursor.
@@ -175,6 +177,12 @@ fn fragment_data(markup: Markup) -> String {
 /// a `stream_error` are skipped (logged at `debug!`) — rp's stream is the
 /// source of truth and the proxy must not invent cards for noise.
 fn translate(frame: &SseFrame) -> Vec<Event> {
+    // rp's cursor frame carries no envelope. The browser's cursor advances
+    // only past an envelope it has fully received, and a page with no
+    // cursor subscribes from `0`, so the frame is not forwarded.
+    if frame.event.is_none() && frame.data.is_empty() {
+        return Vec::new();
+    }
     // rp's synthetic stream_error frame (an envelope failed to serialize) may
     // carry no data at all — detect it by name and render the warn card.
     if frame.event.as_deref() == Some("stream_error") {
@@ -704,6 +712,19 @@ mod tests {
         assert!(!has_id_line(blocks[0]), "{collected}");
         // …then the end-of-stream unreachable frame.
         assert!(blocks[1].contains("rp unreachable"), "{collected}");
+    }
+
+    /// rp's cursor frame (an `id` alone) is not forwarded: the browser's
+    /// cursor advances only with the feed frames' ids.
+    #[tokio::test]
+    async fn proxy_does_not_forward_rps_cursor_frame() {
+        let (stub, _captured) = spawn_recording_stub("id: 7\n\n".to_string()).await;
+        let bff = spawn_bff(state_for(&stub)).await;
+        let collected = collect_stream(&bff, None).await;
+        let blocks = blocks(&collected);
+        assert_eq!(blocks.len(), 1, "{collected}");
+        assert!(blocks[0].contains("rp unreachable"), "{collected}");
+        assert!(!has_id_line(blocks[0]), "{collected}");
     }
 
     /// A data frame that is neither an envelope nor a control shape is skipped.

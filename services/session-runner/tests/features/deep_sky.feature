@@ -8,7 +8,9 @@ Feature: Deep-sky workflow document
   get_next_target after every frame — on a target change it slews,
   optionally plate-solve-centers and auto-focuses, optionally starts
   guiding; on a filter change that keeps the target it focuses through
-  the new filter; after a meridian flip rp makes, it focuses the
+  the new filter; on a pass that keeps the target once refocus_every
+  frames have been taken since the last focus, it focuses before the
+  frame; after a meridian flip rp makes, it focuses the
   imaging train again before imaging resumes, since the flip turns the
   train over; then it captures one frame per pass, at the binning and in
   the readout mode, gain and offset its goal names, records it via
@@ -253,7 +255,7 @@ Feature: Deep-sky workflow document
     And at least 1 "exposure_complete" event should precede the second "slew_complete" on the stream
     And at least 1 "exposure_complete" event should follow the second "slew_complete" on the stream
 
-  Scenario: The refocus trigger re-runs focus_train after the configured number of frames
+  Scenario: The imaging train is refocused once the configured number of frames has been taken
     Given a running Alpaca simulator
     And an observing site where it is astronomical night with one planner target
     And the simulated mount matches the site and points at the first target
@@ -268,13 +270,15 @@ Feature: Deep-sky workflow document
     And an SSE client is watching rp's event stream
     When a run is started
     Then the run ends within 180 seconds
-    # One sweep at acquisition, one from the refocus-after-frames
-    # trigger after the second light frame — both focus-model's
-    # focus_train on the imaging train, proxied by rp. rp's focus
-    # bracket emits focus_started before forwarding the call, so the
-    # count holds whether or not the fit succeeds against the
-    # simulator's starless frames (the document try-wraps focus_train
-    # and continues on a failed sweep).
+    # One sweep at acquisition, and the frame-count refocus between
+    # the second light frame and the third — both focus-model's
+    # focus_train on the imaging train, proxied by rp. The pass counts
+    # the frames itself, so when rp's exposure_complete of each frame
+    # arrives does not move the refocus. rp's focus bracket emits
+    # focus_started before forwarding the call, so the count holds
+    # whether or not the fit succeeds against the simulator's starless
+    # frames (the document try-wraps focus_train and continues on a
+    # failed sweep).
     And the SSE stream should show exactly 2 "focus_started" events
 
   Scenario: The imaging train's light frames are measured by rp for the HFR rules, and frames of one star field refocus nothing

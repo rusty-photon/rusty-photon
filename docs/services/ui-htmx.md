@@ -466,6 +466,9 @@ terminates the browser's `EventSource` and holds its own connection to rp's
   card in that rare race is preferred over a silently missing one).
 - **`stream_gap`** (rp signalling replay loss or a lagging consumer) renders
   as a feed divider card ("events were missed"), with no `id`, mirroring rp.
+- **rp's cursor frame** (an `id:` alone) is not forwarded: the browser's
+  cursor advances only with the feed frames' ids, and a page with no cursor
+  subscribes from `0`.
 - **rp connection loss** (initial failure or mid-stream): the proxy pushes a
   status-slot fragment ("rp unreachable — retrying"), then **ends the BFF
   stream**. The browser's `EventSource` auto-reconnects with its cursor, so
