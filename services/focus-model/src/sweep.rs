@@ -338,8 +338,8 @@ pub enum SweepFailure {
     Grid(String),
     /// A primitive call failed or the caller cancelled, with whatever
     /// the run had measured by then and the attempts that had already
-    /// failed to fit. The error and the confirmation are boxed to keep
-    /// the failure small (`clippy::result_large_err`).
+    /// failed to fit. The error and the fit are boxed to keep the
+    /// failure small (`clippy::result_large_err`).
     #[error("{error}")]
     Rig {
         error: Box<FocusModelError>,
@@ -347,11 +347,25 @@ pub enum SweepFailure {
         /// The reference frame of the attempt that was running, when it
         /// had taken one.
         reference: Option<Reference>,
-        /// The confirmation frame, when the failure came after it: on
-        /// the fallback move, or the frame a short landing takes.
-        confirmation: Option<Box<Confirmation>>,
+        /// The fit, when the failure came after it held.
+        fit: Option<Box<HeldFit>>,
         curve_points: Vec<CurvePoint>,
     },
+}
+
+/// The fit a run held before a device error or a cancellation stopped
+/// it: on the move to the vertex, the confirmation frame, the fallback
+/// move or the frame a short landing takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldFit {
+    pub best_position: i32,
+    pub best_hfr: f64,
+    pub fit_r_squared: f64,
+    pub samples_used: usize,
+    pub attempts: u32,
+    pub wing_slope: Option<f64>,
+    /// The confirmation frame, when the failure came after it.
+    pub confirmation: Option<Confirmation>,
 }
 
 /// A sweep that produced a trusted position.
@@ -1162,8 +1176,8 @@ struct Fitted {
 }
 
 /// Take the confirmation frame and settle: the run's outcome, or a rig
-/// failure carrying everything measured — the confirmation frame among
-/// it when the failure came after the frame.
+/// failure carrying everything measured — the fit, and the confirmation
+/// frame when the failure came after the frame.
 async fn conclude<O: SweepOps + ?Sized>(
     ops: &O,
     params: SweepParams,
@@ -1178,6 +1192,17 @@ async fn conclude<O: SweepOps + ?Sized>(
         wing_slope,
         curve_points,
     } = fitted;
+    let held = |confirmation| {
+        Some(Box::new(HeldFit {
+            best_position: stage.best_position,
+            best_hfr: stage.best_hfr,
+            fit_r_squared: stage.r_squared,
+            samples_used: stage.samples_used,
+            attempts,
+            wing_slope,
+            confirmation,
+        }))
+    };
     let confirmation = match take_confirmation(ops, params, stage, list).await {
         Ok(confirmation) => confirmation,
         Err(error) => {
@@ -1185,7 +1210,7 @@ async fn conclude<O: SweepOps + ?Sized>(
                 error: Box::new(error),
                 attempts_log,
                 reference: Some(reference),
-                confirmation: None,
+                fit: held(None),
                 curve_points,
             })
         }
@@ -1197,7 +1222,7 @@ async fn conclude<O: SweepOps + ?Sized>(
                 error: Box::new(error),
                 attempts_log,
                 reference: Some(reference),
-                confirmation: Some(Box::new(confirmation)),
+                fit: held(Some(confirmation)),
                 curve_points,
             })
         }
@@ -1266,7 +1291,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
                     error: Box::new(error),
                     attempts_log,
                     reference: None,
-                    confirmation: None,
+                    fit: None,
                     curve_points: measured,
                 })
             }
@@ -1278,7 +1303,7 @@ pub async fn run_sweep<O: SweepOps + ?Sized>(
                 error: Box::new(error),
                 attempts_log,
                 reference: Some(reference),
-                confirmation: None,
+                fit: None,
                 curve_points: measured,
             });
         }
@@ -2548,7 +2573,7 @@ mod tests {
         let failure = sweep(&rig, 100, params()).await.unwrap_err();
         let SweepFailure::Rig {
             error,
-            confirmation,
+            fit,
             curve_points,
             ..
         } = &failure
@@ -2556,7 +2581,14 @@ mod tests {
             panic!("expected a rig failure, got {failure:?}");
         };
         assert!(error.tool_message().contains("jammed"), "{error}");
-        let confirmation = confirmation.as_ref().unwrap();
+        let fit = fit.as_deref().unwrap();
+        assert_eq!(
+            fit.best_position, 100,
+            "the vertex the frame was taken to confirm"
+        );
+        assert_eq!(fit.attempts, 1);
+        assert_eq!(fit.samples_used, 9);
+        let confirmation = fit.confirmation.as_ref().unwrap();
         assert_eq!(confirmation.position, 100);
         assert_eq!(confirmation.hfr, Some(9.0));
         assert_eq!(confirmation.rejected, Some(ConfirmationRejection::Worse));
@@ -2673,6 +2705,7 @@ mod tests {
         let failure = sweep(&rig, 100, params()).await.unwrap_err();
         let SweepFailure::Rig {
             error,
+            fit,
             curve_points,
             ..
         } = &failure
@@ -2680,6 +2713,7 @@ mod tests {
             panic!("expected a rig failure, got {failure:?}");
         };
         assert!(error.is_cancelled(), "{error}");
+        assert_eq!(fit, &None, "no fit before the walk is done");
         assert!(rig.moves().len() < 9, "{:?}", rig.moves());
         assert_eq!(
             curve_points.len(),
@@ -2772,7 +2806,7 @@ mod tests {
         let failure = sweep(&rig, 100, params()).await.unwrap_err();
         let SweepFailure::Rig {
             error,
-            confirmation,
+            fit,
             curve_points,
             ..
         } = &failure
@@ -2781,7 +2815,9 @@ mod tests {
         };
         assert!(error.tool_message().contains("jammed"), "{error}");
         assert_eq!(curve_points.len(), 9, "the whole walk is recorded");
-        assert_eq!(confirmation, &None, "no frame was taken at the vertex");
+        let fit = fit.as_deref().unwrap();
+        assert_eq!(fit.best_position, 100, "the fit held before the move");
+        assert_eq!(fit.confirmation, None, "no frame was taken at the vertex");
     }
 
     /// A rig whose stars run out at and above `edge`: the far wing of a

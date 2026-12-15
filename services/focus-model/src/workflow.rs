@@ -1880,7 +1880,7 @@ fn failure_error(
             error,
             attempts_log,
             reference,
-            confirmation,
+            fit,
             curve_points,
         } => {
             run.outcome = if error.is_cancelled() {
@@ -1891,7 +1891,15 @@ fn failure_error(
             run.error = Some(error.tool_message());
             run.attempts_log.clone_from(attempts_log);
             run.reference.clone_from(reference);
-            run.confirmation = confirmation.as_deref().cloned();
+            if let Some(fit) = fit.as_deref() {
+                run.best_position = Some(fit.best_position);
+                run.best_hfr = Some(fit.best_hfr);
+                run.fit_r_squared = Some(fit.fit_r_squared);
+                run.samples_used = Some(fit.samples_used);
+                run.attempts = Some(fit.attempts);
+                run.wing_slope = fit.wing_slope;
+                run.confirmation.clone_from(&fit.confirmation);
+            }
             run.curve_points.clone_from(curve_points);
             // The kind survives the fold: a caller running several
             // sweeps tells a cancellation and a failed device from a
@@ -3163,8 +3171,18 @@ mod tests {
 
         assert!(err.tool_message().contains("jammed"), "{err}");
         let record = store.get("main").await.unwrap().unwrap();
-        assert_eq!(record.runs[0].outcome, RunOutcome::Error);
-        assert_eq!(record.runs[0].confirmation, Some(rejected_at_the_vertex()));
+        let run = &record.runs[0];
+        assert_eq!(run.outcome, RunOutcome::Error);
+        assert_eq!(run.confirmation, Some(rejected_at_the_vertex()));
+        assert_eq!(
+            run.best_position,
+            Some(25_010),
+            "the vertex the frame was taken to confirm"
+        );
+        assert!(run.fit_r_squared.is_some(), "{run:?}");
+        assert_eq!(run.samples_used, Some(9));
+        assert_eq!(run.attempts, Some(1));
+        assert_eq!(run.position, None, "the focuser was put back");
     }
 
     /// The reference frame is detected, and each later frame measures

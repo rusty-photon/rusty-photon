@@ -275,8 +275,10 @@ answers.
 Every run the history keeps leaves two lines at `info`, whatever ended
 it: `focusing` as it starts — the train, the focuser, the filter, the
 sweep's size and the predicted start — and `focus run ended` as it is
-recorded — the outcome, where the focuser was left and the HFR there,
-the fit's vertex and R², the attempts, the confirmation frame's
+recorded — the outcome, the position the run focused at and the HFR
+there (null on a run that failed, whose focuser is put back: [Put-back
+and cancellation](#put-back-and-cancellation)), the fit's vertex and
+R², the attempts, the confirmation frame's
 position, HFR, listed stars measured and verdict, and the error of a
 run that has one. The record is the whole account ([Store](#store));
 the two lines are what a log kept at `info` holds of every run, the
@@ -1607,7 +1609,13 @@ file written by a newer build.
   `not_enough_stars`, `monotonic_curve`, `poor_fit`, `cancelled` or
   `error` (the text in `error`); a failed run is null where it
   measured nothing, and a `poor_fit` run carries the `fit_r_squared`
-  its last attempt was refused on.
+  its last attempt was refused on. A run a device error or a
+  cancellation stopped after its fit held — on the move to the vertex,
+  the confirmation frame, the fallback move or the frame a short
+  landing takes — keeps the fit: `best_position`, `best_hfr`,
+  `fit_r_squared`, `samples_used`, `attempts` and `wing_slope`, its
+  `position` and `hfr` null, since the focuser is put back ([Put-back
+  and cancellation](#put-back-and-cancellation)).
   `outcome` and `error` name how the run ended; `attempts_log` names,
   for every attempt that failed to fit, why it failed and what the
   sweep did next ([The sweep](#the-sweep), step 7) — empty for a run
@@ -1979,6 +1987,7 @@ credential — and that `tools/list` answers with no `rp` running.
   verdict and its reason, the 2026-09-26 sizing sweep's confirmation
   frame accepted on its listed stars, the frame kept where it was taken
   and as it measured, through a fallback and a failure after it, the
+  fit carried by a failure after it held and by none before, the
   retry centre — the shift onto a monotonic curve's
   extrapolated vertex and its cap, rig2's 2026-11-05 sweeps started off
   focus each centring the next grid on focus, the shift after a sweep
@@ -1994,7 +2003,8 @@ credential — and that `tools/list` answers with no `rp` running.
   wheel, the guard on failure and cancellation, the guiding
   handshake and its skips, the record written for each outcome — the
   confirmation on a confirmed run, a fallback and a failure after the
-  frame, and in the model's last run beside the reference — the
+  frame, that failure's run keeping the fit, and the confirmation in
+  the model's last run beside the reference — the
   walk — every topology's steps in order, the top-level fields taken
   from the imaging step, the call's `filter` passed only to steps
   through a wheel — its stop-at-failure, and its refusal of a step
