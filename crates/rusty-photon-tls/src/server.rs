@@ -120,16 +120,23 @@ pub fn build_tls_acceptor(tls_config: &TlsConfig) -> Result<TlsAcceptor> {
     debug!("Loading TLS key from {}", key_path.display());
 
     let resolver = ReloadableCertResolver::load(cert_path, key_path)?;
-    Ok(acceptor_from_resolver(resolver))
+    acceptor_from_resolver(resolver)
 }
 
 /// Wrap a [`ReloadableCertResolver`] into a `TlsAcceptor` — the seam tests
 /// use to shorten the resolver's check interval before serving.
-pub fn acceptor_from_resolver(resolver: ReloadableCertResolver) -> TlsAcceptor {
-    let server_config = rustls::ServerConfig::builder()
+///
+/// # Errors
+///
+/// Returns a [`crate::error::TlsError`] if no rustls `CryptoProvider` is
+/// installed, or the installed one offers no cipher suite for rustls's
+/// default protocol versions.
+pub fn acceptor_from_resolver(resolver: ReloadableCertResolver) -> Result<TlsAcceptor> {
+    let server_config = rustls::ServerConfig::builder_with_provider(crate::crypto_provider()?)
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(resolver));
-    TlsAcceptor::from(Arc::new(server_config))
+    Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
 /// Serve an axum router over TLS on the given listener.

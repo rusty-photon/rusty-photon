@@ -480,8 +480,6 @@ mod tests {
     fn generated_cert_chain_validates() {
         use rustls::pki_types::CertificateDer;
 
-        rusty_photon_tls::install_default_crypto_provider();
-
         let ca_dir = tempfile::tempdir().unwrap();
         generate_ca(ca_dir.path()).unwrap();
 
@@ -512,9 +510,13 @@ mod tests {
             .expect("should have a private key");
 
         // Verify we can build a rustls ServerConfig with these certs
-        let server_config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key);
+        let server_config = rustls::ServerConfig::builder_with_provider(
+            rusty_photon_tls::crypto_provider().unwrap(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key);
 
         assert!(
             server_config.is_ok(),

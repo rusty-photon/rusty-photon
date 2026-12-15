@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use rustls::crypto::CryptoProvider;
 use rustls::pki_types::CertificateDer;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -64,7 +63,6 @@ impl ReloadableCertResolver {
     /// read or the pair does not parse as usable certificate/key
     /// material.
     pub fn load(cert_path: impl Into<PathBuf>, key_path: impl Into<PathBuf>) -> Result<Self> {
-        crate::install_default_crypto_provider();
         let cert_path = cert_path.into();
         let key_path = key_path.into();
         let (key, cert_mtime, key_mtime) = load_pair(&cert_path, &key_path)?;
@@ -172,9 +170,8 @@ fn load_pair(
     let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())
         .map_err(|e| TlsError::Pem(format!("failed to parse key PEM: {e}")))?
         .ok_or_else(|| TlsError::Pem(format!("no private key found in {}", key_path.display())))?;
-    let provider = CryptoProvider::get_default()
-        .ok_or_else(|| TlsError::Other("no default rustls CryptoProvider installed".to_string()))?;
-    let certified = CertifiedKey::from_der(certs, key, provider)?;
+    let provider = crate::crypto_provider()?;
+    let certified = CertifiedKey::from_der(certs, key, &provider)?;
     Ok((certified, cert_mtime, key_mtime))
 }
 

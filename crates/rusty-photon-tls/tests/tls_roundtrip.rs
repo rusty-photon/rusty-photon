@@ -198,9 +198,12 @@ async fn connect_tls(
     for cert in rustls_pemfile::certs(&mut ca_pem.as_bytes()) {
         roots.add(cert.unwrap()).unwrap();
     }
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config =
+        rustls::ClientConfig::builder_with_provider(rusty_photon_tls::crypto_provider().unwrap())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
@@ -239,7 +242,7 @@ async fn swapped_pair_is_served_without_rebinding() {
     let resolver = rusty_photon_tls::resolver::ReloadableCertResolver::load(&cert_path, &key_path)
         .unwrap()
         .with_check_interval(std::time::Duration::ZERO);
-    let acceptor = rusty_photon_tls::server::acceptor_from_resolver(resolver);
+    let acceptor = rusty_photon_tls::server::acceptor_from_resolver(resolver).unwrap();
 
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let listener = rusty_photon_tls::server::bind_dual_stack_tokio(addr)
