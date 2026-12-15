@@ -111,6 +111,10 @@ struct LeaseState {
     /// The last id `rp` refused as ended at its unsafe transition, so the
     /// refusals a call and a renewal both meet count once.
     last_unsafe_end: Option<String>,
+    /// How many unsafe transitions the lease had told of before the pass
+    /// of the run working under it began: those beyond them are the
+    /// pass's to answer.
+    pass_from: u64,
 }
 
 impl HeldLease {
@@ -125,6 +129,7 @@ impl HeldLease {
                 dead: None,
                 ended: None,
                 last_unsafe_end: None,
+                pass_from: 0,
             }),
             unsafe_ends: tokio::sync::watch::Sender::new(0),
             persist,
@@ -195,6 +200,13 @@ impl HeldLease {
     #[must_use]
     pub fn watch_unsafe_transitions(&self) -> tokio::sync::watch::Receiver<u64> {
         self.unsafe_ends.subscribe()
+    }
+
+    /// Start the pass of the run working under the lease from `told`
+    /// unsafe transitions: those the lease tells of beyond them, from
+    /// whoever meets the refusal, are the pass's to answer.
+    pub fn start_pass_from(&self, told: u64) {
+        self.state().pass_from = told;
     }
 
     /// Count `rp`'s refusal of `id` for `why` when the unsafe transition
@@ -543,9 +555,6 @@ pub struct LeasedClient<'a, C> {
     /// it, and the calls after it, a `finally` block's, go out without
     /// a lease.
     told: std::sync::atomic::AtomicBool,
-    /// How many unsafe transitions the lease had told of before the run's
-    /// pass began; `None` counts from when the engine asks.
-    before_the_pass: Option<u64>,
 }
 
 impl<'a, C> LeasedClient<'a, C> {
@@ -556,17 +565,7 @@ impl<'a, C> LeasedClient<'a, C> {
             lease,
             takes_lease,
             told: std::sync::atomic::AtomicBool::new(false),
-            before_the_pass: None,
         }
-    }
-
-    /// The client of a run's pass that starts from `told` unsafe
-    /// transitions: the transitions the lease tells of beyond them are
-    /// the pass's, those told of while it got ready included.
-    #[must_use]
-    pub const fn with_transitions_told(mut self, told: u64) -> Self {
-        self.before_the_pass = Some(told);
-        self
     }
 
     /// The lease's end for good, once per client.
@@ -578,11 +577,9 @@ impl<'a, C> LeasedClient<'a, C> {
 
 impl<C: ToolClient + Sync> ToolClient for LeasedClient<'_, C> {
     fn unsafe_transitions(&self) -> Option<UnsafeTransitions> {
-        let told = self.lease.watch_unsafe_transitions();
-        let before_the_pass = self.before_the_pass.unwrap_or_else(|| *told.borrow());
         Some(UnsafeTransitions {
-            told,
-            before_the_pass,
+            told: self.lease.watch_unsafe_transitions(),
+            before_the_pass: self.lease.state().pass_from,
         })
     }
 
@@ -830,8 +827,8 @@ mod tests {
         let (held, _) = lease(Some("a"));
         let takes = takes();
         let night = LeasedClient::new(&rp, &held, &takes);
-        let run =
-            LeasedClient::new(&rp, &held, &takes).with_transitions_told(held.unsafe_transitions());
+        let run = LeasedClient::new(&rp, &held, &takes);
+        held.start_pass_from(held.unsafe_transitions());
         rp.answer(
             "capture",
             Err(not_held("capture", "a", "ended at the unsafe transition")),

@@ -912,8 +912,8 @@ pub async fn supervise(
             stop: &stop,
             recovery,
         };
-        let unsafe_seen = match ready_from(&mut lease, &before).await {
-            Ok(told) => told,
+        match ready_from(&mut lease, &before).await {
+            Ok(()) => {}
             Err(Unready::Stopped) => {
                 lease.release_own(&mcp).await;
                 end_stopped(&state, &manifest, None).await;
@@ -931,7 +931,7 @@ pub async fn supervise(
                 end_failed(&state, &manifest, &error, None).await;
                 return;
             }
-        };
+        }
 
         let pass = Pass {
             state: &state,
@@ -944,7 +944,6 @@ pub async fn supervise(
             stop: &stop,
             lease: &lease,
             takes_lease: &takes_lease,
-            unsafe_seen,
         };
         match pass.execute().await {
             PassEnd::Ended => return,
@@ -1086,20 +1085,23 @@ impl GetReady for BeforeThePass<'_> {
 }
 
 /// Get a pass ready until the lease tells of no unsafe transition across
-/// it, and answer how many it had told of before: the pass answers every
-/// transition beyond them (design § Safety Behavior). One told of while
-/// the pass got ready may be the spell its read waited out, or one that
-/// began after the read, so the pass reads again.
+/// it, and start the pass from how many it had told of before: the pass
+/// answers every transition beyond them (design § Safety Behavior). One
+/// told of while the pass got ready may be the spell its read waited
+/// out, or one that began after the read, so the pass reads again.
 ///
 /// # Errors
 ///
 /// How getting ready ended, when it did not.
-async fn ready_from(lease: &mut RunLease, ready: &(impl GetReady + Sync)) -> Result<u64, Unready> {
+async fn ready_from(lease: &mut RunLease, ready: &(impl GetReady + Sync)) -> Result<(), Unready> {
     loop {
         let told = lease.unsafe_transitions();
         ready.get_ready(lease).await?;
         if lease.unsafe_transitions() == told {
-            return Ok(told);
+            if let Some(held) = lease.held() {
+                held.start_pass_from(told);
+            }
+            return Ok(());
         }
         debug!("rp told of an unsafe transition while the pass got ready; reading again");
     }
@@ -1194,9 +1196,6 @@ struct Pass<'a> {
     stop: &'a CancellationToken,
     lease: &'a RunLease,
     takes_lease: &'a HashSet<String>,
-    /// How many unsafe transitions the lease had told of before the pass
-    /// got ready: the pass answers those beyond them.
-    unsafe_seen: u64,
 }
 
 impl Pass<'_> {
@@ -1243,8 +1242,7 @@ impl Pass<'_> {
         state.runs.mark_running(&manifest.run_id);
         let outcome = match self.lease.held() {
             Some(held) => {
-                let tools = LeasedClient::new(self.mcp, held, self.takes_lease)
-                    .with_transitions_told(self.unsafe_seen);
+                let tools = LeasedClient::new(self.mcp, held, self.takes_lease);
                 let run = run_with_stop(
                     self.document,
                     &params,
@@ -1929,8 +1927,18 @@ mod tests {
         RunLease::Own(HeldLease::new(terms, Some(id.to_owned()), persist))
     }
 
+    /// The unsafe transitions the run's pass under `lease` is told of, and
+    /// the count it starts from, as the engine reads them.
+    fn pass_transitions(lease: &RunLease, rp: &EndsAtTheTransition) -> (u64, u64) {
+        let takes = HashSet::new();
+        let client = LeasedClient::new(rp, lease.held().unwrap(), &takes);
+        let transitions = client.unsafe_transitions().unwrap();
+        let told = *transitions.told.borrow();
+        (told, transitions.before_the_pass)
+    }
+
     #[tokio::test]
-    async fn a_pass_starts_from_the_unsafe_transitions_told_of_before_it_got_ready() {
+    async fn a_pass_answers_the_transitions_told_of_after_it_got_ready_and_not_before() {
         // The spell an earlier pass paused for, told of before this one.
         let rp = EndsAtTheTransition {
             refusals: AtomicUsize::new(1),
@@ -1942,9 +1950,16 @@ mod tests {
             readied: AtomicUsize::new(0),
         };
 
-        let told = ready_from(&mut lease, &ready).await.unwrap();
+        ready_from(&mut lease, &ready).await.unwrap();
+        // The night's renewal meets the next transition's refusal before
+        // the engine asks.
+        rp.refusals.store(1, SeqCst);
+        lease.held().unwrap().renew(&rp).await;
 
-        assert_eq!((told, ready.readied.into_inner()), (1, 1));
+        assert_eq!(
+            (pass_transitions(&lease, &rp), ready.readied.into_inner()),
+            ((2, 1), 1)
+        );
     }
 
     #[tokio::test]
@@ -1960,8 +1975,11 @@ mod tests {
             readied: AtomicUsize::new(0),
         };
 
-        let told = ready_from(&mut lease, &ready).await.unwrap();
+        ready_from(&mut lease, &ready).await.unwrap();
 
-        assert_eq!((told, ready.readied.into_inner()), (1, 2));
+        assert_eq!(
+            (pass_transitions(&lease, &rp), ready.readied.into_inner()),
+            ((1, 1), 2)
+        );
     }
 }
