@@ -24,8 +24,9 @@ pub struct SessionConfig {
     /// pattern the operator chooses. The pattern is parsed and validated
     /// at config-load time against the token contract in
     /// [`crate::config::naming_template`] (missing quota tokens, a
-    /// `{uuid8}` token, unknown tokens, and ambiguous adjacent tokens
-    /// all fail startup). `capture` renders it (together with
+    /// `{uuid8}` token, unknown tokens, two tokens with no literal
+    /// between them, and separators that could split a name more than
+    /// one way all fail startup). `capture` renders it (together with
     /// `directory_pattern`) whenever its `frame_type` parameter is
     /// supplied — otherwise `capture` writes `<doc_uuid_8>.fits`
     /// regardless of this value. See `docs/services/rp.md` (Persistence,
