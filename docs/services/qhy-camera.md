@@ -581,10 +581,10 @@ The `server` block is the shared `AlpacaServerConfig` from
 Absent `tls`/`auth` means plain, unauthenticated HTTP. Alpaca UDP discovery
 answers only when `discovery_port` is set, as in every Alpaca service: many
 rusty-photon servers on one host would collide on the shared discovery port.
-The listener is bound by `rusty_photon_tls::server::bind_dual_stack_tokio`
-(IPv6 + IPv4, `SO_REUSEADDR`), like every other Alpaca service's, so the
-in-process reload's rebind of the same port survives a previous listener's
-lingering `TIME_WAIT`.
+The listener is bound by `rusty_photon_tls::server::bind_dual_stack_tokio`,
+like every service's ([workspace.md § Listening sockets](../workspace.md#listening-sockets)),
+so the in-process reload's rebind of the same port survives a previous
+listener's lingering `TIME_WAIT`.
 
 Sections:
 

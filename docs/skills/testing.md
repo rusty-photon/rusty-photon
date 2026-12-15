@@ -1650,9 +1650,10 @@ The rule has two halves:
    on a port nobody chose. Spell the loopback host out.
 
 `rusty_photon_tls::server::bind_dual_stack` is **not** the fix, despite
-the name. It widens an *IPv6* bind with `only_v6(false)`; handed an IPv4
-address it returns a plain IPv4 socket, because the socket domain comes
-from the address. Swapping it in changes nothing.
+the name. It widens only the unspecified address, and to every interface,
+which half 2 rules out; handed `127.0.0.1` it returns a plain IPv4
+socket, because the socket domain comes from the address. Swapping it in
+changes nothing.
 
 A client that dials a bound `SocketAddr` rather than a name is not
 exposed — there is only one address to reach, and it is the stub's. The
@@ -1797,18 +1798,19 @@ for.
 #### 5.15 A test dials the service under test at the address it bound, not `localhost`
 
 This is [§5.12](#512-a-stub-the-code-under-test-dials-by-name-must-own-the-port-in-both-address-families)
-seen from the other side. Every service a suite spawns binds one address
-family: `0.0.0.0`, the shared `server` block's default, or `127.0.0.1`.
-A client that dials it as `localhost:<port>` gets `::1` first from the
-resolver on every host the suites run on, and the connect lands on
-whatever holds `[::1]:<port>`. Under `bazel test` and `bazel coverage`
-that is any other suite's listener, running beside this one with no
-sandbox between them. The connect succeeds, so nothing falls back to
-IPv4. The stranger answers every poll for as long as it holds the port,
-and the readiness probe gives up while the service it waited for sits
-healthy and idle: a session-runner or ui-htmx suite dialling `localhost`
-this way records 60 fast failures against a service that has logged its
-bind.
+seen from the other side. A service a suite spawns on `127.0.0.1` binds
+one address family. A client that dials it as `localhost:<port>` gets
+`::1` first from the resolver on every host the suites run on, and the
+connect lands on whatever holds `[::1]:<port>`. Under `bazel test` and
+`bazel coverage` that is any other suite's listener, running beside this
+one with no sandbox between them. The connect succeeds, so nothing falls
+back to IPv4. The stranger answers every poll for as long as it holds the
+port, and the readiness probe gives up while the service it waited for
+sits healthy and idle: a suite dialling `localhost` this way records 60
+fast failures against a service that has logged its bind. A service on
+`0.0.0.0`, the shared `server` block's default, owns both families
+([workspace.md § Listening sockets](../workspace.md#listening-sockets)),
+so dialling the address it bound is one rule for both.
 
 The rule:
 

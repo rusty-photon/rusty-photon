@@ -375,7 +375,7 @@ impl SentinelBuilder {
         // Bind dashboard listener if enabled
         let dashboard_listener = if config.dashboard.enabled {
             let addr = config.server.socket_addr();
-            match tokio::net::TcpListener::bind(addr).await {
+            match rusty_photon_tls::server::bind_dual_stack_tokio(addr).await {
                 Ok(listener) => {
                     tracing::debug!("Dashboard bound to {}", addr);
                     Some(listener)

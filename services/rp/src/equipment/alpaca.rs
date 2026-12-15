@@ -565,7 +565,7 @@ mod tests {
         });
 
         // The bound IPv4 loopback, not "localhost" — the listener is
-        // IPv4-only (bind_dual_stack only widens an IPv6 bind), and on a
+        // IPv4-only (bind_dual_stack widens only the unspecified address), and on a
         // host where "localhost" resolves to ::1 first the connection
         // could miss it. The generated cert's SANs include 127.0.0.1
         // (see `generate_service_cert`), so this still exercises CA trust.

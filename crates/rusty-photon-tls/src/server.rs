@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,40 +47,70 @@ const MAX_REQUEST_HEAD_BYTES: usize = 8 * 1024;
 /// remote observatory reached over a VPN.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Bind a TCP listener with dual-stack (IPv4+IPv6) support.
+/// Bind the TCP listener a service serves on (docs/workspace.md
+/// § Listening sockets).
 ///
-/// This replicates the socket2 binding logic from `ascom-alpaca-rs`'s
-/// `Server::bind()`, ensuring consistent behavior on all platforms.
-/// On Linux, dual-stack is the default for IPv6 sockets, but on Windows
-/// it is not — this function explicitly sets `only_v6(false)`.
+/// The unspecified address of either family, `0.0.0.0` or `::`, binds one
+/// `[::]` socket with `IPV6_V6ONLY` off. It answers IPv4 and IPv6 alike, so
+/// no other socket can take the IPv6 half of the port and answer a client
+/// that dials `localhost`. A host without IPv6 gets `0.0.0.0` instead. Any
+/// other address binds as given.
 ///
 /// # Errors
 ///
 /// Returns the I/O error if creating, configuring, binding, or
 /// listening on the socket fails (e.g. the port is already taken).
-pub fn bind_dual_stack(addr: SocketAddr) -> Result<std::net::TcpListener> {
+pub fn bind_dual_stack(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    bind_with(addr, bind_socket)
+}
+
+/// The error creating an `AF_INET6` socket fails with on a host whose
+/// kernel has no IPv6.
+#[cfg(unix)]
+const NO_IPV6: i32 = libc::EAFNOSUPPORT;
+/// Winsock's `WSAEAFNOSUPPORT`.
+#[cfg(windows)]
+const NO_IPV6: i32 = 10047;
+
+/// [`bind_dual_stack`] over `bind`, which binds one socket.
+fn bind_with(
+    addr: SocketAddr,
+    bind: impl Fn(SocketAddr) -> std::io::Result<std::net::TcpListener>,
+) -> std::io::Result<std::net::TcpListener> {
+    if !addr.ip().is_unspecified() {
+        return bind(addr);
+    }
+    match bind(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), addr.port())) {
+        Err(e) if e.raw_os_error() == Some(NO_IPV6) => {
+            debug!("This host has no IPv6 ({e}); binding IPv4 alone");
+            bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), addr.port()))
+        }
+        bound => bound,
+    }
+}
+
+/// Create one socket at `addr`, bind it and listen.
+fn bind_socket(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
 
     if addr.is_ipv6() {
         socket.set_only_v6(false)?;
     }
 
-    // On Unix, set SO_REUSEADDR so the server can rebind its port immediately
-    // across a restart or in-process reload, even while a previous listener's
-    // accepted connections (an HTTP client's keep-alive pool) or TIME_WAIT
-    // sockets still linger — without it a reloading service (a driver's
-    // setup-page save) fails to rebind with `AddrInUse`. On Unix this still
-    // rejects a second *live* listener on the port, so it can't mask an
-    // "already running" error.
-    //
-    // We deliberately do NOT set SO_REUSEADDR on Windows, where its semantics
-    // differ — there it would let another process bind (hijack) the same port.
-    // Windows already lets the original owner rebind, so the reload works there
-    // without it. (socket2 offers the exclusive-bind opt-in, SO_EXCLUSIVEADDRUSE,
-    // only behind its `all` feature, which this crate does not enable; the
-    // default Windows behaviour is the safe choice here.)
+    // Unix: a service that reloads in process (a driver's setup-page save)
+    // rebinds its port while the previous listener's connections linger in
+    // TIME_WAIT. A second *live* listener on the port is still refused, so
+    // this cannot mask an "already running" error.
     #[cfg(unix)]
     socket.set_reuse_address(true)?;
+
+    // Windows: without it, a process under the same account (every service
+    // runs as LocalSystem) binds the port's specific addresses and answers
+    // their connections; a rebind and a restart still succeed with it.
+    // SO_REUSEADDR has no place here: on Windows it lets another socket
+    // share the port.
+    #[cfg(windows)]
+    socket.set_exclusive_address(true)?;
 
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
@@ -89,7 +119,7 @@ pub fn bind_dual_stack(addr: SocketAddr) -> Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
-/// Bind a TCP listener with dual-stack support and return a tokio `TcpListener`.
+/// [`bind_dual_stack`], registered with tokio's reactor.
 ///
 /// # Errors
 ///
@@ -99,10 +129,8 @@ pub fn bind_dual_stack(addr: SocketAddr) -> Result<std::net::TcpListener> {
     clippy::unused_async,
     reason = "`TcpListener::from_std` panics outside a tokio reactor; the async signature forces callers into one"
 )]
-pub async fn bind_dual_stack_tokio(addr: SocketAddr) -> Result<TcpListener> {
-    let std_listener = bind_dual_stack(addr)?;
-    let listener = TcpListener::from_std(std_listener)?;
-    Ok(listener)
+pub async fn bind_dual_stack_tokio(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    TcpListener::from_std(bind_dual_stack(addr)?)
 }
 
 /// Load TLS certificate and key from a `TlsConfig`, returning a `TlsAcceptor`
@@ -761,7 +789,7 @@ fn build_redirect_response(request: &ParsedRequest, local_addr: SocketAddr) -> S
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use crate::error::TlsError;
+    use std::net::IpAddr;
 
     #[test]
     fn bind_dual_stack_on_port_zero() {
@@ -771,14 +799,11 @@ mod tests {
         assert_ne!(bound_addr.port(), 0, "should be assigned a real port");
     }
 
-    #[test]
-    fn bind_dual_stack_rebinds_port_with_lingering_connection() {
-        // A service that reloads tears down its listener and rebinds the same
-        // port while a client's previous connection may still linger on it.
-        // SO_REUSEADDR must let the rebind succeed instead of failing
-        // `AddrInUse`. This guards the OS-sensitive rebind behaviour (a
-        // driver's reload after a setup-page save) across platforms.
-        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    /// A service that reloads tears down its listener and rebinds the same
+    /// port while a client's previous connection lingers on it: the rebind
+    /// must succeed instead of failing `AddrInUse` (`SO_REUSEADDR` on Unix;
+    /// on Windows, despite `SO_EXCLUSIVEADDRUSE`).
+    fn assert_rebinds_with_lingering_connection(addr: SocketAddr) {
         let listener = bind_dual_stack(addr).unwrap();
         // bind_dual_stack sets non-blocking; block in accept() for the test.
         listener.set_nonblocking(false).unwrap();
@@ -786,20 +811,161 @@ mod tests {
 
         // Establish and accept a connection, then drop the listener while the
         // accepted connection lingers — independent of the listening socket.
-        let client = std::net::TcpStream::connect(bound).unwrap();
+        let client = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, bound.port())).unwrap();
         let (server_conn, _) = listener.accept().unwrap();
         drop(listener);
 
-        // Rebinding the same port must succeed thanks to SO_REUSEADDR.
         let rebind = bind_dual_stack(bound);
         assert!(
             rebind.is_ok(),
-            "rebind of {bound} failed (SO_REUSEADDR regression?): {:?}",
+            "rebind of {bound} failed: {:?}",
             rebind.err()
         );
 
         drop(server_conn);
         drop(client);
+    }
+
+    #[test]
+    fn bind_dual_stack_rebinds_port_with_lingering_connection() {
+        assert_rebinds_with_lingering_connection("127.0.0.1:0".parse().unwrap());
+    }
+
+    #[test]
+    fn the_unspecified_address_rebinds_with_a_lingering_connection() {
+        assert_rebinds_with_lingering_connection("0.0.0.0:0".parse().unwrap());
+    }
+
+    /// Whether this host binds `[::1]` at all: a host without the family
+    /// answers `AddrNotAvailable`, and any other error fails the test
+    /// (docs/skills/testing.md §5.12).
+    fn host_has_ipv6() -> bool {
+        match std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => false,
+            Err(e) => panic!("probing [::1]: {e}"),
+        }
+    }
+
+    #[test]
+    fn the_unspecified_ipv4_address_answers_both_families() {
+        if !host_has_ipv6() {
+            return;
+        }
+        let listener = bind_dual_stack("0.0.0.0:0".parse().unwrap()).unwrap();
+        listener.set_nonblocking(false).unwrap();
+        let bound = listener.local_addr().unwrap();
+        assert_eq!(bound.ip(), Ipv6Addr::UNSPECIFIED);
+
+        for ip in [
+            IpAddr::from(Ipv4Addr::LOCALHOST),
+            Ipv6Addr::LOCALHOST.into(),
+        ] {
+            let _client = std::net::TcpStream::connect((ip, bound.port())).unwrap();
+            listener.accept().unwrap();
+        }
+    }
+
+    /// A socket that tries to share `port` at `ip` the strongest way it
+    /// can: `SO_REUSEADDR` set, and IPv6-only so the IPv4 half of a
+    /// dual-stack owner cannot stand in its way.
+    fn thief_bind(ip: IpAddr, port: u16) -> std::io::Result<()> {
+        let addr = SocketAddr::new(ip, port);
+        let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+        if addr.is_ipv6() {
+            socket.set_only_v6(true)?;
+        }
+        socket.set_reuse_address(true)?;
+        socket.bind(&addr.into())
+    }
+
+    #[test]
+    fn no_other_socket_binds_the_port_of_an_unspecified_bind() {
+        let listener = bind_dual_stack("0.0.0.0:0".parse().unwrap()).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ipv6 = host_has_ipv6();
+
+        let mut ips: Vec<IpAddr> = vec![Ipv4Addr::UNSPECIFIED.into()];
+        if ipv6 {
+            ips.push(Ipv6Addr::UNSPECIFIED.into());
+        }
+        // Linux refuses a specific address beside a listening wildcard, and
+        // Windows does under SO_EXCLUSIVEADDRUSE. macOS, whose SO_REUSEADDR
+        // follows BSD's, is not held to it.
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            ips.push(Ipv4Addr::LOCALHOST.into());
+            if ipv6 {
+                ips.push(Ipv6Addr::LOCALHOST.into());
+            }
+        }
+        for ip in ips {
+            assert!(
+                thief_bind(ip, port).is_err(),
+                "a second socket bound {ip} at the listener's port {port}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_other_socket_binds_a_specific_address() {
+        let listener = bind_dual_stack("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(
+            thief_bind(Ipv4Addr::LOCALHOST.into(), port).is_err(),
+            "a second socket bound 127.0.0.1 at the listener's port {port}"
+        );
+    }
+
+    /// `bind_with` over a binder that records each address it is asked
+    /// for and answers an IPv6 one with `ipv6`.
+    fn bind_with_ipv6_answering(
+        addr: SocketAddr,
+        ipv6: fn() -> std::io::Error,
+    ) -> (std::io::Result<std::net::TcpListener>, Vec<SocketAddr>) {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let result = bind_with(addr, |a| {
+            asked.lock().unwrap().push(a);
+            if a.is_ipv6() {
+                Err(ipv6())
+            } else {
+                std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            }
+        });
+        (result, asked.into_inner().unwrap())
+    }
+
+    #[test]
+    fn a_host_without_ipv6_binds_ipv4_alone() {
+        let (result, asked) = bind_with_ipv6_answering("0.0.0.0:4711".parse().unwrap(), || {
+            std::io::Error::from_raw_os_error(NO_IPV6)
+        });
+        result.unwrap();
+        assert_eq!(
+            asked,
+            [
+                "[::]:4711".parse().unwrap(),
+                "0.0.0.0:4711".parse::<SocketAddr>().unwrap()
+            ]
+        );
+    }
+
+    #[test]
+    fn another_ipv6_failure_is_returned_not_bound_around() {
+        let (result, asked) = bind_with_ipv6_answering("[::]:4711".parse().unwrap(), || {
+            std::io::Error::from(std::io::ErrorKind::AddrInUse)
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(asked, ["[::]:4711".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn a_specific_address_binds_as_given() {
+        let (result, asked) = bind_with_ipv6_answering("127.0.0.1:4711".parse().unwrap(), || {
+            panic!("a specific IPv4 address asks for no IPv6 socket")
+        });
+        result.unwrap();
+        assert_eq!(asked, ["127.0.0.1:4711".parse::<SocketAddr>().unwrap()]);
     }
 
     #[test]
@@ -812,7 +978,7 @@ mod tests {
                 let bound = listener.local_addr().unwrap();
                 assert_ne!(bound.port(), 0);
             }
-            Err(TlsError::Io(e)) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
                 // IPv6 not available on this system, that's fine
             }
             Err(e) => panic!("unexpected error: {e}"),

@@ -639,10 +639,11 @@ server down and rebuild from the new file.
   another process holds still fails, with the OS's own error
   ([Opening a serial port](../crates/rusty-photon-shared-transport.md#opening-a-serial-port)).
 - **Clean HTTP rebind.** The rebuilt server binds the same `server.port` while a
-  client's keep-alive connections may still linger on it. The listener is created
-  with `SO_REUSEADDR` (`rusty_photon_tls::server::bind_dual_stack`), so the rebind succeeds
-  immediately instead of failing with `AddrInUse`. (`SO_REUSEADDR` does not permit
-  two live listeners on the port, so it can't mask an "already running" error.)
+  client's keep-alive connections may still linger on it. The listener is bound by
+  `rusty_photon_tls::server::bind_dual_stack`
+  ([workspace.md § Listening sockets](../workspace.md#listening-sockets)), so the
+  rebind succeeds immediately instead of failing with `AddrInUse`, while a second
+  live listener on the port is still refused: it can't mask an "already running" error.
   A `setup_pages.feature` scenario drives a full save → reload → rebind cycle
   over the wire (pinning the OS-assigned port so the same port is rebound),
   guarding this OS-sensitive path in CI; `rusty-photon-tls` adds a focused unit test that

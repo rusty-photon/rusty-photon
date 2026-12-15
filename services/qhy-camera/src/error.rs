@@ -26,10 +26,7 @@ pub enum QhyCameraError {
 
     /// Binding the Alpaca HTTP listener failed.
     #[error("server bind on port {port}: {source}")]
-    Bind {
-        port: u16,
-        source: rusty_photon_tls::error::TlsError,
-    },
+    Bind { port: u16, source: std::io::Error },
 
     /// The HTTP server returned an error while serving.
     #[error("server error: {0}")]
