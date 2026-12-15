@@ -9081,3 +9081,98 @@ async fn test_golden_deep_sky_a_threshold_at_or_under_the_centering_tolerance_fa
         assert_eq!(outcome, RunOutcome::Completed, "{overrides}");
     }
 }
+
+// --- stack depth --------------------------------------------------------
+
+/// A [`ToolClient`] whose call future is over 16 KiB: a stand-in for the
+/// MCP client's request through the run's lease, made heavy so that a
+/// frame holding it is felt.
+struct HeavyTools(MockTools);
+
+impl ToolClient for HeavyTools {
+    async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
+        let ballast = [0_u8; 16 * 1024];
+        tokio::task::yield_now().await;
+        std::hint::black_box(&ballast);
+        self.0.call(tool, args).await
+    }
+}
+
+/// `inner`, nested `depth` levels deep in `if` blocks.
+fn nested_ifs(depth: usize, inner: Value) -> Value {
+    (0..depth).fold(inner, |inner, _| json!({ "if": "true", "then": [inner] }))
+}
+
+/// A document whose tree nests `tree` levels deep down to a tool call
+/// that provokes an event, and whose trigger answers the event with a
+/// tool call nested `action` levels deep: the action runs at the safe
+/// point after the provoking call, as deep as the tree goes.
+fn deep_document(tree: usize, action: usize) -> Value {
+    json!({
+        "version": 1, "name": "deep",
+        "triggers": [ {
+            "id": "deep", "on": { "event": "ping" },
+            "do": [ nested_ifs(action, json!({ "tool": "answer" })) ]
+        } ],
+        "root": { "sequence": [ nested_ifs(tree, json!({ "tool": "provoke" })) ] }
+    })
+}
+
+#[test]
+fn test_the_deepest_document_validation_admits_runs_on_a_tokio_worker_stack() {
+    // The deepest the tree and the action can nest under the document
+    // layer's 128-level gate.
+    const TREE: usize = 62;
+    const ACTION: usize = 61;
+    // tokio's default worker-thread stack. An overflow aborts the whole
+    // test binary, which fails it as loudly.
+    const WORKER_STACK: usize = 2 * 1024 * 1024;
+    for (tree, action) in [(TREE + 1, ACTION), (TREE, ACTION + 1)] {
+        let refused = Document::from_value(&deep_document(tree, action))
+            .expect_err("one level deeper is refused");
+        assert!(
+            refused[0].message.contains("nesting exceeds"),
+            "{refused:?}"
+        );
+    }
+    let doc = make_doc(deep_document(TREE, ACTION));
+    std::thread::Builder::new()
+        .stack_size(WORKER_STACK)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let (tx, events) = live_events();
+                let tools = HeavyTools(MockTools::new(move |_, tool, _| {
+                    if tool == "provoke" {
+                        tx.try_send(ev("ping", json!({}))).unwrap();
+                    }
+                    Ok(json!({}))
+                }));
+                let dir = tempfile::tempdir().unwrap();
+                let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+                    .await
+                    .unwrap();
+                let outcome = run(
+                    &doc,
+                    &json!({}),
+                    &mut blackboard,
+                    &tools,
+                    &MockClock::new(),
+                    events,
+                )
+                .await;
+                assert_eq!(outcome, RunOutcome::Completed);
+                assert_eq!(
+                    tools.0.call_names(),
+                    vec!["provoke", "answer"],
+                    "the action runs at the deepest safe point"
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

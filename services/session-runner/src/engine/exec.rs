@@ -55,6 +55,22 @@ type ExecResult = Result<(), Interrupt>;
 
 /// Resolves once the watch tells of an unsafe transition since it was
 /// last looked at; never, without a watch, or once its lease is gone.
+/// The tool client's call, built in this frame and returned boxed. The
+/// client's future — an MCP request through the run's lease, kilobytes in
+/// a debug build — then sits on the heap, and the frames of the
+/// instructions above it hold a pointer. Awaited inline, it would sit in
+/// the frame of every instruction on the path that can reach a tool call,
+/// since a debug build gives every future an `async fn` awaits a stack
+/// slot of its own, and a trigger action that runs at a safe point deep in
+/// the document would overflow the runtime's thread stack.
+fn call_boxed<'f, T: ToolClient>(
+    tools: &'f T,
+    tool: &'f str,
+    args: Map<String, Value>,
+) -> Pin<Box<dyn Future<Output = Result<Value, ToolCallError>> + Send + 'f>> {
+    Box::pin(tools.call(tool, args))
+}
+
 async fn unsafe_notice(notices: Option<&mut tokio::sync::watch::Receiver<u64>>) {
     if let Some(notices) = notices {
         if notices.changed().await.is_ok() {
@@ -193,7 +209,7 @@ where
     pub(super) async fn exec_block(&mut self, block: &'a [Instruction]) -> ExecResult {
         for ins in block {
             self.exec_boxed(ins).await?;
-            self.safe_point().await?;
+            self.safe_point_boxed().await?;
         }
         Ok(())
     }
@@ -207,6 +223,15 @@ where
         ins: &'a Instruction,
     ) -> Pin<Box<dyn Future<Output = ExecResult> + Send + 's>> {
         Box::pin(self.exec_instruction(ins))
+    }
+
+    /// [`Self::safe_point`], built in this frame and returned boxed. Every
+    /// block awaits a safe point after each instruction, and the safe
+    /// point embeds the poll triggers' tool calls and the trigger
+    /// actions: built inline, that future would sit in the stack frame of
+    /// every block and every `wait` on the path, at every nesting level.
+    fn safe_point_boxed<'s>(&'s mut self) -> Pin<Box<dyn Future<Output = ExecResult> + Send + 's>> {
+        Box::pin(self.safe_point())
     }
 
     async fn exec_instruction(&mut self, ins: &'a Instruction) -> ExecResult {
@@ -307,7 +332,7 @@ where
         let mut attempt: u64 = 1;
         loop {
             debug!(tool = %call.tool, attempt, "calling tool");
-            match self.tools.call(&call.tool, args.clone()).await {
+            match call_boxed(self.tools, &call.tool, args.clone()).await {
                 Ok(result) => {
                     if let Some(synthetic) = correction_event(&result) {
                         debug!(tool = %call.tool,
@@ -631,7 +656,7 @@ where
                 debug!(duration = %humantime::format_duration(duration), "waiting");
                 let mut remaining = duration;
                 loop {
-                    self.safe_point().await?;
+                    self.safe_point_boxed().await?;
                     if remaining.is_zero() {
                         return Ok(());
                     }
@@ -653,7 +678,7 @@ where
                     // the budget expires, so an event that arrived exactly
                     // at expiry still satisfies the wait (mirroring
                     // `until`'s final evaluation at timeout).
-                    self.safe_point().await?;
+                    self.safe_point_boxed().await?;
                     if self.consume_occurrence(event) {
                         return Ok(());
                     }
@@ -681,7 +706,7 @@ where
                     // when an event or trigger action ends a segment
                     // early), and once more when the timeout expires (the
                     // last sleep is clamped to the remaining budget).
-                    self.safe_point().await?;
+                    self.safe_point_boxed().await?;
                     if self.condition(ins, condition, "`wait` `until` condition")? {
                         return Ok(());
                     }
@@ -998,7 +1023,7 @@ where
                 continue;
             };
             debug!(trigger = %trigger.id, tool = %tool, "poll trigger due; calling its tool");
-            match self.tools.call(tool, call_args).await {
+            match call_boxed(self.tools, tool, call_args).await {
                 Ok(payload) => {
                     if let Some(synthetic) = correction_event(&payload) {
                         // Evaluated at the next safe point, like a

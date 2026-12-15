@@ -3170,6 +3170,24 @@ services/session-runner/
                        GET /night, POST /validate, GET /health
 ```
 
+The engine walks the tree by recursion, one boxed future per
+instruction, so a run's stack grows with its document's nesting, and a
+trigger action that runs at a safe point adds its own nesting on top.
+A run is a task on one of the service's tokio worker threads, whose
+stack is tokio's default 2 MiB. The engine keeps each level of it small:
+the tool client's call and the safe point after each instruction are
+built in a frame of their own and boxed (`call_boxed`,
+`safe_point_boxed` in `src/engine/exec.rs`), so no frame on the path
+holds an MCP request or the trigger actions a safe point runs. A debug
+build reserves a stack slot for every future an `async fn` awaits:
+built inline, those futures would make every level cost tens of
+kilobytes, and a trigger action at a safe point a dozen levels deep
+would overflow the stack. The deepest document validation admits — its JSON nested 128
+levels, the most `serde_json` parses — runs on 2 MiB in a debug build
+with a tool client whose call future is over 16 KiB, a trigger action nested
+as deep as it can be running at a safe point nested as deep (a unit
+test pins it).
+
 ## Testing Strategy
 
 Testing follows [`docs/skills/testing.md`](../skills/testing.md).
