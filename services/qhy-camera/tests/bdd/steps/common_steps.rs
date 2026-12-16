@@ -156,6 +156,21 @@ async fn service_healthy(world: &mut CameraWorld) {
 
 // --- generic rejection assertions -------------------------------------------
 
+/// What a busy refusal names as holding the device (E2): the owner, then how
+/// long it has held it, which no scenario can pin.
+#[then(expr = "the refusal names {string} as holding the device")]
+async fn refusal_names_the_holder(world: &mut CameraWorld, owner: String) {
+    let message = world
+        .last_error_message
+        .as_deref()
+        .expect("no refusal message was captured");
+    let expected = format!("the device is busy: {owner} has held it for ");
+    assert!(
+        message.contains(&expected),
+        "expected the refusal to contain {expected:?}, got {message:?}"
+    );
+}
+
 #[then(regex = r"^the (?:set|exposure|call|connect) is rejected with ASCOM (\w+)$")]
 async fn rejected_with(world: &mut CameraWorld, code: String) {
     assert_eq!(

@@ -1,7 +1,8 @@
 @serial
 Feature: Exposure lifecycle
   StartExposure requires a connected device (E1, NOT_CONNECTED) and rejects
-  a second exposure while one is in flight (E2, INVALID_OPERATION). A
+  a second exposure while one is in flight (E2, INVALID_OPERATION), naming
+  what holds the camera and for how long. A
   Duration outside [ExposureMin, ExposureMax] is rejected with INVALID_VALUE
   (E3). A dark frame (Light = false) is taken on every model, as
   dark_frames.feature specifies (E4). A successful
@@ -29,11 +30,12 @@ Feature: Exposure lifecycle
     When I try to StartExposure on camera device 0 with BinX 1 BinY 1 NumX 64 NumY 64 StartX 0 StartY 0 Duration 0.01 Light true
     Then the exposure is rejected with ASCOM NOT_CONNECTED
 
-  Scenario: A second exposure while one is in flight is rejected
+  Scenario: A second exposure while one is in flight is rejected, naming the exposure that holds the camera
     Given camera device 0 is connected
     And an exposure is in flight on camera device 0
     When I try to StartExposure on camera device 0 with BinX 1 BinY 1 NumX 64 NumY 64 StartX 0 StartY 0 Duration 0.01 Light true
     Then the exposure is rejected with ASCOM INVALID_OPERATION
+    And the refusal names "an exposure of 30.0 s" as holding the device
 
   Scenario Outline: An out-of-range duration is rejected
     Given camera device 0 is connected

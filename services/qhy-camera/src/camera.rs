@@ -41,7 +41,7 @@ use rusty_photon_camera_core::{
     self as camera_core, unbinned, Alignment, PixelDepth, Roi, UnbinnedRoi,
 };
 use rusty_photon_setup::SetupPages;
-use tracing::{debug, warn};
+use tracing::{debug, warn, Instrument};
 
 use crate::backend::{BackendError, CameraHandle, ImageData, Verdict};
 use crate::config::DeviceOverride;
@@ -577,6 +577,12 @@ impl DeviceState {
         self.in_flight_capture.lock().is_some()
     }
 
+    /// The claim of whatever owns the device now, if anything does: what a
+    /// busy refusal names (E2).
+    fn holder(&self) -> Option<Arc<CaptureCancel>> {
+        self.in_flight_capture.lock().clone()
+    }
+
     /// Give the device back, but only if `claim` is still the installed one.
     /// Nothing takes a claim from its owner ([`Self::reset_exposure_state`]
     /// leaves it alone); the check is what keeps that true rather than
@@ -627,15 +633,53 @@ impl SeizeFailure {
     }
 }
 
-/// One capture's cancel channel: the flag the capture task reads between its
-/// phases, and the wake that stops it sleeping out the rest of the exposure
-/// first.
+/// The refusal of a `StartExposure` while `holder` owns the device (E2). It
+/// names the owner and how long it has held the device, so the client, and
+/// the log of the refusal, can tell its own exposure from another's.
+fn busy(holder: &CaptureCancel) -> ASCOMError {
+    ASCOMError::invalid_operation(format!("the device is busy: {}", holder.holding()))
+}
+
+/// What owns the device while its claim is installed: the answer a busy
+/// refusal gives (E2), and the field the claim's `debug!` line names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Owner {
+    /// A capture, from `StartExposure` until its frame is committed: an
+    /// exposure of `length`.
+    Exposure { length: Duration },
+    /// An abort's SDK cancel (E7), standing in for the capture it ends.
+    Abort,
+    /// A disconnect, draining and closing the handle (C3).
+    Disconnect,
+    /// A connect's handshake (C6).
+    Connect,
+    /// A readout-mode change (B4).
+    ReadoutModeChange,
+}
+
+impl std::fmt::Display for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exposure { length } => {
+                write!(f, "an exposure of {:.1} s", length.as_secs_f64())
+            }
+            Self::Abort => f.write_str("an abort"),
+            Self::Disconnect => f.write_str("a disconnect"),
+            Self::Connect => f.write_str("a connect"),
+            Self::ReadoutModeChange => f.write_str("a readout-mode change"),
+        }
+    }
+}
+
+/// One owner's claim on the device, and for a capture its cancel channel: the
+/// flag the capture task reads between its phases, and the wake that stops it
+/// sleeping out the rest of the exposure first.
 ///
 /// Per capture rather than per device. A handle-wide flag has to be cleared by
 /// whichever exposure starts next, which both erases an abort that lands as a
 /// capture is starting and lets a stale abort land on a capture that was never
 /// its target.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct CaptureCancel {
     /// Asks the capture task to stop *before* it enters the uninterruptible
     /// readout. Checked only between the task's phases — never mid-readout.
@@ -644,39 +688,51 @@ struct CaptureCancel {
     /// requested, so abort latency tracks the readout rather than the exposure
     /// length.
     wake: tokio::sync::Notify,
-    /// Whether this owner is a **geometry write** — a readout-mode change (B4)
-    /// or a connect's handshake (C6), an owner of the device that is not, and
-    /// never becomes, a frame. A connect's is installed before the handle is
-    /// even open, so nothing may assume a geometry write's caches are live.
+    /// What holds the device under this claim.
     ///
-    /// Every owner shares this one slot, because each is *the device's one
-    /// owner*. Only this kind has no exposure behind it, and the lifecycle
-    /// paths ask before they invalidate exposure state or stop the camera: an
-    /// `AbortExposure` meeting a mode change would otherwise clear `ImageReady`
-    /// on a frame the client has already been told about, and tell a camera
-    /// that is not exposing to stop. A cancel's own re-claim is *not* a geometry write —
-    /// it stands in for the capture it is ending, and keeps that capture's
-    /// reporting.
-    is_geometry_write: bool,
+    /// Every owner shares the one slot, because each is *the device's one
+    /// owner*. Two of them — a readout-mode change (B4) and a connect's
+    /// handshake (C6) — are **geometry writes** ([`Self::is_geometry_write`]),
+    /// owners that are not, and never become, a frame; a connect's is installed
+    /// before the handle is even open, so nothing may assume a geometry write's
+    /// caches are live. Only those have no exposure behind them, and the
+    /// lifecycle paths ask before they invalidate exposure state or stop the
+    /// camera: an `AbortExposure` meeting a mode change would otherwise clear
+    /// `ImageReady` on a frame the client has already been told about, and tell
+    /// a camera that is not exposing to stop. A cancel's own re-claim and a
+    /// disconnect's are *not* geometry writes — each stands in for the capture
+    /// it is ending, and keeps that capture's reporting.
+    owner: Owner,
+    /// When the claim was installed, which a busy refusal reports as how long
+    /// the owner has held the device.
+    since: tokio::time::Instant,
 }
 
 impl CaptureCancel {
-    /// The claim a capture holds, and the claim a cancel or a seize takes to
-    /// stand in for the capture it is ending.
-    fn for_capture() -> Self {
+    /// A claim for `owner`, taken now.
+    fn new(owner: Owner) -> Self {
         Self {
-            is_geometry_write: false,
-            ..Self::default()
+            requested: AtomicBool::new(false),
+            wake: tokio::sync::Notify::new(),
+            owner,
+            since: tokio::time::Instant::now(),
         }
     }
 
-    /// The claim a geometry write (B4) holds: it owns the device, and there is
-    /// no frame behind it.
-    fn for_geometry_write() -> Self {
-        Self {
-            is_geometry_write: true,
-            ..Self::default()
-        }
+    /// Whether the owner is a geometry write: a readout-mode change (B4) or a
+    /// connect's handshake (C6), with no frame behind it.
+    const fn is_geometry_write(&self) -> bool {
+        matches!(self.owner, Owner::Connect | Owner::ReadoutModeChange)
+    }
+
+    /// What holds the device and for how long, as a refusal names it (E2):
+    /// `an exposure of 30.0 s has held it for 1.9 s`.
+    fn holding(&self) -> String {
+        format!(
+            "{} has held it for {:.1} s",
+            self.owner,
+            self.since.elapsed().as_secs_f64()
+        )
     }
 
     /// Ask the capture to stop, and wake it now so a long exposure does not
@@ -960,8 +1016,15 @@ impl QhyCameraDevice {
     ///
     /// So the rule for anything that installs a claim: do it in here, not in
     /// the request future.
-    async fn detached<T>(task: tokio::task::JoinHandle<ASCOMResult<T>>) -> ASCOMResult<T> {
-        task.await
+    ///
+    /// The section runs in the request's span, which names the Alpaca path and
+    /// the client's `ClientID`, so what it logs — the claim it takes, above all
+    /// — says which client's request it is.
+    async fn detached<T: Send + 'static>(
+        section: impl std::future::Future<Output = ASCOMResult<T>> + Send + 'static,
+    ) -> ASCOMResult<T> {
+        tokio::spawn(section.in_current_span())
+            .await
             .map_err(|e| ASCOMError::invalid_operation(format!("device task failed: {e}")))?
     }
 
@@ -1101,15 +1164,18 @@ impl QhyCameraDevice {
         // The capture task is the device's owner from here; it releases the
         // claim when it publishes its result.
         guard.handed_off();
-        tokio::spawn(run_exposure(handle, state, generation, claim));
+        tokio::spawn(run_exposure(handle, state, generation, claim).in_current_span());
         Ok(())
     }
 
     /// The open + handshake, off the executor: the handshake alone is a dozen
     /// blocking SDK calls and `InitQHYCCD` can take seconds.
+    /// Run in the request's span, as [`Self::detached`] runs its section, so
+    /// the claim the handshake takes is logged under the client that asked.
     async fn connect(&self) -> ASCOMResult<()> {
         let device = self.clone();
-        tokio::task::spawn_blocking(move || device.connect_blocking())
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || span.in_scope(|| device.connect_blocking()))
             .await
             .map_err(|e| ASCOMError::invalid_operation(format!("connect task failed: {e}")))?
     }
@@ -1127,15 +1193,20 @@ impl QhyCameraDevice {
         // And taken before anything else, so a connect refused here has changed
         // nothing: the previous session's caches and exposure state are left as
         // the owner it met is using them.
-        let Some(mine) = self.try_claim(CaptureCancel::for_geometry_write()) else {
-            warn!(
-                camera = %self.unique_id,
-                "another owner still holds the device; refusing to connect under it"
-            );
-            return Err(ASCOMError::invalid_operation(
-                "the device is still held by another owner (a capture inside the SDK, \
-                 or an abort's cancel finishing); try the connect again once it is released",
-            ));
+        let mine = match self.try_claim(Owner::Connect) {
+            Ok(mine) => mine,
+            Err(holder) => {
+                let holding = holder.holding();
+                warn!(
+                    camera = %self.unique_id,
+                    %holding,
+                    "another owner still holds the device; refusing to connect under it"
+                );
+                return Err(ASCOMError::invalid_operation(format!(
+                    "the device is still held by another owner: {holding}; try the connect \
+                     again once it is released"
+                )));
+            }
         };
         let _guard = ClaimGuard::new(&self.state, &mine);
         // Nothing from the last session survives into this one (C6): the open
@@ -1333,7 +1404,7 @@ impl QhyCameraDevice {
             // (B4) owns the device without exposing, so doing this for one would
             // discard a frame the client has already been told is ready — for an
             // abort that has no exposure to abort.
-            if !claim.is_geometry_write {
+            if !claim.is_geometry_write() {
                 self.state
                     .exposure_generation
                     .fetch_add(1, Ordering::AcqRel);
@@ -1345,33 +1416,38 @@ impl QhyCameraDevice {
         // Wake it now so a long exposure does not have to elapse first. A
         // geometry write has no wait to shorten and no phase at which it could
         // honour this, so it is not asked.
-        if !claim.is_geometry_write {
+        if !claim.is_geometry_write() {
             claim.request();
         }
         Some(claim)
     }
 
-    /// Take the device if nothing owns it, returning the claim now installed.
-    /// `None` means someone else got there first.
+    /// Take the device for `owner` if nothing owns it, returning the claim now
+    /// installed. `Err` carries the claim of whoever got there first, for a
+    /// refusal to name (E2).
     ///
     /// Whoever holds the returned claim is the device's one logical owner:
     /// `start_exposure` refuses while it is installed, so the holder can be
     /// inside the SDK — or closing the handle — knowing nothing else is.
-    fn try_claim(&self, kind: CaptureCancel) -> Option<Arc<CaptureCancel>> {
-        let _guard = self.state.result_lock.lock();
-        let mut slot = self.state.in_flight_capture.lock();
-        if slot.is_some() {
-            return None;
-        }
-        let claim = Arc::new(kind);
-        *slot = Some(Arc::clone(&claim));
-        // Only a capture has a duration to report progress against, and this
-        // claim is not one. Left stale, it would keep `percent_completed`
-        // reading the SDK on a device this owner is cancelling or closing —
-        // see [`DeviceState::expected_duration_us`].
-        self.state.expected_duration_us.store(0, Ordering::Release);
-        drop(slot);
-        Some(claim)
+    fn try_claim(&self, owner: Owner) -> Result<Arc<CaptureCancel>, Arc<CaptureCancel>> {
+        let claim = {
+            let _guard = self.state.result_lock.lock();
+            let mut slot = self.state.in_flight_capture.lock();
+            if let Some(holder) = slot.as_ref() {
+                return Err(Arc::clone(holder));
+            }
+            let claim = Arc::new(CaptureCancel::new(owner));
+            *slot = Some(Arc::clone(&claim));
+            drop(slot);
+            // Only a capture has a duration to report progress against, and
+            // this claim is not one. Left stale, it would keep
+            // `percent_completed` reading the SDK on a device this owner is
+            // cancelling or closing — see [`DeviceState::expected_duration_us`].
+            self.state.expected_duration_us.store(0, Ordering::Release);
+            claim
+        };
+        debug!(camera = %self.unique_id, %owner, "the device is claimed");
+        Ok(claim)
     }
 
     /// Tell the camera to stop. Safe **only** while the caller holds the device:
@@ -1436,13 +1512,13 @@ impl QhyCameraDevice {
                 // lifecycle lock `set_connected` takes before it gets here, so
                 // they have finished by now; the check keeps this path from
                 // relying on that.)
-                stopped_a_capture |= !claim.is_geometry_write;
+                stopped_a_capture |= !claim.is_geometry_write();
                 let budget = self.drain_timeout.saturating_sub(started.elapsed());
                 if !self.wait_until_released(&claim, budget).await {
                     return Err(SeizeFailure::StuckInSdk);
                 }
             }
-            if let Some(mine) = self.try_claim(CaptureCancel::for_capture()) {
+            if let Ok(mine) = self.try_claim(Owner::Disconnect) {
                 // Only once something was actually stopped: an SDK cancel is no
                 // part of closing a camera that was sitting idle.
                 if stopped_a_capture {
@@ -1472,7 +1548,7 @@ impl QhyCameraDevice {
         // device, so it runs where dropping this request cannot leave it
         // half-done (see [`Self::detached`]).
         let device = self.clone();
-        Self::detached(tokio::spawn(async move { device.seize_and_close().await })).await
+        Self::detached(async move { device.seize_and_close().await }).await
     }
 
     /// End a session whose camera has left the bus (C9): the ordinary
@@ -1560,7 +1636,7 @@ impl QhyCameraDevice {
         let Some(claim) = self.signal_owner() else {
             return Ok(());
         };
-        if claim.is_geometry_write {
+        if claim.is_geometry_write() {
             // A geometry write (B4) owns the device. There is no exposure to
             // abort, so this succeeds having changed nothing — issuing the SDK
             // cancel would stop a camera that is not exposing, and waiting for
@@ -1585,7 +1661,7 @@ impl QhyCameraDevice {
         // no longer ours to issue, and the capture it was aimed at is gone. A
         // disconnect takes the opposite view (see [`Self::seize_device`]): it is
         // closing the device, so it drains the newcomer too.
-        let Some(mine) = self.try_claim(CaptureCancel::for_capture()) else {
+        let Ok(mine) = self.try_claim(Owner::Abort) else {
             return Ok(());
         };
         // Safe now: nothing is inside the SDK for this device. On a cancel taken
@@ -1720,11 +1796,15 @@ impl QhyCameraDevice {
         // call that lock keeps from overlapping the filter wheel's handshake on
         // the same handle, and this is one more place that makes it.
         let _lifecycle = self.handle.lifecycle_lock().lock().await;
-        let Some(mine) = self.try_claim(CaptureCancel::for_geometry_write()) else {
-            return Err(ASCOMError::invalid_operation(
-                "the device is in use; the readout mode cannot be changed while \
-                 an exposure is in flight",
-            ));
+        let mine = match self.try_claim(Owner::ReadoutModeChange) {
+            Ok(mine) => mine,
+            Err(holder) => {
+                return Err(ASCOMError::invalid_operation(format!(
+                    "the device is busy: {}; the readout mode cannot be changed until it is \
+                     released",
+                    holder.holding()
+                )));
+            }
         };
         let _guard = ClaimGuard::new(&self.state, &mine);
         // The session is asked here, before the first write, and not only at
@@ -2805,7 +2885,7 @@ impl Device for QhyCameraDevice {
         // them — C8 undone by a cancelled request. Spawned, the guard lives as
         // long as the work it guards.
         let device = self.clone();
-        Self::detached(tokio::spawn(async move {
+        Self::detached(async move {
             // Taken before the state is read, not after (C8): read ahead of it,
             // every request in a burst of connects sees the same closed handle
             // and runs a handshake of its own. Read behind it, the first does
@@ -2840,7 +2920,7 @@ impl Device for QhyCameraDevice {
             } else {
                 device.disconnect().await
             }
-        }))
+        })
         .await
     }
 
@@ -3200,10 +3280,7 @@ impl Camera for QhyCameraDevice {
         // dropped request cannot orphan the lock and the claim it takes (see
         // [`Self::detached`]).
         let device = self.clone();
-        Self::detached(tokio::spawn(async move {
-            device.switch_readout_mode(session, mode).await
-        }))
-        .await
+        Self::detached(async move { device.switch_readout_mode(session, mode).await }).await
     }
 
     // --- sensor type / bayer ----------------------------------------------------
@@ -3288,7 +3365,7 @@ impl Camera for QhyCameraDevice {
         // request cannot let the lock go while its write is still inside the
         // SDK (see [`Self::detached`]).
         let device = self.clone();
-        Self::detached(tokio::spawn(async move {
+        Self::detached(async move {
             let _controls = device.state.control_lock.lock().await;
             // A request queued behind the lock can outlive its session — a
             // disconnect and a reconnect fit in the wait — and must not reach
@@ -3310,7 +3387,7 @@ impl Camera for QhyCameraDevice {
                 .await?;
             *device.state.target_temperature.lock() = Some(set_ccd_temperature);
             Ok(())
-        }))
+        })
         .await
     }
 
@@ -3326,7 +3403,7 @@ impl Camera for QhyCameraDevice {
         // Detached, so a dropped request cannot let the lock go while its write
         // is still inside the SDK, nor skip the state stores after it.
         let device = self.clone();
-        Self::detached(tokio::spawn(async move {
+        Self::detached(async move {
             // Behind a readout-mode change, as `set_set_ccd_temperature` is:
             // inside one, a switch-off could be undone by the change's
             // re-assertion, or an engagement stopped by its init with nothing
@@ -3371,7 +3448,7 @@ impl Camera for QhyCameraDevice {
                 .cooler_engaged
                 .store(cooler_on, Ordering::Release);
             Ok(())
-        }))
+        })
         .await
     }
 
@@ -3536,11 +3613,8 @@ impl Camera for QhyCameraDevice {
         // comes out of: the claim is taken in this session or not at all.
         let session = self.state.session();
         self.ensure_connected()?;
-        if self.state.exposure_in_flight() {
-            return Err(ASCOMError::invalid_operation(
-                "the device is busy: an exposure is in flight, or the camera is connecting, \
-                 changing readout mode or disconnecting",
-            ));
+        if let Some(holder) = self.state.holder() {
+            return Err(busy(&holder));
         }
 
         let exposure_us = (duration.as_secs_f64() * 1_000_000.0).round();
@@ -3576,33 +3650,31 @@ impl Camera for QhyCameraDevice {
             }
             let _guard = self.state.result_lock.lock();
             let mut slot = self.state.in_flight_capture.lock();
-            if slot.is_some() {
-                return Err(ASCOMError::invalid_operation(
-                    "the device is busy: an exposure is in flight, or the camera is \
-                     connecting, changing readout mode or disconnecting",
-                ));
+            if let Some(holder) = slot.as_ref() {
+                return Err(busy(holder));
             }
             let generation = self
                 .state
                 .exposure_generation
                 .fetch_add(1, Ordering::AcqRel)
                 + 1;
-            let claim = Arc::new(CaptureCancel::for_capture());
+            let claim = Arc::new(CaptureCancel::new(Owner::Exposure { length: duration }));
             *slot = Some(Arc::clone(&claim));
             // The device is claimed and the channel an abort signals is in
             // place: everything an abort needs exists, so the section ends here.
             drop(slot);
             (claim, generation)
         };
+        debug!(camera = %self.unique_id, owner = %claim.owner, "the device is claimed");
 
         // The device is claimed from here on, so the rest of the arming runs
         // where dropping this request cannot orphan it (see [`Self::detached`]).
         let device = self.clone();
-        Self::detached(tokio::spawn(async move {
+        Self::detached(async move {
             device
                 .arm_and_launch(claim, generation, session, exposure_us, duration, light)
                 .await
-        }))
+        })
         .await
     }
 
@@ -3615,7 +3687,7 @@ impl Camera for QhyCameraDevice {
         // it runs where dropping this request cannot leave it half-done (see
         // [`Self::detached`]).
         let device = self.clone();
-        Self::detached(tokio::spawn(async move { device.cancel_exposure().await })).await
+        Self::detached(async move { device.cancel_exposure().await }).await
     }
 
     async fn stop_exposure(&self) -> ASCOMResult<()> {
@@ -4462,7 +4534,10 @@ mod tests {
         let (device, mock) = connected_device_with_handle(two_mode_mock()).await;
         // The camera at the bin its frame was armed with.
         mock.preset_bin(2, 2);
-        *device.state.in_flight_capture.lock() = Some(Arc::new(CaptureCancel::for_capture()));
+        *device.state.in_flight_capture.lock() =
+            Some(Arc::new(CaptureCancel::new(Owner::Exposure {
+                length: Duration::from_secs(1),
+            })));
         mock.clear_calls();
 
         let err = device.set_readout_mode(1).await.unwrap_err();
@@ -4504,7 +4579,10 @@ mod tests {
     async fn an_out_of_range_readout_mode_is_refused_on_its_face_even_while_a_capture_owns_the_device(
     ) {
         let (device, mock) = connected_device_with_handle(two_mode_mock()).await;
-        *device.state.in_flight_capture.lock() = Some(Arc::new(CaptureCancel::for_capture()));
+        *device.state.in_flight_capture.lock() =
+            Some(Arc::new(CaptureCancel::new(Owner::Exposure {
+                length: Duration::from_secs(1),
+            })));
         mock.clear_calls();
 
         assert_eq!(
@@ -4527,7 +4605,10 @@ mod tests {
     #[tokio::test]
     async fn an_unsupported_bin_is_refused_on_its_face_even_while_a_capture_owns_the_device() {
         let (device, handle) = connected_device_with_handle(MockCameraHandle::default()).await;
-        *device.state.in_flight_capture.lock() = Some(Arc::new(CaptureCancel::for_capture()));
+        *device.state.in_flight_capture.lock() =
+            Some(Arc::new(CaptureCancel::new(Owner::Exposure {
+                length: Duration::from_secs(1),
+            })));
 
         assert_eq!(
             device.set_bin_x(99).await.unwrap_err().code,
@@ -4777,7 +4858,7 @@ mod tests {
     async fn a_disconnect_draining_a_geometry_write_does_not_cancel_the_camera() {
         let (device, handle) = connected_device_with_handle(MockCameraHandle::default()).await;
         let write = device
-            .try_claim(CaptureCancel::for_geometry_write())
+            .try_claim(Owner::ReadoutModeChange)
             .expect("the device was free");
 
         let disconnecting = {
@@ -5212,12 +5293,21 @@ mod tests {
         // Staged directly: every path that closes the handle takes the device
         // first, so no sequence of requests leaves a capture holding it behind
         // a closed handle. The refusal is what keeps that true if one ever does.
-        let stray = device.try_claim(CaptureCancel::for_capture()).unwrap();
+        let stray = device
+            .try_claim(Owner::Exposure {
+                length: Duration::from_secs(1),
+            })
+            .unwrap();
         let session = device.state.session();
 
-        assert_eq!(
-            device.connect().await.unwrap_err().code,
-            ASCOMErrorCode::INVALID_OPERATION
+        let refused = device.connect().await.unwrap_err();
+        assert_eq!(refused.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert!(
+            refused
+                .message
+                .contains("an exposure of 1.0 s has held it for"),
+            "the refusal names what holds the device: {}",
+            refused.message
         );
         assert!(
             !handle.is_open().unwrap(),
@@ -8469,7 +8559,39 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, ASCOMErrorCode::INVALID_OPERATION);
+        assert!(
+            err.message
+                .starts_with("the device is busy: an exposure of 5.0 s has held it for "),
+            "the refusal names the exposure that holds the device: {}",
+            err.message
+        );
         device.abort_exposure().await.unwrap();
+    }
+
+    /// E2: a refusal says how long the owner has held the device, from the
+    /// moment its claim was installed.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_reports_its_owner_and_how_long_it_has_held_the_device() {
+        let owners = [
+            (
+                Owner::Exposure {
+                    length: Duration::from_secs(30),
+                },
+                "an exposure of 30.0 s has held it for 1.9 s",
+            ),
+            (Owner::Abort, "an abort has held it for 1.9 s"),
+            (Owner::Disconnect, "a disconnect has held it for 1.9 s"),
+            (Owner::Connect, "a connect has held it for 1.9 s"),
+            (
+                Owner::ReadoutModeChange,
+                "a readout-mode change has held it for 1.9 s",
+            ),
+        ];
+        for (owner, expected) in owners {
+            let claim = CaptureCancel::new(owner);
+            tokio::time::advance(Duration::from_millis(1900)).await;
+            assert_eq!(claim.holding(), expected);
+        }
     }
 
     #[tokio::test]
@@ -8788,9 +8910,13 @@ mod tests {
         let device = QhyCameraDevice::new(Arc::<MockCameraHandle>::clone(&handle), None);
         device.connect().await.unwrap();
 
-        let first = Arc::new(CaptureCancel::for_capture());
+        let first = Arc::new(CaptureCancel::new(Owner::Exposure {
+            length: Duration::from_secs(1),
+        }));
         *device.state.in_flight_capture.lock() = Some(Arc::clone(&first));
-        let second = Arc::new(CaptureCancel::for_capture());
+        let second = Arc::new(CaptureCancel::new(Owner::Exposure {
+            length: Duration::from_secs(1),
+        }));
 
         let successor = {
             let state = Arc::clone(&device.state);
@@ -8833,7 +8959,10 @@ mod tests {
         let device = QhyCameraDevice::new(Arc::<MockCameraHandle>::clone(&handle), None)
             .with_drain_timeout(Duration::from_millis(50));
         device.connect().await.unwrap();
-        *device.state.in_flight_capture.lock() = Some(Arc::new(CaptureCancel::for_capture()));
+        *device.state.in_flight_capture.lock() =
+            Some(Arc::new(CaptureCancel::new(Owner::Exposure {
+                length: Duration::from_secs(1),
+            })));
 
         let stop = Arc::new(AtomicBool::new(false));
         let hammering = {
@@ -8845,7 +8974,9 @@ mod tests {
                         let _guard = state.result_lock.lock();
                         let mut slot = state.in_flight_capture.lock();
                         if slot.as_ref().is_some_and(|claim| claim.is_requested()) {
-                            *slot = Some(Arc::new(CaptureCancel::for_capture()));
+                            *slot = Some(Arc::new(CaptureCancel::new(Owner::Exposure {
+                                length: Duration::from_secs(1),
+                            })));
                         }
                     }
                     state.exposure_drained.notify_waiters();
