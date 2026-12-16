@@ -3958,10 +3958,11 @@ async fn test_golden_sky_flat_opens_a_closed_cover_before_it_unparks() {
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_an_acquisition_whose_unpark_fails_warms_the_camera() {
+async fn test_golden_deep_sky_two_acquisitions_in_a_row_whose_unpark_fails_warm_the_camera() {
     // The start has begun the cooldown: the acquisition's unpark sits in
-    // the try whose finally warms the camera, so a run that fails there
-    // warms it too.
+    // the try whose finally warms the camera, so a run that fails there,
+    // at its second acquisition, warms it too. A failed unpark leaves
+    // the mount still, so nothing is aborted.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let tools = MockTools::new(|_, tool, _| match tool {
         "get_train_info" => Ok(main_train_info()),
@@ -3974,7 +3975,10 @@ async fn test_golden_deep_sky_an_acquisition_whose_unpark_fails_warms_the_camera
     let dir = tempfile::tempdir().unwrap();
     let (outcome, _) = run_in(&dir, &doc, &cover_params(&doc), &tools, &MockClock::new()).await;
 
-    assert_eq!(failure(outcome).tool.as_deref(), Some("unpark"));
+    assert_eq!(
+        failure(outcome).message,
+        "tool `unpark` failed: the mount refused"
+    );
     assert_eq!(
         tools.call_names(),
         vec![
@@ -3982,9 +3986,11 @@ async fn test_golden_deep_sky_an_acquisition_whose_unpark_fails_warms_the_camera
             "start_cooldown",
             "get_next_target",
             "unpark",
+            "get_next_target",
+            "unpark",
             "start_warmup"
         ],
-        "the failed acquisition warms the camera"
+        "the second failed acquisition warms the camera"
     );
 }
 
@@ -4536,6 +4542,17 @@ struct WaitScript {
     parks: Vec<Result<Value, ToolCallError>>,
     /// `stop_guiding`'s answers in call order; past the last, success.
     stops: Vec<Result<Value, ToolCallError>>,
+    /// `slew`'s answers in call order; past the last, success.
+    slews: Vec<Result<Value, ToolCallError>>,
+    /// `abort_slew`'s answers in call order; past the last, success.
+    aborts: Vec<Result<Value, ToolCallError>>,
+    /// `unpark`'s answers in call order; past the last, success.
+    unparks: Vec<Result<Value, ToolCallError>>,
+    /// `center_on_target`'s answers in call order; past the last,
+    /// success.
+    centers: Vec<Result<Value, ToolCallError>>,
+    /// `start_guiding`'s answers in call order; past the last, success.
+    starts: Vec<Result<Value, ToolCallError>>,
     /// Events pushed while the n-th call (from 1) of a tool is in
     /// flight: `(tool, n, event, payload)`.
     events_during: Vec<(&'static str, usize, &'static str, Value)>,
@@ -4558,6 +4575,18 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
     let planner = Mutex::new(VecDeque::from(script.planner));
     let parks = Mutex::new(VecDeque::from(script.parks));
     let stops = Mutex::new(VecDeque::from(script.stops));
+    let slews = Mutex::new(VecDeque::from(script.slews));
+    let aborts = Mutex::new(VecDeque::from(script.aborts));
+    let unparks = Mutex::new(VecDeque::from(script.unparks));
+    let centers = Mutex::new(VecDeque::from(script.centers));
+    let starts = Mutex::new(VecDeque::from(script.starts));
+    let next = |queue: &Mutex<VecDeque<Result<Value, ToolCallError>>>| {
+        queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(json!({})))
+    };
     let calls_per_tool = Mutex::new(std::collections::HashMap::<String, usize>::new());
     let tools = MockTools::new(move |_, tool, _| {
         let n = {
@@ -4576,8 +4605,12 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
             }
         }
         match tool {
-            "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew"
-            | "record_exposure" | "start_guiding" => Ok(json!({})),
+            "set_tracking" | "start_cooldown" | "start_warmup" | "record_exposure" => Ok(json!({})),
+            "unpark" => next(&unparks),
+            "center_on_target" => next(&centers),
+            "start_guiding" => next(&starts),
+            "slew" => next(&slews),
+            "abort_slew" => next(&aborts),
             "get_train_info" => Ok(main_train_info()),
             // A guider that has lost its stars, for the guide-run rules' read.
             "get_guiding_stats" => Ok(json!({ "state": "star_lost", "guiding": false })),
@@ -4587,16 +4620,8 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
             // wait: a mount east of the meridian.
             "get_meridian_status" => Ok(json!({ "side_of_pier": "east", "flip_state": null })),
             "capture" => Ok(json!({ "image_path": "/tmp/light.fits", "document_id": "doc-1" })),
-            "park" => parks
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Ok(json!({}))),
-            "stop_guiding" => stops
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Ok(json!({}))),
+            "park" => next(&parks),
+            "stop_guiding" => next(&stops),
             "get_next_target" => Ok(planner
                 .lock()
                 .unwrap()
@@ -4609,9 +4634,11 @@ fn wait_tools(script: WaitScript) -> (MockTools, EventIntake) {
 }
 
 /// What a run against [`wait_tools`] did: its calls with the meridian
-/// poll's reads left out, its time asleep, its outcome and its session.
+/// poll's reads left out, the `current_target` each `get_next_target`
+/// named, its time asleep, its outcome and its session.
 struct WaitRun {
     names: Vec<String>,
+    current_targets: Vec<Value>,
     slept: Duration,
     outcome: RunOutcome,
     session: Value,
@@ -4653,6 +4680,10 @@ async fn run_wait_in(dir: &tempfile::TempDir, script: WaitScript, overrides: Val
             .call_names()
             .into_iter()
             .filter(|name| name != "get_meridian_status")
+            .collect(),
+        current_targets: calls_to(&tools, "get_next_target")
+            .iter()
+            .map(|args| args["current_target"].clone())
             .collect(),
         slept: clock.sleeps().iter().sum(),
         outcome,
@@ -5243,6 +5274,530 @@ async fn test_golden_deep_sky_a_resume_unparks_at_its_first_acquisition() {
     );
 }
 
+/// `rp`'s `slew` failing as it does when the mount does not arrive
+/// within its deadline (rp.md § Built-in Tools, `slew`).
+fn slew_timed_out() -> Result<Value, ToolCallError> {
+    Err(ToolCallError::Failed(
+        "timeout waiting for mount to settle".to_owned(),
+    ))
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_slew_stops_the_mount_and_the_next_pass_acquires_again() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            slews: vec![slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(
+        run.outcome,
+        RunOutcome::Completed,
+        "one failed slew ends nothing"
+    );
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            // The mount is stopped, and the rest of the acquisition and
+            // the frame are skipped.
+            "abort_slew",
+            // The next pass asks again and acquires again in full: the
+            // mount may have parked itself or stopped tracking.
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(run.session["total_frames"], json!(1.0));
+    assert_eq!(
+        run.session["failed_acquisitions"],
+        json!(0.0),
+        "the slew that succeeded puts the count back"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_the_pass_after_a_failed_slew_names_no_current_target() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M42"), plan_less("M42")],
+            slews: vec![Ok(json!({})), slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        run.current_targets,
+        vec![Value::Null, json!("M31"), Value::Null, json!("M42")],
+        "the failed switch to M42 leaves the run imaging no target, so the planner chooses afresh"
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_slew_of_a_re_acquisition_acquires_the_target_again() {
+    // The run is imaging M31 when the guider stops by itself: the next
+    // pass acquires M31 again, and its slew fails. The pass after it is
+    // recommended M31 again, and acquires it rather than imaging where
+    // the mount stopped.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["target_name".to_owned()], json!("M31"))
+            .unwrap();
+        blackboard
+            .set_path(&["reacquire".to_owned()], json!(true))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_wait_in(
+        &dir,
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            slews: vec![slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_an_abort_slew_that_fails_after_a_failed_slew_is_passed_over() {
+    // rp's slew aborts on its own deadline, so the mount has stopped,
+    // and an abort of a mount that is not slewing fails.
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            slews: vec![slew_timed_out()],
+            aborts: vec![Err(ToolCallError::Failed(
+                "the mount is not slewing".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[5..12],
+        [
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture"
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_second_failed_acquisition_in_a_row_fails_the_run_and_warms_the_camera(
+) {
+    // The same target again, or another: twice in a row is the mount.
+    for second in ["M31", "M42"] {
+        let run = run_wait(
+            WaitScript {
+                planner: vec![plan_less("M31"), plan_less(second)],
+                slews: vec![
+                    slew_timed_out(),
+                    Err(ToolCallError::Failed(
+                        "the mount refused the slew".to_owned(),
+                    )),
+                ],
+                // The second stop fails, and the run still fails with the
+                // slew's error.
+                aborts: vec![
+                    Ok(json!({})),
+                    Err(ToolCallError::Failed("the mount is not slewing".to_owned())),
+                ],
+                ..WaitScript::default()
+            },
+            json!({}),
+        )
+        .await;
+
+        assert_eq!(
+            failure(run.outcome).message,
+            "tool `slew` failed: the mount refused the slew",
+            "{second}"
+        );
+        assert_eq!(
+            &run.names[2..],
+            [
+                "get_next_target",
+                "unpark",
+                "set_tracking",
+                "slew",
+                "abort_slew",
+                "get_next_target",
+                "unpark",
+                "set_tracking",
+                "slew",
+                "abort_slew",
+                "start_warmup",
+            ],
+            "{second}: {:?}",
+            run.names
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_slew_that_succeeds_between_two_failed_ones_keeps_the_run() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                plan_less("M31"),
+                plan_less("M42"),
+                plan_less("M42"),
+            ],
+            slews: vec![slew_timed_out(), Ok(json!({})), slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(
+        run.outcome,
+        RunOutcome::Completed,
+        "the two failures are not in a row"
+    );
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+    assert_eq!(run.session["total_frames"], json!(2.0));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_target_less_pass_between_two_failed_slews_starts_the_count_again() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![
+                plan_less("M31"),
+                no_target("all_below_min_altitude"),
+                plan_less("M42"),
+                plan_less("M42"),
+            ],
+            slews: vec![slew_timed_out(), slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(
+        run.outcome,
+        RunOutcome::Completed,
+        "the wait puts the count back"
+    );
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "abort_slew",
+            // No target: the run parks and waits.
+            "get_next_target",
+            "park",
+            // The first acquisition after the wait fails, and the pass
+            // after it acquires again.
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_resume_after_a_failed_acquisition_starts_the_count_again() {
+    // The run's slew failed before a safety pause: the acquisition
+    // after the resume is made under another sky.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+            .await
+            .unwrap();
+        blackboard
+            .set_path(&["failed_acquisitions".to_owned()], json!(1.0))
+            .unwrap();
+        blackboard.persist().await.unwrap();
+    }
+    let run = run_wait_in(
+        &dir,
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            slews: vec![slew_timed_out()],
+            ..WaitScript::default()
+        },
+        json!({ "_recovery": { "reason": "safety_interruption" } }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_slew_rp_stops_for_safety_pauses_the_run_and_counts_no_failed_acquisition(
+) {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31")],
+            slews: vec![Err(ToolCallError::SafetyStopped("unsafe".to_owned()))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(
+        run.outcome,
+        RunOutcome::Paused(PauseReason::Safety("unsafe".to_owned()))
+    );
+    assert_eq!(
+        run.names.last().map(String::as_str),
+        Some("slew"),
+        "rp has secured the rig: nothing stops the mount, and a pause runs no finally: {:?}",
+        run.names
+    );
+    assert_eq!(run.session["failed_acquisitions"], json!(0.0));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_centring_stops_the_mount_and_the_next_pass_acquires_again() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            centers: vec![Err(ToolCallError::Failed(
+                "plate solve found no stars".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({ "centering": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "center_on_target",
+            // The centring's own slews may still be moving the mount.
+            "abort_slew",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "center_on_target",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_failed_unpark_is_made_again_at_the_next_pass() {
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            unparks: vec![Err(ToolCallError::Failed(
+                "the mount is parking".to_owned(),
+            ))],
+            ..WaitScript::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            // Nothing moved, so nothing is aborted.
+            "unpark",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_an_acquisition_that_cannot_guide_takes_no_frame_and_the_next_pass_acquires_again(
+) {
+    let guider_down = || {
+        Err(ToolCallError::Failed(
+            "the guider could not be reached".to_owned(),
+        ))
+    };
+    let run = run_wait(
+        WaitScript {
+            planner: vec![plan_less("M31"), plan_less("M31")],
+            starts: vec![guider_down(), guider_down(), guider_down()],
+            ..WaitScript::default()
+        },
+        json!({ "guide": true }),
+    )
+    .await;
+
+    assert_eq!(run.outcome, RunOutcome::Completed);
+    assert_eq!(
+        &run.names[2..],
+        [
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            // Three attempts, 30 s apart; the mount is not slewing, so
+            // nothing is aborted.
+            "start_guiding",
+            "start_guiding",
+            "start_guiding",
+            "get_next_target",
+            // The guider may still be running: the acquisition stops it.
+            "stop_guiding",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "capture",
+            "record_exposure",
+            "get_next_target",
+            "stop_guiding",
+            "start_warmup",
+        ],
+        "{:?}",
+        run.names
+    );
+}
+
 /// `run_in` with a pre-fed event intake, for the golden document's
 /// trigger-wiring tests (the parameterless `run_doc_with_events`
 /// cannot carry the required `train_id`).
@@ -5333,10 +5888,11 @@ async fn test_golden_deep_sky_guided_session_runs_the_guide_lifecycle() {
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_start_guiding_failure_retries_then_fails_the_session() {
-    // A guided session that cannot guide must fail loudly after the
-    // 3-attempt retry instead of silently capturing trailed frames
-    // all night.
+async fn test_golden_deep_sky_a_guider_that_cannot_start_in_two_acquisitions_fails_the_session() {
+    // A guided session that cannot guide must fail loudly instead of
+    // silently capturing trailed frames all night: each acquisition
+    // makes 3 attempts, and the second acquisition in a row that cannot
+    // guide fails the run without a frame.
     let doc = make_doc(crate::document::corpus::golden_deep_sky());
     let params = deep_sky_params(
         &doc,
@@ -5349,7 +5905,9 @@ async fn test_golden_deep_sky_start_guiding_failure_retries_then_fails_the_sessi
         }),
     );
     let tools = MockTools::new(|_, tool, _| match tool {
-        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" => Ok(json!({})),
+        "unpark" | "set_tracking" | "start_cooldown" | "start_warmup" | "slew" | "stop_guiding" => {
+            Ok(json!({}))
+        }
         "get_next_target" => Ok(planned_recommendation(Value::Null, Value::Null)),
         "start_guiding" => Err(ToolCallError::Failed(
             "the guider could not be reached".to_owned(),
@@ -5372,11 +5930,30 @@ async fn test_golden_deep_sky_start_guiding_failure_retries_then_fails_the_sessi
     assert_eq!(
         tools
             .call_names()
-            .iter()
-            .filter(|name| *name == "start_guiding")
-            .count(),
-        3,
-        "start_guiding must be retried exactly 3 times before failing"
+            .into_iter()
+            .filter(|name| name != "get_meridian_status")
+            .collect::<Vec<_>>(),
+        vec![
+            "get_train_info",
+            "start_cooldown",
+            "get_next_target",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "start_guiding",
+            "start_guiding",
+            // No frame, and nothing aborted: the mount is not slewing.
+            "get_next_target",
+            "stop_guiding",
+            "unpark",
+            "set_tracking",
+            "slew",
+            "start_guiding",
+            "start_guiding",
+            "start_guiding",
+            "start_warmup",
+        ],
     );
 }
 
@@ -7070,7 +7647,7 @@ async fn test_golden_deep_sky_reacquisitions_with_frames_between_never_fail_the_
 }
 
 #[tokio::test]
-async fn test_golden_deep_sky_a_reacquisition_whose_start_fails_three_times_fails_the_session() {
+async fn test_golden_deep_sky_a_reacquisition_whose_start_fails_three_times_is_acquired_again() {
     let mut script = GuideRunScript::new("idle");
     script.during_capture = vec![(
         1,
@@ -7078,6 +7655,33 @@ async fn test_golden_deep_sky_a_reacquisition_whose_start_fails_three_times_fail
         stopped_by_the_guider("pier_side_changed"),
     )];
     script.failing_starts = vec![2, 3, 4];
+    let (tools, outcome, session) = run_guide_run_rules(script, 2, false).await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        count_calls(&tools, "start_guiding"),
+        5,
+        "the first acquisition's start, the re-acquisition's three, and the next acquisition's"
+    );
+    assert_eq!(
+        count_calls(&tools, "slew"),
+        3,
+        "the first acquisition, the re-acquisition and the next acquisition"
+    );
+    assert_eq!(count_calls(&tools, "capture"), 2);
+    assert_eq!(session["failed_acquisitions"], json!(0.0));
+}
+
+#[tokio::test]
+async fn test_golden_deep_sky_a_reacquisition_whose_starts_fail_and_the_acquisition_after_it_fail_the_session(
+) {
+    let mut script = GuideRunScript::new("idle");
+    script.during_capture = vec![(
+        1,
+        "guide_stopped",
+        stopped_by_the_guider("pier_side_changed"),
+    )];
+    script.failing_starts = (2..=7).collect();
     let (tools, outcome, _) = run_guide_run_rules(script, 5, false).await;
 
     let error = failure(outcome);
@@ -7087,8 +7691,8 @@ async fn test_golden_deep_sky_a_reacquisition_whose_start_fails_three_times_fail
     );
     assert_eq!(
         count_calls(&tools, "start_guiding"),
-        4,
-        "the first acquisition's start, then the re-acquisition's three"
+        7,
+        "the first acquisition's start, then three for each of the two acquisitions that fail"
     );
     assert_eq!(count_calls(&tools, "capture"), 1);
 }
@@ -8641,4 +9245,99 @@ async fn test_golden_deep_sky_a_threshold_at_or_under_the_centering_tolerance_fa
         let (_, outcome, _) = run_drift(DriftScript::default(), 1, overrides.clone()).await;
         assert_eq!(outcome, RunOutcome::Completed, "{overrides}");
     }
+}
+
+// --- stack depth --------------------------------------------------------
+
+/// A [`ToolClient`] whose call future is over 16 KiB: a stand-in for the
+/// MCP client's request through the run's lease, made heavy so that a
+/// frame holding it is felt.
+struct HeavyTools(MockTools);
+
+impl ToolClient for HeavyTools {
+    async fn call(&self, tool: &str, args: Map<String, Value>) -> Result<Value, ToolCallError> {
+        let ballast = [0_u8; 16 * 1024];
+        tokio::task::yield_now().await;
+        std::hint::black_box(&ballast);
+        self.0.call(tool, args).await
+    }
+}
+
+/// `inner`, nested `depth` levels deep in `if` blocks.
+fn nested_ifs(depth: usize, inner: Value) -> Value {
+    (0..depth).fold(inner, |inner, _| json!({ "if": "true", "then": [inner] }))
+}
+
+/// A document whose tree nests `tree` levels deep down to a tool call
+/// that provokes an event, and whose trigger answers the event with a
+/// tool call nested `action` levels deep: the action runs at the safe
+/// point after the provoking call, as deep as the tree goes.
+fn deep_document(tree: usize, action: usize) -> Value {
+    json!({
+        "version": 1, "name": "deep",
+        "triggers": [ {
+            "id": "deep", "on": { "event": "ping" },
+            "do": [ nested_ifs(action, json!({ "tool": "answer" })) ]
+        } ],
+        "root": { "sequence": [ nested_ifs(tree, json!({ "tool": "provoke" })) ] }
+    })
+}
+
+#[test]
+fn test_the_deepest_document_validation_admits_runs_on_a_tokio_worker_stack() {
+    // The deepest the tree and the action can nest under the document
+    // layer's 128-level gate.
+    const TREE: usize = 62;
+    const ACTION: usize = 61;
+    // tokio's default worker-thread stack. An overflow aborts the whole
+    // test binary, which fails it as loudly.
+    const WORKER_STACK: usize = 2 * 1024 * 1024;
+    for (tree, action) in [(TREE + 1, ACTION), (TREE, ACTION + 1)] {
+        let refused = Document::from_value(&deep_document(tree, action))
+            .expect_err("one level deeper is refused");
+        assert!(
+            refused[0].message.contains("nesting exceeds"),
+            "{refused:?}"
+        );
+    }
+    let doc = make_doc(deep_document(TREE, ACTION));
+    std::thread::Builder::new()
+        .stack_size(WORKER_STACK)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let (tx, events) = live_events();
+                let tools = HeavyTools(MockTools::new(move |_, tool, _| {
+                    if tool == "provoke" {
+                        tx.try_send(ev("ping", json!({}))).unwrap();
+                    }
+                    Ok(json!({}))
+                }));
+                let dir = tempfile::tempdir().unwrap();
+                let mut blackboard = Blackboard::load(dir.path().join("session.json"))
+                    .await
+                    .unwrap();
+                let outcome = run(
+                    &doc,
+                    &json!({}),
+                    &mut blackboard,
+                    &tools,
+                    &MockClock::new(),
+                    events,
+                )
+                .await;
+                assert_eq!(outcome, RunOutcome::Completed);
+                assert_eq!(
+                    tools.0.call_names(),
+                    vec!["provoke", "answer"],
+                    "the action runs at the deepest safe point"
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

@@ -350,8 +350,12 @@ impl OperationDeadlineMonitor {
         tracked: &mut HashMap<String, Tracked>,
         last_seq: &mut Option<u64>,
     ) {
+        // The last id rp sent is the cursor, even below the one held: rp
+        // numbers its events from 1 on every start, so after a restart the
+        // new rp's ids, its cursor frame included, are the ones to resume
+        // after.
         if let Some(id) = frame.id {
-            *last_seq = Some(last_seq.map_or(id, |cur| cur.max(id)));
+            *last_seq = Some(id);
         }
         match classify(&frame) {
             FrameAction::Started {
@@ -1134,6 +1138,50 @@ mod tests {
             connects[1],
             Some(1),
             "reconnect must resume after the last seen event_seq"
+        );
+        cancel.cancel();
+        handle.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_reconnect_cursor_follows_a_restarted_rps_lower_ids() {
+        let source = MockSource::new(vec![
+            Script::FramesThenClose(vec![frame(40, "slew_started", Some("op-1"), None)]),
+            // A restarted rp: a stream_gap for the stale cursor 40, the
+            // replay of its own events, then its cursor frame.
+            Script::FramesThenClose(vec![
+                SseFrame {
+                    id: None,
+                    event: Some("stream_gap".to_string()),
+                    data: r#"{"event":"stream_gap","requested_after":40,"oldest_available":1}"#
+                        .to_string(),
+                },
+                frame(1, "park_started", Some("op-2"), None),
+                frame(2, "park_complete", Some("op-2"), None),
+                SseFrame {
+                    id: Some(2),
+                    event: None,
+                    data: String::new(),
+                },
+            ]),
+        ]);
+        let (monitor, _messages, _corrective) =
+            build_monitor(Arc::clone(&source), test_config(10, 5));
+        let cancel = CancellationToken::new();
+        let cancel2 = cancel.clone();
+        let handle = tokio::spawn(async move { monitor.run(cancel2).await });
+
+        for _ in 0..2 {
+            settle().await;
+            tokio::time::advance(Duration::from_secs(2)).await; // past reconnect backoff
+        }
+        settle().await;
+
+        let connects = source.connect_log();
+        assert_eq!(
+            connects,
+            [None, Some(40), Some(2)],
+            "the cursor must follow the restarted rp's ids: {connects:?}"
         );
         cancel.cancel();
         handle.await.unwrap();

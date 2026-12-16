@@ -182,6 +182,8 @@ struct MockCamera {
     /// When set, `ccd_temperature()` fails with a non-`NOT_IMPLEMENTED`
     /// error — a camera with a sensor whose read failed.
     fail_ccd_temperature: bool,
+    /// How long `ccd_temperature()` takes to answer: a stalled read.
+    ccd_temperature_delay: Duration,
     /// `Some` ⇒ `last_exposure_start_time()` answers it, whenever the
     /// exposure ran — a stale or skewed driver clock.
     last_exposure_start: Option<std::time::SystemTime>,
@@ -581,6 +583,9 @@ impl ascom_alpaca::api::Camera for MockCamera {
     }
 
     async fn ccd_temperature(&self) -> ascom_alpaca::ASCOMResult<f64> {
+        if !self.ccd_temperature_delay.is_zero() {
+            tokio::time::sleep(self.ccd_temperature_delay).await;
+        }
         if self.fail_ccd_temperature {
             return Err(ASCOMError::invalid_operation("temperature unavailable"));
         }
@@ -3789,18 +3794,46 @@ async fn a_camera_with_a_temperature_sensor_files_its_frame_with_the_whole_degre
     assert_eq!(doc.sensor_temperature_c, Some(-9.6));
 }
 
+/// Asserts a [`templated_dark`] frame was filed with `{sensor_temp}` as
+/// `NA` and its document carries no temperature.
+fn assert_filed_without_a_temperature(outcome: std::result::Result<(String, String), String>) {
+    let (image_path, document_id) = outcome.unwrap();
+    assert!(
+        image_path.ends_with(&format!("_fpos_0_NA_{}.fits", &document_id[..8])),
+        "{image_path}"
+    );
+    let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
+    let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
+    assert_eq!(doc.sensor_temperature_c, None);
+}
+
 #[tokio::test]
-async fn a_failed_temperature_read_fails_a_capture_whose_filename_names_sensor_temp() {
+async fn a_failed_temperature_read_files_the_frame_with_sensor_temp_na() {
     let cam = MockCamera {
         fail_ccd_temperature: true,
         ..Default::default()
     };
     let (outcome, _tmp) = templated_dark(cam).await;
 
-    assert_eq!(
-        outcome.unwrap_err(),
-        "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}"
+    assert_filed_without_a_temperature(outcome);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_temperature_read_past_the_read_bound_files_the_frame_with_sensor_temp_na() {
+    let cam = MockCamera {
+        ccd_temperature: Some(-9.6),
+        ccd_temperature_delay: Duration::from_mins(1),
+        ..Default::default()
+    };
+    let started = tokio::time::Instant::now();
+    let (outcome, _tmp) = templated_dark(cam).await;
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_secs(4),
+        "the capture must give the read up at its 3 s bound, not wait it out: {elapsed:?}"
     );
+    assert_filed_without_a_temperature(outcome);
 }
 
 /// Readings a driver can answer as a success that no sensor can have:
@@ -3810,7 +3843,7 @@ const TEMPERATURES_NO_SENSOR_CAN_HAVE: [f64; 4] =
     [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5005.8];
 
 #[tokio::test]
-async fn a_temperature_no_sensor_can_have_fails_a_capture_whose_filename_names_sensor_temp() {
+async fn a_temperature_no_sensor_can_have_files_the_frame_with_sensor_temp_na() {
     for reading in TEMPERATURES_NO_SENSOR_CAN_HAVE {
         let cam = MockCamera {
             ccd_temperature: Some(reading),
@@ -3818,11 +3851,7 @@ async fn a_temperature_no_sensor_can_have_fails_a_capture_whose_filename_names_s
         };
         let (outcome, _tmp) = templated_dark(cam).await;
 
-        assert_eq!(
-            outcome.unwrap_err(),
-            "capture: failed to render session.file_naming_pattern: missing value for token {sensor_temp}",
-            "{reading}"
-        );
+        assert_filed_without_a_temperature(outcome);
     }
 }
 
@@ -13533,6 +13562,31 @@ async fn a_cancel_behind_a_bounded_read_keeps_the_frame_once_the_read_gives_up()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_cancel_behind_a_stalled_temperature_read_keeps_the_frame_once_the_read_gives_up() {
+    // The temperature read is bounded like the frame's other reads: it
+    // gives up at the reads' deadline, the very instant the cancel's
+    // wait ends, and the reads win the tie — the frame is kept, without
+    // its temperature.
+    let cam = Arc::new(MockCamera {
+        ccd_temperature: Some(-9.6),
+        ccd_temperature_delay: Duration::from_mins(1),
+        ..Default::default()
+    });
+    let (handler, _tmp) = capture_handler(cam);
+    let cancel = Cancel::never();
+    cancel_later(&cancel, super::inflight::CancelReason::Safety);
+
+    let (image_path, _document_id) = handler
+        .do_capture(capture_request("cam", 1), None, &cancel)
+        .await
+        .unwrap();
+
+    let sidecar = persistence::ExposureDocument::sidecar_path_for(&image_path).unwrap();
+    let doc = persistence::ExposureDocument::read_sidecar_sync(&sidecar).unwrap();
+    assert_eq!(doc.sensor_temperature_c, None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_cancel_while_healthy_reads_finish_keeps_the_finished_frame() {
     // The exposure is done and the wheel answers in 2 s, inside the
     // bound: the cancel at 1 s stops nothing physical, so the frame is
@@ -16118,6 +16172,132 @@ async fn a_cancelled_capture_whose_camera_never_idles_gives_its_slot_back_at_the
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_capture_past_its_readout_backstop_aborts_and_keeps_its_slot_until_the_camera_idles() {
+    let cam = Arc::new(MockCamera {
+        never_ready: true,
+        ..Default::default()
+    });
+    let handler = test_handler(camera_registry(cam.clone()));
+
+    let err = handler
+        .do_capture(capture_request("cam", 1), None, &Cancel::never())
+        .await
+        .expect_err("a frame never ready must fail the capture");
+    assert!(err.contains("timeout waiting for image_ready"), "{err}");
+    assert_eq!(
+        calls(&cam.abort_exposure_calls),
+        1,
+        "the backstop aborts the exposure"
+    );
+
+    let entry = handler.equipment.find_camera("cam").unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(1), entry.capture_slot());
+    assert!(
+        early.await.is_err(),
+        "the slot went back while the camera was still exposing"
+    );
+    cam.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(1), entry.capture_slot())
+        .await
+        .expect("the slot stayed held after the camera went idle");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capture_past_its_backstop_whose_camera_never_idles_gives_its_slot_back_after_the_halt_grace(
+) {
+    let cam = Arc::new(MockCamera {
+        never_ready: true,
+        ..Default::default()
+    });
+    let handler = test_handler(camera_registry(cam.clone()));
+    handler
+        .do_capture(capture_request("cam", 1), None, &Cancel::never())
+        .await
+        .expect_err("a frame never ready must fail the capture");
+
+    // The backstop has passed, so the bound is HALT_GRACE (5 s) from the
+    // abort.
+    let entry = handler.equipment.find_camera("cam").unwrap();
+    let before = tokio::time::timeout(Duration::from_secs(4), entry.capture_slot());
+    assert!(
+        before.await.is_err(),
+        "the slot went back before the abort had its grace"
+    );
+    tokio::time::timeout(Duration::from_secs(2), entry.capture_slot())
+        .await
+        .expect("the slot stayed held past the grace");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capture_whose_image_ready_read_fails_aborts_and_keeps_its_slot_until_the_camera_idles() {
+    let cam = Arc::new(MockCamera {
+        fail_image_ready: true,
+        ..Default::default()
+    });
+    let handler = test_handler(camera_registry(cam.clone()));
+
+    let err = handler
+        .do_capture(capture_request("cam", 1), None, &Cancel::never())
+        .await
+        .expect_err("an unreadable ImageReady must fail the capture");
+    assert!(err.contains("error checking image ready"), "{err}");
+    assert_eq!(
+        calls(&cam.abort_exposure_calls),
+        1,
+        "the capture aborts the exposure it can no longer see"
+    );
+
+    let entry = handler.equipment.find_camera("cam").unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(1), entry.capture_slot());
+    assert!(
+        early.await.is_err(),
+        "the slot went back while the camera was still exposing"
+    );
+    cam.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(1), entry.capture_slot())
+        .await
+        .expect("the slot stayed held after the camera went idle");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capture_whose_exposure_ended_without_a_frame_sends_no_abort_and_gives_its_slot_back_at_once(
+) {
+    let ended = [
+        (
+            MockCamera {
+                never_ready: true,
+                report_error_state: true,
+                ..Default::default()
+            },
+            "a camera reading Error",
+        ),
+        (
+            MockCamera {
+                never_ready: true,
+                report_idle_state: true,
+                ..Default::default()
+            },
+            "a camera reading Idle with no image",
+        ),
+    ];
+    for (cam, why) in ended {
+        let cam = Arc::new(cam);
+        let handler = test_handler(camera_registry(cam.clone()));
+        handler
+            .do_capture(capture_request("cam", 1), None, &Cancel::never())
+            .await
+            .expect_err("an exposure that ended without a frame must fail the capture");
+        assert_eq!(calls(&cam.abort_exposure_calls), 0, "{why}");
+        let entry = handler.equipment.find_camera("cam").unwrap();
+        tokio::time::timeout(Duration::from_millis(1), entry.capture_slot())
+            .await
+            .unwrap_or_else(|_| panic!("{why}: the slot stayed held"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_move_of_a_reserved_focuser_is_refused_from_the_reservation_on() {
     // The acquire reserves the focuser before it waits on anything: a
     // move naming no lease is refused even while the acquire is still
@@ -16755,6 +16935,39 @@ async fn a_frame_never_ready_by_the_backstop_is_a_wedge_and_its_exposure_is_abor
         1,
         "the backstop aborts the exposure"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_whose_image_ready_read_fails_aborts_and_keeps_the_slot_until_the_camera_idles() {
+    let cam = Arc::new(MockCamera {
+        fail_image_ready: true,
+        ..Default::default()
+    });
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let mut handler = test_handler(camera_registry(cam.clone()));
+    handler.session_config = SessionConfig {
+        data_directory: tmp.path().to_string_lossy().to_string(),
+    };
+
+    let result = check(&handler, "1s").await;
+    assert_eq!(result["verdict"], "unavailable", "{result}");
+    assert_eq!(
+        calls(&cam.abort_exposure_calls),
+        1,
+        "the check aborts the exposure it can no longer see"
+    );
+
+    let entry = handler.equipment.find_camera("cam").unwrap();
+    let early = tokio::time::timeout(Duration::from_secs(1), entry.capture_slot());
+    assert!(
+        early.await.is_err(),
+        "the slot went back while the camera was still exposing"
+    );
+    cam.idle_now
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(1), entry.capture_slot())
+        .await
+        .expect("the slot stayed held after the camera went idle");
 }
 
 #[tokio::test]

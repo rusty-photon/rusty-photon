@@ -422,9 +422,10 @@ pub(super) struct FilterInBeam {
 }
 
 /// How long a capture waits on one of its auxiliary device reads — the
-/// camera's gain, offset and start time, and the filter wheel where the
-/// filename does not depend on it — before counting it as failed (rp.md
-/// § Core Fields). A healthy read answers in milliseconds; the bound
+/// camera's temperature, gain, offset and start time, and the filter
+/// wheel where the filename does not depend on it — before counting it
+/// as failed (rp.md § Core Fields). A healthy read answers in
+/// milliseconds; the bound
 /// keeps a wedged device from adding its whole Alpaca timeout to every
 /// frame. The reads started with the exposure, the mount's and the
 /// guider's, are bounded by [`START_READ_GRACE`] instead.
@@ -742,45 +743,23 @@ pub(super) async fn bounded_read<T, E: std::fmt::Display>(
     }
 }
 
-/// What a capture's `CCDTemperature` read found (rp.md § Capture Tool
-/// Details, *Sensor temperature*).
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum SensorReading {
-    /// The sensor's temperature, °C.
-    Celsius(f64),
-    /// The read answered `NOT_IMPLEMENTED`, ASCOM's answer from a camera
-    /// that cannot report its temperature: there is no sensor.
-    NoSensor,
-    /// Any other failure: the camera has a sensor, or may have one, and
-    /// the read did not reach it or it could not report a value, or it
-    /// answered a temperature no sensor can have, which never names a
-    /// frame ([`reportable_temperature`]).
-    Failed,
-}
-
-impl SensorReading {
-    fn from_read(read: ascom_alpaca::ASCOMResult<f64>, camera_id: &str) -> Self {
-        match reportable_temperature(read) {
-            Ok(celsius) => Self::Celsius(celsius),
-            Err(e) if e.is_not_implemented() => Self::NoSensor,
-            Err(e) => {
-                debug!(
-                    camera_id,
-                    error = %e,
-                    "sensor temperature unavailable; the frame omits it, and a filename naming {{sensor_temp}} fails"
-                );
-                Self::Failed
-            }
-        }
-    }
-
-    /// The document's `sensor_temperature_c`.
-    const fn celsius(self) -> Option<f64> {
-        match self {
-            Self::Celsius(celsius) => Some(celsius),
-            Self::NoSensor | Self::Failed => None,
-        }
-    }
+/// A capture's `CCDTemperature` read, bounded by `deadline` like the
+/// frame's other reads: the reading, or `None` when the camera has no
+/// sensor or the read gave none ([`CaptureConditions`]'s
+/// `sensor_temperature_c`).
+async fn capture_sensor_temperature(
+    camera_id: &str,
+    cam: &Arc<dyn Camera>,
+    deadline: tokio::time::Instant,
+) -> Option<f64> {
+    let read = bounded_read(deadline, async {
+        reportable_temperature(cam.ccd_temperature().await)
+    });
+    optional_read(
+        read.await,
+        camera_id,
+        "sensor temperature unavailable; the frame omits it, and {sensor_temp} renders NA",
+    )
 }
 
 /// What `capture_conditions` reads once the frame is ready, while the
@@ -789,7 +768,14 @@ struct CaptureConditions {
     captured_at: Timestamp,
     exposure_started_at: Timestamp,
     cooler_setpoint_c: Option<i32>,
-    sensor_temperature: SensorReading,
+    /// The sensor's `CCDTemperature`, °C: the document's
+    /// `sensor_temperature_c` and the frame's `{sensor_temp}`. `None` for
+    /// a camera with no sensor and for a read that failed, did not answer
+    /// within [`AUXILIARY_READ_TIMEOUT`] or answered a temperature no
+    /// sensor can have ([`reportable_temperature`]): the frame carries no
+    /// temperature and `{sensor_temp}` renders `NA` (rp.md § Capture Tool
+    /// Details, *Sensor temperature*).
+    sensor_temperature_c: Option<f64>,
     cooler_power_pct: Option<f64>,
     gain: Option<i32>,
     offset: Option<i32>,
@@ -884,26 +870,30 @@ impl CameraHold {
     }
 }
 
-/// How often a cancelled capture's wind-down reads its camera's state.
+/// How often an abandoned exposure's wind-down reads its camera's state.
 const WIND_DOWN_POLL: Duration = Duration::from_millis(250);
 
-/// What a cancelled capture still held when its exposure was cancelled:
-/// its camera, its gate permit, and the call under a train lease.
+/// What a capture or a camera check still held when it gave up on its
+/// frame: its camera, its gate permit, and the call under a train lease.
 type Abandoned = (
     CameraHold,
     Option<OwnedRwLockReadGuard<()>>,
     Option<LeaseCall>,
 );
 
-/// Wind down a capture cancelled mid-exposure (rp.md § Capture Tool
-/// Details, Concurrency): give the gate permit back at once, and keep
-/// the camera's slot until the camera stops exposing, and at most until
-/// its readout backstop (`duration` plus the grace from `started`). A
-/// driver that ignores the abort goes on exposing to the frame's end,
-/// and the next capture through the camera must not start into it.
-/// `Idle` and `Error` both mean the camera is not exposing.
-/// Under a train lease the call under it is kept too, so the lease
-/// keeps the camera, and lives, until then.
+/// Wind down an exposure given up on while the camera may still be
+/// exposing it — the call cancelled, the frame not ready by the readout
+/// backstop, or `ImageReady` unreadable — once its abort is sent
+/// (rp.md § Capture Tool Details, Concurrency): give the gate permit
+/// back at once, and keep the camera's slot until the camera stops
+/// exposing, and at most until its readout backstop (`duration` plus
+/// the grace from `started`) or [`HALT_GRACE`] from now, whichever is
+/// later. A driver that ignores the abort goes on exposing to the
+/// frame's end, and the next exposure through the camera must not
+/// start into it: the camera would refuse it as busy. `Idle` and
+/// `Error` both mean the camera is not exposing. Under a train lease the
+/// call under it is kept too, so the lease keeps the camera, and lives,
+/// until then.
 fn wind_down(
     cam: &Arc<dyn Camera>,
     camera_id: &str,
@@ -916,20 +906,21 @@ fn wind_down(
     let backstop = started
         .checked_add(duration.saturating_add(CAPTURE_READOUT_GRACE))
         .unwrap_or(started);
+    let bound = wind_down_bound(backstop);
     let (cam, camera_id) = (cam.clone(), camera_id.to_string());
     tokio::spawn(async move {
         let _call = lease_call;
         loop {
             let state = match cam.camera_state().await {
                 Ok(CameraState::Idle | CameraState::Error) => {
-                    debug!(%camera_id, "a cancelled capture's camera is no longer exposing; its slot is free");
+                    debug!(%camera_id, "an abandoned exposure's camera is no longer exposing; its slot is free");
                     break;
                 }
                 Ok(state) => format!("{state:?}"),
                 Err(e) => format!("unreadable ({e})"),
             };
-            if Instant::now() >= backstop {
-                warn!(%camera_id, %state, "a cancelled capture's camera still was not idle at its readout backstop; giving its slot back");
+            if Instant::now() >= bound {
+                warn!(%camera_id, %state, "an abandoned exposure's camera still was not idle at its bound; giving its slot back");
                 break;
             }
             tokio::time::sleep(WIND_DOWN_POLL).await;
@@ -941,8 +932,9 @@ fn wind_down(
 /// How often a wind-down reads a focuser's or rotator's `IsMoving`.
 const WIND_DOWN_POLL_IS_MOVING: Duration = Duration::from_millis(100);
 
-/// The least a wind-down gives a device after its move answers, so a
-/// `Halt` sent at the move's deadline has time to land.
+/// The least a wind-down gives a device after it is told to stop, so a
+/// `Halt` sent at a move's deadline, or an `AbortExposure` sent at an
+/// exposure's readout backstop, has time to land.
 pub(crate) const HALT_GRACE: Duration = Duration::from_secs(5);
 
 /// Why a focuser or rotator move ended without settling.
@@ -962,8 +954,8 @@ impl From<String> for MoveError {
     }
 }
 
-/// When a wind-down gives its device back at the latest: the move's
-/// `ceiling`, or [`HALT_GRACE`] from now when that is later.
+/// When a wind-down gives its device back at the latest: the
+/// operation's `ceiling`, or [`HALT_GRACE`] from now when that is later.
 pub(crate) fn wind_down_bound(ceiling: Instant) -> Instant {
     let now = Instant::now();
     ceiling.max(now.checked_add(HALT_GRACE).unwrap_or(now))
@@ -1084,18 +1076,38 @@ async fn rest_position(foc: &Arc<dyn Focuser>, focuser_id: &str, bound: Instant)
 /// Why a wait for a frame ended without one.
 enum ReadyWait {
     /// The frame was not ready by the readout backstop (`duration` plus
-    /// [`CAPTURE_READOUT_GRACE`]).
+    /// [`CAPTURE_READOUT_GRACE`]). The wait has aborted the exposure.
     Backstop(String),
-    /// Any other end: a failed or aborted exposure, a read error, a
-    /// cancelled call.
+    /// The wait gave up on a frame the camera may still be exposing: the
+    /// call was cancelled, or `ImageReady` could not be read. The wait has
+    /// aborted the exposure.
+    Abandoned(String),
+    /// The exposure ended without a frame: the camera reads `Error`, or
+    /// reads `Idle` with no image.
     Failed(String),
 }
 
 impl ReadyWait {
+    /// Whether the camera may still be exposing, so that whoever holds it
+    /// keeps it until the camera stops ([`wind_down`]).
+    const fn may_still_expose(&self) -> bool {
+        matches!(self, Self::Backstop(_) | Self::Abandoned(_))
+    }
+
     fn into_message(self) -> String {
         match self {
-            Self::Backstop(message) | Self::Failed(message) => message,
+            Self::Backstop(message) | Self::Abandoned(message) | Self::Failed(message) => message,
         }
+    }
+}
+
+/// Abort an exposure a frame wait gives up on, `why` naming the reason.
+/// A failed abort is logged, not raised: the wait's own reason is what
+/// the caller is told, and [`wind_down`] keeps the camera until it stops
+/// or its bound passes whether the abort landed or not.
+async fn abort_given_up(cam: &Arc<dyn Camera>, why: &str) {
+    if let Err(e) = cam.abort_exposure().await {
+        debug!(why, error = %e, "abort_exposure of an exposure given up on failed");
     }
 }
 
@@ -1295,7 +1307,7 @@ struct TemplateRenderCtx<'a> {
     /// token and the sidecar can never disagree.
     binning: Binning,
     captured_at: Timestamp,
-    sensor_temperature: SensorReading,
+    sensor_temperature_c: Option<f64>,
     /// The capture's one filter-wheel read — the same value the
     /// document's `filter` field records.
     filter: &'a FilterRead,
@@ -2603,8 +2615,9 @@ impl McpHandler {
     /// wedge): one dark exposure of `duration` at full frame, through
     /// the camera's capture slot as a capture takes it, keeping
     /// nothing: no file, no exposure document, no
-    /// exposure events. At the readout backstop the exposure is aborted
-    /// and the slot given back.
+    /// exposure events. A check that gives up on its frame while the
+    /// camera may still be exposing it aborts the exposure and keeps the
+    /// slot while the camera winds down, as a capture does.
     pub(crate) async fn do_check_camera(
         &self,
         camera_id: &str,
@@ -2636,8 +2649,8 @@ impl McpHandler {
             cam,
             readout_time_estimate,
             invariants,
-            motion_permit: _motion_permit,
-            lease_call: _lease_call,
+            mut motion_permit,
+            mut lease_call,
             indoor_slot: _indoor_slot,
         } = match self
             .claim_camera(camera_id, lease_id, false, cancel, hold)
@@ -2659,20 +2672,28 @@ impl McpHandler {
             return CameraCheck::unavailable(format!("failed to start exposure: {e}"));
         }
         let started = Instant::now();
-        match Self::wait_for_image_ready(&cam, duration, None, cancel).await {
-            Ok(()) => {}
-            Err(ReadyWait::Backstop(message)) => {
-                debug!(camera_id, %message, "test frame not ready by the readout backstop; aborting it");
-                if let Err(e) = cam.abort_exposure().await {
-                    debug!(camera_id, error = %e, "abort_exposure at the backstop failed");
-                }
-                return CameraCheck {
-                    verdict: CheckVerdict::Wedged,
-                    elapsed: Some(started.elapsed()),
-                    error: None,
-                };
+        if let Err(wait) = Self::wait_for_image_ready(&cam, duration, None, cancel).await {
+            let elapsed = started.elapsed();
+            // The wait has aborted a frame the camera may still be
+            // exposing; the check keeps the camera until it stops, as a
+            // capture does.
+            if wait.may_still_expose() {
+                let abandoned = (hold.take(), motion_permit.take(), lease_call.take());
+                wind_down(&cam, camera_id, abandoned, started, duration);
             }
-            Err(ReadyWait::Failed(message)) => return CameraCheck::unavailable(message),
+            return match wait {
+                ReadyWait::Backstop(message) => {
+                    debug!(camera_id, %message, "test frame not ready by the readout backstop; aborted it");
+                    CameraCheck {
+                        verdict: CheckVerdict::Wedged,
+                        elapsed: Some(elapsed),
+                        error: None,
+                    }
+                }
+                ReadyWait::Abandoned(message) | ReadyWait::Failed(message) => {
+                    CameraCheck::unavailable(message)
+                }
+            };
         }
         let elapsed = started.elapsed();
         let image_array = match download_frame(&cam, hold).await {
@@ -2785,15 +2806,17 @@ impl McpHandler {
             let start_reads = self.start_reads();
             // A failed or cancelled exposure returns at once, and drops
             // (so aborts) those reads with it.
-            if let Err(e) = Self::wait_for_image_ready(&cam, duration, progress, cancel).await {
-                // A cancelled capture gives the gate back as soon as its
-                // abort is sent, and keeps only its camera's slot while
-                // the camera winds down.
-                if cancel.is_cancelled() {
+            if let Err(wait) = Self::wait_for_image_ready(&cam, duration, progress, cancel).await {
+                // A capture that gave up on a frame its camera may still
+                // be exposing — cancelled, past the backstop, or unable
+                // to read `ImageReady` — gives the gate back as soon as
+                // its abort is sent, and keeps only its camera's slot
+                // while the camera winds down.
+                if wait.may_still_expose() {
                     let abandoned = (hold.take(), motion_permit.take(), lease_call.take());
                     wind_down(&cam, camera_id, abandoned, exposure_start, duration);
                 }
-                return Err(e.into_message());
+                return Err(wait.into_message());
             }
             let window = ExposureWindow {
                 requested: exposure.started_at,
@@ -2888,7 +2911,7 @@ impl McpHandler {
                 duration: req.duration,
                 binning,
                 captured_at: reads.conditions.captured_at,
-                sensor_temperature: reads.conditions.sensor_temperature,
+                sensor_temperature_c: reads.conditions.sensor_temperature_c,
                 filter: &reads.filter_read,
                 settings: FrameSettings::read(&reads.conditions),
                 uuid8,
@@ -2987,7 +3010,7 @@ impl McpHandler {
             bayer_offset_x: frame.invariants.bayer_offset_x,
             bayer_offset_y: frame.invariants.bayer_offset_y,
             cooler_setpoint_c: frame.conditions.cooler_setpoint_c,
-            sensor_temperature_c: frame.conditions.sensor_temperature.celsius(),
+            sensor_temperature_c: frame.conditions.sensor_temperature_c,
             cooler_power_pct: frame.conditions.cooler_power_pct,
             pointing: frame.mount.pointing,
             pier_side: frame.mount.pier_side,
@@ -3170,9 +3193,10 @@ impl McpHandler {
     /// write happens. `captured_at` is the window's `ready` instant —
     /// once, reused both for `{night_date}` and the document's
     /// `captured_at` field — rather than read twice a few hundred
-    /// milliseconds apart. Every read but the temperature is
-    /// bounded by `deadline`; the temperature read, which a
-    /// `{sensor_temp}` filename can depend on, is not.
+    /// milliseconds apart. Every read is bounded by `deadline`, the
+    /// temperature's too: a filename's `{sensor_temp}` renders `NA` for a
+    /// read that gives up, as it does for a camera with no sensor, so no
+    /// capture waits a slow one out.
     async fn capture_conditions(
         &self,
         camera_id: &str,
@@ -3195,7 +3219,7 @@ impl McpHandler {
             }
         };
         let (
-            temperature,
+            sensor_temperature_c,
             cooler_power,
             gain,
             offset,
@@ -3204,7 +3228,7 @@ impl McpHandler {
             max_adu,
             driver_start,
         ) = tokio::join!(
-            cam.ccd_temperature(),
+            capture_sensor_temperature(camera_id, cam, deadline),
             cooler_power,
             bounded_read(deadline, cam.gain()),
             bounded_read(deadline, cam.offset()),
@@ -3266,7 +3290,7 @@ impl McpHandler {
             captured_at: window.ready,
             exposure_started_at: exposure_start(driver_start, window, exposure),
             cooler_setpoint_c,
-            sensor_temperature: SensorReading::from_read(temperature, camera_id),
+            sensor_temperature_c,
             cooler_power_pct,
             gain,
             offset,
@@ -3592,6 +3616,11 @@ impl McpHandler {
     /// (surfacing the camera's stored reason via `image_array`), and
     /// cap the total wait with a deadline as a backstop for a camera
     /// wedged in `Exposing`.
+    ///
+    /// A wait that gives up on a frame the camera may still be exposing
+    /// — cancelled, past the backstop, or unable to read `ImageReady` —
+    /// sends `AbortExposure` before it returns ([`ReadyWait::may_still_expose`]):
+    /// the exposure is rp's own, and nothing else will end it.
     async fn wait_for_image_ready(
         cam: &Arc<dyn Camera>,
         duration: Duration,
@@ -3620,10 +3649,8 @@ impl McpHandler {
                     // Stop-class counterpart (rp.md § In-Flight Tool
                     // Calls): the caller is gone, so stop the shutter
                     // rather than expose for nobody.
-                    if let Err(e) = cam.abort_exposure().await {
-                        debug!(error = %e, "abort_exposure after cancellation failed");
-                    }
-                    return Err(ReadyWait::Failed(cancel.error()));
+                    abort_given_up(cam, "the call was cancelled").await;
+                    return Err(ReadyWait::Abandoned(cancel.error()));
                 }
                 () = tokio::time::sleep(Duration::from_millis(100)) => {}
             }
@@ -3677,6 +3704,8 @@ impl McpHandler {
                     }
                     let now = Instant::now();
                     if now >= deadline {
+                        abort_given_up(cam, "the frame was not ready by the readout backstop")
+                            .await;
                         return Err(ReadyWait::Backstop(format!(
                             "timeout waiting for image_ready after {total_budget:?}"
                         )));
@@ -3695,10 +3724,14 @@ impl McpHandler {
                         }
                     }
                 }
+                // The camera's state is unknown, so it may still be
+                // exposing, unlike the re-check above, which follows two
+                // `Idle` reads.
                 Err(e) => {
-                    return Err(ReadyWait::Failed(format!(
+                    abort_given_up(cam, "ImageReady could not be read").await;
+                    return Err(ReadyWait::Abandoned(format!(
                         "error checking image ready: {e}"
-                    )))
+                    )));
                 }
             }
         }
@@ -3731,29 +3764,26 @@ impl McpHandler {
             .as_ref()
             .map(|site| site.night_date(ctx.captured_at));
 
-        // A camera with no sensor renders `{sensor_temp}` as `NA`; a
-        // failed read leaves the token without a value, so a pattern
-        // naming it fails the capture rather than mis-filing the frame
+        // No reading — a camera with no sensor, or a read that gave none
+        // — renders `{sensor_temp}` as `NA`, never as a temperature
         // (rp.md § Capture Tool Details, *Sensor temperature*).
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
             reason = "a reading is one `reportable_temperature` passes, so its rounded value converts to i32 exactly"
         )]
-        let sensor_temp = match ctx.sensor_temperature {
-            SensorReading::Celsius(t) => {
-                Some(naming_template::SensorTemp::Celsius(t.round() as i32))
-            }
-            SensorReading::NoSensor => Some(naming_template::SensorTemp::NoSensor),
-            SensorReading::Failed => None,
-        };
+        let sensor_temp = ctx
+            .sensor_temperature_c
+            .map_or(naming_template::SensorTemp::Unknown, |t| {
+                naming_template::SensorTemp::Celsius(t.round() as i32)
+            });
         let mut fields = naming_template::TemplateFields {
             target: Some(target_slug),
             filter: Some(filter_name.clone()),
             binning: Some(binning),
             exposure_duration: Some(ctx.duration),
             filter_position: Some(filter_position),
-            sensor_temp,
+            sensor_temp: Some(sensor_temp),
             night_date,
             frame_type: Some(ctx.frame_type),
             readout_mode: Some(ctx.settings.readout_mode),
@@ -5501,26 +5531,5 @@ mod tests {
             finished_spawned_read(Some(SpawnedRead(read)), "mount").await,
             Some(pointing)
         );
-    }
-
-    #[test]
-    fn a_temperature_from_absolute_zero_to_100_c_is_a_reading() {
-        for celsius in [-273.15, -10.4, 0.0, 100.0] {
-            assert_eq!(
-                SensorReading::from_read(Ok(celsius), "cam"),
-                SensorReading::Celsius(celsius)
-            );
-        }
-    }
-
-    #[test]
-    fn a_temperature_no_sensor_can_have_is_a_failed_read() {
-        for celsius in [-273.16, 100.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(
-                SensorReading::from_read(Ok(celsius), "cam"),
-                SensorReading::Failed,
-                "{celsius}"
-            );
-        }
     }
 }

@@ -524,7 +524,7 @@ target. See rp.md § Capture Tool Details for the full resolution
 rules, including the `"NA"`/`0` fallback `{filter}`/`{filter_position}`
 render when no filter wheel is present (or, for `Dark`/`Bias`, always),
 and the `"NA"` `{sensor_temp}` renders for a camera with no temperature
-sensor.
+sensor or a read that gave no reading.
 
 **Diagnostic captures are not filed by target.** A focus sweep's
 captures and `center_on_target`'s internal diagnostic captures call
@@ -575,7 +575,7 @@ regex with named captures — never a naive `split('_')`, which the
 | `{frame_number}` | `\d+` | per-spec sequence, rendered zero-padded to width 4 (`0002`) |
 | `{exposure_duration}` | `(?:\d+(?:ns\|us\|ms\|s\|m\|h\|d))+` | `Duration` as space-free humantime (`2m`, `5m`, `32us`) |
 | `{filter_position}` | `\d+` | wheel slot |
-| `{sensor_temp}` | `-?\d+C\|NA` | measured at capture; `NA` from a camera with no temperature sensor |
+| `{sensor_temp}` | `-?\d+C\|NA` | measured at capture; `NA` when unknown — a camera with no temperature sensor, or a read that gave no reading |
 | `{night_date}` | `\d{4}-\d{2}-\d{2}` | observing-night date |
 | `{frame_type}` | `Light\|Dark\|Flat\|Bias` | capture intent |
 | `{readout_mode}` | `[A-Za-z0-9]+` | the readout mode's name in its filename form (`HighGainMode16BIT`); `NA` when unknown |

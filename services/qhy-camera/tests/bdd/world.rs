@@ -446,13 +446,12 @@ impl CameraWorld {
             let code = raw_start_exposure(&self.base_url(), 0, duration, light).await;
             self.last_error_code = (code != 0).then_some(code);
         } else {
-            match camera
+            let error = camera
                 .start_exposure(Duration::from_secs_f64(duration), light)
                 .await
-            {
-                Ok(()) => self.last_error_code = None,
-                Err(e) => self.last_error_code = Some(e.code.raw()),
-            }
+                .err();
+            self.last_error_code = error.as_ref().map(|e| e.code.raw());
+            self.last_error_message = error.map(|e| e.message.to_string());
         }
     }
 

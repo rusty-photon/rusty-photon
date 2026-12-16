@@ -26,7 +26,8 @@ Feature: Gain, offset, and readout modes
   full frame (RM1). Selecting the mode already in force changes nothing, and
   keeps the binning and the sub-frame the client set. A mode change owns the
   camera while it runs, so selecting a mode is rejected with
-  INVALID_OPERATION while an exposure is in flight (B4). The simulated camera
+  INVALID_OPERATION while an exposure is in flight (B4), the refusal naming
+  what holds the camera and for how long (E2). The simulated camera
   has a single readout mode, so a switch between two modes is exercised by
   the driver's unit tests rather than here.
 
@@ -93,6 +94,7 @@ Feature: Gain, offset, and readout modes
     Given an exposure is in flight on camera device 0
     When I try to set ReadoutMode to 0 on camera device 0
     Then the set is rejected with ASCOM INVALID_OPERATION
+    And the refusal names "an exposure of 30.0 s" as holding the device
 
   Scenario: Selecting the readout mode already in force keeps the binning and the sub-frame
     When I set BinX 2 and BinY 2 on camera device 0

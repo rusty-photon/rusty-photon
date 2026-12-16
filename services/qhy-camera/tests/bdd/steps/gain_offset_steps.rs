@@ -109,12 +109,9 @@ async fn at_least_one_readout_mode(world: &mut CameraWorld, _device: u32) {
 
 #[when(regex = r"^I try to set ReadoutMode to (\d+) on camera device (\d+)$")]
 async fn try_set_readout_mode(world: &mut CameraWorld, mode: usize, _device: u32) {
-    world.last_error_code = world
-        .camera()
-        .set_readout_mode(mode)
-        .await
-        .err()
-        .map(|e| e.code.raw());
+    let error = world.camera().set_readout_mode(mode).await.err();
+    world.last_error_code = error.as_ref().map(|e| e.code.raw());
+    world.last_error_message = error.map(|e| e.message.to_string());
 }
 
 #[when(regex = r"^I set ReadoutMode to (\d+) on camera device (\d+)$")]

@@ -1479,10 +1479,11 @@ impl Builder {
             None => Some(LogLevel::Debug),
             Some(Value::String(s)) if s == "debug" => Some(LogLevel::Debug),
             Some(Value::String(s)) if s == "info" => Some(LogLevel::Info),
+            Some(Value::String(s)) if s == "warn" => Some(LogLevel::Warn),
             Some(_) => {
                 self.issue(
                     &child(&lptr, "level"),
-                    "`level` must be \"debug\" or \"info\"",
+                    "`level` must be \"debug\", \"info\" or \"warn\"",
                 );
                 None
             }

@@ -349,11 +349,11 @@ library: the rung `rp` was regulating at when the frame was captured,
 and a best-effort `CCDTemperature` read at capture time. Both are
 omitted (absent, not `null`) when unavailable — no ladder configured,
 cooling skipped or unreachable, a camera with no temperature sensor,
-or the temperature read failed or answered a temperature no sensor can
-have. See
+or the temperature read failed, did not answer within 3 s or answered
+a temperature no sensor can have. See
 [Camera Cooling](#camera-cooling); like `optics`, both are auxiliary
-metadata, never gating capture, except that a failed temperature read
-fails a capture whose filename names `{sensor_temp}`
+metadata, never gating capture: a filename that names `{sensor_temp}`
+renders `NA` for a frame without a temperature
 ([Capture Tool Details](#capture-tool-details), *Sensor temperature*).
 
 **Per-frame acquisition facts** record what the rig was
@@ -1298,7 +1298,7 @@ event carries only `event_id`, `event_seq`, `event`, `timestamp` and
 | Field | Meaning |
 |-------|---------|
 | `event_id` | Per-emission UUID. |
-| `event_seq` | Monotonically increasing per-emission counter. Total order across all events; the SSE `id` (and `Last-Event-ID` replay key) for the [Real-Time Stream](#real-time-stream). |
+| `event_seq` | Monotonically increasing per-emission counter, from 1 on every start of rp. Total order across all events; the SSE `id` (and `Last-Event-ID` replay key) for the [Real-Time Stream](#real-time-stream). |
 | `operation_id` | Correlation key shared by an operation's `*_started` event and the event that ends it: `*_complete` or `*_failed`, or `*_settled` for a guide start or a dither. Omitted for point events (e.g. `filter_switch`, `safety_changed`). |
 | `event` | The event-type string, e.g. `"slew_started"`. |
 | `timestamp` | ISO-8601 emission time in whole seconds (`2026-05-19T20:14:33Z`). |
@@ -1775,7 +1775,12 @@ had its exposure aborted, and the capture ends then too. The readout
 backstop, `duration` + 120 s from the moment the camera accepts the
 exposure, fails a capture whose camera stays in any other state —
 `Waiting`, `Exposing`, `Reading` or `Download` — without reporting the
-frame ready.
+frame ready. A read of `ImageReady` that fails ends the capture as
+well. In those two ends the camera may still be exposing, so the
+capture sends `AbortExposure` and keeps the camera while it winds down
+(Concurrency, below): the exposure is `rp`'s own, and the next one
+through the camera would otherwise start into it and be refused as
+busy.
 
 **Pixel geometry.** Alpaca's `image_array` is width-major — the
 `[x][y]` array of the ASCOM specification, `x` varying slowest on the
@@ -2014,22 +2019,27 @@ Captures through different cameras never wait for each other.
   enforcer's `AbortExposure` goes straight to the device, except to a
   camera exposing a dark, a bias or a panel flat, which it leaves
   alone (§ [SafetyMonitor Polling](#safetymonitor-polling), step 3).
-- **Kept while a cancelled exposure winds down.** A capture cancelled
-  mid-exposure sends `AbortExposure`, gives its motion-gate permit
-  back at once, and answers its caller at once with
-  `cancelled: <reason>`. It keeps its camera's slot until the camera
+- **Kept while an abandoned exposure winds down.** A capture that
+  gives up on its frame while the camera may still be exposing it —
+  cancelled mid-exposure, past its readout backstop, or unable to read
+  `ImageReady` — sends `AbortExposure`, gives its motion-gate permit
+  back at once, and answers its caller at once: with
+  `cancelled: <reason>` when it was cancelled, otherwise with the
+  reason it gave up. It keeps its camera's slot until the camera
   reads `Idle` or `Error`, neither of which is exposing, and at most
   until its readout backstop (`duration` + 120 s from the exposure's
-  start), reading the camera's state every 250 ms. A driver that ignores the abort
-  goes on exposing to the frame's end, and the next capture through
-  the camera would start into that frame. At the backstop the slot is
-  released with a warning naming the camera's state, so every wait
-  behind the slot stays bounded. The frame is discarded, so
+  start) or 5 s after the abort, whichever is later, reading the
+  camera's state every 250 ms. A driver that ignores the abort goes on
+  exposing to the frame's end, and the next capture through the camera
+  would start into that frame and be refused as busy. At that bound
+  the slot is released with a warning naming the camera's state, so
+  every wait behind the slot stays bounded. The frame is discarded, so
   mount motion during the rest of it harms nothing, and a recovery
   slew after the safety transition goes at once, even on a camera
-  whose driver ignores a stop. A capture cancelled before its
-  exposure started, or after the frame was ready, has nothing to wind
-  down and gives the slot back at once.
+  whose driver ignores a stop. A capture that ends before its exposure
+  started, or after the frame was ready, or whose camera reads `Error`
+  or reads `Idle` with no image, has nothing to wind down and gives
+  the slot back at once.
 - **Under a train lease.** A capture that names a held
   [train lease](#train-lease) runs under the lease's slot instead of
   taking one, and takes the motion gate shared as any capture does. One
@@ -2398,28 +2408,27 @@ the filter fields (`filter`, `filter_position` and
 *Sensor temperature.* `{sensor_temp}` is the camera's `CCDTemperature`,
 read once the exposure completes and rounded to whole degrees (`-10C`).
 The same read becomes the document's `sensor_temperature_c` and the
-header's `CCD-TEMP` card. A camera with no temperature sensor renders
-the fixed literal `"NA"`, as `{filter}` does on a train with no wheel,
-and its document and header carry no temperature. ASCOM tells the two
-cases apart: a camera that cannot report its temperature answers
-`CCDTemperature` with `PropertyNotImplementedException`
-(`NOT_IMPLEMENTED`, `0x400`), and one whose reading is unavailable
-with `InvalidOperationException`. So `NOT_IMPLEMENTED` renders `"NA"`,
-and any other failure fails a templated capture rather than mis-filing
-the frame, since a dark filed without the temperature its sensor had
-hides the fact dark matching depends on. A reading no sensor can have
-is a failed read too: one that is not a number, or lies below absolute
-zero (−273.15 °C) or above 100 °C, which no working sensor reaches —
-the range `qhy-camera` refuses ([qhy-camera.md K2](qhy-camera.md#cooling)).
-A driver can answer such a number as a success, and rendered it would
-file the frame under a temperature that looks real: `NaN` becomes `0C`.
-Every temperature `rp` reads from a camera passes the same test, so
-`get_camera_info` and the
-[cooling controller](#readings-no-sensor-can-have) refuse the same
-readings.
-The pattern is rp-wide, one for every camera, so an uncooled guide
-camera's frames carry the token as a cooled main camera's do. For a capture that renders no filename,
-a failed read only drops `sensor_temperature_c`.
+header's `CCD-TEMP` card. Like the frame's other reads it is bounded
+at 3 s, for every capture, so a stalled read never holds the camera
+past that bound or costs a cancelled capture its finished frame
+([In-Flight Tool Calls](#in-flight-tool-calls)). A frame with no
+reading renders the fixed literal `"NA"`, as `{filter}` does on a
+train with no wheel, and its document and header carry no
+temperature. That is a camera with no temperature sensor, which
+answers `CCDTemperature` with `PropertyNotImplementedException`
+(`NOT_IMPLEMENTED`, `0x400`), and a read that fails, does not answer
+within 3 s, or answers a reading no sensor can have: one that is not
+a number, or lies below absolute zero (−273.15 °C) or above 100 °C,
+which no working sensor reaches — the range `qhy-camera` refuses
+([qhy-camera.md K2](qhy-camera.md#cooling)). A driver can answer such
+a number as a success, and rendered it would file the frame under a
+temperature that looks real: `NaN` becomes `0C`. Every temperature
+`rp` reads from a camera passes the same test, so `get_camera_info`
+and the [cooling controller](#readings-no-sensor-can-have) refuse the
+same readings. A temperature read never fails a capture: `NA` says the
+frame's temperature is not known, and never files it under one it did
+not have. The pattern is rp-wide, one for every camera, so an uncooled
+guide camera's frames carry the token as a cooled main camera's do.
 
 *Camera settings.* `{readout_mode}`, `{gain}` and `{offset}` are the
 frame's readout mode, gain and offset as read once the frame is ready —
@@ -2432,8 +2441,8 @@ rig, and a name's spaces and punctuation cannot sit in a filename
 token. A value that is not known — the driver does not implement the
 property, its read failed, or the mode has no name in the camera's
 `ReadoutModes` — renders the literal `NA`; a setting the capture
-named is known from its read-back before the exposure. Unlike `{sensor_temp}`, a
-failed read does not fail the capture: a frame named `NA` counts only
+named is known from its read-back before the exposure. A failed read
+does not fail the capture: a frame named `NA` counts only
 toward a goal that leaves that setting unset, so it is never counted
 toward a goal it may not have been taken for. These tokens are how a
 goal that names a camera setting finds its frames, and a goal naming a
@@ -2454,12 +2463,10 @@ consistent with the "derive progress from disk" design (rp-targets.md
 § Progress derivation). Counting earlier frames by their names rather
 than their sidecars is deliberate ([Ground rules](#ground-rules)):
 after a pattern edit, the numbering starts again at 0001. A render
-failure (a missing field, a filter
-name outside its token shape, a failed sensor-temperature read on a
-camera that implements `CCDTemperature` when the pattern references
-`{sensor_temp}`) fails the whole `capture` call — after the exposure
-has already completed, since `{sensor_temp}` is measured at capture
-completion. This trades a
+failure (a missing field, or a filter name outside its token shape)
+fails the whole `capture` call — after the exposure has already
+completed, since what the filename renders is read once it does. This
+trades a
 wasted exposure on a misconfiguration for never silently mis-filing a
 frame; the operator fixes the configuration and retries.
 
@@ -5255,11 +5262,16 @@ exposure never started.
   at least one pixel is not 0.
 - **`wedged`**: the frame was ready later than that, it was not ready
   by `capture`'s readout backstop (`duration` + 120 s), or every pixel
-  reads 0. At the backstop `check_camera` aborts the exposure and gives
-  the slot back.
+  reads 0.
 - **`unavailable`**: anything else. The camera is not connected or is
   held out, the exposure is refused or fails (a camera that reads
-  `Error`), or the download fails.
+  `Error`), `ImageReady` cannot be read, or the download fails.
+
+A check that gives up on its frame while the camera may still be
+exposing it — at the readout backstop, or when `ImageReady` cannot be
+read — aborts the exposure and keeps the camera's slot while the
+camera winds down, as a capture does ([Capture Tool
+Details](#capture-tool-details), Concurrency).
 
 #### The guider across a power cycle
 
@@ -5628,10 +5640,11 @@ Queueing semantics:
   its own: every holder is already deadline-bounded (captures by
   `duration` plus the readout backstop, slews and dithers by their
   own predictive deadlines and settle timeouts), so the longest
-  possible wait is the sum of the holders' own ceilings. A
-  **cancelled** capture gives its permit back as soon as its abort
-  is sent, whatever its camera then does (Capture Tool Details,
-  Concurrency). An **aborted** exposure releases much sooner than the backstop: the
+  possible wait is the sum of the holders' own ceilings. A capture
+  that **gives up** on its frame — cancelled, past its readout
+  backstop, or unable to read `ImageReady` — gives its permit back as
+  soon as its abort is sent, whatever its camera then does (Capture
+  Tool Details, Concurrency). An **aborted** exposure releases much sooner than the backstop: the
   capture poll treats a camera back at `Idle` with no image (two
   consecutive reads, plus a final `ImageReady` re-check) as an
   aborted exposure and fails the capture promptly — otherwise the
@@ -6875,11 +6888,10 @@ re-selects, or the next `start_warmup` warms it.
   camera; absent when `rp` is not cooling it (empty ladder, skipped,
   or uncooled after `cooler_unreachable`).
 - `sensor_temperature_c` — a best-effort `CCDTemperature` read at
-  capture time; absent when the read fails, answers a temperature no
-  sensor can have, or the camera does not implement it. Read for every
-  camera, ladder or not. A filename that
-  names `{sensor_temp}` renders `NA` for a camera that does not
-  implement it, and fails on any other failed read
+  capture time; absent when the read fails, does not answer within
+  3 s, answers a temperature no sensor can have, or the camera does not
+  implement it. Read for every camera, ladder or not. A filename that
+  names `{sensor_temp}` renders `NA` wherever the field is absent
   ([Capture Tool Details](#capture-tool-details), *Sensor temperature*).
 - `cooler_power_pct` — `CoolerPower`, read at the same moment from a
   camera whose `CanGetCoolerPower` is true, ladder or not; absent
@@ -9354,6 +9366,17 @@ enough that its next expected event was evicted), the stream leads with a
 `data: {"event":"stream_gap","requested_after":<cursor>,"oldest_available":<seq>}`
 — so the consumer knows it lost history. Sentinel treats a `stream_gap` as a
 trigger to escalate any operation it was tracking when the gap occurred.
+
+**Restarts.** rp numbers its events from 1 on every start and keeps its
+history in memory, so a cursor above every `event_seq` rp has emitted was
+handed out by an rp from before a restart. Such a cursor is **stale**: the
+stream leads with the same `stream_gap` frame, its `oldest_available` the
+first `event_seq` the stream delivers (`1` while rp has emitted nothing),
+and replays every retained event, since each was emitted after the client
+lost its stream. The events the earlier rp emitted after the cursor are
+gone with it. A cursor from before a restart that the new rp's own events
+have already passed cannot be told from one of its own, and is replayed
+from as one.
 
 **Slow consumers.** A consumer that falls more than the broadcast buffer
 (256 events) behind the live tail is sent a final `stream_gap`

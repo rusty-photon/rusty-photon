@@ -277,13 +277,14 @@ pub struct Log {
     pub values: BTreeMap<String, Expression>,
 }
 
-/// `debug` (the document default) or `info`, matching the workspace
-/// logging rule.
+/// `debug` (the document default), `info` or `warn`, matching the
+/// workspace logging rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LogLevel {
     #[default]
     Debug,
     Info,
+    Warn,
 }
 
 /// A document-global trigger.

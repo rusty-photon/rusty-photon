@@ -208,10 +208,13 @@ pub(super) fn cases() -> Vec<Case> {
         ),
         valid(
             "log_levels_and_values",
-            doc(json!({ "log": {
-                "level": "info", "message": "exposure converged",
-                "values": { "duration": "session.duration" }
-            } })),
+            doc(json!({ "sequence": [
+                { "log": {
+                    "level": "info", "message": "exposure converged",
+                    "values": { "duration": "session.duration" }
+                } },
+                { "log": { "level": "warn", "message": "slew failed" } }
+            ] })),
         ),
         valid(
             "event_trigger_with_gates",
@@ -808,8 +811,8 @@ pub(super) fn cases() -> Vec<Case> {
         ),
         invalid(
             "log_bad_level",
-            doc(json!({ "log": { "level": "warn", "message": "x" } })),
-            &[("/root/log/level", "must be \"debug\" or \"info\"")],
+            doc(json!({ "log": { "level": "error", "message": "x" } })),
+            &[("/root/log/level", "must be \"debug\", \"info\" or \"warn\"")],
         ),
         invalid(
             "log_values_not_an_object",
