@@ -172,8 +172,13 @@ frame by a factor `f` that differs by vendor, by model and along the
 gain range, so the loop measures it rather than modelling it. Whenever
 gain alone changes between two frames, exposure the same and neither
 frame at 90% of full scale or more, the ratio of their means taken per
-step becomes `f`, held between 1.05 and 4. Until it has measured one,
-the loop takes `f` as 2.
+step becomes `f`, held between 1.05 and 4. A frame that reaches 90%
+right after gain rose `n` steps shows `f` was at least
+(0.9 ÷ the mean before the rise)^(1/`n`), and `f` is raised to that
+bound if it is below it, so an `f` measured too low corrects itself at
+the first step it lets into saturation. Until it has measured one, and
+whenever `gain_step` or the camera's `UniqueID` differs from the ones
+it was measured under, the loop takes `f` as 2.
 
 After each frame, with `r` = target ÷ measured mean, the first rule
 that applies decides:
@@ -211,8 +216,9 @@ Recording starts from the exposure and gain of the last frame taken, or,
 with none, from `exposure_min` at `gain_min`. A session that powers the
 camera in the middle of the night after a dawn's last frame reaches the
 night sky within about a dozen frames: exposure at 4× per frame, then
-gain at up to four steps. The last frame's exposure and gain, and `f`,
-are kept in `<data_dir>/state.json`.
+gain at up to four steps. The last frame's exposure and gain, and `f`
+with the `gain_step` and `UniqueID` it was measured under, are kept in
+`<data_dir>/state.json`.
 
 **Cadence.** A frame starts every `interval` from the first frame of the
 night. `exposure_max` is below `interval`, by default 5 s below, so a

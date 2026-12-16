@@ -104,8 +104,10 @@ tile a 1080p frame on its own: untiled, four threads ran no faster than
 one (0.7 fps at speed 10). AV1 at speed 6 matches H.264 at QP 28 at
 about half the size, at about a thirtieth of the speed.
 
-*Owed: the same runs over 60 frames, once the link to the site is back,
-before D9 is settled.*
+*Owed before D9 is settled: the same runs over 60 frames, once the link
+to the site is back, and each encoder's MP4 played in the page's
+`<video>` element in every browser the operator watches from, Safari on
+iPhone and Mac among them.*
 
 ## Stages
 
