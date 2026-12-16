@@ -518,6 +518,7 @@ would connect a roster camera.
 | Video | `video.feature` | the night's MP4 has one sample per frame, its `moov` ahead of `mdat`, and decodes frame for frame; a start that finds a night with frames and no video makes it |
 | HTTP | `http.feature` | `GET /api/nights` lists the night; `GET /api/nights/{night}/video` answers a `Range` request with `206`; an unknown night and a path-like file name answer `404` |
 | Security | `auth.feature` | TLS and Basic auth guard `/health`, the setup page, the page and the API |
+| Configuration | `setup_pages.feature` | a save is persisted and waits for the restart; a number outside its bounds, a `data_dir` that cannot be created and a value the load refuses are each refused, the file untouched; a new address or CA asks before it removes the credential bound to it; a port `--port` pins is shown and never saved; a save from another site is refused |
 | Doctor | `doctor.feature` | the shared doctor smoke |
 
 OmniSim's frames do not follow the exposure, so the controller's

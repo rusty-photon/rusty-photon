@@ -528,7 +528,7 @@
           "FILE:@@//services/gemini-powerbox-adv3-driver/Cargo.toml 6900e844479bba0fc0e15eb50cd4712e8ef21348383076034e5ab3c4b47628b8",
           "FILE:@@//services/pa-falcon-rotator/Cargo.toml 0856591857df512fb26efba5eb4f499600c8b062c134581792479ce7bcdf5a3b",
           "FILE:@@//services/pa-scops-oag/Cargo.toml 838e1091a188339ddb468cf035087f18f4334654d3f476f12c5d301dc89c6b24",
-          "FILE:@@//services/pier-cam/Cargo.toml 1293fec4a4f168e8c4fe7dbab039ac085bd43dd8378c36b462299a5d90de71ab",
+          "FILE:@@//services/pier-cam/Cargo.toml e9a92782c798df65b2d8e47904eeb1c3c419bd4af3e09a1941127427ce4f7c9f",
           "FILE:@@//services/planetarium-bridge/Cargo.toml 844abb02a16d33fcb44ead3d1e391502fee464390d4d9d717b964b46cc5a2c69",
           "FILE:@@//services/polar-align/Cargo.toml 6a2727f046e3e65fbc7547e07a6316fe9d676be9189101014f010ba9c2399452",
           "FILE:@@//services/ppba-driver/Cargo.toml 3060611a306c57e25d231caab441dd4c9c6e57d316bb887c6886646dd26ea23d",

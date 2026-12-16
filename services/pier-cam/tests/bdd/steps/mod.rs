@@ -9,4 +9,5 @@ pub mod camera_steps;
 pub mod doctor_steps;
 pub mod http_steps;
 pub mod night_steps;
+pub mod setup_pages_steps;
 pub mod video_steps;

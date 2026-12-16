@@ -42,7 +42,7 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 [dev-dependencies]
 # rp-harness: OmniSim's camera and a real rp for the night's scenarios;
 # tls-auth: the shared TLS and Basic Auth smoke.
-bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth"] }
+bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pages"] }
 cucumber = { workspace = true }
 derive_more = { workspace = true }
 reqwest = { workspace = true }

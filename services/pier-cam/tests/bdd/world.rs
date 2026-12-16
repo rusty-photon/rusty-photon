@@ -3,8 +3,9 @@
 //! Holds the processes a scenario spawns (`OmniSim`, whose camera stands in
 //! for the pier camera; rp, for the night's twilight; pier-cam itself), the
 //! relays that stand in for a server that does not answer, the
-//! configuration the scenario builds, and the last answer a step read.
-//! Everything a scenario writes lives in its own scratch directory.
+//! configuration the scenario builds, the setup page's state, and the last
+//! answer a step read. Everything a scenario writes lives in its own
+//! scratch directory.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use bdd_infra::doctor_smoke::{DoctorSmokeState, DoctorSmokeWorld};
 use bdd_infra::restart_relay::RestartRelay;
 use bdd_infra::rp_harness::{McpTestClient, OmniSimHandle};
+use bdd_infra::setup_pages::{SetupPagesState, SetupPagesWorld};
 use bdd_infra::tls_auth::{TlsAuthSmokeWorld, TlsAuthState};
 use bdd_infra::ServiceHandle;
 use cucumber::World;
@@ -28,8 +30,8 @@ pub const WAIT_BUDGET: Duration = Duration::from_secs(90);
 /// so that a wait gets several attempts.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// An address nothing serves: the TLS smoke and the doctor smoke start the
-/// service with clients it never dials before they end.
+/// An address nothing serves: the TLS smoke, the doctor smoke and the setup
+/// page start the service with clients it never dials before they end.
 const UNUSED_MCP_URL: &str = "http://127.0.0.1:1/mcp";
 const UNUSED_CAMERA_URL: &str = "http://127.0.0.1:1";
 
@@ -90,6 +92,10 @@ pub struct PierCamWorld {
     pub tls_service: Option<ServiceHandle>,
     // --- Doctor smoke (`doctor.feature`) ---
     pub doctor_smoke: DoctorSmokeState,
+    // --- Setup page (`setup_pages.feature`) ---
+    pub setup_pages: SetupPagesState,
+    /// The port `--port` pins, when a scenario pins one.
+    pub pinned_port: Option<u16>,
 }
 
 impl Default for PierCamWorld {
@@ -110,6 +116,8 @@ impl Default for PierCamWorld {
             tls_auth: TlsAuthState::default(),
             tls_service: None,
             doctor_smoke: DoctorSmokeState::default(),
+            setup_pages: SetupPagesState::default(),
+            pinned_port: None,
         }
     }
 }
@@ -123,6 +131,12 @@ impl DoctorSmokeWorld for PierCamWorld {
         let mut config = self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL);
         config["server"] = json!({ "port": 0 });
         config
+    }
+}
+
+impl SetupPagesWorld for PierCamWorld {
+    fn setup_pages(&mut self) -> &mut SetupPagesState {
+        &mut self.setup_pages
     }
 }
 
@@ -340,21 +354,41 @@ impl PierCamWorld {
         self.restart_pier_cam().await;
     }
 
-    /// Start pier-cam again with the config it was last started with.
+    /// Start pier-cam naming an rp and a camera server nothing answers
+    /// for, with `changes` (JSON pointer, value) laid over its config, and
+    /// `--port` when the scenario pinned one. The setup page dials neither.
+    pub async fn start_pier_cam_unwired(&mut self, changes: &[(&str, Value)]) {
+        let mut config = self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL);
+        for (pointer, value) in changes {
+            set_pointer(&mut config, pointer, value.clone());
+        }
+        self.config = Some(config);
+        self.restart_pier_cam().await;
+    }
+
+    /// Start pier-cam again with the config it was last started with, and
+    /// `--port` when the scenario pinned one.
     pub async fn restart_pier_cam(&mut self) {
         self.stop_pier_cam().await;
         let config = self
             .config
             .clone()
             .expect("pier-cam was never started in this scenario");
-        let path = self.scratch.path().join("pier-cam.json");
+        let path = self.config_path();
         std::fs::write(&path, config.to_string()).expect("write pier-cam's config");
-        let handle = ServiceHandle::start(
-            env!("CARGO_PKG_NAME"),
-            path.to_str().expect("a UTF-8 scratch path"),
-        )
-        .await;
+        let path = path.to_str().expect("a UTF-8 scratch path");
+        let port = self.pinned_port.map(|port| port.to_string());
+        let mut args = vec!["--config", path];
+        if let Some(port) = &port {
+            args.extend(["--port", port]);
+        }
+        let handle = ServiceHandle::start_with_args(env!("CARGO_PKG_NAME"), &args).await;
         self.pier_cam = Some(handle);
+    }
+
+    /// The file pier-cam is started with.
+    pub fn config_path(&self) -> PathBuf {
+        self.scratch.path().join("pier-cam.json")
     }
 
     pub async fn stop_pier_cam(&mut self) {
