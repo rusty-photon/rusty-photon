@@ -38,6 +38,14 @@ pub struct Config {
     /// list; beside one it is refused.
     #[serde(default)]
     pub devices: BTreeMap<String, DeviceOverride>,
+    /// Optional: the model table (docs/services/qhy-camera.md U2). Each QHY
+    /// model, by the name `GetQHYCCDModel` gives it, with the USB product id
+    /// it enumerates under. A QHY camera publishes no USB serial and no
+    /// product string that names it, so a model in this table is the only way
+    /// the scan can place one of two or more QHY cameras on a host; a lone
+    /// QHY camera is placed by elimination without it. Empty by default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usb_models: BTreeMap<String, UsbProductId>,
     /// HTTP server settings (the shared Alpaca `server` block).
     #[serde(default = "default_server")]
     pub server: AlpacaServerConfig,
@@ -45,17 +53,61 @@ pub struct Config {
 
 impl rusty_photon_config::ConfigFile for Config {}
 
+/// A USB product id: four hexadecimal digits, held lowercase, as the USB
+/// inventory spells it. Anything else fails the load, naming the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+pub struct UsbProductId(String);
+
+impl UsbProductId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for UsbProductId {
+    type Error = String;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        if value.len() == 4 && value.chars().all(|c| c.is_ascii_hexdigit()) {
+            Ok(Self(value.to_ascii_lowercase()))
+        } else {
+            Err(format!(
+                "a USB product id is four hexadecimal digits, as `doctor --devices` shows \
+                 it (1618:c601 is c601): '{value}'"
+            ))
+        }
+    }
+}
+
+impl From<UsbProductId> for String {
+    fn from(value: UsbProductId) -> Self {
+        value.0
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             usb_devices: None,
             devices: BTreeMap::new(),
+            usb_models: BTreeMap::new(),
             server: default_server(),
         }
     }
 }
 
 impl Config {
+    /// The model table as the join reads it: each model with its product id.
+    #[must_use]
+    pub fn usb_model_pairs(&self) -> Vec<(&str, &str)> {
+        self.usb_models
+            .iter()
+            .map(|(model, product)| (model.as_str(), product.as_str()))
+            .collect()
+    }
+
     /// Every rule the `usb_devices` list breaks — the shared ones, then the
     /// declared wheels' — and every `devices` override beside it; empty
     /// without a list. The load and every setup-page save refuse a config
@@ -328,6 +380,39 @@ mod tests {
                 .unwrap(),
             &vec!["L", "R", "G", "B"]
         );
+    }
+
+    #[test]
+    fn a_config_without_usb_models_has_an_empty_table_and_writes_none_back() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.usb_models, BTreeMap::new());
+        assert_eq!(config.usb_model_pairs(), Vec::<(&str, &str)>::new());
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(written.get("usb_models").is_none(), "{written}");
+    }
+
+    #[test]
+    fn usb_models_pairs_each_model_with_its_product_id_lowercased() {
+        let config: Config = serde_json::from_str(
+            r#"{ "usb_models": { "QHY600M": "C601", "QHY5III678M": "0679" } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.usb_model_pairs(),
+            vec![("QHY5III678M", "0679"), ("QHY600M", "c601")]
+        );
+    }
+
+    #[test]
+    fn a_product_id_that_is_not_four_hex_digits_fails_the_load_naming_it() {
+        for bad in ["c60", "c6011", "1618:c601", "zz01"] {
+            let error = serde_json::from_str::<Config>(&format!(
+                r#"{{ "usb_models": {{ "QHY600M": "{bad}" }} }}"#
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(&format!("'{bad}'")), "{bad}: {error}");
+        }
     }
 
     #[test]

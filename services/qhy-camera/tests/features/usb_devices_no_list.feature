@@ -6,8 +6,8 @@ Feature: Device claims -- without a usb_devices list
   then runs the CFW probe -- open, ask whether a CFW is plugged, close, never
   InitQHYCCD -- on the cameras the join placed. Their wheels are numbered in
   their cameras' port order. A camera the join cannot place -- one matching
-  records it cannot pair one-to-one, a model the driver does not know that
-  nothing pairs, a known model with no working record -- is refused: never
+  records it cannot pair one-to-one, a model its usb_models does not list that
+  nothing pairs, a listed model with no working record -- is refused: never
   opened, never registered, and logged. A failed scan registers no camera and
   opens none; the service re-scans in the background (after 10 s, 20 s, 40 s
   and every 60 s from there) and rebuilds itself on the first scan that
@@ -57,6 +57,7 @@ Feature: Device claims -- without a usb_devices list
       }
       """
     And the configuration JSON {}
+    And the configuration maps the model "QHY178M-Simulated" to the USB product id "f178"
     When the qhy-camera service starts
     Then no ASCOM camera devices are registered
     And the server registers 0 FilterWheel devices
@@ -92,6 +93,7 @@ Feature: Device claims -- without a usb_devices list
       }
       """
     And the configuration JSON {}
+    And the configuration maps the model "QHY178M-Simulated" to the USB product id "f178"
     When the doctor subcommand runs on the configuration
     Then the doctor exits with code 0
     And the doctor's usb-devices.implicit check warns saying "cannot be told apart"

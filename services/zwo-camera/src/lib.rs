@@ -1013,11 +1013,28 @@ mod list_tests {
         }
     }
 
-    fn record(product: &str, port: &str) -> UsbDevice {
+    /// A product id this build's SDK accepts as a camera's: the real one in a
+    /// real build, the simulated one in a simulation build. Cameras are keyed
+    /// by their product strings either way.
+    fn product(real: &'static str) -> &'static str {
+        #[cfg(feature = "simulation")]
+        {
+            let _ = real;
+            claims::SIMULATED_PRODUCT
+        }
+        #[cfg(not(feature = "simulation"))]
+        {
+            real
+        }
+    }
+
+    /// A record as the bus shows an ASI camera: its product string is its SDK
+    /// name without `ZWO `.
+    fn record(product: &str, name: &str, port: &str) -> UsbDevice {
         UsbDevice {
             vendor: "03c3".to_string(),
             product: product.to_string(),
-            model: None,
+            model: Some(name.to_string()),
             port: Some(port.to_string()),
             serial: None,
         }
@@ -1040,7 +1057,10 @@ mod list_tests {
             claims::NORMALIZER,
             claims::SERVICE,
             Ok(UsbScan {
-                devices: vec![record("1603", "p1"), record("178c", "p2")],
+                devices: vec![
+                    record(product("1603"), "ASI1600MM-Cool", "p1"),
+                    record(product("178c"), "ASI178MM", "p2"),
+                ],
                 faults: Vec::new(),
             }),
             claims::sdk_cameras(&infos),
@@ -1198,9 +1218,21 @@ mod list_tests {
             claims::SERVICE,
             Ok(UsbScan {
                 devices: vec![
-                    record("1603", "pci-0000:c1:00.4-usbv3-0:1.4"),
-                    record("120e", "pci-0000:c1:00.4-usbv2-0:1.2.2"),
-                    record("178c", "pci-0000:c1:00.4-usbv2-0:1.2.1"),
+                    record(
+                        product("1603"),
+                        "ASI1600MM-Cool",
+                        "pci-0000:c1:00.4-usbv3-0:1.4",
+                    ),
+                    record(
+                        product("120e"),
+                        "ASI120MC-S",
+                        "pci-0000:c1:00.4-usbv2-0:1.2.2",
+                    ),
+                    record(
+                        product("178c"),
+                        "ASI178MM",
+                        "pci-0000:c1:00.4-usbv2-0:1.2.1",
+                    ),
                 ],
                 faults: Vec::new(),
             }),

@@ -62,8 +62,8 @@ Feature: Device claims -- without a usb_devices list
       """
       {
         "usb": [
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
         ]
       }
       """
@@ -96,8 +96,8 @@ Feature: Device claims -- without a usb_devices list
       """
       {
         "usb": [
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
         ]
       }
       """

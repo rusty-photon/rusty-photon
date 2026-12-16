@@ -342,8 +342,9 @@ impl ServerBuilder {
             }
         };
         let seen = seen_ports(&scan);
+        let models = self.config.usb_model_pairs();
         let claims = Claims::new(
-            claims::NORMALIZER,
+            claims::normalizer(&models),
             claims::SERVICE,
             Ok(scan),
             claims::sdk_cameras(&cameras),
@@ -457,8 +458,9 @@ impl ServerBuilder {
             }
         };
         let seen = scan.as_ref().ok().map(seen_ports);
+        let models = self.config.usb_model_pairs();
         let claims = Claims::new(
-            claims::NORMALIZER,
+            claims::normalizer(&models),
             claims::SERVICE,
             scan,
             claims::sdk_cameras(&cameras),
@@ -1137,6 +1139,14 @@ mod list_tests {
         }
     }
 
+    /// The pairs read on the dev box and on rig2 (2026-10-11), as an operator
+    /// configures them in `usb_models`.
+    const TEST_MODELS: &[(&str, &str)] = &[
+        ("QHY178M", "c179"),
+        ("QHY600M", "c601"),
+        ("QHY5III678M", "0679"),
+    ];
+
     fn joined(scan: std::result::Result<UsbScan, String>, models: &[&str]) -> Claims<'static> {
         let cameras: Vec<claims::Enumerated> = models
             .iter()
@@ -1146,7 +1156,7 @@ mod list_tests {
             })
             .collect();
         Claims::new(
-            claims::NORMALIZER,
+            claims::normalizer(TEST_MODELS),
             claims::SERVICE,
             scan,
             claims::sdk_cameras(&cameras),
@@ -1227,7 +1237,7 @@ mod list_tests {
             enumerated("QHY600M-1", "QHY600M"),
         ];
         let claims = Claims::new(
-            claims::NORMALIZER,
+            claims::normalizer(TEST_MODELS),
             claims::SERVICE,
             Ok(UsbScan {
                 devices: vec![record("c601", "p1"), record("0679", "p2")],
@@ -1465,10 +1475,20 @@ mod no_list_tests {
                 .with_model("QHY600M")
                 .with_close_failure_file(&close_failure),
         );
-        let builder = ServerBuilder::new().with_usb_source(UsbSource::Simulated(UsbScan {
-            devices: vec![record()],
-            faults: Vec::new(),
-        }));
+        // Two cameras beside one record: elimination cannot pair them, so the
+        // configured model table places the simulated one.
+        let mut config = Config::default();
+        config.usb_models.insert(
+            "QHY178M-Simulated".to_string(),
+            config::UsbProductId::try_from("f178".to_string()).unwrap(),
+        );
+        let builder =
+            ServerBuilder::new()
+                .with_config(config)
+                .with_usb_source(UsbSource::Simulated(UsbScan {
+                    devices: vec![record()],
+                    faults: Vec::new(),
+                }));
         let mut server = Server::new(CargoServerInfo!());
 
         let (registered, sdk) = builder

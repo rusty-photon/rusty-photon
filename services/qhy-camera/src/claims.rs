@@ -44,32 +44,6 @@ pub const SIMULATED_MODEL: &str = "QHY178M-Simulated";
 #[cfg(feature = "simulation")]
 const SIMULATED_PRODUCT: &str = "f178";
 
-/// Each QHY model this driver has seen on the bus, by the name
-/// `GetQHYCCDModel` gives it, with the product id it enumerates under —
-/// observed pairs only, since a guess here serves the wrong camera at the
-/// wrong number. The QHY178M was read on the dev box (Fedora 44, `x86_64`,
-/// SDK 26.06.04), its bus record from sysfs; the QHY600M and the QHY5III678M
-/// on `rig2` (Windows 11, SDK 24.01.09), from its Plug and Play properties; all on
-/// 2026-10-11, none of them publishing a USB serial.
-const OBSERVED: [(&str, &str); 3] = [
-    ("QHY178M", "c179"),
-    ("QHY600M", "c601"),
-    ("QHY5III678M", "0679"),
-];
-
-#[cfg(not(feature = "simulation"))]
-const MODELS: &[(&str, &str)] = &OBSERVED;
-
-/// The observed models, plus the simulation's fabricated camera under the
-/// product id the simulation gives it (U7).
-#[cfg(feature = "simulation")]
-const MODELS: &[(&str, &str)] = &[
-    OBSERVED[0],
-    OBSERVED[1],
-    OBSERVED[2],
-    (SIMULATED_MODEL, SIMULATED_PRODUCT),
-];
-
 /// The firmware loaders this driver has seen on the bus: a QHY camera
 /// enumerates under its loader's product id until its firmware is loaded —
 /// every power-up passes through it — and a loader is no camera the SDK can
@@ -78,18 +52,27 @@ const MODELS: &[(&str, &str)] = &[
 /// whose own record is missing. The QHY178M's is `c178` (the dev box, 2026-10-11).
 const LOADERS: &[&str] = &["c178"];
 
-/// What this driver knows about QHY cameras on the bus.
+/// What this driver knows about QHY cameras on the bus, with `models`, the
+/// model table its `usb_models` configuration holds (U2).
 ///
-/// The QHY SDK has no passive check of a product id, so every one of QHYCCD's
-/// product ids that is neither the table's nor a loader's could be a camera's
-/// (U2).
-pub const NORMALIZER: Normalizer<'static> = Normalizer {
-    sdk: SDK_NAME,
-    vendor: VENDOR,
-    models: MODELS,
-    not_cameras: LOADERS,
-    sdk_check: None,
-};
+/// A QHY camera's product string does not name it (the QHY178M publishes
+/// `Q178-Cool`; the QHY600M, under Windows, a firmware stamp such as
+/// `QHY600U3G20-20230614`) and it publishes no USB serial, so the table is the
+/// only key: a camera whose model it lists matches the record under that
+/// product id, and one it does not is placed only by elimination. The QHY SDK
+/// has no passive check of a product id, so every one of QHYCCD's product ids
+/// that is not a loader's could be a camera's.
+#[must_use]
+pub const fn normalizer<'a>(models: &'a [(&'a str, &'a str)]) -> Normalizer<'a> {
+    Normalizer {
+        sdk: SDK_NAME,
+        vendor: VENDOR,
+        models,
+        not_cameras: LOADERS,
+        sdk_check: None,
+        sdk_name_prefix: None,
+    }
+}
 
 /// One camera as the SDK reports it before any open: its SDK id
 /// (`GetQHYCCDId`) and its model (`GetQHYCCDModel`, which takes the id).
@@ -191,7 +174,8 @@ fn simulated_inventory() -> rusty_photon_doctor_checks::UsbScan {
 /// named by its product string, else `1618:<pid>` (*Setup pages*).
 #[must_use]
 pub fn bus_cameras(scan: &UsbScan) -> Vec<BusCamera> {
-    NORMALIZER
+    // Which records can be a camera's does not depend on the model table.
+    normalizer(&[])
         .camera_records(scan)
         .into_iter()
         .filter_map(|record| {
@@ -336,9 +320,17 @@ mod tests {
         }
     }
 
+    /// The pairs read on the dev box and on rig2 (2026-10-11), as an operator
+    /// configures them in `usb_models`.
+    const MODELS: &[(&str, &str)] = &[
+        ("QHY178M", "c179"),
+        ("QHY600M", "c601"),
+        ("QHY5III678M", "0679"),
+    ];
+
     fn claims_for(devices: Vec<UsbDevice>, cameras: &[Enumerated]) -> Claims<'static> {
         Claims::new(
-            NORMALIZER,
+            normalizer(MODELS),
             SERVICE,
             Ok(UsbScan {
                 devices,
@@ -438,10 +430,7 @@ mod tests {
         );
         assert_eq!(camera.id, "QHY600M-1");
         assert_eq!(camera.model, "<model unreadable: QHY600M-1>");
-        assert_eq!(
-            NORMALIZER.models.iter().find(|(m, _)| *m == camera.model),
-            None
-        );
+        assert_eq!(MODELS.iter().find(|(m, _)| *m == camera.model), None);
     }
 
     /// The guide camera a list leaves out cannot have its model read: the
@@ -488,8 +477,10 @@ mod tests {
             panic!("p2 resolved to a camera");
         };
         assert!(
-            reason
-                .contains("a model this driver knows, but the QHY SDK reports none of that model"),
+            reason.contains(
+                "a product id the service's usb_models configuration gives a model, but the \
+                 QHY SDK reports none of that model"
+            ),
             "{reason}"
         );
         assert!(
@@ -576,8 +567,10 @@ mod tests {
         let sdk = qhyccd_rs::Sdk::new().unwrap();
         let cameras = enumerate(&sdk);
         assert_eq!(cameras, [camera("SIM-QHY178M", SIMULATED_MODEL)]);
+        // No model table, the default: the lone simulated camera is placed by
+        // elimination.
         let claims = Claims::new(
-            NORMALIZER,
+            normalizer(&[]),
             SERVICE,
             default_usb_source().scan(),
             sdk_cameras(&cameras),

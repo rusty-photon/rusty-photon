@@ -194,6 +194,7 @@ Feature: Device claims -- the usb_devices list
       | device_number | usb_port            |
       | 0             | simulated-usbv3-0:1 |
       | 1             | simulated-usbv3-0:2 |
+    And the configuration maps the model "QHY178M-Simulated" to the USB product id "f178"
     When the qhy-camera service starts
     Then camera device 0 reports the UniqueID "placeholder:qhy-camera:simulated-usbv3-0:1"
     And camera device 1 reports the UniqueID "placeholder:qhy-camera:simulated-usbv3-0:2"
@@ -342,6 +343,7 @@ Feature: Device claims -- the usb_devices list
       }
       """
     And the configuration JSON {}
+    And the configuration maps the model "QHY178M-Simulated" to the USB product id "f178"
     When doctor --devices runs
     Then the doctor exits with code 0
     And the devices listing shows no camera

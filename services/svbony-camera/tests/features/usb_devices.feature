@@ -108,7 +108,7 @@ Feature: Device claims -- the usb_devices list
     When the svbony-camera service starts with an empty simulation backend
     And I try to connect camera device 0
     Then the connect is rejected with ASCOM error 0x540
-    And the rejection says "simulated-usbv3-0:1 holds SVBONY SV605CC-Simulated (f266:9a0a), which the SVBony SDK does not report as a camera"
+    And the rejection says "simulated-usbv3-0:1 holds SV605CC-Simulated (f266:9a0a), which the SVBony SDK does not report as a camera"
 
   Scenario: A listed port holding a record that is not a working device gives that record's reason
     Given the staged USB inventory:
@@ -138,8 +138,8 @@ Feature: Device claims -- the usb_devices list
       """
       {
         "usb": [
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
         ]
       }
       """
@@ -268,8 +268,8 @@ Feature: Device claims -- the usb_devices list
       """
       {
         "usb": [
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
-          { "vendor": "f266", "product": "9a0a", "model": "SVBONY SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
+          { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:2" }
         ]
       }
       """
