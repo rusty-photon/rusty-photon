@@ -1,0 +1,118 @@
+# Plan: `pier-cam` — a night time-lapse from the camera at the pier
+
+## Goal
+
+rig2 has a small colour camera at the base of its pier, looking up past
+the mount at the sky through the roof. Through every night it should
+take a frame every 60 seconds, each exposed so that its mean sits at
+half of the camera's full scale, and make the night's frames into a
+time-lapse video. A web page shows the latest frame and plays the
+videos. Recording starts when the night starts and ends when it ends.
+
+The service is designed in [`docs/services/pier-cam.md`](../services/pier-cam.md).
+
+## Where rig2 stands
+
+- The camera is a **ZWO ASI662MC** (1920×1080, RGGB, `MaxADU` 65535,
+  gain 0–450, no cooler), on the UPBv2's USB port 4, switch id 11,
+  which `upbv2-driver` names by its label `ASI662 Piercam`. The port is
+  not in `rp`'s power map.
+- `zwo-camera` is not installed, and no build of it can serve this
+  camera on rig2. It places an SDK camera on a USB port by the product
+  id a table of observed models gives the camera's SDK name, and the
+  ASI662MC is not in the table. The pairing by elimination that serves
+  a single camera of an unknown model is refused because a faulty
+  `Unknown USB Device` with vendor id `0000` sits on the NUC's root
+  hub, port 5, and could be the camera
+  ([zwo-camera.md](../services/zwo-camera.md), U2 and U3). Read on
+  rig2 on 2026-12-16 by `zwo-camera` (nightly `g62c1fa5`, its bundled
+  SDK) under ZWO's camera driver 3.29: the SDK names the camera
+  `ZWO ASI662MC`, and the bus record is `03c3:662b` with the product
+  string `ASI662MC`.
+- Every ASI camera observed so far publishes as its USB product string
+  its SDK name without the `ZWO ` prefix: the ASI1600MM-Cool, ASI178MM
+  and ASI120MC-S on the dev box (Linux), and the ASI662MC on rig2
+  (Windows).
+- ZWO's ASCOM driver 6.5.28 is installed, and drove the camera for the
+  spike's test data.
+
+## Decisions
+
+Settled by the owner on 2026-12-16.
+
+| # | Question | Decision |
+|---|----------|----------|
+| D1 | How the service reaches the camera | As an Alpaca client of `zwo-camera`, as the guider reaches its camera ([ADR-024](../decisions/024-native-guider-as-a-standalone-alpaca-client-service.md)): no vendor SDK in `pier-cam`, any Alpaca camera works, and the BDD runs against the simulator |
+| D2 | What the night is | `session-runner`'s dusk and dawn: civil twilight from `rp`'s `get_twilight`, moved by `pier-cam`'s own `dusk_offset` and `dawn_offset` |
+| D3 | Where the page lives | `pier-cam` serves its own page; `ui-htmx`'s nav links to it |
+| D4 | Cadence | A frame every 60 s; the exposure is at most 60 s. At 30 s the night sky does not reach the target: the spike's frames held a 32.5% mean at the camera's highest gain ([Spike](#the-exposure-ceiling)), and 60 s doubles the signal |
+| D5 | When a night's video exists | At dawn, one MP4 per night; during the night the page plays the frames taken so far as a flip-book |
+| D6 | The camera's power | A daily output through `rp`: the camera is a roster camera outside every train, on the power map's `ASI662 Piercam` output marked `daily`, so dusk's `power_up` restarts `zwo-camera` and connects it, and dawn's `power_down` cuts it. Frames exist only while a session has the rig powered: a night whose roof stays shut records nothing |
+| D7 | Keeping out of the night's camera check | A roster flag on the camera, `wedge_check: false`, that the night's camera check honours. The check would otherwise expose the camera while `pier-cam` does, and `zwo-camera` refuses a second `StartExposure` (E2) |
+| D8 | Retention | Frames for 7 nights, videos for 90; both configurable |
+| D9 | The video encoder | *Open: the [spike](#the-encoder) measures `rusty_h264` (H.264) and `rav1e` (AV1) on the pier camera's frames* |
+| D10 | How `zwo-camera` comes to serve the ASI662MC | By its USB product string, for every model rather than for this one: the keyed match places a camera whose SDK name, without `ZWO `, equals a record's product string, one-to-one as every keyed match is. The table of observed models stays as the fallback for a model whose product string does not follow, which then falls back to today's refusal rather than to a wrong placement. Two cameras of one model on one host stay look-alikes, since no ASI camera publishes a USB serial |
+
+## Spike
+
+On the night of 2026-12-15/16 (from 06:43Z), with the roof open and the
+sky clear, rig2's pier camera took 30 s exposures through ZWO's ASCOM
+driver, each raw frame kept as a 16-bit PGM. A one-shot SYSTEM task on
+the rig ran the capture; it touched nothing but the camera and its USB
+port, which was switched on for it through `upbv2-driver`. Gain was
+stepped toward a 50% mean after each frame, at most 60 units a frame.
+
+### The exposure ceiling
+
+| Frame | Gain | Mean (of `MaxADU` 65535) |
+|-------|------|--------------------------|
+| 1 | 200 | 3.6% |
+| 2 | 260 | 4.9% |
+| 3 | 320 | 8.3% |
+| 4 | 380 | 15.1% |
+| 5 | 440 | 28.6% |
+| 6–12 | 450 (the highest) | 32.3–32.5% |
+
+Each 60 gain units brought 1.4× to 1.9× the signal, the steps above 300
+close to the 2× that ZWO's 0.1 dB gain unit gives. At 30 s and the
+highest gain the sky held a 32.5% mean, short of the 50% target; a 60 s
+exposure gives about twice the signal, which is why the cadence is 60 s
+(D4).
+
+### The encoder
+
+The frames were debayered (bilinear, RGGB), balanced gray-world,
+stretched and turned into BT.709 4:2:0, then encoded by `rusty_h264`
+0.17.4 (H.264, its portable SIMD on, constant QP) and by `rav1e` 0.8.1
+built without assembly (AV1), each muxed into a fast-start MP4 by
+`muxide` 0.5.0, every crate pure Rust. Every file was decoded by
+ffmpeg's own decoders (libopenh264 for H.264, dav1d for AV1), which
+read every frame, and scored against the encoders' input. On the first
+five frames, on one core of the dev box's Ryzen Threadripper 7970X for
+H.264 and four for AV1:
+
+| Encoder | Speed | Size per frame | Luma PSNR |
+|---------|-------|----------------|-----------|
+| `rusty_h264`, QP 22 | 16 fps | 246 kB | 42.7 dB |
+| `rusty_h264`, QP 28 | 23 fps | 62 kB | 39.7 dB |
+| `rav1e`, speed 10, 4 tiles | 2.2 fps | 33 kB | 39.6 dB |
+| `rav1e`, speed 6, 4 tiles | 0.8 fps | 29 kB | 39.8 dB |
+
+`rav1e` uses more than one thread only across tiles, and it does not
+tile a 1080p frame on its own: untiled, four threads ran no faster than
+one (0.7 fps at speed 10). AV1 at speed 6 matches H.264 at QP 28 at
+about half the size, at about a thirtieth of the speed.
+
+*Owed: the same runs over 60 frames, once the link to the site is back,
+before D9 is settled.*
+
+## Stages
+
+| Stage | Work | Status |
+|-------|------|--------|
+| P0 | `zwo-camera` places a camera by its USB product string (D10): the shared join's keyed match gains the rule, with ZWO's prefix `ZWO `; `zwo-camera.md`'s U2 and U3 change with it, and its table of observations gains the ASI662MC; a run on rig2 confirms the camera is placed and served beside the faulty device | Not started |
+| P1 | The camera check's flag: `rp`'s roster camera gains `wedge_check` (default `true`), carried on the cameras `power_up` and `get_power_map` report, and `session-runner`'s camera check passes over a camera that reads `false`. `rp.md` and `session-runner.md` change with it | Not started |
+| P2 | `pier-cam`'s design merged, with its feature files tagged `@wip` | In progress |
+| P3 | `pier-cam` built to its MVP scope | Not started |
+| P4 | Packages on three platforms (MSI feature `PierCam`, deb, rpm, macOS), doctor's catalog entry, the workspace's services table, and `ui-htmx`'s nav link | Not started |
+| P5 | rig2: `zwo-camera` installed and configured, the `pier-cam` roster entry with `wedge_check: false`, the `ASI662 Piercam` output in the power map marked `daily`, and `pier-cam` installed and configured; a first night recorded end to end | Not started |
