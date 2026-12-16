@@ -51,7 +51,7 @@ Settled by the owner on 2026-12-16.
 | D6 | The camera's power | A daily output through `rp`: the camera is a roster camera outside every train, on the power map's `ASI662 Piercam` output marked `daily`, so dusk's `power_up` restarts `zwo-camera` and connects it, and dawn's `power_down` cuts it. Frames exist only while a session has the rig powered: a night whose roof stays shut, a night with no configured run, the rest of a night once its runs are done, and the spell after an unsafe pause that ends a session record nothing |
 | D7 | Keeping out of the night's camera check | A roster flag on the camera, `wedge_check: false`, that the night's camera check honours. The check would otherwise expose the camera while `pier-cam` does, and `zwo-camera` refuses a second `StartExposure` (E2) |
 | D8 | Retention | Frames for 7 nights, videos for 90; both configurable |
-| D9 | The video encoder | *Open: the [spike](#the-encoder) measures `rusty_h264` (H.264) and `rav1e` (AV1) on the pier camera's frames* |
+| D9 | The video encoder | `rusty_h264` (H.264) at a constant QP of 28, configurable, behind the service's encoder trait. On the [spike](#the-encoder)'s frames it matches `rav1e` at speed 6 in quality, encodes a night in under a minute on one core where `rav1e` takes tens of minutes on four, and its files, at about 18 MB a night, are small enough that AV1's halving buys little |
 | D10 | How `zwo-camera` comes to serve the ASI662MC | By its USB product string, for every model rather than for this one: the keyed match places a camera whose SDK name, without `ZWO `, equals a record's product string, one-to-one as every keyed match is. The table of observed models stays as the fallback for a model whose product string does not follow, which then falls back to today's refusal rather than to a wrong placement. Two cameras of one model on one host stay look-alikes, since no ASI camera publishes a USB serial |
 
 ## Spike
@@ -82,32 +82,31 @@ exposure gives about twice the signal, which is why the cadence is 60 s
 
 ### The encoder
 
-The frames were debayered (bilinear, RGGB), balanced gray-world,
-stretched and turned into BT.709 4:2:0, then encoded by `rusty_h264`
-0.17.4 (H.264, its portable SIMD on, constant QP) and by `rav1e` 0.8.1
-built without assembly (AV1), each muxed into a fast-start MP4 by
-`muxide` 0.5.0, every crate pure Rust. Every file was decoded by
-ffmpeg's own decoders (libopenh264 for H.264, dav1d for AV1), which
-read every frame, and scored against the encoders' input. On the first
-five frames, on one core of the dev box's Ryzen Threadripper 7970X for
-H.264 and four for AV1:
+All 240 frames of the capture (06:43Z to 08:46Z) were debayered
+(bilinear, RGGB), balanced gray-world, stretched and turned into BT.709
+4:2:0, then encoded by `rusty_h264` 0.17.4 (H.264, constant QP) and by
+`rav1e` 0.8.1 built without assembly (AV1), each muxed into a
+fast-start MP4 by `muxide` 0.5.0, every crate pure Rust. ffmpeg's own
+decoders (libopenh264 for H.264, dav1d for AV1) read all 240 frames of
+every file, which were scored against the encoders' input. On the dev
+box's Ryzen Threadripper 7970X, H.264 on one core and AV1 on four:
 
 | Encoder | Speed | Size per frame | Luma PSNR |
 |---------|-------|----------------|-----------|
-| `rusty_h264`, QP 22 | 16 fps | 246 kB | 42.7 dB |
-| `rusty_h264`, QP 28 | 23 fps | 62 kB | 39.7 dB |
-| `rav1e`, speed 10, 4 tiles | 2.2 fps | 33 kB | 39.6 dB |
-| `rav1e`, speed 6, 4 tiles | 0.8 fps | 29 kB | 39.8 dB |
+| `rusty_h264`, QP 22 | 19.1 fps | 247 kB | 41.2 dB |
+| `rusty_h264`, QP 22, its SIMD off | 9.0 fps | 247 kB (the same bytes) | 41.2 dB |
+| `rusty_h264`, QP 28 | 36.4 fps | 31 kB | 38.4 dB |
+| `rav1e`, speed 10, untiled | 0.9 fps | 22 kB | 38.2 dB |
+| `rav1e`, speed 10, 4 tiles | 2.8 fps | 22 kB | 38.2 dB |
+| `rav1e`, speed 6, 4 tiles | 1.1 fps | 16 kB | 38.5 dB |
 
-`rav1e` uses more than one thread only across tiles, and it does not
-tile a 1080p frame on its own: untiled, four threads ran no faster than
-one (0.7 fps at speed 10). AV1 at speed 6 matches H.264 at QP 28 at
-about half the size, at about a thirtieth of the speed.
-
-*Owed before D9 is settled: the same runs over 60 frames, once the link
-to the site is back, and each encoder's MP4 played in the page's
-`<video>` element in every browser the operator watches from, Safari on
-iPhone and Mac among them.*
+At the same quality, AV1 at speed 6 is half the size of H.264 at QP 28
+and costs about 130 times the CPU. `rav1e` uses more than one thread
+only across tiles, and does not tile a 1080p frame on its own. With its
+SIMD off, as on a target its portable SIMD does not cover, `rusty_h264`
+writes the same bytes at half the speed. A night of 600 frames at QP 28
+is about 18 MB, and takes this box 17 s on one core; rig2's i3-1220P,
+whose cores are slower, was not measured.
 
 ## Stages
 
@@ -118,4 +117,4 @@ iPhone and Mac among them.*
 | P2 | `pier-cam`'s design merged, with its feature files tagged `@wip` | In progress |
 | P3 | `pier-cam` built to its MVP scope | Not started |
 | P4 | Packages on three platforms (MSI feature `PierCam`, deb, rpm, macOS), doctor's catalog entry, the workspace's services table, and `ui-htmx`'s nav link | Not started |
-| P5 | rig2: `zwo-camera` installed and configured, the `pier-cam` roster entry with `wedge_check: false`, the `ASI662 Piercam` output in the power map marked `daily`, and `pier-cam` installed and configured; a first night recorded end to end | Not started |
+| P5 | rig2: `zwo-camera` installed and configured, the `pier-cam` roster entry with `wedge_check: false`, the `ASI662 Piercam` output in the power map marked `daily`, and `pier-cam` installed and configured; a first night recorded end to end, its video played on the operator's devices | Not started |

@@ -291,9 +291,12 @@ order, at `video.fps` (default `30`), 4:2:0 BT.709, fast-start (the
 downloaded). A 60 s interval over a ten-hour night gives about 600
 frames, 20 s of video.
 
-The encoder is a pure-Rust one behind the service's encoder trait, and
-the MP4 is muxed in Rust too, so the service builds on every supported
-target with nothing to install
+The video is H.264, which every browser the page is watched from
+plays, encoded by `rusty_h264` at a constant QP (`video.qp`, default
+28) behind the service's encoder trait, and muxed by `muxide`. Both are
+pure Rust, so the service builds on every supported target with nothing
+to install. At QP 28 a night of 600 frames is about 18 MB, and on one
+core of a desktop CPU it takes under 20 seconds
 ([plan § The encoder](../plans/pier-cam.md#the-encoder)).
 
 - The video is written to a temporary file and renamed into place, so a
@@ -400,7 +403,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
   },
   "camera_poll": "5s",
   "image": { "jpeg_quality": 90, "smoothing": 0.2 },
-  "video": { "fps": 30 },
+  "video": { "fps": 30, "qp": 28 },
   "retention": { "frame_nights": 7, "video_nights": 90 },
   "min_free_disk": "2GB",
   "data_dir": null
@@ -426,6 +429,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | `image.jpeg_quality` | int | `90` | 1 to 100 |
 | `image.smoothing` | number | `0.2` | The moving average's weight of the newest frame; above 0 and at most 1 (1 is no smoothing) |
 | `video.fps` | int | `30` | 1 to 60 |
+| `video.qp` | int | `28` | The H.264 quantiser, 10 to 51: lower is better quality and larger files (QP 22 is about eight times the size of QP 28) |
 | `retention.frame_nights`, `retention.video_nights` | int | `7`, `90` | Nights kept; `frame_nights` at most `video_nights` |
 | `min_free_disk` | size | `"2GB"` | Below it, no frame is written |
 | `data_dir` | string or null | null | null is the platform state directory, as the guider's ([guider.md § State directory](guider.md#state-directory)): `/var/lib/rusty-photon/pier-cam/` on Linux (the packaged unit's `StateDirectory=`), `%PROGRAMDATA%\rusty-photon\pier-cam\` on Windows, `~/Library/Application Support/rusty-photon/pier-cam/` on macOS. Created at startup |
