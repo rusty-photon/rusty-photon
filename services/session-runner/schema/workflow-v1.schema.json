@@ -407,7 +407,7 @@
           "type": "object",
           "properties": {
             "level": {
-              "enum": ["debug", "info"],
+              "enum": ["debug", "info", "warn"],
               "description": "Default \"debug\" when omitted."
             },
             "message": { "type": "string", "minLength": 1 },
