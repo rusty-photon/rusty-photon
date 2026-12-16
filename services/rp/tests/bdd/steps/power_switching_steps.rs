@@ -63,6 +63,13 @@ fn map_protects_output(world: &mut RpWorld, output: String, reason: String) {
     add_output(world, json!({ "name": output, "protected": reason }));
 }
 
+/// The camera's roster entry has the night's camera check pass it over;
+/// rp reads it when it next starts.
+#[given(expr = "the roster entry of {string} sets wedge_check false")]
+fn roster_entry_sets_no_wedge_check(world: &mut RpWorld, camera_id: String) {
+    world.cameras_without_wedge_check.push(camera_id);
+}
+
 #[given(expr = "rp's power map marks the stub power box's {string} output daily")]
 fn map_marks_output_daily(world: &mut RpWorld, output: String) {
     let entry = world

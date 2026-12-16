@@ -117,6 +117,8 @@ pub struct Rig {
     /// Each camera's next `check_camera` verdicts; `ok` once they run
     /// out.
     pub verdicts: BTreeMap<String, Vec<&'static str>>,
+    /// The cameras whose roster entry sets `wedge_check: false`.
+    pub no_wedge_check: BTreeSet<String>,
     pub opens_fail: bool,
     /// `power_up` refuses the whole call.
     pub power_up_refused: bool,
@@ -173,6 +175,7 @@ impl Default for Rig {
             unavailable_for: BTreeMap::new(),
             unsafe_reads: 0,
             verdicts: BTreeMap::new(),
+            no_wedge_check: BTreeSet::new(),
             opens_fail: false,
             power_up_refused: false,
             leases: BTreeSet::new(),
@@ -215,6 +218,16 @@ impl Rig {
             .find(|o| o.devices.iter().any(|(id, _)| *id == device))
             .is_none_or(|o| o.on == Some(true));
         powered && !self.held_out.contains(device)
+    }
+
+    /// `device` as `rp` lists it: a camera with its roster entry's
+    /// `wedge_check`.
+    fn listed(&self, mut device: Value) -> Value {
+        if device["kind"] == "camera" {
+            let id = device["device_id"].as_str().unwrap_or_default();
+            device["wedge_check"] = json!(!self.no_wedge_check.contains(id));
+        }
+        device
     }
 }
 
@@ -316,12 +329,12 @@ impl FakeRp {
                             .devices
                             .iter()
                             .map(|(id, kind)| {
-                                json!({
+                                rig.listed(json!({
                                     "device_id": id,
                                     "kind": kind,
                                     "connected": rig.connected(id),
                                     "held_out": rig.held_out.contains(*id),
-                                })
+                                }))
                             })
                             .collect();
                         json!({ "switch_id": "power-box", "output": o.output, "daily": o.daily,
@@ -373,12 +386,13 @@ impl FakeRp {
                         rig.held_out.remove(id);
                         if rig.connect_fails.contains(id) {
                             rig.held_out.insert(id.to_owned());
-                            devices
-                                .push(json!({ "device_id": id, "kind": kind, "connected": false,
-                                                 "error": "device did not connect" }));
+                            devices.push(rig.listed(json!({ "device_id": id, "kind": kind,
+                                                            "connected": false,
+                                                            "error": "device did not connect" })));
                         } else {
-                            devices
-                                .push(json!({ "device_id": id, "kind": kind, "connected": true }));
+                            devices.push(rig.listed(
+                                json!({ "device_id": id, "kind": kind, "connected": true }),
+                            ));
                         }
                     }
                 }

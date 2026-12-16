@@ -1655,13 +1655,13 @@ block is absent.
 |--------|-------|-----------|---------|-------------|
 | `disconnect_device` | Ungated | device_id (a roster id, or `mount`), lease_id (optional, a held [train lease](#train-lease)) | device_id, kind, close (`closed` \| `timed_out` \| `failed` \| `no_session`), error (when `failed`) | Hold the device out of the reconnect supervisor, then send its driver `Connected = false` within a 10 s deadline; the hold-out stands whatever the close does |
 | `connect_device` | Ungated | device_id (a roster id, or `mount`), lease_id (optional, a held [train lease](#train-lease)) | device_id, kind, connected | Release the hold-out and connect the device now with the full connect budget; a live session is confirmed and left as it is, never cycled |
-| `get_switch` | Ungated | switch_id, output (optional) | switch_id, outputs: \[{name, index, can_write, on, value, mapped, protected, daily, devices: \[{device_id, kind, connected, held_out}\]}\], unmatched | Read one output of a power box, or all of them, with the power map's devices, protection and `daily` mark beside each |
+| `get_switch` | Ungated | switch_id, output (optional) | switch_id, outputs: \[{name, index, can_write, on, value, mapped, protected, daily, devices: \[{device_id, kind, connected, held_out, wedge_check (a camera's)}\]}\], unmatched | Read one output of a power box, or all of them, with the power map's devices, protection and `daily` mark beside each |
 | `set_switch` | Ungated | switch_id, output, on, lease_id (optional, a held [train lease](#train-lease)) | switch_id, output, on | Switch a mapped output on or off; off is refused on a protected output and while a device on it is not held out |
 | `restart_service` | Ungated | device_id (a roster id, or `mount`), lease_id (optional, a held [train lease](#train-lease)) | device_id, service, devices, restart (`restarted` \| `timed_out`) | Have the driver service that serves the device restart, once every device `rp` has on it is held out, and wait up to 60 s for its new process to answer |
-| `get_power_map` | Ungated | — | outputs: \[{switch_id, output, daily, protected, on, devices: \[{device_id, kind, connected, held_out}\]}\] | Read every mapped output of every power box; `on` is `null` for a box `rp` cannot read or one that reports no switch for the output |
-| `power_up` | Ungated | outputs (optional: \[{switch_id, output}\]; absent, every `daily` output; `[]`, none), settle (optional humantime, default `30s`, at most `5m`), lease_id (optional, a held [train lease](#train-lease)) | outputs: \[{switch_id, output, on, switched, error}\], services: \[{service, devices, restart, error}\], devices: \[{device_id, kind, connected, error}\] | Switch the outputs on, wait `settle`, restart once each service with a device on them and connect every device on those services; a failed step is reported and the call goes on |
+| `get_power_map` | Ungated | — | outputs: \[{switch_id, output, daily, protected, on, devices: \[{device_id, kind, connected, held_out, wedge_check (a camera's)}\]}\] | Read every mapped output of every power box; `on` is `null` for a box `rp` cannot read or one that reports no switch for the output |
+| `power_up` | Ungated | outputs (optional: \[{switch_id, output}\]; absent, every `daily` output; `[]`, none), settle (optional humantime, default `30s`, at most `5m`), lease_id (optional, a held [train lease](#train-lease)) | outputs: \[{switch_id, output, on, switched, error}\], services: \[{service, devices, restart, error}\], devices: \[{device_id, kind, connected, wedge_check (a camera's), error}\] | Switch the outputs on, wait `settle`, restart once each service with a device on them and connect every device on those services; a failed step is reported and the call goes on |
 | `power_down` | Ungated | outputs (optional: \[{switch_id, output}\]; absent, every `daily` output; `[]`, none), lease_id (optional, a held [train lease](#train-lease)) | outputs: \[{switch_id, output, on, error}\], devices: \[{device_id, kind, close}\] | Hold out every device on the outputs, then switch them off; reads no cooler and no park state |
-| `check_camera` | Ungated | camera_id, duration (optional humantime, default `1s`), lease_id (optional, a held [train lease](#train-lease)) | camera_id, verdict (`ok` \| `wedged` \| `unavailable`), elapsed_s, error (when `unavailable`) | Take one dark test exposure, keep nothing, and say whether the camera is wedged: late past `capture`'s advisory maximum, not ready by its readout backstop, or all zero |
+| `check_camera` | Ungated | camera_id, duration (optional humantime, default `1s`), lease_id (optional, a held [train lease](#train-lease)) | camera_id, verdict (`ok` \| `wedged` \| `unavailable`), elapsed_s, error (when `unavailable`) | Take one dark test exposure, keep nothing, and say whether the camera is wedged: late past `capture`'s advisory maximum, not ready by its readout backstop, or all zero. A camera whose roster entry sets `wedge_check: false` is checked all the same: the flag is the night's |
 
 **Compute (image analysis)**
 
@@ -5076,7 +5076,8 @@ omitted. Each comes back as `name`, `index` (its Alpaca switch id),
 `can_write`, `on` (`GetSwitch`) and `value` (`GetSwitchValue`), with
 the power map's view beside them: `mapped`, `protected` (the reason, or
 `null`), `daily`, and `devices`, each `{device_id, kind, connected,
-held_out}`.
+held_out}`, a camera with its roster entry's `wedge_check` too
+([Checking a camera for a wedge](#checking-a-camera-for-a-wedge)).
 Map outputs the box reports no switch for are listed under `unmatched`,
 so a name the driver no longer reports shows. A switch that is not
 connected, or an `output` the box reports no switch for, is a tool
@@ -5203,9 +5204,9 @@ only its read-back is still `switched`, with `on` `null`, so the settle
 wait follows it all the same. `services` lists each restart
 as `{service, devices, restart}`, `restart` being `restarted`,
 `timed_out` or `failed` with an `error`. `devices` lists each device as
-`{device_id, kind, connected}`, with an `error` where its connect
-failed. A failure at one step is reported and the call goes on with the
-rest: a device whose service did not restart is still connected, to the
+`{device_id, kind, connected}`, a camera with its roster entry's
+`wedge_check` too, with an `error` where its connect failed. A failure
+at one step is reported and the call goes on with the rest: a device whose service did not restart is still connected, to the
 process that serves it, and a device that failed to connect is no
 longer held out, so the reconnect supervisor goes on trying it every
 pass. The call can last minutes: the settle, up to 60 s per restart,
@@ -5272,6 +5273,19 @@ exposing it — at the readout backstop, or when `ImageReady` cannot be
 read — aborts the exposure and keeps the camera's slot while the
 camera winds down, as a capture does ([Capture Tool
 Details](#capture-tool-details), Concurrency).
+
+**A camera the night passes over.** A camera's roster entry carries
+`wedge_check` (default `true`). `false` marks a camera that the night's
+camera check passes over
+([session-runner.md § A night](session-runner.md#a-night), step 3): a
+camera another client exposes for itself through the night, as
+[`pier-cam`](pier-cam.md) exposes the camera at the pier every minute.
+A check at dusk would start an exposure while that client's own is
+running, and a driver refuses the second (`zwo-camera`'s rule E2).
+`rp` reports the flag on each camera that `power_up`, `get_switch` and
+`get_power_map` list, which is where the night reads it, and acts on it
+nowhere itself: `check_camera` checks any camera it is called for, so an
+operator can still check such a camera by hand.
 
 #### The guider across a power cycle
 
@@ -9139,7 +9153,8 @@ below.
 
 Then come the entry's fields, generated from its kind's type
 (`id`, `name`, `alpaca_url` and `device_number` first, then the rest: a
-camera's `gain`, …), with a field
+camera's `gain`, its `wedge_check` box, checked unless the file sets it
+`false`, …), with a field
 the form cannot render named as edited in the file (a filter wheel's
 `filters`, a focuser's `backlash`, a switch's `outputs`, the mount's
 `guiding`), its `unique_id`
@@ -9506,6 +9521,11 @@ field named (see [Camera Cooling](#camera-cooling)).
 cooler pulls its sensor below ambient, in °C: a finite number above 0
 and at most 100, rejected at load otherwise. It turns on the
 camera's [ambient preflight](#ambient-preflight).
+`cameras[].wedge_check` (boolean, default `true`) is whether the
+night's camera check checks the camera for a wedge; `false` is for a
+camera another client exposes through the night (§ [Checking a camera
+for a wedge](#checking-a-camera-for-a-wedge)). A value that is not a
+boolean is rejected at load.
 Every equipment entry, each kind's array entries and the singular
 `mount` alike, takes an optional `unique_id`: the Alpaca `UniqueID` the
 device at `device_number` must report, or the connect is refused (see

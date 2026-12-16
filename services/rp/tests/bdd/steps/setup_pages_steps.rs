@@ -186,6 +186,35 @@ async fn save_again_setting(world: &mut RpWorld, name: String, value: String) {
     setup_pages::post(state, &path, &controls, None).await;
 }
 
+/// Submit the page as its own form would with the checked box `name`
+/// unticked.
+#[when(expr = "I submit the server setup page unchecking {string}")]
+async fn submit_unchecking(world: &mut RpWorld, name: String) {
+    setup_pages::submit_with(
+        world.setup_pages(),
+        setup_pages::SERVER_PATH,
+        None,
+        |html, controls| {
+            assert!(
+                controls.iter().any(|(k, _)| *k == name),
+                "the box {name} is not checked:\n{html}"
+            );
+            controls.retain(|(k, _)| *k != name);
+        },
+    )
+    .await;
+}
+
+#[then(expr = "the page shows the box {string} checked")]
+fn box_checked(world: &mut RpWorld, name: String) {
+    let body = &world.setup_pages().last_body;
+    assert_eq!(
+        dom::checked_value(body, &name).as_deref(),
+        Some("on"),
+        "the box {name} is not checked:\n{body}"
+    );
+}
+
 fn row_css(id: &str) -> String {
     format!(r#"details.entry[data-entry="{id}"]"#)
 }

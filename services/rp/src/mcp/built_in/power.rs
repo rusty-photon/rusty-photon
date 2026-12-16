@@ -191,7 +191,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Read a power box's outputs: the one named output, or every switch the box reports. Each comes back with name, index, can_write, on and value, beside the power map's mapped, protected, daily and devices ({device_id, kind, connected, held_out}); unmatched lists map outputs the box reports no switch for"
+        description = "Read a power box's outputs: the one named output, or every switch the box reports. Each comes back with name, index, can_write, on and value, beside the power map's mapped, protected, daily and devices ({device_id, kind, connected, held_out, and wedge_check on a camera: false for one the night's camera check passes over}); unmatched lists map outputs the box reports no switch for"
     )]
     pub(crate) async fn get_switch(
         &self,
@@ -374,7 +374,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Read every mapped output of every power box: switch_id, output, daily, protected, on (null for a box rp cannot read or one that reports no switch for the output) and devices ({device_id, kind, connected, held_out})"
+        description = "Read every mapped output of every power box: switch_id, output, daily, protected, on (null for a box rp cannot read or one that reports no switch for the output) and devices ({device_id, kind, connected, held_out, and wedge_check on a camera: false for one the night's camera check passes over})"
     )]
     pub(crate) async fn get_power_map(
         &self,
@@ -411,7 +411,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Bring a set of outputs' devices up in fresh service processes: switch each output on, wait settle (default 30s, at most 5m) once something went on, hold out and restart once each service with a device on the outputs, then connect every device on those services. Without outputs it takes every output the power map marks daily; an empty list is no output. A failed step is reported and the call goes on. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns outputs ({switch_id, output, on, switched, error}), services ({service, devices, restart, error}) and devices ({device_id, kind, connected, error})"
+        description = "Bring a set of outputs' devices up in fresh service processes: switch each output on, wait settle (default 30s, at most 5m) once something went on, hold out and restart once each service with a device on the outputs, then connect every device on those services. Without outputs it takes every output the power map marks daily; an empty list is no output. A failed step is reported and the call goes on. Refused at once while a train lease other than the one it carries (lease_id) holds a device it reaches, naming that lease. Returns outputs ({switch_id, output, on, switched, error}), services ({service, devices, restart, error}) and devices ({device_id, kind, connected, error, and wedge_check on a camera: false for one the night's camera check passes over})"
     )]
     pub(crate) async fn power_up(
         &self,
@@ -510,6 +510,9 @@ impl McpHandler {
             let mut view = serde_json::Map::new();
             view.insert("device_id".into(), json!(entry.id()));
             view.insert("kind".into(), json!(entry.kind()));
+            if let Some(check) = entry.wedge_check() {
+                view.insert("wedge_check".into(), json!(check));
+            }
             match connect_entry(&self.equipment, entry, &self.event_bus).await {
                 Supervised::Healthy | Supervised::Reestablished { live: true } => {
                     view.insert("connected".into(), json!(true));
@@ -738,19 +741,23 @@ impl McpHandler {
         Ok(restart)
     }
 
-    /// The devices an output feeds, each as `get_switch` reports it.
+    /// The devices an output feeds, each as `get_switch` reports it: a
+    /// camera with its roster entry's `wedge_check`.
     fn device_views(&self, ids: &[String]) -> Vec<Value> {
         ids.iter()
             .map(|id| {
                 self.equipment.entry(id).map_or_else(
                     || json!({ "device_id": id, "kind": null, "connected": false, "held_out": false }),
                     |entry| {
-                        json!({
-                            "device_id": id,
-                            "kind": entry.kind(),
-                            "connected": entry.is_connected(),
-                            "held_out": entry.is_held_out(),
-                        })
+                        let mut view = serde_json::Map::new();
+                        view.insert("device_id".into(), json!(id));
+                        view.insert("kind".into(), json!(entry.kind()));
+                        view.insert("connected".into(), json!(entry.is_connected()));
+                        view.insert("held_out".into(), json!(entry.is_held_out()));
+                        if let Some(check) = entry.wedge_check() {
+                            view.insert("wedge_check".into(), json!(check));
+                        }
+                        Value::Object(view)
                     },
                 )
             })

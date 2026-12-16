@@ -57,6 +57,18 @@ Feature: rp's setup page
     Then the page reports the configuration was saved and "equipment.cameras" waits for the restart
     And the configuration file holds 120 at "/equipment/cameras/0/gain"
 
+  Scenario: A camera's wedge check box starts checked, and unchecked it saves false
+    Given a temp rp config whose roster holds:
+      | kind    | id       | alpaca_url         | device_number |
+      | cameras | pier-cam | http://127.0.0.1:1 | 0             |
+    And rp is started with that config file
+    When I open the server setup page
+    Then the page shows the box "equipment.cameras.0.wedge_check" checked
+    And the page shows the box "add.cameras.wedge_check" checked
+    When I submit the server setup page unchecking "equipment.cameras.0.wedge_check"
+    Then the page reports the configuration was saved and "equipment.cameras" waits for the restart
+    And the configuration file holds false at "/equipment/cameras/0/wedge_check"
+
   Scenario: An entry whose Remove box is checked leaves the roster
     Given a temp rp config whose roster holds:
       | kind    | id        | alpaca_url         | device_number |

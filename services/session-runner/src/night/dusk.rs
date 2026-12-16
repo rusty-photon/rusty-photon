@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
 use super::clock::NightWindow;
-use super::dawn::{cut_outcome, dedup, later, CutOutcome, MapOutput};
+use super::dawn::{cut_outcome, dedup, later, wedge_check, CutOutcome, MapOutput};
 use super::rules::{self, When};
 use super::schedule::{until, RunSlot, Schedule};
 use super::state::{NightState, OutputRef, Phase};
@@ -187,7 +187,7 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
             .call("power_up", json!({ "settle": settle }), dawn)
             .await
         {
-            Ok(answer) => connected_cameras(&answer),
+            Ok(answer) => cameras_to_check(&answer),
             Err(e) => {
                 warn!(error = %e, "dusk: power_up failed as a whole; the night goes on without its runs");
                 state.next_run = self.night.runs.len();
@@ -236,9 +236,10 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         }
     }
 
-    /// Check each camera the power-up connected, but those given up. A
-    /// wedged camera has its outputs cycled once, and every camera on
-    /// them is checked again; a second wedge, or a cycle the cut rules
+    /// Check each of `cameras` ([`cameras_to_check`]), but those given
+    /// up. A wedged camera has its outputs cycled once, and every camera
+    /// on them is checked again, but those whose roster entry sets
+    /// `wedge_check: false`; a second wedge, or a cycle the cut rules
     /// hold, gives a camera up for the night.
     async fn check_cameras(&mut self, cameras: &[String], state: &mut NightState, dawn: Timestamp) {
         let mut checked = BTreeSet::new();
@@ -309,8 +310,9 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
 
     /// Cycle `camera`'s daily outputs under the cut rules: `power_down`,
     /// then `power_up`, with exactly those outputs. Returns the cameras on
-    /// them, each of which the cycle power-cycled, or why the camera is
-    /// given up.
+    /// them to check again, each of which the cycle power-cycled, but
+    /// those the power map reports with `wedge_check: false`; or why the
+    /// camera is given up.
     async fn cycle(
         &mut self,
         camera: &str,
@@ -382,6 +384,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
         up.map_err(|e| format!("power_up failed: {e}"))?;
         Ok(dedup(outputs.iter().flat_map(|o| o.of_kind("camera")))
             .into_iter()
+            .filter(|d| {
+                if !d.wedge_check {
+                    debug!(camera = %d.device_id, "camera check: cycled, and passed over, its roster entry sets wedge_check false");
+                }
+                d.wedge_check
+            })
             .map(|d| d.device_id)
             .collect())
     }
@@ -430,11 +438,12 @@ impl<C: ToolClient + Sync, K: Clock + Sync, S: RunSlot> Schedule<'_, C, K, S> {
     }
 }
 
-/// The cameras a `power_up` answer reports connected. A device that did
-/// not connect, and an output that did not switch on, are logged at
-/// `warn!`: the night goes on without it, while `rp`'s reconnect
-/// supervisor goes on trying the device.
-fn connected_cameras(answer: &Value) -> Vec<String> {
+/// The cameras a `power_up` answer reports connected, but those it
+/// reports with `wedge_check: false`, which the camera check passes
+/// over. A device that did not connect, and an output that did not
+/// switch on, are logged at `warn!`: the night goes on without it, while
+/// `rp`'s reconnect supervisor goes on trying the device.
+fn cameras_to_check(answer: &Value) -> Vec<String> {
     let list = |key: &str| {
         answer
             .get(key)
@@ -458,7 +467,14 @@ fn connected_cameras(answer: &Value) -> Vec<String> {
         let device_id = text(&device, "device_id");
         if device.get("connected") == Some(&Value::Bool(true)) {
             if device.get("kind").and_then(Value::as_str) == Some("camera") {
-                cameras.push(device_id);
+                if wedge_check(&device) {
+                    cameras.push(device_id);
+                } else {
+                    debug!(
+                        camera = %device_id,
+                        "camera check: passed over, its roster entry sets wedge_check false"
+                    );
+                }
             }
         } else {
             warn!(device_id, error = %text(&device, "error"), "dusk: a device did not connect; the night goes on without it while rp keeps trying");
@@ -475,7 +491,7 @@ mod tests {
     use jiff::SignedDuration;
 
     use super::super::state::LeftOn;
-    use super::super::test_rig::{at, date, done_up_to, Harness, Rig};
+    use super::super::test_rig::{at, date, done_up_to, Harness, Rig, RigOutput};
     use super::*;
 
     /// 01:00 on the 24th: night 23's dusk (00:58) has passed and its dawn
@@ -497,6 +513,14 @@ mod tests {
 
     fn camera_output() -> Value {
         json!({ "outputs": [ { "switch_id": "power-box", "output": "Camera Power" } ] })
+    }
+
+    /// The cameras `check_camera` was called for, in order.
+    fn checked(h: &Harness) -> Vec<String> {
+        h.rp.args_of("check_camera")
+            .iter()
+            .map(|a| a["camera_id"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     #[tokio::test]
@@ -841,6 +865,70 @@ mod tests {
         assert_eq!(h.rp.called("check_camera"), 1);
         assert_eq!(h.rp.called("power_down"), 0);
         assert_eq!(state(&h).cameras_given_up, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_camera_whose_roster_entry_sets_no_wedge_check_is_passed_over() {
+        let h = at_dusk();
+        {
+            let mut rig = h.rp.rig.lock().unwrap();
+            rig.outputs.push(RigOutput {
+                output: "Pier Camera Power",
+                daily: true,
+                on: Some(false),
+                devices: vec![("pier-cam", "camera")],
+            });
+            rig.held_out.insert("pier-cam".into());
+            rig.no_wedge_check.insert("pier-cam".into());
+        }
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(checked(&h), ["main-cam"]);
+        assert!(
+            !h.rp.rig.lock().unwrap().held_out.contains("pier-cam"),
+            "the power-up connected it"
+        );
+        assert_eq!(state(&h).phase, Phase::Runs);
+    }
+
+    /// The cycle power-cycles every camera on the wedged camera's
+    /// output, and checks again those whose roster entry does not set
+    /// `wedge_check: false`.
+    #[tokio::test]
+    async fn a_camera_passed_over_is_cycled_with_a_wedged_camera_on_its_output_and_not_checked() {
+        let h = at_dusk();
+        {
+            let mut rig = h.rp.rig.lock().unwrap();
+            rig.output_mut("Camera Power")
+                .devices
+                .push(("pier-cam", "camera"));
+            rig.held_out.insert("pier-cam".into());
+            rig.no_wedge_check.insert("pier-cam".into());
+            rig.verdicts.insert("main-cam".into(), vec!["wedged"]);
+        }
+        let mut schedule = h.schedule();
+
+        schedule.tick().await;
+
+        assert_eq!(h.rp.args_of("power_down"), [camera_output()]);
+        assert_eq!(checked(&h), ["main-cam", "main-cam"]);
+        assert_eq!(state(&h).cameras_given_up, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_cameras_to_check_are_those_connected_whose_entry_does_not_pass_them_over() {
+        let answer = json!({ "devices": [
+            { "device_id": "main-cam", "kind": "camera", "connected": true, "wedge_check": true },
+            { "device_id": "guide-cam", "kind": "camera", "connected": true },
+            { "device_id": "pier-cam", "kind": "camera", "connected": true, "wedge_check": false },
+            { "device_id": "mount", "kind": "mount", "connected": true },
+            { "device_id": "side-cam", "kind": "camera", "connected": false,
+              "wedge_check": true, "error": "device did not connect" },
+        ] });
+
+        assert_eq!(cameras_to_check(&answer), ["main-cam", "guide-cam"]);
     }
 
     #[tokio::test]
