@@ -413,30 +413,48 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `server` | object | `{ "port": 11134 }` | The shared server config: `port`, `bind_address`, optional `tls` / `auth` |
-| `mcp_server_url` | string | required | `rp`'s MCP endpoint, for `get_twilight` |
+| `mcp_server_url` | string | required | `rp`'s MCP endpoint, for `get_twilight`; an `http://` or `https://` URL |
 | `service_auth` | object or null | null | HTTP Basic credential presented to `rp`; sent only over verified HTTPS |
 | `ca_cert` | string or null | null | PEM CA path used to trust a TLS-enabled `rp` and camera service |
-| `camera.alpaca_url` | string | required | The camera's Alpaca server |
+| `camera.alpaca_url` | string | required | The camera's Alpaca server; an `http://` or `https://` URL |
 | `camera.device_number` | int | `0` | The camera's device number on that server |
 | `camera.auth` | object or null | null | HTTP Basic credential presented to the camera service; sent only over verified HTTPS |
-| `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | As `session-runner`'s: each within ±6 h. A rig whose `session-runner` moves its dusk and dawn sets the same here |
+| `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | As `session-runner`'s: `"-30m"` is half an hour earlier, `"15m"` or `"+15m"` a quarter of an hour later; each within ±6 h. A rig whose `session-runner` moves its dusk and dawn sets the same here |
 | `capture.interval` | duration | `"60s"` | One frame every interval; at least `1s`. At 60 s the night sky reaches the target where 30 s does not ([plan § The exposure ceiling](../plans/pier-cam.md#the-exposure-ceiling)) |
 | `capture.target_mean` | number | `0.5` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the exposure deadband stays below the 90% saturation rule (a gain step never steps into it, [Exposure control](#exposure-control)) |
-| `capture.exposure_min`, `capture.exposure_max` | duration or null | `"1ms"`, null | The exposure's range, inside the camera's own; `exposure_max` below `interval`, and null is `interval` less 5 s |
-| `capture.gain_min`, `capture.gain_max` | int or null | null | The gain's range; null is the camera's `GainMin` / `GainMax`. A range outside the camera's is narrowed to it with a `warn!` |
+| `capture.exposure_min`, `capture.exposure_max` | duration or null | `"1ms"`, null | The exposure's range, inside the camera's own; each longer than zero. `exposure_max` is below `interval`, and null is `interval` less 5 s, so it is set when `interval` is 5 s or less; `exposure_min` is at most the longest exposure |
+| `capture.gain_min`, `capture.gain_max` | int or null | null | The gain's range; null is the camera's `GainMin` / `GainMax`. `gain_min` is at most `gain_max` when both are set. A range outside the camera's is narrowed to it with a `warn!` |
 | `capture.gain_step` | int | `30` | How far gain moves per frame; at least 1 |
-| `camera_poll` | duration | `"5s"` | How often `Connected` is read |
+| `camera_poll` | duration | `"5s"` | How often `Connected` is read; longer than zero |
 | `image.jpeg_quality` | int | `90` | 1 to 100 |
 | `image.smoothing` | number | `0.2` | The moving average's weight of the newest frame; above 0 and at most 1 (1 is no smoothing) |
 | `video.fps` | int | `30` | 1 to 60 |
 | `video.qp` | int | `28` | The H.264 quantiser, 10 to 51: lower is better quality and larger files (QP 22 is about eight times the size of QP 28) |
-| `retention.frame_nights`, `retention.video_nights` | int | `7`, `90` | Nights kept; `frame_nights` at most `video_nights` |
-| `min_free_disk` | size | `"2GB"` | Below it, no frame is written |
+| `retention.frame_nights`, `retention.video_nights` | int | `7`, `90` | Nights kept; each at least 1, and `frame_nights` at most `video_nights` |
+| `min_free_disk` | size | `"2GB"` | Below it, no frame is written. A whole number and a unit, the unit's case aside: `B`, `KB`, `MB`, `GB` and `TB` in powers of 1000, `KiB`, `MiB`, `GiB` and `TiB` in powers of 1024 |
 | `data_dir` | string or null | null | null is the platform state directory, as the guider's ([guider.md § State directory](guider.md#state-directory)): `/var/lib/rusty-photon/pier-cam/` on Linux (the packaged unit's `StateDirectory=`), `%PROGRAMDATA%\rusty-photon\pier-cam\` on Windows, `~/Library/Application Support/rusty-photon/pier-cam/` on macOS. Created at startup |
 
 Unknown keys fail the load (`deny_unknown_fields`), and so does every
 range above, each checked at load by the field's type
 ([development-workflow.md § Parse-don't-validate for config](../skills/development-workflow.md#parse-dont-validate-for-config)).
+Each such refusal names the field or the key. A `data_dir` that cannot
+be created or written fails the start, naming it.
+
+**The setup page.** `GET` and `POST` `/setup` is one page, drawn and
+saved by `rusty-photon-setup` from the configuration's types
+([rusty-photon-setup.md](../crates/rusty-photon-setup.md)): a section of
+fields for each block, and the Security section, which edits
+`server.auth`. `server.tls`, `service_auth` and `camera.auth` are
+file-only: `doctor --fix` writes them. Each client's credential is bound
+to its server's address and to `ca_cert`, the root that verifies it, so a
+save that changes either asks before it removes the credential
+([rusty-photon-setup.md § Credentials](../crates/rusty-photon-setup.md#credentials)).
+The service has no in-process reload: a save is persisted, takes effect
+at the next start, and the page names the fields waiting for it. A save
+is held to the configuration's own rules and to a `data_dir` that can be
+created and written, a check that creates nothing. A field `--port` or
+`--bind-address` pins shows what the service runs with, and a save
+leaves it as the file has it.
 
 `pier-cam doctor [--config <file>] [--json]` diagnoses the config
 read-only through the same load path ([doctor.md § Per-service
@@ -445,6 +463,28 @@ doctors](doctor.md#per-service-doctors-and-aggregation-d5)): the
 answers at `camera.alpaca_url`. Doctor's client-target joins cover both
 clients: `--fix` wires `service_auth`, `camera.auth` and `ca_cert`, and
 moves the URLs to `https://` once `rp` and the camera service serve TLS.
+
+## Module Structure
+
+The crate and its binary are `pier-cam`; packaged, the binary is
+`rusty-photon-pier-cam`, as every service's is. Its Bazel targets are
+those of its siblings: `:pier-cam_lib`, `:pier-cam`,
+`:pier-cam_unit_test` and `:bdd`.
+
+```
+services/pier-cam/src/
+  main.rs            CLI entry point (clap + ServiceRunner, gated on the config file)
+  lib.rs             ServerBuilder / BoundServer; the data directory
+  config.rs          Config and its load-time checks (tests in config/tests.rs)
+  doctor.rs          `doctor` subcommand
+  error.rs           PierCamError (thiserror)
+  routes.rs          Axum router: GET /health
+  setup.rs           /setup: the ConfigurableDriver and the page's routes
+```
+
+The service binds `server.bind_address:server.port` and prints
+`bound_addr=<host>:<port>` to stdout, the `bdd-infra::ServiceHandle`
+discovery convention (`port: 0` auto-assigns).
 
 ## MVP scope
 
@@ -477,7 +517,7 @@ would connect a roster camera.
 | The camera | `camera.feature` | a camera that reads not connected leaves the loop in `waiting_for_camera`, and `pier-cam` never connects it (OmniSim's `Connected` stays false); a camera disconnected mid-night pauses the loop, and its reconnection resumes it |
 | Video | `video.feature` | the night's MP4 has one sample per frame, its `moov` ahead of `mdat`, and decodes frame for frame; a start that finds a night with frames and no video makes it |
 | HTTP | `http.feature` | `GET /api/nights` lists the night; `GET /api/nights/{night}/video` answers a `Range` request with `206`; an unknown night and a path-like file name answer `404` |
-| Security | `auth.feature` | TLS and Basic auth guard `/health` and the API |
+| Security | `auth.feature` | TLS and Basic auth guard `/health`, the setup page, the page and the API |
 | Doctor | `doctor.feature` | the shared doctor smoke |
 
 OmniSim's frames do not follow the exposure, so the controller's
