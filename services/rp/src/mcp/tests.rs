@@ -1586,6 +1586,7 @@ fn camera_registry_with_meta(
                 gain: None,
                 offset: None,
                 readout_time_estimate: None,
+                wedge_check: true,
                 auth: None,
             },
             crate::equipment::DeviceSession::connected_with(
@@ -14088,6 +14089,7 @@ fn dither_dual_camera_registry() -> crate::equipment::EquipmentRegistry {
                 gain: None,
                 offset: None,
                 readout_time_estimate: None,
+                wedge_check: true,
                 auth: None,
             },
             lost_session(

@@ -606,6 +606,16 @@ impl<'a> EntryRef<'a> {
         with_session!(self, session => session.is_held_out())
     }
 
+    /// A camera's `wedge_check` from its roster entry; `None` for every
+    /// other kind (rp.md § Checking a camera for a wedge).
+    #[must_use]
+    pub const fn wedge_check(self) -> Option<bool> {
+        match self {
+            Self::Camera(e) => Some(e.config.wedge_check),
+            _ => None,
+        }
+    }
+
     /// The `alpaca_url` of the service that serves the entry's device.
     #[must_use]
     pub fn alpaca_url(self) -> &'a str {

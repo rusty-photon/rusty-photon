@@ -319,6 +319,10 @@ pub struct RpWorld {
     /// config's matching entry the same way `target_store_config` is;
     /// the key `"mount"` names the singular mount, whose id is ignored.
     pub unique_id_pins: Vec<(String, String, String)>,
+    /// The roster ids of the cameras whose entry sets `wedge_check:
+    /// false` (rp.md § Checking a camera for a wedge), spliced into the
+    /// emitted config's matching camera entry.
+    pub cameras_without_wedge_check: Vec<String>,
     /// The `UniqueID` the device-identity outline pinned, for its `Then`
     /// step to compare the bound identity against.
     pub pinned_unique_id: Option<String>,
@@ -623,6 +627,19 @@ impl RpWorld {
                 panic!("no equipment.{key} entry {id:?} to pin — configure the device first")
             });
             entry["unique_id"] = Value::String(unique_id.clone());
+        }
+        for id in &self.cameras_without_wedge_check {
+            let entry = config["equipment"]["cameras"]
+                .as_array_mut()
+                .and_then(|entries| {
+                    entries
+                        .iter_mut()
+                        .find(|e| e.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                })
+                .unwrap_or_else(|| {
+                    panic!("no equipment.cameras entry {id:?} to flag — configure the camera first")
+                });
+            entry["wedge_check"] = Value::Bool(false);
         }
         config
     }

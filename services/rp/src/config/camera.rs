@@ -143,9 +143,22 @@ pub struct CameraConfig {
     )]
     #[schemars(with = "Option<String>")]
     pub readout_time_estimate: Option<Duration>,
+    /// Whether the night's camera check checks this camera for a wedge
+    /// (rp.md § Checking a camera for a wedge). `false` marks a camera
+    /// another client exposes for itself through the night, whose
+    /// exposure a check would collide with. rp reports it on each camera
+    /// `power_up`, `get_switch` and `get_power_map` list, and acts on it
+    /// nowhere itself: `check_camera` checks any camera it is called for.
+    #[serde(default = "default_wedge_check")]
+    pub wedge_check: bool,
     /// Optional HTTP Basic Auth credentials for connecting to auth-enabled Alpaca services
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<rp_auth::config::ClientAuthConfig>,
+}
+
+/// A camera the roster leaves `wedge_check` out of is checked.
+const fn default_wedge_check() -> bool {
+    true
 }
 
 impl CameraConfig {
@@ -555,5 +568,63 @@ mod tests {
             vec![-40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15],
             "the enum must list every 5 °C rung from -40 to +15, ascending"
         );
+    }
+
+    /// Writes a one-camera config whose camera carries `extra` (JSON
+    /// members, a leading comma included, or nothing), and loads it.
+    fn load_with_camera_members(extra: &str) -> Result<crate::config::Config, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "session": {{"data_directory": "/tmp/rp-test"}},
+                    "equipment": {{
+                        "cameras": [
+                            {{
+                                "id": "pier-cam",
+                                "alpaca_url": "http://localhost:11122"{extra}
+                            }}
+                        ]
+                    }},
+                    "server": {{ "port": 0 }}
+                }}"#
+            ),
+        )
+        .unwrap();
+        load_config(&path).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_camera_is_checked_for_a_wedge_unless_its_entry_says_otherwise() {
+        let config = load_with_camera_members("").unwrap();
+        assert!(config.equipment.cameras[0].wedge_check);
+    }
+
+    #[test]
+    fn a_camera_whose_entry_sets_wedge_check_false_loads_so() {
+        let config = load_with_camera_members(r#", "wedge_check": false"#).unwrap();
+        assert!(!config.equipment.cameras[0].wedge_check);
+    }
+
+    #[test]
+    fn a_wedge_check_that_is_not_a_boolean_fails_the_load() {
+        let msg = load_with_camera_members(r#", "wedge_check": "no""#).unwrap_err();
+        assert!(msg.contains("invalid type"), "{msg}");
+    }
+
+    /// The setup page draws a box from the schema's default where the
+    /// file leaves the field out, an Add block's included, so it must be
+    /// `true` there (docs/crates/rusty-photon-setup.md § Fields).
+    #[test]
+    fn wedge_check_schema_is_a_boolean_defaulting_to_true() {
+        let schema = schemars::schema_for!(crate::config::CameraConfig);
+        let value = serde_json::to_value(&schema).unwrap();
+        let field = value
+            .pointer("/properties/wedge_check")
+            .expect("schema must carry the wedge_check property");
+        assert_eq!(field.pointer("/type").unwrap(), "boolean");
+        assert_eq!(field.pointer("/default").unwrap(), true);
     }
 }

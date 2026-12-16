@@ -881,6 +881,7 @@ mod tests {
             gain: None,
             offset: None,
             readout_time_estimate: None,
+            wedge_check: true,
             auth: None,
         }
     }

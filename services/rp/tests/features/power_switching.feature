@@ -29,6 +29,11 @@ Feature: Power switching
   protected output, and both refuse one the map does not list.
   get_power_map reads every mapped output of every power box.
 
+  A camera that get_switch, get_power_map and power_up list carries its
+  roster entry's wedge_check, true unless the entry sets it false: false
+  marks a camera the night's camera check passes over. rp reports the
+  flag and acts on it nowhere itself.
+
   Each of those tools but the two reads counts as actuating on every
   device it reaches, and is refused at once, before anything is
   switched, held out or restarted, where a train lease other than the
@@ -55,7 +60,7 @@ Feature: Power switching
     And the tool result at "/outputs/0/on" should be the JSON true
     And the tool result at "/outputs/0/mapped" should be the JSON true
     And the tool result at "/outputs/0/protected" should be the JSON null
-    And the tool result at "/outputs/0/devices" should be the JSON [{"device_id": "main-cam", "kind": "camera", "connected": true, "held_out": false}]
+    And the tool result at "/outputs/0/devices" should be the JSON [{"device_id": "main-cam", "kind": "camera", "connected": true, "held_out": false, "wedge_check": true}]
 
   Scenario: Every output the box reports reads back, an unmapped one included
     When the MCP client calls "get_switch" with the JSON {"switch_id": "power-box"}
@@ -157,7 +162,7 @@ Feature: Power switching
 
   Scenario: The power map reads whole, every mapped output with its devices
     When the MCP client calls "get_power_map" with the JSON {}
-    Then the tool result at "/outputs" should be the JSON [{"switch_id": "power-box", "output": "Camera Power", "daily": true, "protected": null, "on": true, "devices": [{"device_id": "main-cam", "kind": "camera", "connected": true, "held_out": false}]}, {"switch_id": "power-box", "output": "Dew Heater", "daily": false, "protected": null, "on": true, "devices": []}, {"switch_id": "power-box", "output": "Host Power", "daily": false, "protected": "the host runs off it", "on": true, "devices": []}]
+    Then the tool result at "/outputs" should be the JSON [{"switch_id": "power-box", "output": "Camera Power", "daily": true, "protected": null, "on": true, "devices": [{"device_id": "main-cam", "kind": "camera", "connected": true, "held_out": false, "wedge_check": true}]}, {"switch_id": "power-box", "output": "Dew Heater", "daily": false, "protected": null, "on": true, "devices": []}, {"switch_id": "power-box", "output": "Host Power", "daily": false, "protected": "the host runs off it", "on": true, "devices": []}]
 
   Scenario: power_down holds out every device on the daily outputs and cuts them
     When the MCP client calls "power_down" with the JSON {}
@@ -188,7 +193,7 @@ Feature: Power switching
     Then the tool result at "/outputs" should be the JSON [{"switch_id": "power-box", "output": "Camera Power", "on": true, "switched": true}]
     And the tool result at "/services/0/devices" should be the JSON ["main-cam"]
     And the tool result at "/services/0/restart" should be the JSON "restarted"
-    And the tool result at "/devices" should be the JSON [{"device_id": "main-cam", "kind": "camera", "connected": true}]
+    And the tool result at "/devices" should be the JSON [{"device_id": "main-cam", "kind": "camera", "connected": true, "wedge_check": true}]
     And the stub power box's "Camera Power" output should be on
     And the stub camera's service should have been asked to restart 1 time
     And the stub camera should read connected
@@ -200,6 +205,16 @@ Feature: Power switching
     And the tool result at "/services/0/restart" should be the JSON "restarted"
     And the tool result at "/devices/0/connected" should be the JSON true
     And the stub camera's service should have been asked to restart 1 time
+
+  Scenario: A camera whose roster entry sets wedge_check false reads so on power_up and on the power map
+    Given the roster entry of "main-cam" sets wedge_check false
+    When rp is restarted
+    And the MCP client calls "power_up" with the JSON {"settle": "100ms"}
+    Then the tool result at "/devices" should be the JSON [{"device_id": "main-cam", "kind": "camera", "connected": true, "wedge_check": false}]
+    When the MCP client calls "get_power_map" with the JSON {}
+    Then the tool result at "/outputs/0/devices" should be the JSON [{"device_id": "main-cam", "kind": "camera", "connected": true, "held_out": false, "wedge_check": false}]
+    When the MCP client calls "get_switch" with the JSON {"switch_id": "power-box", "output": "Camera Power"}
+    Then the tool result at "/outputs/0/devices/0/wedge_check" should be the JSON false
 
   Scenario: power_up refuses an output the power map does not list
     When the MCP client calls "power_up" with the JSON {"outputs": [{"switch_id": "power-box", "output": "Spare Output"}]}

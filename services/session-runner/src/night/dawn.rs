@@ -58,6 +58,18 @@ pub(super) struct MapDevice {
     pub(super) kind: String,
     pub(super) connected: bool,
     pub(super) held_out: bool,
+    /// `false` for a camera whose roster entry has the night's camera
+    /// check pass it over ([`wedge_check`]).
+    pub(super) wedge_check: bool,
+}
+
+/// Whether the night's camera check checks a camera `rp` lists as
+/// `device`: unless its roster entry sets `wedge_check: false`, the mark
+/// of a camera another client exposes through the night, whose exposure
+/// a check would collide with. A camera listed without the flag is
+/// checked.
+pub(super) fn wedge_check(device: &Value) -> bool {
+    device.get("wedge_check").and_then(Value::as_bool) != Some(false)
 }
 
 impl MapOutput {
@@ -113,6 +125,7 @@ pub(super) fn parse_power_map(answer: &Value) -> Result<Vec<MapOutput>, String> 
                                 connected: d.get("connected").and_then(Value::as_bool)
                                     == Some(true),
                                 held_out: d.get("held_out").and_then(Value::as_bool) == Some(true),
+                                wedge_check: wedge_check(d),
                             })
                         })
                         .collect()
@@ -1270,5 +1283,31 @@ mod tests {
             h.clock.now()
         );
         assert_eq!(h.rp.called("close_cover"), 1, "dawn went on after the park");
+    }
+
+    #[test]
+    fn a_device_on_the_power_map_is_checked_for_a_wedge_unless_it_reads_false() {
+        let map = parse_power_map(&json!({ "outputs": [{
+            "switch_id": "power-box", "output": "Camera Power", "daily": true, "on": true,
+            "devices": [
+                { "device_id": "main-cam", "kind": "camera", "connected": true,
+                  "held_out": false, "wedge_check": true },
+                { "device_id": "guide-cam", "kind": "camera", "connected": true,
+                  "held_out": false },
+                { "device_id": "pier-cam", "kind": "camera", "connected": true,
+                  "held_out": false, "wedge_check": false },
+            ],
+        }] }))
+        .unwrap();
+
+        let checks: Vec<(&str, bool)> = map[0]
+            .devices
+            .iter()
+            .map(|d| (d.device_id.as_str(), d.wedge_check))
+            .collect();
+        assert_eq!(
+            checks,
+            [("main-cam", true), ("guide-cam", true), ("pier-cam", false)]
+        );
     }
 }
