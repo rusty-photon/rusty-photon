@@ -51,6 +51,8 @@ Feature: Configuration validation at startup
       | /control/min_move_px              | -0.1                               | control.min_move_px must be a finite number of at least 0  |
       | /control/runaway/min_error_px     | -1                                 | control.runaway.min_error_px must be a finite number of at least 0 |
       | /settling/pixels                  | 0                                  | settling.pixels must be a finite number greater than 0     |
+      | /darks/max_defect_fraction        | 0                                  | darks.max_defect_fraction must be a number in (0, 1]       |
+      | /darks/max_defect_fraction        | 1.5                                | darks.max_defect_fraction must be a number in (0, 1]       |
 
   Scenario: A file that is not valid JSON refuses the start
     Given a guider configuration file that ends inside its first object

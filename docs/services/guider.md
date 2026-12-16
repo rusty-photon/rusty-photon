@@ -784,12 +784,12 @@ single hot pixel.
   tenths of the larger of the darks' noise and the master's scatter a
   pixel maps pixels along the edge.
   Those lie inside the edge margin no guide star is selected in, and
-  count towards the 1 % below.
+  count towards the limit below.
 - **On an `RGGB` sensor** the master, the darks' noise and the ring are
   in the camera's pixels, unsummed, so the ring lies 10 camera pixels
   from the pixel, 5 of the summed frame. The pixel of the summed frame
-  that a defect's cell sums into is mapped, and the 1 % below counts the
-  summed frame's pixels.
+  that a defect's cell sums into is mapped, and the limit below counts
+  the summed frame's pixels.
 - **What a mapped pixel is.** In every frame the master serves, a mapped
   pixel is a hot pixel, as one that suppression finds is
   ([rp.md § `measure_basic` Contract](rp.md#measure_basic-contract),
@@ -813,16 +813,32 @@ single hot pixel.
 - **Three times the master's scatter** where the fixed pattern is the
   stronger. The map then holds the master's outliers and not its
   ordinary pixels: three times the spread is passed by about one pixel
-  in 700 of a Gaussian population, far below the 1 % at which the guider
-  refuses a master. What an ordinary pixel stands up there is fixed
-  pattern, which is the same in every frame and which subtraction takes
-  out.
-- **A map of more than 1 % of the frame's pixels** is refused with its
-  master ([`PUT /api/v1/darks/{exposure}`](#put-apiv1darksexposure)).
-  It would leave too little of a star to measure. It comes from frames
-  that were not dark, or from a camera too warm to guide on. 1 % is a
-  starting value of this design, which the plan's stage G8 measures on
-  the rigs.
+  in 700 of a Gaussian population, far below the 5 % at which the guider
+  refuses a master by default. What an ordinary pixel stands up there is
+  fixed pattern, which is the same in every frame and which subtraction
+  takes out.
+- **A map of more than `darks.max_defect_fraction` of the frame's
+  pixels**, 5 % unless configured, is refused with its master
+  ([`PUT /api/v1/darks/{exposure}`](#put-apiv1darksexposure)). A mapped
+  pixel is left out of every star's measurement, so the limit bounds how
+  much of a star the map takes: with its defects spread evenly, a map of
+  5 % leaves one pixel in twenty out of a star's aperture.
+- **Why 5 %.** An uncooled camera maps more the longer its exposure and
+  the warmer its sensor. On rig2's uncooled QHY5III678M at 2 × 2, the
+  masters of one December night map 0.08 % of the frame at 1 s, 0.24 %
+  at 2 s, 0.47 % at 3 s, 0.72 % at 4 s, 0.99 % at 5 s and 1.29 % at
+  6 s, spread evenly over the sensor and nearly all of them single
+  pixels. A camera's dark current grows with its temperature, so a
+  warmer night maps more at every exposure, and 5 % leaves the guide
+  exposures room for it. PHD2 sets no limit: its operator moves a
+  threshold while its dialog shows the count of hot and cold pixels
+  (`RefineDefMap` in
+  [`Refine_DefMap.cpp`](https://github.com/OpenPHDGuiding/phd2/blob/264a64d21710967bd37fcfab3004747cf1cae0a0/src/Refine_DefMap.cpp)).
+  Nobody watches a build of the guider's library, so the limit stands
+  where that look would be, and a rig whose camera needs another sets
+  it.
+- **When it applies.** A master is held to the limit as it is received.
+  A master the library holds stays when the limit is lowered.
 
 **The library on disk.** In `darks/` in the
 [state directory](#state-directory), a file for each master, which
@@ -1459,8 +1475,8 @@ master's defects and answers with the record as stored:
 - `dark_rejected` for a master of another camera than the guider's (a
   `unique_id` other than the one the [device poll](#devices-and-connections)
   last read, or any while the poll has read none), and for one whose map
-  holds more than 1 % of the frame's pixels. The library keeps the master
-  it held.
+  holds more than `darks.max_defect_fraction` of the frame's pixels
+  ([Darks](#darks)). The library keeps the master it held.
 - A master that cannot be written is not stored: the answer is
   `internal`, and the library keeps what it held.
 
@@ -1746,7 +1762,7 @@ left out when there is nothing to attach):
 | `dither_aborted` | 409 | A `dither/abort` arrived while the `dither` waited to settle |
 | `camera_unsupported` | 422 | A sensor type the guider cannot measure, or a `camera.binning` the camera cannot do |
 | `no_stars` | 422 | Star selection found fewer guide stars than `stars.min` |
-| `dark_rejected` | 422 | A master dark of another camera than the guider's, or one whose defect map holds more than 1 % of the frame's pixels |
+| `dark_rejected` | 422 | A master dark of another camera than the guider's, or one whose defect map holds more than `darks.max_defect_fraction` of the frame's pixels |
 | `calibration_failed` | 422 | A calibration leg ran out of steps or time, or a cross-check failed |
 | `guide_failed` | 422 | The run or the loop stopped by itself while the request waited. `details.stop_reason` holds the reason |
 | `device_unreachable` | 502 | A device does not answer when a request starts the loop or a run |
@@ -1884,8 +1900,9 @@ address of the camera, the address of the mount and the focal length
 are all a rig has to supply.
 
 - **One page.** `server`, `devices`, `optics`, `camera`, `mount`,
-  `stars`, `calibration`, `control`, `settling`, `stop_timeout`,
-  `guide_log`, `ca_cert` and `state_dir` are sections of fields, and
+  `stars`, `calibration`, `control`, `settling`, `darks`,
+  `stop_timeout`, `guide_log`, `ca_cert` and `state_dir` are sections
+  of fields, and
   the Security section edits `server.auth`: a username and a password
   the service hashes. The list of devices is empty, since the guider's
   own server serves no Alpaca device. The file-only fields, named on
@@ -1948,6 +1965,7 @@ The service refuses to start, and exits non-zero before it binds, on:
   `control.min_move_px` or `control.runaway.min_error_px` that is set
   and negative;
 - `settling.pixels` not greater than 0;
+- `darks.max_defect_fraction` outside (0, 1];
 - a `ca_cert` file that cannot be read or holds no certificate;
 - a state directory that cannot be created or written.
 
@@ -2014,6 +2032,7 @@ the first start
     "runaway": { "frames": 15, "min_error_px": 3.0 }
   },
   "settling": { "pixels": 0.5, "time": "10s", "timeout": "60s" },
+  "darks": { "max_defect_fraction": 0.05 },
   "stop_timeout": "10s",
   "guide_log": { "enabled": true, "retention": "90d" }
 }
@@ -2060,6 +2079,7 @@ amendment 8), and the default file leaves out
 | `control.min_move_px` | No | unset | Unset uses the formula in [Control](#control) |
 | `control.runaway.frames`, `control.runaway.min_error_px` | No | `15`, `3.0` | See [Control](#control) |
 | `settling` | No | `0.5` px, `"10s"`, `"60s"` | The settle defaults of `guiding/start` and `dither`: `pixels`, `time`, `timeout` |
+| `darks.max_defect_fraction` | No | `0.05` | The largest share of the frame's pixels a master's defect map may hold, in (0, 1]; see [Darks](#darks) |
 | `stop_timeout` | No | `"10s"` | How long `guiding/stop` waits for the loop to end |
 | `guide_log.enabled`, `guide_log.retention` | No | `true`, `"90d"` | See [Guide log](#guide-log) |
 
@@ -2073,7 +2093,10 @@ distance and step count and the two warning thresholds are the values
 the options study collected from guiders in field use, with its sources
 ([native-guider.md § Options](../plans/native-guider.md#options), parts
 4 to 6). Every other number here is a starting value of this design,
-and two sets of them are measured. The camera's: over an hour on each
+and three sets of them are measured. The darks':
+`darks.max_defect_fraction` stands above the map of each master of 1 s
+to 6 s of rig2's uncooled guide camera ([Darks](#darks), "Why 5 %").
+The camera's: over an hour on each
 guide camera, a frame of the 2 s exposure reaches a client within 0.7 s
 of the exposure's end, far inside the 10 s `camera.frame_timeout`
 ([native-guider.md § Staging](../plans/native-guider.md#staging), "What

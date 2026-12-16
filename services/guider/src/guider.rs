@@ -789,8 +789,8 @@ impl Guider {
     ///
     /// `dark_rejected` for a master of another camera than the one the
     /// device poll last read, or none, and for one whose map holds more
-    /// than 1 % of the frame's pixels; `internal` when it cannot be
-    /// written.
+    /// of the frame's pixels than `darks.max_defect_fraction`; `internal`
+    /// when it cannot be written.
     pub async fn store_dark(
         &self,
         record: Record,
@@ -813,7 +813,8 @@ impl Guider {
             ));
         }
         let library = Arc::clone(&self.darks);
-        let stored = tokio::task::spawn_blocking(move || library.store(record, pixels))
+        let limit = self.config.darks.max_defect_fraction;
+        let stored = tokio::task::spawn_blocking(move || library.store(record, pixels, limit))
             .await
             .map_err(|e| {
                 ApiError::new(

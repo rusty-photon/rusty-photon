@@ -372,6 +372,16 @@ async fn lists_none(world: &mut GuiderWorld) {
     assert_eq!(library["darks"], json!([]), "the library: {library}");
 }
 
+#[then(expr = "the refusal's message names {string}")]
+fn refusal_names(world: &mut GuiderWorld, named: String) {
+    let body = latest(world).json();
+    let message = body["message"].as_str().expect("a message");
+    assert!(
+        message.contains(&named),
+        "the message {message:?} does not name {named:?}"
+    );
+}
+
 #[then(expr = "the state directory's darks holds a file set aside from {word}")]
 fn set_aside(world: &mut GuiderWorld, name: String) {
     let prefix = format!("{name}.unreadable-");

@@ -1,8 +1,8 @@
 //! The service config (docs/services/guider.md § Configuration).
 //!
 //! The HTTP `server` block, the two device clients, the optics, and the
-//! camera, mount, star, calibration, control, settling and guide-log
-//! settings. Every bounded value is a newtype checked at deserialize, and
+//! camera, mount, star, calibration, control, settling, dark-library and
+//! guide-log settings. Every bounded value is a newtype checked at deserialize, and
 //! each block whose fields bound one another is checked whole as it is
 //! read (parse-don't-validate), so a file the service cannot run with
 //! fails the load naming the field (guider.md § Configuration validation
@@ -288,6 +288,15 @@ bounded!(
     |v| v.is_finite() && v > 0.0,
     "a finite number greater than 0"
 );
+bounded!(
+    /// The largest share of the frame's pixels a master's defect map may
+    /// hold.
+    MaxDefectFraction(f64 as "f64"),
+    "darks.max_defect_fraction",
+    |v| v.is_finite() && v > 0.0 && v <= 1.0,
+    "a number in (0, 1]",
+    schema: { "maximum" = 1.0 }
+);
 
 duration!(
     /// How often `Connected` and each server's device list are read.
@@ -387,6 +396,7 @@ pub struct Config {
     pub calibration: CalibrationConfig,
     pub control: ControlConfig,
     pub settling: SettlingConfig,
+    pub darks: DarksConfig,
     pub stop_timeout: StopTimeout,
     pub guide_log: GuideLogConfig,
 }
@@ -408,6 +418,7 @@ impl Default for Config {
             calibration: CalibrationConfig::default(),
             control: ControlConfig::default(),
             settling: SettlingConfig::default(),
+            darks: DarksConfig::default(),
             stop_timeout: StopTimeout(Duration::from_secs(10)),
             guide_log: GuideLogConfig::default(),
         }
@@ -1001,6 +1012,21 @@ impl Default for SettlingConfig {
     }
 }
 
+/// The dark library (guider.md § Darks).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DarksConfig {
+    pub max_defect_fraction: MaxDefectFraction,
+}
+
+impl Default for DarksConfig {
+    fn default() -> Self {
+        Self {
+            max_defect_fraction: MaxDefectFraction(0.05),
+        }
+    }
+}
+
 /// The guide log (guider.md § Guide log).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -1121,6 +1147,7 @@ mod tests {
                     "runaway": { "frames": 15, "min_error_px": 3.0 }
                 },
                 "settling": { "pixels": 0.5, "time": "10s", "timeout": "1m" },
+                "darks": { "max_defect_fraction": 0.05 },
                 "stop_timeout": "10s",
                 "guide_log": { "enabled": true, "retention": "90d" }
             })
@@ -1137,6 +1164,7 @@ mod tests {
         assert_eq!(config.calibration, CalibrationConfig::default());
         assert_eq!(config.control, ControlConfig::default());
         assert_eq!(config.settling, SettlingConfig::default());
+        assert_eq!(config.darks, DarksConfig::default());
         assert_eq!(config.guide_log, GuideLogConfig::default());
         assert_eq!(config.stop_timeout.get(), Duration::from_secs(10));
         assert_eq!(config.devices.poll_interval.get(), Duration::from_secs(10));
@@ -1164,12 +1192,14 @@ mod tests {
                 "runaway": { "frames": 15, "min_error_px": 3.0 }
             },
             "settling": { "pixels": 0.5, "time": "10s", "timeout": "60s" },
+            "darks": { "max_defect_fraction": 0.05 },
             "stop_timeout": "10s",
             "guide_log": { "enabled": true, "retention": "90d" }
         }))
         .unwrap();
         assert_eq!(config.mount, MountConfig::default());
         assert_eq!(config.settling, SettlingConfig::default());
+        assert_eq!(config.darks, DarksConfig::default());
         assert_eq!(
             config.optics.focal_length_mm.map(FocalLength::get),
             Some(200.0)
@@ -1444,6 +1474,14 @@ mod setup_schema {
                 nullable: false,
                 min: Some(0.0),
                 max: None
+            }
+        );
+        assert_eq!(
+            kind("darks.max_defect_fraction"),
+            FieldKind::Num {
+                nullable: false,
+                min: None,
+                max: Some(1.0)
             }
         );
     }
