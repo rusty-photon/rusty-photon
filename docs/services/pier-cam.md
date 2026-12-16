@@ -70,10 +70,11 @@ own.
 | Member | When |
 |--------|------|
 | `Connected` (read) | Every `camera_poll`, and before every exposure |
-| `CameraXSize`, `CameraYSize`, `MaxADU`, `SensorType`, `BayerOffsetX`, `BayerOffsetY`, `ExposureMin`, `ExposureMax`, `GainMin`, `GainMax` | On the first read that finds the camera connected, and again whenever it comes back |
+| `CameraXSize`, `CameraYSize`, `MaxADU`, `SensorType`, `ExposureMin`, `ExposureMax`, `GainMin`, `GainMax` | On the first read that finds the camera connected, and again whenever it comes back |
+| `BayerOffsetX`, `BayerOffsetY` | With them, only when `SensorType` is RGGB: a driver may answer `NOT_IMPLEMENTED` for both on a monochrome camera, as `zwo-camera` does |
 | `Gain` (read, write) | Before each exposure: read, and written when it differs from the gain the loop wants, so a driver restart or another client that changed it costs no frame |
-| `StartExposure`, `ImageReady`, `ImageArray` (as ImageBytes) | Each frame |
-| `AbortExposure` | At dawn and at shutdown, for an exposure in flight |
+| `StartExposure`, `ImageReady`, `CameraState`, `ImageArray` (as ImageBytes) | Each frame; `ImageReady` and `CameraState` while it exposes |
+| `AbortExposure` | At dawn and at shutdown for an exposure in flight, and for a frame that has failed ([The camera and its connection](#the-camera-and-its-connection)) |
 | The server's device list (`GET /management/v1/configureddevices`) | With the static properties: the camera's `UniqueID`, which `GET /api/status` reports, as the guider reads its devices' ([guider.md § Devices and connections](guider.md#devices-and-connections)) |
 
 `BinX`/`BinY` and the subframe are left as the camera has them; a frame
@@ -148,7 +149,24 @@ camera check passes over it, so its exposures never meet a
 exposure, and never writes it. A camera that reads not connected, or
 that does not answer, puts the loop in `waiting_for_camera` until it
 reads connected again. A camera that drops in the middle of an exposure
-costs that frame. On the first read that finds the camera connected,
+costs that frame.
+
+**A frame that fails.** While a frame exposes, `pier-cam` reads
+`ImageReady` and `CameraState`. A frame fails when `CameraState` reads
+`Error` (a driver reports an SDK error in the middle of an exposure that
+way, and leaves `ImageReady` false), when the exposure or the download
+answers an error, or when it is not ready by its exposure plus 120 s,
+the readout backstop `rp`'s capture holds
+([rp.md § Checking a camera for a wedge](rp.md#checking-a-camera-for-a-wedge)).
+A failed frame is aborted with `AbortExposure`, a stop-class command,
+and costs only itself: the loop takes the next frame at the next
+interval. The first failure of a run of them is logged at `warn!`, with
+the reason, and the frame after the run that succeeds at `info!`, so a
+camera that wedges in the middle of the night shows in the log rather
+than as a night with no frames. The camera is never power-cycled from
+here: its power is the night's.
+
+On the first read that finds the camera connected,
 and whenever it comes back, `pier-cam` reads its static properties
 ([Alpaca members used](#alpaca-members-used)); a sensor type it cannot
 render is logged at `warn!` and the loop stays in `waiting_for_camera`.
@@ -465,11 +483,14 @@ modelled sky.
 
 ### Unit tests
 
-The exposure controller against a modelled sky (dusk, night, dawn, a
-saturated frame, limits reached, and a steady sky between two gain
-steps, on which gain holds still); the gain step measured from two
-frames; debayering for each Bayer offset; the stretch, unchanged by an
-exposure or gain change, and its smoothing; the night window from a twilight answer
-and offsets; `night.json` and `state.json` across a restart; retention
-selection; the config's load-time checks; the route's night and file
-name checks.
+A frame that fails, against a scripted camera: one that never reports
+`ImageReady` is aborted at its exposure plus 120 s, one that reads
+`CameraState` `Error` at once, and the next interval's frame is taken;
+the Bayer offsets read only for an RGGB sensor. The exposure controller
+against a modelled sky (dusk, night, dawn, a saturated frame, limits
+reached, and a steady sky between two gain steps, on which gain holds
+still); the gain step measured from two frames; debayering for each
+Bayer offset; the stretch, unchanged by an exposure or gain change, and
+its smoothing; the night window from a twilight answer and offsets;
+`night.json` and `state.json` across a restart; retention selection; the
+config's load-time checks; the route's night and file name checks.
