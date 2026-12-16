@@ -71,9 +71,10 @@ own.
 |--------|------|
 | `Connected` (read) | Every `camera_poll`, and before every exposure |
 | `CameraXSize`, `CameraYSize`, `MaxADU`, `SensorType`, `BayerOffsetX`, `BayerOffsetY`, `ExposureMin`, `ExposureMax`, `GainMin`, `GainMax` | On the first read that finds the camera connected, and again whenever it comes back |
-| `Gain` (write) | Before an exposure whose gain differs from the camera's last |
+| `Gain` (read, write) | Before each exposure: read, and written when it differs from the gain the loop wants, so a driver restart or another client that changed it costs no frame |
 | `StartExposure`, `ImageReady`, `ImageArray` (as ImageBytes) | Each frame |
 | `AbortExposure` | At dawn and at shutdown, for an exposure in flight |
+| The server's device list (`GET /management/v1/configureddevices`) | With the static properties: the camera's `UniqueID`, which `GET /api/status` reports, as the guider reads its devices' ([guider.md § Devices and connections](guider.md#devices-and-connections)) |
 
 `BinX`/`BinY` and the subframe are left as the camera has them; a frame
 is the camera's full frame at its current binning. The driver's
@@ -169,9 +170,10 @@ gain only once exposure is at its longest.
 **What a gain step is worth.** A step of `gain_step` brightens the
 frame by a factor `f` that differs by vendor, by model and along the
 gain range, so the loop measures it rather than modelling it. Whenever
-gain alone changes between two frames, exposure the same, the ratio of
-their means taken per step becomes `f`, at least 1.05. Until it has
-measured one, the loop takes `f` as 2.
+gain alone changes between two frames, exposure the same and neither
+frame at 90% of full scale or more, the ratio of their means taken per
+step becomes `f`, held between 1.05 and 4. Until it has measured one,
+the loop takes `f` as 2.
 
 After each frame, with `r` = target ÷ measured mean, the first rule
 that applies decides:
@@ -184,7 +186,10 @@ that applies decides:
    exposure, the deadband is `r` within 10% of 1. When it is to gain, it
    is `r` within √`f` of 1 (from 1/√`f` to √`f`): a step then always
    lands closer to the target than the frame before it, so gain cannot
-   step back and forth across the target on a steady sky.
+   step back and forth across the target on a steady sky. A gain step
+   whose predicted mean, the mean times `f` per step, would reach 90% of
+   full scale is not taken: the loop holds the frame below the target
+   rather than step into rule 1 and back.
 3. **Brighter needed** (`r` > 1): while exposure is below
    `exposure_max`, exposure is multiplied by `r`, at most 4× per frame,
    up to `exposure_max`; at `exposure_max`, gain goes up by the steps
@@ -210,9 +215,10 @@ gain at up to four steps. The last frame's exposure and gain, and `f`,
 are kept in `<data_dir>/state.json`.
 
 **Cadence.** A frame starts every `interval` from the first frame of the
-night. `exposure_max` is at most `interval`. A frame whose exposure,
-download and processing take longer than `interval` is followed by the
-next at once, never by a burst to catch up.
+night. `exposure_max` is below `interval`, by default 5 s below, so a
+frame's download and processing fit inside its interval. A frame whose
+exposure, download and processing take longer than `interval` is
+followed by the next at once, never by a burst to catch up.
 
 ### Frames
 
@@ -222,19 +228,20 @@ Each raw frame becomes an 8-bit sRGB JPEG of the camera's full frame:
    Bayer offsets read at connect.
 2. **White balance**: gray-world gains for red and blue against green.
 3. **Stretch**: a black point at the frame's 0.5th luminance
-   percentile, held as a fraction of the frame's median, and a scale
-   that puts the median, above the black point, at 25% of display
-   brightness; then the sRGB curve. Both are relative to the frame's own
-   median, so a change of exposure or gain, which moves every raw value
-   by one factor, moves neither: a frame taken on the way to the target
-   renders like the frames on either side of it, and the sky stays
-   black-backed.
-4. **Smoothing**: the white-balance gains and the black point's fraction
-   of the median each follow an exponential moving average over the
-   night's frames (`image.smoothing`, default `0.2`), so neither the
-   colour nor the sky's background flickers from frame to frame. The
-   averages are kept in `<data_dir>/state.json`, so a restart in the
-   middle of the night carries them on.
+   percentile, and a scale that puts the median, above the black point,
+   at 25% of display brightness; then the sRGB curve. A change of
+   exposure or gain scales the signal above the camera's fixed offset by
+   one factor and leaves the offset where it is; the black point holds
+   the offset and the sky's floor, and the scale is taken above it, so
+   the stretched frame is the same: a frame taken on the way to the
+   target renders like the frames on either side of it, and the sky
+   stays black-backed.
+4. **Smoothing**: the white-balance gains, taken above each channel's
+   black point, follow an exponential moving average over the night's
+   frames (`image.smoothing`, default `0.2`), so the colour does not
+   flicker from frame to frame. The averages are kept in
+   `<data_dir>/state.json`, so a restart in the middle of the night
+   carries them on.
 5. **JPEG** at `image.jpeg_quality` (default `90`), and a preview 640
    pixels wide at the same quality for the page's flip-book.
 
@@ -321,9 +328,11 @@ Maud, HTMX; no npm, no client framework):
   gain and mean, and the state.
 - **Tonight**: the night's frames played in order as a flip-book at
   `video.fps`, with play, pause and a position slider, from
-  `GET /api/nights/{night}/frames` and the frames' previews, so a night
-  of frames plays over a slow link to the site. A few lines of plain
-  JavaScript swap the images; nothing is built for the browser.
+  `GET /api/nights/{night}/frames` and the frames' previews, which the
+  page fetches ahead of the play head and plays from the browser's
+  memory, so a night of frames plays over a slow link to the site once
+  it has loaded. A few lines of plain JavaScript fetch and swap the
+  images; nothing is built for the browser.
 - **Nights**: each kept night with a video, played in a `<video>`
   element from `GET /api/nights/{night}/video`, and a link to download
   it.
@@ -360,7 +369,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
     "interval": "60s",
     "target_mean": 0.5,
     "exposure_min": "1ms",
-    "exposure_max": "60s",
+    "exposure_max": null,
     "gain_min": null,
     "gain_max": null,
     "gain_step": 30
@@ -385,8 +394,8 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | `camera.auth` | object or null | null | HTTP Basic credential presented to the camera service; sent only over verified HTTPS |
 | `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | As `session-runner`'s: each within ±6 h. A rig whose `session-runner` moves its dusk and dawn sets the same here |
 | `capture.interval` | duration | `"60s"` | One frame every interval; at least `1s`. At 60 s the night sky reaches the target where 30 s does not ([plan § The exposure ceiling](../plans/pier-cam.md#the-exposure-ceiling)) |
-| `capture.target_mean` | number | `0.5` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the deadband never reaches the 90% saturation rule |
-| `capture.exposure_min`, `capture.exposure_max` | duration | `"1ms"`, `"60s"` | The exposure's range, inside the camera's own; `exposure_max` at most `interval` |
+| `capture.target_mean` | number | `0.5` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the exposure deadband stays below the 90% saturation rule (a gain step never steps into it, [Exposure control](#exposure-control)) |
+| `capture.exposure_min`, `capture.exposure_max` | duration or null | `"1ms"`, null | The exposure's range, inside the camera's own; `exposure_max` below `interval`, and null is `interval` less 5 s |
 | `capture.gain_min`, `capture.gain_max` | int or null | null | The gain's range; null is the camera's `GainMin` / `GainMax`. A range outside the camera's is narrowed to it with a `warn!` |
 | `capture.gain_step` | int | `30` | How far gain moves per frame; at least 1 |
 | `camera_poll` | duration | `"5s"` | How often `Connected` is read |
