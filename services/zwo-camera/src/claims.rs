@@ -69,15 +69,19 @@ const MODELS: &[(&str, &str)] = &[
     (SIMULATED_MODEL, SIMULATED_PRODUCT),
 ];
 
-/// What this driver knows about ASI cameras on the bus. A product id it has
-/// not observed is a camera's when the ASI SDK's own table says so, which is
-/// what keeps the EAF and the EFW out (U2).
+/// What this driver knows about ASI cameras on the bus (U2).
+///
+/// A product id it has not observed is a camera's when the ASI SDK's own
+/// table says so, which is what keeps the EAF and the EFW out, and a model it
+/// has not observed is matched by its product string, the SDK's name without
+/// `ZWO `.
 pub const NORMALIZER: Normalizer<'static> = Normalizer {
     sdk: SDK_NAME,
     vendor: VENDOR,
     models: MODELS,
     not_cameras: &[],
     sdk_check: Some(sdk_supports),
+    sdk_name_prefix: Some("ZWO "),
 };
 
 /// Whether the ASI SDK supports one of ZWO's product ids, as the inventory
@@ -306,6 +310,40 @@ mod tests {
                 (0, "pci-0000:c1:00.4-usbv3-0:1.4"),
             ]
         );
+    }
+
+    /// rig2 as it was read on 2026-12-16: an ASI662MC, a model the table does
+    /// not list, publishing its SDK name without `ZWO ` as its product
+    /// string, beside the NUC's failed device (vendor id 0000), which rules
+    /// out elimination. A simulation build's SDK accepts only the simulated
+    /// product, so there the simulated camera, named with the prefix the
+    /// table's entry lacks, stands in for it.
+    #[test]
+    fn a_model_the_table_does_not_list_is_placed_by_its_product_string() {
+        #[cfg(not(feature = "simulation"))]
+        let (product, name) = ("662b", "ASI662MC");
+        #[cfg(feature = "simulation")]
+        let (product, name) = (SIMULATED_PRODUCT, SIMULATED_MODEL);
+        let port = "PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(4)";
+        let claims = Claims::new(
+            NORMALIZER,
+            SERVICE,
+            Ok(UsbScan {
+                devices: vec![record(product, name, port)],
+                faults: vec![rusty_photon_doctor_checks::UsbFault {
+                    record: "USB\\VID_0000&PID_0002\\5&27E528BF&0&5".to_string(),
+                    vendor: Some("0000".to_string()),
+                    product: Some("0002".to_string()),
+                    model: Some(
+                        "Unknown USB Device (Device Descriptor Request Failed)".to_string(),
+                    ),
+                    location: None,
+                    reason: "Windows reports it not working (problem code 43)".to_string(),
+                }],
+            }),
+            sdk_cameras(&[info(&format!("ZWO {name}"))]),
+        );
+        assert_eq!(claims.placed(), vec![(0, port)]);
     }
 
     #[test]

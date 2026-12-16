@@ -89,6 +89,7 @@ pub const NORMALIZER: Normalizer<'static> = Normalizer {
     models: MODELS,
     not_cameras: LOADERS,
     sdk_check: None,
+    sdk_name_prefix: None,
 };
 
 /// One camera as the SDK reports it before any open: its SDK id

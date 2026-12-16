@@ -62,6 +62,7 @@ pub const NORMALIZER: Normalizer<'static> = Normalizer {
     models: MODELS,
     not_cameras: &[],
     sdk_check: None,
+    sdk_name_prefix: None,
 };
 
 /// The SDK's cameras as the join reads them.

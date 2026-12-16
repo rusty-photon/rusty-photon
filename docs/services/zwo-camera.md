@@ -1000,18 +1000,26 @@ on its own (U5).
   Each SDK camera is matched on the strongest signal both sides carry. The
   shared join takes a serial when both sides offer one, but neither side has
   one before an open: the SDK's serial needs it, and no ASI camera has been
-  seen publishing a USB serial. So ASI cameras match on **the product id** the
-  normalizer gives the camera's SDK model. A match places a camera only when
-  it is **one-to-one**: the camera matches exactly one candidate, and that
-  candidate matches exactly one SDK camera. After the keyed matches, an SDK
-  camera whose model the normalizer does not know and the one record left over
-  are **paired by elimination** when nothing else could explain either: exactly
+  seen publishing a USB serial. So an ASI camera matches on **the product id**
+  the normalizer gives its SDK model, and a camera whose model the normalizer
+  does not list matches on **its product string**: a candidate whose product
+  string is the camera's SDK model without the `ZWO ` the SDK puts in front of
+  every name (`ZWO ASI662MC` matches `ASI662MC`). The product string is the
+  camera's own, published by its firmware, so a model nobody has observed is
+  matched with no table entry; every ASI camera observed so far publishes its
+  name this way (below). A model whose product string does not follow is
+  matched by neither key, and falls to elimination and then to refusal, never
+  to a wrong placement. A match places a camera only when it is
+  **one-to-one**: the camera matches exactly one candidate, and that candidate
+  matches exactly one SDK camera. After the keyed matches, an SDK camera whose
+  model the normalizer does not know and the one record left over are
+  **paired by elimination** when nothing else could explain either: exactly
   one SDK camera and exactly one candidate remain unpaired, no fault could be
   the camera (a `03c3` fault, or one whose vendor id could not be read,
   Windows' `0000` included — but not a `03c3` fault whose product id the SDK's
   table rejects, which is a focuser or a wheel), and the record's product id is
-  not one the normalizer gives any model. That keeps a single camera whose
-  model nobody has observed yet working — `rig2`'s ASI662MC is one.
+  not one the normalizer gives any model. That keeps working a single camera
+  whose product string does not follow its SDK name.
 
   The **normalizer** knows only observed pairs:
 
@@ -1021,19 +1029,28 @@ on its own (U5).
   | `ZWO ASI178MM` | `03c3:178c`, product string `ASI178MM`, no USB serial | the same |
   | `ZWO ASI120MC-S` | `03c3:120e`, product string `ASI120MC-S`, no USB serial | the same |
 
+  Each of the three publishes its SDK name without `ZWO ` as its product
+  string, and so does `rig2`'s ASI662MC, which the table does not list: the
+  SDK names it `ZWO ASI662MC`, and its bus record is `03c3:662b` with the
+  product string `ASI662MC`, no USB serial (Windows 11, ZWO's camera driver
+  3.29, read by `zwo-camera` with the SDK its package bundles, 2026-12-16).
+  Its product string places it beside the NUC's faulty `0000` device, which
+  rules out elimination there.
+
   The SDK names are what `zwo-camera doctor` lists (`hardware.sdk-devices`),
   and the names every validation record's `UniqueID` carries
   (`ZWO:ZWO-ASI178MM:…`); the bus records are sysfs's. A simulation build also
   knows its fabricated `ASI2600MM-Pro-Simulated` under `2600`, a product id
   chosen for the simulation, not one observed on a real ASI2600MM Pro (U7).
-  Joining on the product id alone means **two cameras of one model on one host
-  are look-alikes** (U3), whatever their serials, since neither side can read
-  one without an open.
+  Joining on the product id or the product string means **two cameras of one
+  model on one host are look-alikes** (U3), whatever their serials, since
+  neither side can read one without an open.
 - **U3. A join that cannot be resolved is refused, never guessed.** A
   **look-alike** is an SDK camera the join cannot pair one-to-one — two
   ASI178MMs on one host, or two SDK cameras of one model beside a single
-  working record. An **unrecognised** camera is one whose model the normalizer
-  does not know and that elimination could not pair. Neither is opened or
+  working record. An **unrecognised** camera is one that neither the
+  normalizer's product id nor its product string matched, and that
+  elimination could not pair. Neither is opened or
   served, whatever the list says: a listed port holding such a record gets a
   placeholder (U4) naming the collision, or the SDK model and the product id
   the bus shows — everything a normalizer entry needs. Registering the wrong
@@ -2291,7 +2308,7 @@ handle against the `zwo-rs` simulation, and three of `claims.rs`'s.
   reasons, port order and the listing are unit-tested once, in
   `rusty-photon-doctor-checks`' `claims` module; the placeholder device and
   the re-scan's schedule in `rusty-photon-driver`'s; the normalizer over the
-  observed pairs in `claims.rs`; and `register_list`'s outcomes, the open
+  observed pairs and the product-string rule in `claims.rs`; and `register_list`'s outcomes, the open
   failure among them, in `lib.rs`' `simulation_tests`.
 - **ConformU** (`tests/conformu_integration.rs`, gated by the `conformu` feature)
   — launches the production binary with `--features simulation` and runs

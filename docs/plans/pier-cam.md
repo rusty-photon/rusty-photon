@@ -112,9 +112,9 @@ whose cores are slower, was not measured.
 
 | Stage | Work | Status |
 |-------|------|--------|
-| P0 | `zwo-camera` places a camera by its USB product string (D10): the shared join's keyed match gains the rule, with ZWO's prefix `ZWO `; `zwo-camera.md`'s U2 and U3 change with it, and its table of observations gains the ASI662MC; a run on rig2 confirms the camera is placed and served beside the faulty device | Not started |
+| P0 | `zwo-camera` places a camera by its USB product string (D10): the shared join's keyed match gains the rule, with ZWO's prefix `ZWO `; `zwo-camera.md`'s U2 and U3 change with it, and its table of observations gains the ASI662MC; a run on rig2 confirms the camera is placed and served beside the faulty device | In progress: the rule built; the rig2 run owed, on the first nightly that carries it |
 | P1 | The camera check's flag: `rp`'s roster camera gains `wedge_check` (default `true`), carried on the cameras `power_up` and `get_power_map` report, and `session-runner`'s camera check passes over a camera that reads `false`. `rp.md` and `session-runner.md` change with it | Not started |
-| P2 | `pier-cam`'s design merged, with its feature files tagged `@wip` | In progress |
+| P2 | `pier-cam`'s design merged, with its feature files tagged `@wip` | Design merged; the `@wip` feature files come with P3 |
 | P3 | `pier-cam` built to its MVP scope | Not started |
 | P4 | Packages on three platforms (MSI feature `PierCam`, deb, rpm, macOS), doctor's catalog entry, the workspace's services table, and `ui-htmx`'s nav link | Not started |
 | P5 | rig2: `zwo-camera` installed and configured, the `pier-cam` roster entry with `wedge_check: false`, the `ASI662 Piercam` output in the power map marked `daily`, and `pier-cam` installed and configured; a first night recorded end to end, its video played on the operator's devices | Not started |

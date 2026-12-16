@@ -385,6 +385,14 @@ pub struct Normalizer<'a> {
     /// when the SDK has no such check, and then every product id `models` and
     /// `not_cameras` leave open could be a camera.
     pub sdk_check: Option<fn(&str) -> bool>,
+    /// The prefix the SDK puts in front of every model name and the camera's
+    /// own product string leaves out (ZWO's `ZWO `). With one, a camera whose
+    /// model `models` does not list matches a record whose product string is
+    /// its model without the prefix: the camera's firmware publishes that
+    /// string, so a model nobody has observed is matched with no table entry.
+    /// `None` keeps the join to `models`, for an SDK whose names and product
+    /// strings have not been seen to agree.
+    pub sdk_name_prefix: Option<&'a str>,
 }
 
 impl Normalizer<'_> {
@@ -393,6 +401,15 @@ impl Normalizer<'_> {
             .iter()
             .find(|(m, _)| *m == model)
             .map(|(_, product)| *product)
+    }
+
+    /// The product string a camera of `model` publishes, by the prefix rule,
+    /// for a model `models` does not list.
+    fn product_string_for<'m>(&self, model: &'m str) -> Option<&'m str> {
+        if self.product_for(model).is_some() {
+            return None;
+        }
+        model.strip_prefix(self.sdk_name_prefix?)
     }
 
     fn assigns_product(&self, product: &str) -> bool {
@@ -491,12 +508,20 @@ impl Placement {
 }
 
 /// Whether `camera` and `record` are each other's on the strongest signal both
-/// carry: the serial when each has one, otherwise the product id the
-/// normalizer gives the camera's model.
+/// carry: the serial when each has one; otherwise the product id the
+/// normalizer gives the camera's model, or, for a model it does not list, the
+/// product string the prefix rule gives it.
 fn keyed_match(normalizer: &Normalizer<'_>, camera: &SdkCamera, record: &UsbDevice) -> bool {
     match (&camera.serial, &record.serial) {
         (Some(sdk), Some(bus)) => sdk == bus,
-        _ => normalizer.product_for(&camera.model) == Some(record.product.as_str()),
+        _ => normalizer.product_for(&camera.model).map_or_else(
+            || {
+                normalizer
+                    .product_string_for(&camera.model)
+                    .is_some_and(|name| record.model.as_deref() == Some(name))
+            },
+            |product| product == record.product,
+        ),
     }
 }
 
@@ -504,7 +529,9 @@ fn keyed_match(normalizer: &Normalizer<'_>, camera: &SdkCamera, record: &UsbDevi
 /// enumerated with the scan's working records (U2).
 ///
 /// A camera is placed only on a **one-to-one** match: it matches exactly one
-/// of this vendor's records, and that record matches no other camera. After
+/// of this vendor's records, and that record matches no other camera. A
+/// model `models` does not list matches by its product string where the
+/// normalizer names a prefix (`sdk_name_prefix`). After
 /// the keyed matches, a camera whose **model the normalizer does not know** is
 /// paired **by elimination** with the one record left over when nothing else
 /// could explain either: exactly one of each remains, no fault could be the
@@ -1656,6 +1683,7 @@ mod tests {
         models: &[("SV605CC", "9a0a"), ("SV705C", "9a0b")],
         not_cameras: &["1001"],
         sdk_check: None,
+        sdk_name_prefix: None,
     };
 
     fn record(product: &str, port: &str) -> UsbDevice {
@@ -2091,6 +2119,7 @@ mod tests {
         models: &[("ZWO ASI178MM", "178c")],
         not_cameras: &[],
         sdk_check: Some(asi_check),
+        sdk_name_prefix: Some("ZWO "),
     };
 
     fn zwo_record(product: &str, port: &str) -> UsbDevice {
@@ -2155,6 +2184,81 @@ mod tests {
         let mut bus = scan(vec![zwo_record("662b", "p2")]);
         bus.faults.push(fault(Some("03c3"), Some("p1")));
         let placement = place(&ZWO, &[camera("ZWO ASI662MC")], &bus);
+        assert_eq!(placement.cameras, vec![CameraPlace::Unrecognised]);
+    }
+
+    // --- the product string -----------------------------------------------------
+
+    /// A ZWO record publishing `name` as its product string, as the bus
+    /// carries every ASI camera's.
+    fn zwo_named(product: &str, name: &str, port: &str) -> UsbDevice {
+        UsbDevice {
+            model: Some(name.to_string()),
+            ..zwo_record(product, port)
+        }
+    }
+
+    #[test]
+    fn a_model_the_table_does_not_list_is_placed_by_its_product_string_beside_a_fault() {
+        // rig2: the NUC's failed device (vendor id 0000) rules out
+        // elimination, and the camera's own product string places it.
+        let mut bus = scan(vec![zwo_named("662b", "ASI662MC", "p2")]);
+        bus.faults.push(fault(Some("0000"), None));
+        let placement = place(&ZWO, &[camera("ZWO ASI662MC")], &bus);
+        assert_eq!(placement.cameras, vec![port("p2")]);
+    }
+
+    #[test]
+    fn a_product_string_that_is_not_the_name_without_the_prefix_places_nothing() {
+        let mut bus = scan(vec![zwo_named("662b", "ASI662MM", "p2")]);
+        bus.faults.push(fault(Some("0000"), None));
+        let placement = place(&ZWO, &[camera("ZWO ASI662MC")], &bus);
+        assert_eq!(placement.cameras, vec![CameraPlace::Unrecognised]);
+    }
+
+    #[test]
+    fn two_records_with_the_cameras_product_string_are_look_alikes() {
+        let placement = place(
+            &ZWO,
+            &[camera("ZWO ASI662MC")],
+            &scan(vec![
+                zwo_named("662b", "ASI662MC", "p1"),
+                zwo_named("662b", "ASI662MC", "p2"),
+            ]),
+        );
+        assert_eq!(
+            placement.cameras,
+            vec![CameraPlace::LookAlike {
+                ports: vec!["p1".to_string(), "p2".to_string()],
+                rivals: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_model_the_table_lists_matches_its_product_id_not_its_product_string() {
+        // The string names the model, but the product id is not the one the
+        // table gives it: the record is some other device.
+        let placement = place(
+            &ZWO,
+            &[camera("ZWO ASI178MM")],
+            &scan(vec![zwo_named("662b", "ASI178MM", "p1")]),
+        );
+        assert_eq!(placement.cameras, vec![CameraPlace::NoRecord]);
+    }
+
+    #[test]
+    fn without_a_prefix_the_product_string_places_nothing() {
+        let mut bus = scan(vec![zwo_named("662b", "ZWO ASI662MC", "p2")]);
+        bus.faults.push(fault(Some("0000"), None));
+        let placement = place(
+            &Normalizer {
+                sdk_name_prefix: None,
+                ..ZWO
+            },
+            &[camera("ZWO ASI662MC")],
+            &bus,
+        );
         assert_eq!(placement.cameras, vec![CameraPlace::Unrecognised]);
     }
 
