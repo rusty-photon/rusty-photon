@@ -36,33 +36,22 @@ pub const VENDOR: &str = "f266";
 #[cfg(feature = "simulation")]
 pub const SIMULATED_MODEL: &str = "SV605CC-Simulated";
 
-/// The SV605CC as each side names it, both observed on the same unit: the
-/// SDK's `friendly_name` is `SVBONY SV605CC` (its `UniqueID`,
-/// `SVBONY:SVBONY-SV605CC:…`, in every validation record since 2026-07-26),
-/// and the bus shows `f266:9a0a`, product string `SVBONY SV605CC`, no USB
-/// serial (pier1, Raspberry Pi 5, Linux, 2026-10-10).
-const SV605CC: (&str, &str) = ("SVBONY SV605CC", "9a0a");
-
-/// Each SDK model this driver has seen on the bus, by the name the SDK gives
-/// it, with the product id it enumerates under — observed pairs only, since a
-/// guess here serves the wrong camera at the wrong number.
-#[cfg(not(feature = "simulation"))]
-const MODELS: &[(&str, &str)] = &[SV605CC];
-
-/// The observed models, plus the simulation's fabricated mirror of the
-/// SV605CC under the same product id (U7).
-#[cfg(feature = "simulation")]
-const MODELS: &[(&str, &str)] = &[SV605CC, (SIMULATED_MODEL, "9a0a")];
-
-/// What this driver knows about `SVBony` cameras on the bus. The `SVBony` SDK
-/// has no passive check of a product id.
+/// How this driver recognises `SVBony` cameras on the bus (U2).
+///
+/// A camera matches the record whose product string is its SDK name, which an
+/// `SVBony` camera publishes unchanged: the SV605CC's `friendly_name` is
+/// `SVBONY SV605CC` (its `UniqueID`, `SVBONY:SVBONY-SV605CC:…`, in every
+/// validation record since 2026-07-26), and the bus shows `f266:9a0a`, product
+/// string `SVBONY SV605CC`, no USB serial (pier1, Raspberry Pi 5, Linux,
+/// 2026-10-10). The `SVBony` SDK has no passive check of a product id, and no
+/// `SVBony` model needs a model table.
 pub const NORMALIZER: Normalizer<'static> = Normalizer {
     sdk: SDK_NAME,
     vendor: VENDOR,
-    models: MODELS,
+    models: &[],
     not_cameras: &[],
     sdk_check: None,
-    sdk_name_prefix: None,
+    sdk_name_prefix: Some(""),
 };
 
 /// The SDK's cameras as the join reads them.
@@ -112,8 +101,8 @@ pub fn usb_source_from_flag(path: Option<std::path::PathBuf>) -> Result<UsbSourc
 }
 
 /// One working record per camera the `svbony-rs` simulation fabricates:
-/// `f266:9a0a` on port `simulated-usbv3-0:<n>` for the camera at SDK index
-/// `n - 1`.
+/// `f266:9a0a`, its product string the simulated camera's SDK name, on port
+/// `simulated-usbv3-0:<n>` for the camera at SDK index `n - 1`.
 #[cfg(feature = "simulation")]
 fn simulated_inventory() -> rusty_photon_doctor_checks::UsbScan {
     rusty_photon_doctor_checks::UsbScan {
@@ -121,7 +110,7 @@ fn simulated_inventory() -> rusty_photon_doctor_checks::UsbScan {
             .map(|n| rusty_photon_doctor_checks::UsbDevice {
                 vendor: VENDOR.to_string(),
                 product: "9a0a".to_string(),
-                model: Some(format!("SVBONY {SIMULATED_MODEL}")),
+                model: Some(SIMULATED_MODEL.to_string()),
                 port: Some(format!("simulated-usbv3-0:{n}")),
                 serial: None,
             })
@@ -338,21 +327,18 @@ mod tests {
             .devices
             .insert("stale".to_string(), DeviceOverride::default());
         let infos = [info("SV605CC", "A"), info("SV605CC-X", "B")];
-        // Two models, so each joins its own record; port order puts B first.
-        let mut b = sv605cc("1-4.2");
-        b.product = "9a0b".to_string();
-        let claims = Claims::new(
-            Normalizer {
-                models: &[("SV605CC", "9a0a"), ("SV605CC-X", "9a0b")],
-                ..NORMALIZER
-            },
-            SERVICE,
-            Ok(UsbScan {
-                devices: vec![sv605cc("1-4.10"), b],
-                faults: Vec::new(),
-            }),
-            sdk_cameras(&infos),
-        );
+        // Two models, so each joins the record carrying its name; port order
+        // puts B first.
+        let a = UsbDevice {
+            model: Some("SV605CC".to_string()),
+            ..sv605cc("1-4.10")
+        };
+        let b = UsbDevice {
+            product: "9a0b".to_string(),
+            model: Some("SV605CC-X".to_string()),
+            ..sv605cc("1-4.2")
+        };
+        let claims = claims_for(vec![a, b], &infos);
         let listing = listing(&config, &claims, &infos);
         let block = listing.block.unwrap();
         assert_eq!(block[0].usb_port, "1-4.2");

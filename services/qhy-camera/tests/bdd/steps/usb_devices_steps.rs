@@ -50,6 +50,25 @@ async fn configuration_json(world: &mut CameraWorld, json: String) {
     );
 }
 
+/// Adds one pair to the configuration's model table (`usb_models`), on top of
+/// whatever configuration the scenario has given so far.
+#[given(expr = "the configuration maps the model {string} to the USB product id {string}")]
+async fn configuration_maps_model(world: &mut CameraWorld, model: String, product: String) {
+    let config = world
+        .config_json
+        .get_or_insert_with(|| serde_json::json!({}));
+    let object = config
+        .as_object_mut()
+        .expect("the scenario's configuration is a JSON object");
+    let models = object
+        .entry("usb_models")
+        .or_insert_with(|| serde_json::json!({}));
+    models
+        .as_object_mut()
+        .expect("usb_models is a JSON object")
+        .insert(model, serde_json::json!(product));
+}
+
 #[given("the staged USB inventory:")]
 #[when("the staged USB inventory becomes:")]
 async fn staged_usb_inventory(world: &mut CameraWorld, step: &Step) {

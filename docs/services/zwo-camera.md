@@ -166,7 +166,7 @@ graph TD;
   `spawn_blocking` closure as the SDK download, never on a Tokio worker and never
   while holding `result_lock` (held only for the cheap commit).
 - **`claims.rs`** — this driver's half of the device claims: which ASI models
-  it knows on the bus (the normalizer, U2), its simulated USB scan (U7), and
+  it recognises on the bus (by product string, U2), its simulated USB scan (U7), and
   what `doctor --devices` can say about each camera without opening it (U8).
   The rest is shared (*Device claims*).
 - **`config.rs`** — typed `Config` with parse-don't-validate newtypes.
@@ -553,9 +553,9 @@ a hand edit applies at the next reload (`SIGHUP`) or restart.
   places, numbered in port order* — no list (U10) — and *serve only the
   checked cameras* — a list (U1–U5).
 - **One row per port**, in port order (U8's): each port that holds an
-  `03c3` record the normalizer can count as a camera now (U2: an observed
-  model, or a product id the ASI SDK's own table accepts, a lookup that
-  opens nothing, which keeps the EAF and the EFW out), and each listed port
+  `03c3` record whose product id the ASI SDK's own table accepts as a
+  camera's (U2: a lookup that opens nothing, which keeps the EAF and the
+  EFW out), and each listed port
   that holds none, a placeholder's. The rows come from a USB scan run for
   the page — the passive scan a start takes (U1) — so nothing is opened. A
   row names the port, what the bus calls the device (its product string,
@@ -934,7 +934,7 @@ port order, the scan source, the placeholder's error code, `UniqueID` form
 and reason text, and the `--devices` listing and block. In
 `rusty-photon-driver`'s `claims` module (its `claims` feature): the
 placeholder Camera device and the failed scan's re-scan. What is ZWO's own is
-`claims.rs`: the normalizer, the simulated scan, and what `--devices` can say
+`claims.rs`: the product-string rule, the simulated scan, and what `--devices` can say
 about a camera without opening it. One thing has no SVBony counterpart: a
 ZWO camera's serial is read through an open (*Device identity*), so placing a
 camera and minting its identity are two steps here, and the second can fail
@@ -983,15 +983,16 @@ on its own (U5).
   record's port, vendor and product ids, product string and, when the device
   publishes one, USB serial. The **candidates** are the scan's working records
   — a fault is never one — with ZWO's vendor id, `03c3`, that are cameras: a
-  product id the normalizer knows, or one the ASI SDK's own table recognises
+  product id the ASI SDK's own table recognises
   (`ASICameraCheck(vid, pid)`, a lookup of the product ids the SDK supports
   that opens nothing and needs no camera on the bus). The SDK's table is what
   keeps ZWO's other devices out: the EAF focuser and the EFW filter wheel
   enumerate under `03c3` like every ASI camera, and they are never a
   candidate, a row of `doctor --devices`, or a record a placeholder's reason
   blames. Measured with SDK 1.41 on Linux (2026-10-11): `ASICameraCheck`
-  answers true for `03c3:1603`, `178c` and `120e` (below) and for `rig2`'s
-  ASI662MC, `662b`, which is not on the dev box at all, and false for every
+  answers true for `03c3:1603`, `178c` and `120e` and for `rig2`'s
+  ASI662MC, `662b`, which is not on the dev box at all (all four below), and
+  false for every
   product id ZWO's other SDKs list for their own devices: the EFW's `1f01` and
   `1f02` (`EFWGetProductIDs`, EFW SDK 1.7) and the EAF's `1f10`
   (`EAFGetProductIDs`, EAF SDK 1.7.7). Those lists are tables too, so this
@@ -1000,64 +1001,54 @@ on its own (U5).
   Each SDK camera is matched on the strongest signal both sides carry. The
   shared join takes a serial when both sides offer one, but neither side has
   one before an open: the SDK's serial needs it, and no ASI camera has been
-  seen publishing a USB serial. So an ASI camera matches on **the product id**
-  the normalizer gives its SDK model, and a camera whose model the normalizer
-  does not list matches on **its product string**: a candidate whose product
-  string is the camera's SDK model without the `ZWO ` the SDK puts in front of
-  every name (`ZWO ASI662MC` matches `ASI662MC`). The product string is the
-  camera's own, published by its firmware, so a model nobody has observed is
-  matched with no table entry; every ASI camera observed so far publishes its
-  name this way (below). A model whose product string does not follow is
-  matched by neither key, and falls to elimination and then to refusal, never
-  to a wrong placement. A match places a camera only when it is
-  **one-to-one**: the camera matches exactly one candidate, and that candidate
-  matches exactly one SDK camera. After the keyed matches, an SDK camera whose
-  model the normalizer does not know and the one record left over are
-  **paired by elimination** when nothing else could explain either: exactly
-  one SDK camera and exactly one candidate remain unpaired, no fault could be
-  the camera (a `03c3` fault, or one whose vendor id could not be read,
-  Windows' `0000` included — but not a `03c3` fault whose product id the SDK's
-  table rejects, which is a focuser or a wheel), and the record's product id is
-  not one the normalizer gives any model. That keeps working a single camera
-  whose product string does not follow its SDK name.
+  seen publishing a USB serial. So an ASI camera matches on **its product
+  string**: a candidate whose product string is the camera's SDK name
+  without the `ZWO ` the SDK puts in front of a real camera's name
+  (`ZWO ASI662MC` matches `ASI662MC`). The product string is the camera's
+  own, published by its firmware, so any model is matched with no table of
+  models, and every ASI camera observed publishes its name this way:
 
-  The **normalizer** knows only observed pairs:
-
-  | SDK model | Bus record | Observed |
+  | SDK name | Bus record | Observed |
   |---|---|---|
   | `ZWO ASI1600MM-Cool` | `03c3:1603`, product string `ASI1600MM-Cool`, no USB serial | dev box (Fedora 44, x86_64, ASI SDK 1.41), 2026-10-11 |
   | `ZWO ASI178MM` | `03c3:178c`, product string `ASI178MM`, no USB serial | the same |
   | `ZWO ASI120MC-S` | `03c3:120e`, product string `ASI120MC-S`, no USB serial | the same |
-
-  Each of the three publishes its SDK name without `ZWO ` as its product
-  string, and so does `rig2`'s ASI662MC, which the table does not list: the
-  SDK names it `ZWO ASI662MC`, and its bus record is `03c3:662b` with the
-  product string `ASI662MC`, no USB serial (Windows 11, ZWO's camera driver
-  3.29, read by `zwo-camera` with the SDK its package bundles, 2026-12-16).
-  Its product string places it beside the NUC's faulty `0000` device, which
-  rules out elimination there.
+  | `ZWO ASI662MC` | `03c3:662b`, product string `ASI662MC`, no USB serial | `rig2` (Windows 11, ZWO's camera driver 3.29, the SDK `zwo-camera`'s package bundles), 2026-12-16 |
 
   The SDK names are what `zwo-camera doctor` lists (`hardware.sdk-devices`),
   and the names every validation record's `UniqueID` carries
-  (`ZWO:ZWO-ASI178MM:…`); the bus records are sysfs's. A simulation build also
-  knows its fabricated `ASI2600MM-Pro-Simulated` under `2600`, a product id
-  chosen for the simulation, not one observed on a real ASI2600MM Pro (U7).
-  Joining on the product id or the product string means **two cameras of one
-  model on one host are look-alikes** (U3), whatever their serials, since
-  neither side can read one without an open.
+  (`ZWO:ZWO-ASI178MM:…`); the bus records are sysfs's and, on `rig2`,
+  Windows' Plug and Play properties. A simulation build's camera,
+  `ASI2600MM-Pro-Simulated`, carries no prefix, and matches its staged
+  record's product string whole (U7).
+
+  A match places a camera only when it is **one-to-one**: the camera matches
+  exactly one candidate, and that candidate matches exactly one SDK camera.
+  After the keyed matches, an SDK camera and the one record left over are
+  **paired by elimination** when nothing else could explain either: exactly
+  one SDK camera and exactly one candidate remain unpaired, no fault could be
+  the camera (a `03c3` fault, or one whose vendor id could not be read,
+  Windows' `0000` included — but not a `03c3` fault whose product id the SDK's
+  table rejects, which is a focuser or a wheel), and the record publishes no
+  product string other than the camera's. That keeps working a single camera
+  whose record carries no product string, and never pairs a camera with a
+  record that names another. `rig2`'s ASI662MC is placed by its product
+  string beside the NUC's faulty `0000` device, which rules elimination out
+  there. Joining on the product string means **two cameras of one model on
+  one host are look-alikes** (U3), whatever their serials, since neither
+  side can read one without an open.
 - **U3. A join that cannot be resolved is refused, never guessed.** A
   **look-alike** is an SDK camera the join cannot pair one-to-one — two
   ASI178MMs on one host, or two SDK cameras of one model beside a single
-  working record. An **unrecognised** camera is one that neither the
-  normalizer's product id nor its product string matched, and that
-  elimination could not pair. Neither is opened or
-  served, whatever the list says: a listed port holding such a record gets a
-  placeholder (U4) naming the collision, or the SDK model and the product id
-  the bus shows — everything a normalizer entry needs. Registering the wrong
-  camera would be worse than registering none: the first symptom would be a
-  frame from the wrong sensor at 2am. Look-alikes are resolved by cameras of
-  different models, or one per host; an unrecognised model by a normalizer
-  entry. Re-running `doctor --devices` with one camera unplugged tells the
+  working record. An **unrecognised** camera is one whose product string no
+  candidate carries, and that elimination could not pair. Neither is opened
+  or served, whatever the list says: a listed port holding such a record gets
+  a placeholder (U4) naming the collision, or the camera and the product
+  string its record would carry beside what the bus shows. Registering the
+  wrong camera would be worse than registering none: the first symptom would
+  be a frame from the wrong sensor at 2am. Look-alikes are resolved by
+  cameras of different models, or one per host; an unrecognised camera by a
+  driver that learns how its model names itself on the bus. Re-running `doctor --devices` with one camera unplugged tells the
   operator which port is which, but it cannot make two look-alikes servable
   while both are connected (U8).
 - **U4. The list is what is registered, in number order; a number whose
@@ -1078,9 +1069,8 @@ on its own (U5).
      ZWO's focuser or wheel, or an ASI camera the SDK does not report:
      *"`<port>` holds `<product>` (`<vid>:<pid>`), which the ZWO SDK does not
      report as a camera"*. When the record is a camera's and the SDK reports a
-     model this driver does not know, the reason names both possible causes:
-     the SDK does not see the device, or it names it as that model, and the
-     normalizer needs the name;
+     camera nothing keys, the reason names that camera and the product string
+     its record would carry;
   5. otherwise *"no working camera is enumerated on `<port>`"* — never "the
      port is empty", because absence proves nothing (a device whose
      enumeration failed leaves no record on Linux, and only an `ACPI(…)` chain
@@ -2307,8 +2297,8 @@ handle against the `zwo-rs` simulation, and three of `claims.rs`'s.
   TLS and auth. The join, the
   reasons, port order and the listing are unit-tested once, in
   `rusty-photon-doctor-checks`' `claims` module; the placeholder device and
-  the re-scan's schedule in `rusty-photon-driver`'s; the normalizer over the
-  observed pairs and the product-string rule in `claims.rs`; and `register_list`'s outcomes, the open
+  the re-scan's schedule in `rusty-photon-driver`'s; the product-string rule
+  over the observed cameras in `claims.rs`; and `register_list`'s outcomes, the open
   failure among them, in `lib.rs`' `simulation_tests`.
 - **ConformU** (`tests/conformu_integration.rs`, gated by the `conformu` feature)
   — launches the production binary with `--features simulation` and runs

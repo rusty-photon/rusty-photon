@@ -334,9 +334,9 @@ graph TD;
   `zwo-camera`. With a `usb_devices` list it registers the list instead —
   each entry's camera or placeholder at its number (U4) — and, when the USB
   scan failed, starts the background re-scan (U6). Returns a `BoundServer`.
-- **`claims.rs`** — this driver's half of the device claims: its normalizer
-  (the SDK models it knows and the product id each enumerates under on the
-  bus, U2), the simulated scan (U7), what `doctor --devices` can say about
+- **`claims.rs`** — this driver's half of the device claims: how it
+  recognises its cameras on the bus (by product string, U2), the simulated
+  scan (U7), what `doctor --devices` can say about
   each camera without opening it (U8), and the placeholder it registers (U4).
   The vendor-neutral half — the join itself, the list validation, port order,
   the scan source, the listing and its block, the placeholder's fixed error
@@ -714,7 +714,7 @@ and any `Action` answers `ActionNotImplemented`.
   places, numbered in port order* — no list (U10) — and *serve only the
   checked cameras* — a list (U1–U5).
 - **One row per port**, in port order (U8's): each port that holds an
-  `f266` record the normalizer can count as a camera now, and each listed
+  `f266` record, any of which can be a camera's (U2), and each listed
   port that holds none, a placeholder's. The rows come from a USB scan run
   for the page — the passive scan a start takes (U1), with no SDK call, so
   nothing is opened. A row names the port, what the bus calls the device
@@ -1169,7 +1169,7 @@ form and reason text in `rusty-photon-doctor-checks`' `claims` module; the
 placeholder Camera device and the failed scan's re-scan in
 `rusty-photon-driver`'s `claims` module, behind that crate's `claims` feature
 (`rusty-photon-camera-core` is by its own rule no home for a `Camera`
-implementation). What is SVBony's own — the normalizer, the simulated scan,
+implementation). What is SVBony's own — the product-string rule, the simulated scan,
 and what `doctor --devices` can say about a camera without opening it — is
 `claims.rs`.
 
@@ -1200,52 +1200,49 @@ and what `doctor --devices` can say about a camera without opening it — is
   (`USB3`) and a device id, never a port. The scan knows each record's port,
   vendor and product ids, product string and, when the device publishes one,
   USB serial. The **candidates** are the scan's working records — a fault is
-  never one — with SVBony's vendor id, `f266`, whose product id the
-  normalizer knows as a camera model. Each SDK camera is matched on the
-  strongest signal both sides carry. The shared join takes a serial when both
-  sides offer one, but this driver offers none: no SVBony camera has been seen
-  publishing a USB serial, so how the bus would spell one beside `CameraSN` is
-  unknown, and a serial both sides carry in different spellings would refuse
-  the right camera. So SVBony cameras match on **the product id** the
-  normalizer gives the camera's SDK model. The product string is not compared
-  either: the product id already tells SVBony's models apart.
+  never one — with SVBony's vendor id, `f266`: the SVBony SDK has no passive
+  check of a product id, so any of them can be a camera's. Each SDK camera is
+  matched on the strongest signal both sides carry. The shared join takes a
+  serial when both sides offer one, but this driver offers none: no SVBony
+  camera has been seen publishing a USB serial, so how the bus would spell
+  one beside `CameraSN` is unknown, and a serial both sides carry in
+  different spellings would refuse the right camera. So an SVBony camera
+  matches on **its product string**: a candidate whose product string is the
+  camera's SDK name, which an SVBony camera publishes unchanged, so any model
+  is matched with no table of models:
 
-  A match places a camera only when it is **one-to-one**: the camera matches
-  exactly one candidate, and that candidate matches exactly one SDK camera.
-  After the keyed matches, an SDK camera whose model the normalizer does not
-  know and the one record left over are **paired by elimination** when nothing
-  else could explain either: exactly one SDK camera and exactly one `f266`
-  record remain unpaired, no fault could be the camera (an `f266` fault, or
-  one whose vendor id could not be read, Windows' `0000` included — the
-  camera's own failed record leaves the leftover unexplained), and the
-  record's product id is not one the normalizer gives any model. That keeps a single camera whose
-  model nobody has observed yet working. A known model is never paired this
-  way: its product id is known, so a leftover record under another one is a
-  different device, and its own record is missing.
-
-  The **normalizer** knows only observed pairs:
-
-  | SDK model | Bus record | Observed |
+  | SDK name | Bus record | Observed |
   |---|---|---|
   | `SVBONY SV605CC` (its `UniqueID` is `SVBONY:SVBONY-SV605CC:…` in every validation record) | `f266:9a0a`, product string `SVBONY SV605CC`, no USB serial | `pier1` (Raspberry Pi 5, Linux), 2026-10-10 |
 
-  A simulation build also knows its fabricated `SV605CC-Simulated` under
-  `9a0a` (U7). `SVB_CAMERA_INFO`'s `DeviceID` may be the bus product id,
-  which would make the table unnecessary; that is unverified, so nothing
-  reads it. Joining on the product id alone means **two cameras of one model
+  A simulation build's camera, `SV605CC-Simulated`, matches its staged
+  record, whose product string is that name (U7).
+
+  A match places a camera only when it is **one-to-one**: the camera matches
+  exactly one candidate, and that candidate matches exactly one SDK camera.
+  After the keyed matches, an SDK camera and the one record left over are
+  **paired by elimination** when nothing else could explain either: exactly
+  one SDK camera and exactly one `f266` record remain unpaired, no fault could
+  be the camera (an `f266` fault, or one whose vendor id could not be read,
+  Windows' `0000` included — the camera's own failed record leaves the
+  leftover unexplained), and the record publishes no product string other
+  than the camera's. That keeps working a single camera whose record carries
+  no product string, and never pairs a camera with a record that names
+  another. Joining on the product string means **two cameras of one model
   on one host are look-alikes** (U3).
 - **U3. A join that cannot be resolved is refused, never guessed.** A
   **look-alike** is an SDK camera the join cannot pair one-to-one — two
   SV605CCs with no USB serial on one host, or two SDK cameras of one model
   beside a single working record. An **unrecognised** camera is one whose
-  model the normalizer does not know and that elimination could not pair.
+  product string no candidate carries, and that elimination could not pair.
   Neither is served, whatever the list says: a listed port holding such a
-  record gets a placeholder (U4) naming the collision, or the SDK model and
-  the product id the bus shows — everything a normalizer entry needs.
+  record gets a placeholder (U4) naming the collision, or the camera and the
+  product string its record would carry beside what the bus shows.
   Registering the wrong camera would be worse than registering none: the
   first symptom would be a frame from the wrong sensor at 2am. Look-alikes
   are resolved by cameras of different models, or one per host; an
-  unrecognised model by a normalizer entry. Re-running `doctor --devices`
+  unrecognised camera by a driver that learns how its model names itself on
+  the bus. Re-running `doctor --devices`
   with one camera unplugged tells the operator which port is which, but it
   cannot make two look-alikes servable while both are connected (U8).
 - **U4. The list is what is registered, in number order; a number whose
@@ -1265,10 +1262,8 @@ and what `doctor --devices` can say about a camera without opening it — is
   4. a working record no SDK camera is placed on — another vendor's device,
      or a SVBony one the SDK does not report: *"`<port>` holds `<product>`
      (`<vid>:<pid>`), which the SVBony SDK does not report as a camera"*.
-     When the record is a known model's and the SDK reports a model this
-     driver does not know, the reason names both possible causes: the SDK
-     does not see the device, or it names it as that model, and the
-     normalizer needs the name;
+     When the SDK reports a camera nothing keys, the reason names that
+     camera and the product string its record would carry;
   5. otherwise *"no working camera is enumerated on `<port>`"* — never "the
      port is empty", because absence proves nothing (a device whose
      enumeration failed leaves no record on Linux, and only an `ACPI(…)` chain
@@ -1364,8 +1359,8 @@ and what `doctor --devices` can say about a camera without opening it — is
   fabricates a camera no host scan can see, so a `simulation` build never
   scans the host: its scan is a staged inventory (`rusty-photon-doctor-
   checks`' `mock` feature, doctor.md "USB inventory"). By default that is one
-  working record per fabricated camera — `f266:9a0a`, product string `SVBONY
-  SV605CC-Simulated`, on port `simulated-usbv3-0:<n>` for the camera at SDK
+  working record per fabricated camera — `f266:9a0a`, product string
+  `SV605CC-Simulated`, the simulated camera's SDK name, on port `simulated-usbv3-0:<n>` for the camera at SDK
   index `n - 1` — so the no-list default places the simulated camera through
   the real join, and a list naming that port does too. The hidden
   `--usb-inventory <file>` flag, on the service and on `doctor` (its report
@@ -2275,7 +2270,7 @@ Layered per [`testing.md`](../skills/testing.md).
   inventories. The join's own rules — the one-to-one test, elimination, the
   serial route the simulation cannot reach (its camera publishes no USB
   serial), every look-alike shape — and port order are unit-tested in
-  `rusty-photon-doctor-checks`' `claims` module, the normalizer in
+  `rusty-photon-doctor-checks`' `claims` module, the product-string rule in
   `claims.rs`, and the placeholder's members and the re-scan's schedule in
   `rusty-photon-driver`'s `claims` module.
 - **ConformU** — `tests/conformu_integration.rs`, mirroring
@@ -2314,8 +2309,6 @@ G, is in place; [Future Work](#future-work) lists what is still open.
   — see "Bazel links the simulation only" for why Bazel needs one.
 - The USB 2.0 twin hint for a placeholder (U4), once a collector reads the
   port-pairing signal.
-- Whether `SVB_CAMERA_INFO.DeviceID` is the bus product id (U2). If it is,
-  the join can read it and the normalizer table can go.
 - Recovering from a departure between two failures (C6). The camera comes
   back to the same session with its capture disarmed, so a trigger camera's
   exposures time out until a reconnect. Re-arming after a capture times out,

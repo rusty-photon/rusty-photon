@@ -38,9 +38,11 @@ Feature: Setup pages
 
   The simulation build's scan holds one record by default, 03c3:2600 on
   simulated-usbv3-0:1, where the simulated camera (serial 0a1b2c3d4e5f6071)
-  is placed. The staged scans here add 03c3:178c on simulated-usbv3-0:2, an
-  ASI178MM record no SDK camera is placed on, so a listed
-  simulated-usbv3-0:2 is a placeholder.
+  is placed. The staged scans here give that record the simulated camera's
+  product string, ASI2600MM-Pro-Simulated, and add a record whose product
+  string is ASI178MM on simulated-usbv3-0:2: an ASI camera no SDK camera is
+  placed on, so a listed simulated-usbv3-0:2 is a placeholder. It carries
+  2600, the one product id the simulated SDK accepts as a camera's.
 
   Scenario: The server page holds the server block and the Cameras section, and links to the camera's page
     Given a running zwo-camera service with the simulation backend
@@ -108,8 +110,8 @@ Feature: Setup pages
   Scenario: Checking a row serves its port at the next number
     Given the staged USB inventory:
       """
-      { "usb": [ { "vendor": "03c3", "product": "2600", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "03c3", "product": "178c", "port": "simulated-usbv3-0:2" } ] }
+      { "usb": [ { "vendor": "03c3", "product": "2600", "model": "ASI2600MM-Pro-Simulated", "port": "simulated-usbv3-0:1" },
+                 { "vendor": "03c3", "product": "2600", "model": "ASI178MM", "port": "simulated-usbv3-0:2" } ] }
       """
     And the configuration lists these USB devices:
       | device_number | usb_port            |
@@ -126,8 +128,8 @@ Feature: Setup pages
   Scenario: Unchecking a camera moves the numbers after it, once the move is confirmed
     Given the staged USB inventory:
       """
-      { "usb": [ { "vendor": "03c3", "product": "2600", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "03c3", "product": "178c", "port": "simulated-usbv3-0:2" } ] }
+      { "usb": [ { "vendor": "03c3", "product": "2600", "model": "ASI2600MM-Pro-Simulated", "port": "simulated-usbv3-0:1" },
+                 { "vendor": "03c3", "product": "2600", "model": "ASI178MM", "port": "simulated-usbv3-0:2" } ] }
       """
     And the configuration lists these USB devices:
       | device_number | usb_port            |
@@ -146,8 +148,8 @@ Feature: Setup pages
   Scenario: A dropped camera's number given to another camera is confirmed first
     Given the staged USB inventory:
       """
-      { "usb": [ { "vendor": "03c3", "product": "2600", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "03c3", "product": "178c", "port": "simulated-usbv3-0:2" } ] }
+      { "usb": [ { "vendor": "03c3", "product": "2600", "model": "ASI2600MM-Pro-Simulated", "port": "simulated-usbv3-0:1" },
+                 { "vendor": "03c3", "product": "2600", "model": "ASI178MM", "port": "simulated-usbv3-0:2" } ] }
       """
     And the configuration lists these USB devices:
       | device_number | usb_port            |
@@ -183,8 +185,8 @@ Feature: Setup pages
     When the zwo-camera service starts
     And the staged USB inventory becomes:
       """
-      { "usb": [ { "vendor": "03c3", "product": "178c", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "03c3", "product": "2600", "port": "simulated-usbv3-0:2" } ] }
+      { "usb": [ { "vendor": "03c3", "product": "2600", "model": "ASI178MM", "port": "simulated-usbv3-0:1" },
+                 { "vendor": "03c3", "product": "2600", "model": "ASI2600MM-Pro-Simulated", "port": "simulated-usbv3-0:2" } ] }
       """
     And I submit the server setup page setting "usb_devices.mode" to "auto"
     Then the page asks to confirm that the camera on "simulated-usbv3-0:2" moves from 0 to 1
@@ -199,8 +201,8 @@ Feature: Setup pages
     When the zwo-camera service starts
     And the staged USB inventory becomes:
       """
-      { "usb": [ { "vendor": "03c3", "product": "178c", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "03c3", "product": "2600", "port": "simulated-usbv3-0:2" } ] }
+      { "usb": [ { "vendor": "03c3", "product": "2600", "model": "ASI178MM", "port": "simulated-usbv3-0:1" },
+                 { "vendor": "03c3", "product": "2600", "model": "ASI2600MM-Pro-Simulated", "port": "simulated-usbv3-0:2" } ] }
       """
     And I submit the server setup page setting "server.bind_address" to "0.0.0.0"
     Then the page reports the configuration was saved and nothing changed

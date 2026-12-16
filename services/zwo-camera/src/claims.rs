@@ -41,44 +41,22 @@ pub const SIMULATED_MODEL: &str = "ASI2600MM-Pro-Simulated";
 /// [`zwo_rs::SIM_CAMERA_PRODUCT_ID`] as the inventory spells it: the product
 /// id the simulated camera is placed by and staged under.
 #[cfg(feature = "simulation")]
-const SIMULATED_PRODUCT: &str = "2600";
+pub(crate) const SIMULATED_PRODUCT: &str = "2600";
 
-/// Each ASI model this driver has seen on the bus, by the name the SDK gives
-/// it, with the product id it enumerates under — observed pairs only, since a
-/// guess here serves the wrong camera at the wrong number. All three were read
-/// on the dev box (Fedora 44, `x86_64`, ASI SDK 1.41) on 2026-10-11: the SDK
-/// names from `zwo-camera doctor`'s `hardware.sdk-devices` (and every
-/// validation record's `UniqueID`, `ZWO:ZWO-ASI178MM:…`), the bus records from
-/// sysfs, none of them publishing a USB serial.
-const OBSERVED: [(&str, &str); 3] = [
-    ("ZWO ASI1600MM-Cool", "1603"),
-    ("ZWO ASI178MM", "178c"),
-    ("ZWO ASI120MC-S", "120e"),
-];
-
-#[cfg(not(feature = "simulation"))]
-const MODELS: &[(&str, &str)] = &OBSERVED;
-
-/// The observed models, plus the simulation's fabricated camera under the
-/// product id the simulation gives it (U7).
-#[cfg(feature = "simulation")]
-const MODELS: &[(&str, &str)] = &[
-    OBSERVED[0],
-    OBSERVED[1],
-    OBSERVED[2],
-    (SIMULATED_MODEL, SIMULATED_PRODUCT),
-];
-
-/// What this driver knows about ASI cameras on the bus (U2).
+/// How this driver recognises ASI cameras on the bus (U2).
 ///
-/// A product id it has not observed is a camera's when the ASI SDK's own
-/// table says so, which is what keeps the EAF and the EFW out, and a model it
-/// has not observed is matched by its product string, the SDK's name without
-/// `ZWO `.
+/// A record is a camera's when the ASI SDK's own table accepts its product id,
+/// which is what keeps the EAF and the EFW out, and a camera matches the record
+/// whose product string is its SDK name without `ZWO `, as every ASI camera
+/// observed publishes it: the ASI1600MM-Cool, ASI178MM and ASI120MC-S on the
+/// dev box (Fedora 44, `x86_64`, ASI SDK 1.41, 2026-10-11) and `rig2`'s
+/// ASI662MC (Windows 11, 2026-12-16), none of them publishing a USB serial.
+/// The simulated camera, whose SDK name carries no prefix, matches its staged
+/// record's product string whole. No model table: no ASI model needs one.
 pub const NORMALIZER: Normalizer<'static> = Normalizer {
     sdk: SDK_NAME,
     vendor: VENDOR,
-    models: MODELS,
+    models: &[],
     not_cameras: &[],
     sdk_check: Some(sdk_supports),
     sdk_name_prefix: Some("ZWO "),
@@ -274,6 +252,22 @@ mod tests {
         }
     }
 
+    /// A product id this build's SDK accepts as a camera's: the real one in a
+    /// real build, and the simulated one, the only one the simulated SDK
+    /// accepts, in a simulation build. Cameras are keyed by their product
+    /// strings either way.
+    fn product(real: &'static str) -> &'static str {
+        #[cfg(feature = "simulation")]
+        {
+            let _ = real;
+            SIMULATED_PRODUCT
+        }
+        #[cfg(not(feature = "simulation"))]
+        {
+            real
+        }
+    }
+
     fn claims_for(devices: Vec<UsbDevice>, infos: &[CameraInfo]) -> Claims<'static> {
         Claims::new(
             NORMALIZER,
@@ -292,9 +286,21 @@ mod tests {
     fn the_observed_cameras_are_placed_by_the_names_the_sdk_gives_them() {
         let claims = claims_for(
             vec![
-                record("178c", "ASI178MM", "pci-0000:c1:00.4-usbv2-0:1.2.1"),
-                record("120e", "ASI120MC-S", "pci-0000:c1:00.4-usbv2-0:1.2.2"),
-                record("1603", "ASI1600MM-Cool", "pci-0000:c1:00.4-usbv3-0:1.4"),
+                record(
+                    product("178c"),
+                    "ASI178MM",
+                    "pci-0000:c1:00.4-usbv2-0:1.2.1",
+                ),
+                record(
+                    product("120e"),
+                    "ASI120MC-S",
+                    "pci-0000:c1:00.4-usbv2-0:1.2.2",
+                ),
+                record(
+                    product("1603"),
+                    "ASI1600MM-Cool",
+                    "pci-0000:c1:00.4-usbv3-0:1.4",
+                ),
             ],
             &[
                 info("ZWO ASI1600MM-Cool"),
@@ -312,24 +318,17 @@ mod tests {
         );
     }
 
-    /// rig2 as it was read on 2026-12-16: an ASI662MC, a model the table does
-    /// not list, publishing its SDK name without `ZWO ` as its product
-    /// string, beside the NUC's failed device (vendor id 0000), which rules
-    /// out elimination. A simulation build's SDK accepts only the simulated
-    /// product, so there the simulated camera, named with the prefix the
-    /// table's entry lacks, stands in for it.
+    /// rig2 as it was read on 2026-12-16: the ASI662MC publishes its SDK name
+    /// without `ZWO ` as its product string, beside the NUC's failed device
+    /// (vendor id 0000), which rules out elimination.
     #[test]
-    fn a_model_the_table_does_not_list_is_placed_by_its_product_string() {
-        #[cfg(not(feature = "simulation"))]
-        let (product, name) = ("662b", "ASI662MC");
-        #[cfg(feature = "simulation")]
-        let (product, name) = (SIMULATED_PRODUCT, SIMULATED_MODEL);
+    fn a_camera_is_placed_by_its_product_string_beside_a_failed_device() {
         let port = "PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(4)";
         let claims = Claims::new(
             NORMALIZER,
             SERVICE,
             Ok(UsbScan {
-                devices: vec![record(product, name, port)],
+                devices: vec![record(product("662b"), "ASI662MC", port)],
                 faults: vec![rusty_photon_doctor_checks::UsbFault {
                     record: "USB\\VID_0000&PID_0002\\5&27E528BF&0&5".to_string(),
                     vendor: Some("0000".to_string()),
@@ -341,7 +340,7 @@ mod tests {
                     reason: "Windows reports it not working (problem code 43)".to_string(),
                 }],
             }),
-            sdk_cameras(&[info(&format!("ZWO {name}"))]),
+            sdk_cameras(&[info("ZWO ASI662MC")]),
         );
         assert_eq!(claims.placed(), vec![(0, port)]);
     }
@@ -355,8 +354,8 @@ mod tests {
     fn two_cameras_of_one_model_are_look_alikes() {
         let claims = claims_for(
             vec![
-                record("178c", "ASI178MM", "p1"),
-                record("178c", "ASI178MM", "p2"),
+                record(product("178c"), "ASI178MM", "p1"),
+                record(product("178c"), "ASI178MM", "p2"),
             ],
             &[info("ZWO ASI178MM"), info("ZWO ASI178MM")],
         );
@@ -414,7 +413,7 @@ mod tests {
             },
         );
         let infos = [info("ZWO ASI178MM")];
-        let claims = claims_for(vec![record("178c", "ASI178MM", "p1")], &infos);
+        let claims = claims_for(vec![record(product("178c"), "ASI178MM", "p1")], &infos);
         let listing = listing(&config, &claims, &infos);
         assert_eq!(listing.rows[0].sdk_id, None);
         assert_eq!(listing.block.as_ref().unwrap()[0].name, None);

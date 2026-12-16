@@ -101,7 +101,7 @@ Feature: Setup pages
   Scenario: Checking a row serves its port at the next number
     Given the staged USB inventory:
       """
-      { "usb": [ { "vendor": "f266", "product": "9a0a", "port": "simulated-usbv3-0:1" },
+      { "usb": [ { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
                  { "vendor": "f266", "product": "9b00", "port": "simulated-usbv3-0:2" } ] }
       """
     And the configuration lists these USB devices:
@@ -119,7 +119,7 @@ Feature: Setup pages
   Scenario: Unchecking a camera moves the numbers after it, once the move is confirmed
     Given the staged USB inventory:
       """
-      { "usb": [ { "vendor": "f266", "product": "9a0a", "port": "simulated-usbv3-0:1" },
+      { "usb": [ { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
                  { "vendor": "f266", "product": "9b00", "port": "simulated-usbv3-0:2" } ] }
       """
     And the configuration lists these USB devices:
@@ -139,7 +139,7 @@ Feature: Setup pages
   Scenario: A dropped camera's number given to another camera is confirmed first
     Given the staged USB inventory:
       """
-      { "usb": [ { "vendor": "f266", "product": "9a0a", "port": "simulated-usbv3-0:1" },
+      { "usb": [ { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:1" },
                  { "vendor": "f266", "product": "9b00", "port": "simulated-usbv3-0:2" } ] }
       """
     And the configuration lists these USB devices:
@@ -177,7 +177,7 @@ Feature: Setup pages
     And the staged USB inventory becomes:
       """
       { "usb": [ { "vendor": "f266", "product": "9b00", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "f266", "product": "9a0a", "port": "simulated-usbv3-0:2" } ] }
+                 { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:2" } ] }
       """
     And I submit the server setup page setting "usb_devices.mode" to "auto"
     Then the page asks to confirm that the camera on "simulated-usbv3-0:2" moves from 0 to 1
@@ -193,7 +193,7 @@ Feature: Setup pages
     And the staged USB inventory becomes:
       """
       { "usb": [ { "vendor": "f266", "product": "9b00", "port": "simulated-usbv3-0:1" },
-                 { "vendor": "f266", "product": "9a0a", "port": "simulated-usbv3-0:2" } ] }
+                 { "vendor": "f266", "product": "9a0a", "model": "SV605CC-Simulated", "port": "simulated-usbv3-0:2" } ] }
       """
     And I submit the server setup page setting "server.bind_address" to "0.0.0.0"
     Then the page reports the configuration was saved and nothing changed

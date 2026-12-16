@@ -191,8 +191,9 @@ graph TD;
   automatically on detection — no opt-in toggle, the same rule as cameras), and
   the placeholder FilterWheel a declared wheel becomes when its camera cannot be
   served (U10).
-- **`claims.rs`** — QHY's half of the device claims (U1-U12): the normalizer
-  (SDK model → product id), the pre-open enumeration (each camera's SDK id and
+- **`claims.rs`** — QHY's half of the device claims (U1-U12): the join's
+  view of QHY cameras, fed the model table `usb_models` configures (SDK
+  model → product id), the pre-open enumeration (each camera's SDK id and
   model), the simulated scan, the placeholders for a camera and for its
   declared wheel, and the `--devices` listing. The rest is shared (see
   *Device claims*).
@@ -575,6 +576,12 @@ a camera on a port the list leaves out is never opened.
       "name": "Guide",
       "description": "QHY5III678M guide camera" }
   ],
+  // Optional: the model table (U2), each SDK model with the USB product id it
+  // enumerates under. Needed on a host with two or more QHY cameras.
+  "usb_models": {
+    "QHY600M": "c601",
+    "QHY5III678M": "0679"
+  },
   "server": {
     "port": 11121,
     "bind_address": "0.0.0.0"
@@ -583,7 +590,8 @@ a camera on a port the list leaves out is never opened.
 ```
 
 That is the shape of `rig2`'s list: the QHY600M and its wheel at 0, and the
-QHY5III678M guide camera, on `…#USB(14)#USB(3)`, at 1 with no wheel.
+QHY5III678M guide camera, on `…#USB(14)#USB(3)`, at 1 with no wheel; and of
+its model table, which places its two cameras.
 
 The `server` block is the shared `AlpacaServerConfig` from
 `crates/rusty-photon-server-config`: `port`, `bind_address`
@@ -685,6 +693,17 @@ Sections:
     }
   }
   ```
+- **usb_models** — Optional model table, keyed by the SDK model
+  (`GetQHYCCDModel`, e.g. `QHY600M`), each value the USB product id that model
+  enumerates under: four hexadecimal digits, as `doctor --devices` shows them
+  (`1618:c601` is `c601`), held lowercase; anything else fails the load,
+  naming the value. It is the only key the join has for placing one of two or
+  more QHY cameras on one host (U2): a host's single QHY camera is placed by
+  elimination without it, and a host with several, `rig2` among them, lists
+  each model, or its cameras are refused, each with the reason that names its
+  model and the product id its port shows (U3, U4). Empty by default, and not
+  written back while empty. The setup pages name it and leave it as the file
+  has it: a map is edited in the file (*Setup pages*).
 - **(no CFW toggle)** — without a list, CFWs the probe finds are registered as
   FilterWheel devices automatically, the same way cameras are enumerated (C0).
   Verified on hardware: unplugging the wheel drops `filter_wheels` from 1 → 0
@@ -718,6 +737,7 @@ stored in config (*Device identity*). A camera's and a placeholder's
 |------|---------|--------|
 | `/setup` | `server` | `port`, `bind_address`, `discovery_port`; `tls` is named as file-only (doctor writes it); `auth` is the Security section |
 | | Cameras | `usb_devices`, each entry's declared wheel included, and `devices` when the mode changes (below) |
+| | `usb_models` | named as file-only: a map, edited in the file, and left as the file has it by a save |
 | `/setup/v1/camera/{n}/setup` | — | by what the number serves (below) |
 | `/setup/v1/filterwheel/{n}/setup` | Filter names | the wheel's `filter_names`, in its camera's entry or override (below) |
 
@@ -728,9 +748,9 @@ with a wheel column:
   places, numbered in port order* — no list (U11), with the wheels the CFW
   probe finds — and *serve only the checked cameras* — a list (U1–U5, U10).
 - **One row per port**, in port order (U8's): each port that holds a `1618`
-  record the normalizer can count as a camera now (U2: the QHY SDK has no
-  passive check of a product id, so every QHYCCD product id that is not a
-  firmware loader's), and each listed port that holds none, a
+  record that can be a camera's (U2: the QHY SDK has no passive check of a
+  product id, so every QHYCCD product id that is not a firmware loader's),
+  and each listed port that holds none, a
   placeholder's. The rows come from a USB scan run for the page — the
   passive scan a start takes (U1) — so nothing is opened. A row names the
   port, what the bus calls the device (its product string, else
@@ -1487,8 +1507,8 @@ port order, the scan source, the placeholder's error code, `UniqueID` form and
 reason text, and the `--devices` listing and block in
 `rusty-photon-doctor-checks`' `claims` module; the placeholder Camera device and
 the failed scan's re-scan in `rusty-photon-driver`'s `claims` module (its
-`claims` feature). What is QHY's own is `claims.rs`: the normalizer and the
-simulated scan. U10 has no counterpart in either: a QHY CFW is driven through
+`claims` feature). What is QHY's own is `claims.rs`: the model table's use
+and the simulated scan. U10 has no counterpart in either: a QHY CFW is driven through
 its camera's handle and served by this service, so a listed camera's wheel is
 declared in its entry and pinned to a number of its own. Like SVBony's, a QHY
 camera's identity is read without an open, so **nothing a list does opens a
@@ -1530,34 +1550,39 @@ replaces with the declaration.
   model, read from the id without an open, never a port. The scan knows each
   record's port, vendor and product ids, product string and, when the device
   publishes one, USB serial. The **candidates** are the scan's working records —
-  a fault is never one — with QHY's vendor id, `1618`, that are cameras: a
-  product id the normalizer knows as a model's, or one it does not know at all.
-  A firmware loader's product id is neither: the normalizer lists the loaders
-  it has seen (the QHY178M's `c178`) as no camera's, so a camera whose firmware
-  is not loaded is never placed on its loader's record, not even by the
+  a fault is never one — with QHY's vendor id, `1618`, that are cameras: any
+  product id but a firmware loader's. The driver lists the loaders it has
+  seen (the QHY178M's `c178`) as no camera's, so a camera whose firmware is
+  not loaded is never placed on its loader's record, not even by the
   elimination below.
   The id's serial field is not offered to the join: no QHY camera has been seen
   publishing a USB serial (the dev box's QHY178M, and `rig2`'s QHY600M and
   QHY5III678M under Windows), so how the bus would spell one beside the
   SDK's is unknown, and a serial both sides carry in different spellings would
-  refuse the right camera. So QHY cameras match on **the product id** the
-  normalizer gives the camera's SDK model. The product string is not compared
-  either: under Windows it is firmware-stamped (`QHY600U3G20-20230614`), and a
-  firmware update would change it where the product id would not.
+  refuse the right camera. Nor does a QHY camera's product string name it:
+  the QHY178M publishes `Q178-Cool`, and under Windows the description is
+  firmware-stamped (`QHY600U3G20-20230614`), which a firmware update would
+  change. So QHY cameras match on **the product id** the **model table**
+  gives the camera's SDK model, and the table is the operator's
+  configuration, `usb_models` (*Configuration*): an operator who has read a
+  model's SDK name and product id (`doctor --devices` lists both) adds the
+  pair. It is empty unless configured.
 
   A match places a camera only when it is **one-to-one**: the camera matches
   exactly one candidate, and that candidate matches exactly one SDK camera.
-  After the keyed matches, an SDK camera whose model the normalizer does not
-  know and the one record left over are **paired by elimination** when nothing
+  After the keyed matches, an SDK camera whose model the table does not
+  list and the one record left over are **paired by elimination** when nothing
   else could explain either: exactly one SDK camera and exactly one `1618`
   candidate remain unpaired, no fault could be the camera (a `1618` fault, or
   one whose vendor id could not be read, Windows' `0000` included), and the
-  record's product id is not one the normalizer gives any model. That keeps a
-  single camera whose model nobody has observed yet working. A known model is
-  never paired this way: its product id is known, so a leftover record under
-  another one is a different device, and its own record is missing.
+  record's product id is not one the table gives any model. That places a
+  host's single QHY camera with no table at all. A listed model is never
+  paired this way: its product id is known, so a leftover record under
+  another one is a different device, and its own record is missing. A host
+  with two or more QHY cameras needs each model in the table: elimination
+  pairs only one leftover camera.
 
-  The **normalizer** knows only observed pairs:
+  The pairs observed so far, each a `usb_models` entry:
 
   | SDK model (`GetQHYCCDModel`) | Bus record | Observed |
   |---|---|---|
@@ -1567,27 +1592,28 @@ replaces with the declaration.
 
   The models are what `qhyccd-rs`'s `examples/enumerate` printed, with no
   `OpenQHYCCD` before the model read; the bus records are sysfs's on Linux and the PnP properties' on
-  Windows. A simulation build also knows its fabricated
-  `QHY178M-Simulated` under `f178`, a product id chosen for the simulation (U7).
+  Windows. A simulation build's fabricated `QHY178M-Simulated`, staged
+  under `f178`, a product id chosen for the simulation (U7), is placed by
+  elimination unless its configuration lists it.
 
   Joining on the product id alone means **two cameras of one model on one host
   are look-alikes** (U3), whatever their serials. Variants *within* one QHY
   sensor family very likely share a product id too — QHY loads one firmware
   image per family, not per mono/colour variant — so a QHY268M and a QHY268C on
-  one host are look-alikes unless the normalizer learns their two product ids
-  from a host that has both.
+  one host are look-alikes unless the table holds their two product ids,
+  read from a host that has both.
 - **U3. A join that cannot be resolved is refused, never guessed.** A
   **look-alike** is an SDK camera the join cannot pair one-to-one — two QHY600Ms
   on one host, or two SDK cameras of one model beside a single working record.
-  An **unrecognised** camera is one whose model the normalizer does not know and
+  An **unrecognised** camera is one whose model the table does not list and
   that elimination could not pair. Neither is served, whatever the list says: a
   listed port holding such a record gets a placeholder (U4) naming the
   collision, or the SDK model and the product id the bus shows — everything a
-  normalizer entry needs. Registering the wrong camera would be worse than
+  `usb_models` entry needs. Registering the wrong camera would be worse than
   registering none: the first symptom would be a frame from the wrong sensor at
   2am, or rp moving another camera's filters (U10). Look-alikes are resolved by
   cameras of different models, or one per host; an unrecognised model by a
-  normalizer entry. Re-running `doctor --devices` with one camera unplugged
+  `usb_models` entry. Re-running `doctor --devices` with one camera unplugged
   tells the operator which port is which, but it cannot make two look-alikes
   servable while both are connected (U8).
 - **U4. The list is what is registered, in number order; a number whose
@@ -1611,10 +1637,10 @@ replaces with the declaration.
      enumerates as `1618:c178` on the hub's USB 2.0 half, then about a second
      later as `1618:c179` at SuperSpeed (2026-10-11) — and once it stayed there,
      after a replug following a wedge, until the cable was re-seated. When the
-     record is a known model's and the SDK reports a model
-     this driver does not know, the reason names both possible causes: the SDK
-     does not see the device, or it names it as that model, and the normalizer
-     needs the name;
+     record is under a product id the table gives a model and the SDK reports
+     a model the table does not list, the reason names both possible causes:
+     the SDK does not see the device, or it names it as that model, and
+     `usb_models` needs that name;
   5. otherwise *"no working camera is enumerated on `<port>`"* — never "the
      port is empty", because absence proves nothing (a device whose enumeration
      failed leaves no record on Linux, and only an `ACPI(…)` chain on Windows).

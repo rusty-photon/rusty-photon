@@ -372,9 +372,12 @@ pub struct Normalizer<'a> {
     /// The vendor id every record of this SDK carries, as the inventory
     /// spells it (four lowercase hex digits).
     pub vendor: &'a str,
-    /// Each SDK model this driver has observed, with the product id it
-    /// enumerates under on the bus. Observed pairs only: a guess here is a
-    /// wrong camera at the wrong number.
+    /// The driver's model table: each SDK model with the product id it
+    /// enumerates under on the bus, for a driver whose cameras' product
+    /// strings do not name them. It comes from the service's `usb_models`
+    /// configuration, so an operator who has read both sides of a new model
+    /// adds it; a pair that is wrong serves the wrong camera at the wrong
+    /// number. Empty for a driver with a product-string rule.
     pub models: &'a [(&'a str, &'a str)],
     /// Product ids of this vendor known not to be cameras, so they never
     /// count as a camera's record.
@@ -385,13 +388,15 @@ pub struct Normalizer<'a> {
     /// when the SDK has no such check, and then every product id `models` and
     /// `not_cameras` leave open could be a camera.
     pub sdk_check: Option<fn(&str) -> bool>,
-    /// The prefix the SDK puts in front of every model name and the camera's
-    /// own product string leaves out (ZWO's `ZWO `). With one, a camera whose
-    /// model `models` does not list matches a record whose product string is
-    /// its model without the prefix: the camera's firmware publishes that
-    /// string, so a model nobody has observed is matched with no table entry.
-    /// `None` keeps the join to `models`, for an SDK whose names and product
-    /// strings have not been seen to agree.
+    /// The product-string rule, for a driver whose cameras publish their SDK
+    /// name as their product string: the prefix the SDK puts in front of a
+    /// real camera's name and the product string leaves out (ZWO's `ZWO `;
+    /// `""` when the two are identical, as `SVBony`'s are). With one, a camera
+    /// whose model `models` does not list matches a record whose product
+    /// string is its model, the prefix removed where it carries it: the
+    /// camera's firmware publishes that string, so any model is matched with
+    /// no table. `None` keeps the join to `models`, for a driver whose
+    /// product strings do not name its cameras (QHY's).
     pub sdk_name_prefix: Option<&'a str>,
 }
 
@@ -403,13 +408,28 @@ impl Normalizer<'_> {
             .map(|(_, product)| *product)
     }
 
-    /// The product string a camera of `model` publishes, by the prefix rule,
-    /// for a model `models` does not list.
+    /// The product string a camera of `model` publishes, by the
+    /// product-string rule, for a model `models` does not list.
     fn product_string_for<'m>(&self, model: &'m str) -> Option<&'m str> {
         if self.product_for(model).is_some() {
             return None;
         }
-        model.strip_prefix(self.sdk_name_prefix?)
+        let prefix = self.sdk_name_prefix?;
+        Some(model.strip_prefix(prefix).unwrap_or(model))
+    }
+
+    /// Why nothing keyed a camera of `model`, for an operator: what its
+    /// record would have to carry.
+    fn unkeyed(&self, model: &str) -> String {
+        self.product_string_for(model).map_or_else(
+            || {
+                format!(
+                    "{model}, a model the service's usb_models configuration gives no \
+                     product id"
+                )
+            },
+            |expected| format!("{model}, whose product string, {expected}, no record carries"),
+        )
     }
 
     fn assigns_product(&self, product: &str) -> bool {
@@ -536,7 +556,8 @@ fn keyed_match(normalizer: &Normalizer<'_>, camera: &SdkCamera, record: &UsbDevi
 /// paired **by elimination** with the one record left over when nothing else
 /// could explain either: exactly one of each remains, no fault could be the
 /// camera (see [`Normalizer`]'s rule for that), the record's product id is not one the normalizer gives any
-/// model, and their serials, when both have one, agree. A known model is never
+/// model, their serials, when both have one, agree, and so do the record's
+/// product string and the one the product-string rule gives the camera. A known model is never
 /// paired this way — its product id is known, and a record under another one
 /// is some other device. Everything else is refused, never guessed (U3).
 #[must_use]
@@ -593,7 +614,18 @@ pub fn place(normalizer: &Normalizer<'_>, sdk: &[SdkCamera], scan: &UsbScan) -> 
                 (&sdk_camera.serial, &rec.serial),
                 (Some(sdk), Some(bus)) if sdk != bus
             );
-            if !suspect_fault && !model_known && !product_known && !serials_disagree {
+            // A record that publishes a product string other than the one
+            // the camera's would be is some other device.
+            let strings_disagree = matches!(
+                (normalizer.product_string_for(&sdk_camera.model), rec.model.as_deref()),
+                (Some(wanted), Some(published)) if wanted != published
+            );
+            if !suspect_fault
+                && !model_known
+                && !product_known
+                && !serials_disagree
+                && !strings_disagree
+            {
                 if let Some(slot) = placed.get_mut(*camera) {
                     *slot = Some(*record);
                 }
@@ -827,23 +859,36 @@ impl<'a> Claims<'a> {
             unrecognised.dedup();
             if self.normalizer.is_own_record(record) && !unrecognised.is_empty() {
                 let models = unrecognised.join(", ");
-                // A record no known model claims could be an unrecognised
-                // camera's. One under a known model's product id is that
-                // model — which the SDK either does not see, or names in a
-                // way the normalizer does not know yet: both are said.
+                // A record no configured model claims could be an
+                // unrecognised camera's. One under a configured model's
+                // product id is that model — which the SDK either does not
+                // see, or names in a way the configuration does not know:
+                // both are said.
                 if self.normalizer.assigns_product(&record.product) {
                     return format!(
-                        "{port} holds {product} ({id}), a model this driver knows, but the \
-                         {sdk} SDK reports none of that model; it reports camera(s) this driver \
-                         knows no product id for ({models}). Either the SDK does not see this \
-                         device, or it names it as one of those, and the driver's normalizer \
-                         needs that name"
+                        "{port} holds {product} ({id}), a product id the service's usb_models \
+                         configuration gives a model, but the {sdk} SDK reports none of that \
+                         model; it reports camera(s) usb_models gives no product id \
+                         ({models}). Either the SDK does not see this device, or it names it \
+                         as one of those, and usb_models needs that name"
                     );
                 }
+                let unkeyed: Vec<String> = unrecognised
+                    .iter()
+                    .map(|model| self.normalizer.unkeyed(model))
+                    .collect();
+                let remedy = if self.normalizer.sdk_name_prefix.is_some() {
+                    String::new()
+                } else {
+                    format!(
+                        "; add each of {models} to usb_models with the product id its port \
+                         shows"
+                    )
+                };
                 return format!(
-                    "{port} holds {product} ({id}), and the {sdk} SDK reports camera(s) this \
-                     driver knows no product id for ({models}), so nothing pairs them; the \
-                     driver's normalizer needs an entry for each of {models}"
+                    "{port} holds {product} ({id}), and the {sdk} SDK reports camera(s) \
+                     nothing keys ({}), so nothing pairs them{remedy}",
+                    unkeyed.join("; ")
                 );
             }
             return format!(
@@ -906,9 +951,9 @@ impl<'a> Claims<'a> {
                     ports.join(", ")
                 )),
                 CameraPlace::Unrecognised => notes.push(format!(
-                    "{model} (SDK camera {index}) is a model this driver knows no product id \
-                     for, and nothing else pairs it with a record: the {sdk} records on the \
-                     bus are listed below"
+                    "SDK camera {index} is {}, and nothing else pairs it with a record: the \
+                     {sdk} records on the bus are listed below",
+                    self.normalizer.unkeyed(model)
                 )),
                 CameraPlace::NoRecord => notes.push(format!(
                     "{model} (SDK camera {index}) has no working record on the bus: its \
@@ -2122,9 +2167,12 @@ mod tests {
         sdk_name_prefix: Some("ZWO "),
     };
 
+    /// A ZWO record that publishes no product string, the one kind
+    /// elimination can pair under the product-string rule.
     fn zwo_record(product: &str, port: &str) -> UsbDevice {
         UsbDevice {
             vendor: "03c3".to_string(),
+            model: None,
             ..record(product, port)
         }
     }
@@ -2263,6 +2311,67 @@ mod tests {
     }
 
     #[test]
+    fn a_name_without_the_prefix_is_compared_whole() {
+        // A simulated SDK names its camera without the prefix a real one
+        // carries.
+        let placement = place(
+            &ZWO,
+            &[camera("ASI2600MM-Pro-Simulated")],
+            &scan(vec![zwo_named("662b", "ASI2600MM-Pro-Simulated", "p1")]),
+        );
+        assert_eq!(placement.cameras, vec![port("p1")]);
+    }
+
+    #[test]
+    fn elimination_refuses_a_record_whose_product_string_names_another_camera() {
+        // The camera's own record is missing, and the one left over says it
+        // is an ASI585MC: pairing them would serve the wrong sensor.
+        let placement = place(
+            &ZWO,
+            &[camera("ZWO ASI662MC")],
+            &scan(vec![zwo_named("662b", "ASI585MC", "p1")]),
+        );
+        assert_eq!(placement.cameras, vec![CameraPlace::Unrecognised]);
+    }
+
+    #[test]
+    fn elimination_pairs_a_record_that_publishes_no_product_string() {
+        let placement = place(
+            &ZWO,
+            &[camera("ZWO ASI662MC")],
+            &scan(vec![zwo_record("662b", "p1")]),
+        );
+        assert_eq!(placement.cameras, vec![port("p1")]);
+    }
+
+    #[test]
+    fn an_unrecognised_camera_under_the_string_rule_names_the_string_no_record_carries() {
+        let claims = Claims::new(
+            ZWO,
+            "zwo-camera",
+            Ok(scan(vec![
+                zwo_named("662b", "ASI585MC", "p1"),
+                zwo_named("662b", "ASI678MC", "p2"),
+            ])),
+            vec![camera("ZWO ASI662MC")],
+        );
+        let reason = placeholder_reason(claims.resolve("p1"));
+        assert!(
+            reason.contains("ZWO ASI662MC, whose product string, ASI662MC, no record carries"),
+            "{reason}"
+        );
+        assert!(!reason.contains("usb_models"), "{reason}");
+        assert_eq!(
+            claims.unplaced_notes().first().map(String::as_str),
+            Some(
+                "SDK camera 0 is ZWO ASI662MC, whose product string, ASI662MC, no record \
+                 carries, and nothing else pairs it with a record: the ZWO records on the bus \
+                 are listed below"
+            )
+        );
+    }
+
+    #[test]
     fn a_focuser_on_a_listed_port_is_a_device_the_sdk_does_not_report_as_a_camera() {
         let mut focuser = zwo_record("1f10", "p1");
         focuser.model = Some("ZWO EAF".to_string());
@@ -2387,7 +2496,9 @@ mod tests {
         );
         let reason = placeholder_reason(claims.resolve("p1"));
         assert!(
-            reason.contains("this driver knows no product id for (SV905C)"),
+            reason.contains(
+                "SV905C, a model the service's usb_models configuration gives no product id"
+            ),
             "{reason}"
         );
     }
@@ -2401,7 +2512,9 @@ mod tests {
         for listed in ["p1", "p2"] {
             let reason = placeholder_reason(claims.resolve(listed));
             assert!(
-                reason.contains("needs an entry for each of SV705X, SV905C"),
+                reason.contains(
+                    "add each of SV705X, SV905C to usb_models with the product id its port shows"
+                ),
                 "{reason}"
             );
         }
@@ -2415,7 +2528,7 @@ mod tests {
         );
         let reason = placeholder_reason(claims.resolve("p1"));
         assert!(
-            reason.contains("needs an entry for each of SV905C."),
+            reason.contains("add each of SV905C to usb_models with the product id its port shows."),
             "{reason}"
         );
     }
@@ -2428,13 +2541,13 @@ mod tests {
         let reason = placeholder_reason(claims.resolve("p1"));
         assert!(
             reason.starts_with(
-                "p1 holds SVBONY 9a0a (f266:9a0a), a model this driver knows, but the SVBony \
-                 SDK reports none of that model"
+                "p1 holds SVBONY 9a0a (f266:9a0a), a product id the service's usb_models \
+                 configuration gives a model, but the SVBony SDK reports none of that model"
             ),
             "{reason}"
         );
         assert!(reason.contains("(SV905C)"), "{reason}");
-        assert!(reason.contains("normalizer needs that name"), "{reason}");
+        assert!(reason.contains("usb_models needs that name"), "{reason}");
     }
 
     #[test]

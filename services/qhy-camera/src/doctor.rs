@@ -24,7 +24,7 @@ use rusty_photon_doctor_checks::report::Check;
 use rusty_photon_doctor_checks::report::Status;
 use rusty_photon_doctor_checks::service::{self, SdkOutcome};
 
-use crate::claims::{self, listing, UsbSource, NORMALIZER, SERVICE};
+use crate::claims::{self, listing, UsbSource, SERVICE};
 #[cfg(any(all(windows, not(feature = "simulation")), test))]
 use crate::preflight::PINNED_SDK_VERSION;
 use crate::preflight::{PinnedSdkVersion, QHY_ALL_IN_ONE_URL};
@@ -117,8 +117,9 @@ fn devices(
 ) -> Result<(String, i32), Box<dyn std::error::Error + Send + Sync>> {
     let config = read_effective_config(config_path, &CliOverrides::default())?;
     let list = config.usb_devices.as_deref().map(block_entries);
+    let models = config.usb_model_pairs();
     Ok(devices_report(
-        NORMALIZER,
+        claims::normalizer(&models),
         SERVICE,
         config_path,
         config.check_list().map(|()| list.as_deref()),
@@ -155,8 +156,9 @@ fn claims_checks(
         return Vec::new();
     };
     let list = config.usb_devices.as_deref().map(block_entries);
+    let models = config.usb_model_pairs();
     usb_devices_checks(
-        NORMALIZER,
+        claims::normalizer(&models),
         SERVICE,
         list.as_deref(),
         source.scan(),
