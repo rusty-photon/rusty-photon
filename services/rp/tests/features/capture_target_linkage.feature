@@ -42,8 +42,9 @@ Feature: Capture threads target identity into the file-naming template
   `{sensor_temp}` renders the sensor temperature in whole degrees
   (`-10C`). A camera with no temperature sensor, whose `CCDTemperature`
   answers `NOT_IMPLEMENTED`, renders the fixed `"NA"`, its document
-  carrying no `sensor_temperature_c`. A failed read on a camera that
-  has a sensor fails the capture instead.
+  carrying no `sensor_temperature_c`, and so does a read that fails or
+  does not answer within 3 s: a temperature read never fails the
+  capture.
 
   `light_source` (`panel`/`sky`) says what lit the frame. It tells a
   panel flat from a sky flat, which are both `Flat`; it is accepted on
