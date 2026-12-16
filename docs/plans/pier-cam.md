@@ -7,7 +7,8 @@ the mount at the sky through the roof. Through every night it should
 take a frame every 60 seconds, each exposed so that its mean sits at
 half of the camera's full scale, and make the night's frames into a
 time-lapse video. A web page shows the latest frame and plays the
-videos. Recording starts when the night starts and ends when it ends.
+videos. Recording starts when the night starts and ends when it ends,
+within the hours a session has the rig powered (D6).
 
 The service is designed in [`docs/services/pier-cam.md`](../services/pier-cam.md).
 
@@ -47,7 +48,7 @@ Settled by the owner on 2026-12-16.
 | D3 | Where the page lives | `pier-cam` serves its own page; `ui-htmx`'s nav links to it |
 | D4 | Cadence | A frame every 60 s; the exposure is at most 60 s. At 30 s the night sky does not reach the target: the spike's frames held a 32.5% mean at the camera's highest gain ([Spike](#the-exposure-ceiling)), and 60 s doubles the signal |
 | D5 | When a night's video exists | At dawn, one MP4 per night; during the night the page plays the frames taken so far as a flip-book |
-| D6 | The camera's power | A daily output through `rp`: the camera is a roster camera outside every train, on the power map's `ASI662 Piercam` output marked `daily`, so dusk's `power_up` restarts `zwo-camera` and connects it, and dawn's `power_down` cuts it. Frames exist only while a session has the rig powered: a night whose roof stays shut records nothing |
+| D6 | The camera's power | A daily output through `rp`: the camera is a roster camera outside every train, on the power map's `ASI662 Piercam` output marked `daily`, so dusk's `power_up` restarts `zwo-camera` and connects it, and dawn's `power_down` cuts it. Frames exist only while a session has the rig powered: a night whose roof stays shut, a night with no configured run, the rest of a night once its runs are done, and the spell after an unsafe pause that ends a session record nothing |
 | D7 | Keeping out of the night's camera check | A roster flag on the camera, `wedge_check: false`, that the night's camera check honours. The check would otherwise expose the camera while `pier-cam` does, and `zwo-camera` refuses a second `StartExposure` (E2) |
 | D8 | Retention | Frames for 7 nights, videos for 90; both configurable |
 | D9 | The video encoder | *Open: the [spike](#the-encoder) measures `rusty_h264` (H.264) and `rav1e` (AV1) on the pier camera's frames* |

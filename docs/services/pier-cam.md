@@ -3,8 +3,8 @@
 ## Overview
 
 `pier-cam` records the rig's night through a small camera at the base
-of the pier that looks up past the mount at the sky. Through the night
-it takes a frame every `interval`, holding each frame's mean at half of
+of the pier that looks up past the mount at the sky. Through the night,
+while a session has the rig powered, it takes a frame every `interval`, holding each frame's mean at half of
 the camera's full scale by adjusting exposure and gain, and keeps every
 frame as a JPEG. When the night ends it makes the night's frames into a
 time-lapse video. Its web page shows the latest frame, plays the frames
@@ -57,11 +57,13 @@ Port **11134**.
 - **The HTTP server** serves the page, the API, the setup page and
   `/health` ([HTTP API](#http-api), [The page](#the-page)).
 
-`pier-cam` is a first-party control loop that runs all night with device
-traffic of its own, the kind of component
-[rp.md § Component Categories](rp.md#component-categories) places in a
-service of its own. `rp` neither starts nor registers it: no tool of
-`rp`'s catalog reaches it, and it reaches `rp` only for `get_twilight`.
+`pier-cam` is none of `rp`'s components
+([rp.md § Component Categories](rp.md#component-categories)): `rp`
+neither starts nor registers it, and no tool of `rp`'s catalog reaches
+it. It is an ordinary MCP client of `rp`, as an orchestrator is, and
+calls one tool, `get_twilight`. It runs as a service of its own because
+it is a control loop that runs all night with device traffic of its
+own.
 
 ### Alpaca members used
 
@@ -84,7 +86,8 @@ is the camera's full frame at its current binning. The driver's
    shares, so nothing it does costs the imaging a second.
 2. **Robustness.** A bad configuration fails the start, naming the
    field. Everything the loop needs to carry on after a restart is on
-   disk: the night's window, the last exposure and gain, and the frames.
+   disk: the night's window, the last exposure and gain, the measured
+   gain step, the image averages, and the frames.
    A camera that goes away pauses the loop and costs nothing else.
 3. **No actuation on connect.** `pier-cam` never writes `Connected`,
    never switches power, and never writes a cooler property. An
@@ -163,38 +166,48 @@ and gain, used in that order: exposure first, because a longer exposure
 collects more light where gain only amplifies what was collected, and
 gain only once exposure is at its longest.
 
-After each frame, with `r` = target ÷ measured mean:
+**What a gain step is worth.** A step of `gain_step` brightens the
+frame by a factor `f` that differs by vendor, by model and along the
+gain range, so the loop measures it rather than modelling it. Whenever
+gain alone changes between two frames, exposure the same, the ratio of
+their means taken per step becomes `f`, at least 1.05. Until it has
+measured one, the loop takes `f` as 2.
 
-1. **Inside the deadband** (`r` within 10% of 1): nothing changes, so a
-   steady sky gives a steady time-lapse.
-2. **A frame at 90% of full scale or more** says nothing about how far
-   over it is: exposure is cut by 8, or gain stepped down when exposure
-   is already at its shortest.
+After each frame, with `r` = target ÷ measured mean, the first rule
+that applies decides:
+
+1. **A frame at 90% of full scale or more** says nothing about how far
+   over it is, so it is taken as asking for 8× less (`r` = 1/8) and
+   handled by rule 4, whose 4× limit on exposure does not apply to it.
+2. **Inside the deadband**, nothing changes, so a steady sky gives a
+   steady time-lapse. When the change rules 3 and 4 would make is to
+   exposure, the deadband is `r` within 10% of 1. When it is to gain, it
+   is `r` within √`f` of 1 (from 1/√`f` to √`f`): a step then always
+   lands closer to the target than the frame before it, so gain cannot
+   step back and forth across the target on a steady sky.
 3. **Brighter needed** (`r` > 1): while exposure is below
    `exposure_max`, exposure is multiplied by `r`, at most 4× per frame,
-   up to `exposure_max`; at `exposure_max`, gain goes up one
-   `gain_step` for each doubling `r` asks for (⌈log₂ `r`⌉), at most four
-   steps per frame, up to `gain_max`.
+   up to `exposure_max`; at `exposure_max`, gain goes up by the steps
+   nearest to `r` at `f` per step (log `r` ÷ log `f`, rounded), at least
+   one and at most four per frame, up to `gain_max`.
 4. **Darker needed** (`r` < 1): while gain is above `gain_min`, gain
-   goes down one `gain_step` for each halving `r` asks for, at most four
-   steps per frame; at `gain_min`, exposure is multiplied by `r`, at most
-   4× shorter per frame, down to `exposure_min`.
+   goes down by the steps nearest to 1/`r` in the same way, down to
+   `gain_min`; at `gain_min`, exposure is multiplied by `r`, at most 4×
+   shorter per frame, down to `exposure_min`.
 
 At dusk the sky darkens: exposure lengthens to `exposure_max`, then
 gain climbs. At dawn the order reverses: gain comes down first, then
-exposure shortens. Gain moves in whole steps rather than by a model of
-what a gain unit is worth, because that differs by vendor and model
-and the loop measures the result anyway. A sky darker than the longest
-exposure at the highest gain can reach is recorded at those limits, the
-frames darker than the target; the stretch ([Frames](#frames)) still
-renders them.
+exposure shortens, and a frame that saturates on the way does the same.
+A sky darker than the longest exposure at the highest gain can reach is
+recorded at those limits, the frames darker than the target; the
+stretch ([Frames](#frames)) still renders them.
 
 Recording starts from the exposure and gain of the last frame taken, or,
 with none, from `exposure_min` at `gain_min`. A session that powers the
 camera in the middle of the night after a dawn's last frame reaches the
 night sky within about a dozen frames: exposure at 4× per frame, then
-gain at up to four steps. The last frame's exposure and gain are kept
-in `<data_dir>/state.json`.
+gain at up to four steps. The last frame's exposure and gain, and `f`,
+are kept in `<data_dir>/state.json`.
 
 **Cadence.** A frame starts every `interval` from the first frame of the
 night. `exposure_max` is at most `interval`. A frame whose exposure,
@@ -209,20 +222,30 @@ Each raw frame becomes an 8-bit sRGB JPEG of the camera's full frame:
    Bayer offsets read at connect.
 2. **White balance**: gray-world gains for red and blue against green.
 3. **Stretch**: a black point at the frame's 0.5th luminance
-   percentile and a scale that puts the median at 25% of display
-   brightness, then the sRGB curve. The sky through a time-lapse
-   stays black-backed and the frames brighten and darken smoothly.
-4. **Smoothing**: the white-balance gains, the black point and the
-   scale each follow an exponential moving average over the night's
-   frames (`image.smoothing`, default `0.2`), so neither the colour nor
-   the brightness flickers from frame to frame.
-5. **JPEG** at `image.jpeg_quality` (default `90`).
+   percentile, held as a fraction of the frame's median, and a scale
+   that puts the median, above the black point, at 25% of display
+   brightness; then the sRGB curve. Both are relative to the frame's own
+   median, so a change of exposure or gain, which moves every raw value
+   by one factor, moves neither: a frame taken on the way to the target
+   renders like the frames on either side of it, and the sky stays
+   black-backed.
+4. **Smoothing**: the white-balance gains and the black point's fraction
+   of the median each follow an exponential moving average over the
+   night's frames (`image.smoothing`, default `0.2`), so neither the
+   colour nor the sky's background flickers from frame to frame. The
+   averages are kept in `<data_dir>/state.json`, so a restart in the
+   middle of the night carries them on.
+5. **JPEG** at `image.jpeg_quality` (default `90`), and a preview 640
+   pixels wide at the same quality for the page's flip-book.
 
-The frame is written to `<data_dir>/<night>/frames/<HHMMSS>.jpg`
-(UTC, the exposure's start) with the workspace atomic-write pattern,
-and `latest.jpg` follows it. A line of `frames.jsonl` beside it
-records the frame's start time, exposure, gain, measured mean and file
-name. The raw frame is not kept.
+The frame is written to
+`<data_dir>/<night>/frames/<YYYYMMDD>T<HHMMSS>Z.jpg` (UTC, the
+exposure's start), so the names sort in time order across midnight UTC,
+and its preview under the same name to `frames/preview/`, each with the
+workspace atomic-write pattern; `<data_dir>/latest.jpg` follows it. A
+line of `frames.jsonl` beside them records the frame's start time,
+exposure, gain, measured mean and file name. The raw frame is not
+kept.
 
 A sensor whose width or height is odd has its last column or row
 dropped, since the video's 4:2:0 chroma needs even dimensions.
@@ -244,9 +267,13 @@ target with nothing to install
 
 - The video is written to a temporary file and renamed into place, so a
   partial video is never served.
-- A night with fewer than two frames has no video.
-- A start that finds a past night with frames and no video makes it,
-  oldest first: a service down at dawn loses no video.
+- A night with fewer than two frames has no video, and one whose encode
+  fails is logged at `warn!`. Either is marked done in its directory
+  (`video.json`, with the reason), so no start takes it up again, and
+  retention ages it out like any other night.
+- A start that finds a past night with frames, no video and no such
+  mark makes its video, oldest first: a service down at dawn loses no
+  video.
 - Encoding runs beside the next night's clock; a dusk that comes while
   it runs starts the next night's recording all the same.
 
@@ -255,7 +282,8 @@ target with nothing to install
 After each video and at start, `pier-cam` removes the frames of nights
 older than `retention.frame_nights` (default `7`) and whole night
 directories older than `retention.video_nights` (default `90`). A night
-whose video does not exist yet keeps its frames whatever their age.
+whose video is still to be made, with no video and no mark that it
+will have none, keeps its frames whatever their age.
 
 While the volume holding `data_dir` has less than `min_free_disk`
 (default `2 GB`) free, frames are not written: the loop goes on
@@ -276,6 +304,7 @@ service ([ADR-002](../decisions/002-tls-for-inter-service-communication.md),
 | `GET /api/nights` | Every night kept, newest first: `{night, frames, video: bool, video_bytes}` |
 | `GET /api/nights/{night}/frames` | The night's frames in order: `{file, time, exposure_s, gain, mean}` |
 | `GET /api/nights/{night}/frames/{file}` | One frame |
+| `GET /api/nights/{night}/previews/{file}` | One frame's preview, 640 pixels wide |
 | `GET /api/nights/{night}/video` | The night's MP4, with `Range` requests answered so a player can seek; `404` before it is made |
 | `GET /setup`, `POST /setup` | The setup page ([Configuration](#configuration)) |
 | `GET /health` | `200` while the server runs |
@@ -292,8 +321,9 @@ Maud, HTMX; no npm, no client framework):
   gain and mean, and the state.
 - **Tonight**: the night's frames played in order as a flip-book at
   `video.fps`, with play, pause and a position slider, from
-  `GET /api/nights/{night}/frames`. A few lines of plain JavaScript
-  swap the images; nothing is built for the browser.
+  `GET /api/nights/{night}/frames` and the frames' previews, so a night
+  of frames plays over a slow link to the site. A few lines of plain
+  JavaScript swap the images; nothing is built for the browser.
 - **Nights**: each kept night with a video, played in a `<video>`
   element from `GET /api/nights/{night}/video`, and a link to download
   it.
@@ -355,7 +385,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | `camera.auth` | object or null | null | HTTP Basic credential presented to the camera service; sent only over verified HTTPS |
 | `night.dusk_offset`, `night.dawn_offset` | signed duration | `"0s"` | As `session-runner`'s: each within ±6 h. A rig whose `session-runner` moves its dusk and dawn sets the same here |
 | `capture.interval` | duration | `"60s"` | One frame every interval; at least `1s`. At 60 s the night sky reaches the target where 30 s does not ([plan § The exposure ceiling](../plans/pier-cam.md#the-exposure-ceiling)) |
-| `capture.target_mean` | number | `0.5` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and below 0.9 |
+| `capture.target_mean` | number | `0.5` | The mean raw pixel, as a fraction of `MaxADU`, the loop holds; above 0 and at most 0.8, so a frame inside the deadband never reaches the 90% saturation rule |
 | `capture.exposure_min`, `capture.exposure_max` | duration | `"1ms"`, `"60s"` | The exposure's range, inside the camera's own; `exposure_max` at most `interval` |
 | `capture.gain_min`, `capture.gain_max` | int or null | null | The gain's range; null is the camera's `GainMin` / `GainMax`. A range outside the camera's is narrowed to it with a `warn!` |
 | `capture.gain_step` | int | `30` | How far gain moves per frame; at least 1 |
@@ -421,8 +451,10 @@ modelled sky.
 ### Unit tests
 
 The exposure controller against a modelled sky (dusk, night, dawn, a
-saturated frame, limits reached); debayering for each Bayer offset;
-the stretch and its smoothing; the night window from a twilight answer
+saturated frame, limits reached, and a steady sky between two gain
+steps, on which gain holds still); the gain step measured from two
+frames; debayering for each Bayer offset; the stretch, unchanged by an
+exposure or gain change, and its smoothing; the night window from a twilight answer
 and offsets; `night.json` and `state.json` across a restart; retention
 selection; the config's load-time checks; the route's night and file
 name checks.
