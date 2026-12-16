@@ -23,6 +23,8 @@ use rp_guiding::{Dark, SensorType};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
+use crate::config::MaxDefectFraction;
+
 /// The library's directory in the state directory.
 const DIR: &str = "darks";
 
@@ -34,10 +36,6 @@ const MAGIC: &[u8; 8] = b"RPDARK01";
 
 /// The fewest darks a master is the mean of.
 pub const MIN_FRAMES: u32 = 3;
-
-/// The largest share of the measured frame's pixels a master's defects
-/// may hold.
-pub const MAX_DEFECT_FRACTION: f64 = 0.01;
 
 /// The largest body `PUT /api/v1/darks/{exposure}` reads.
 pub const MAX_BODY_BYTES: usize = 128 * 1024 * 1024;
@@ -205,13 +203,18 @@ pub struct InUse {
 /// Why a master was not stored.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum StoreError {
-    /// Its defects hold more than [`MAX_DEFECT_FRACTION`] of the measured
-    /// frame's pixels.
+    /// Its defects hold more of the measured frame's pixels than
+    /// `darks.max_defect_fraction` allows.
     #[error(
         "the master's defect map holds {defects} pixels, {percent:.2} % of the frame's, more than \
-         the 1 % a master may hold: frames that were not dark, or a camera too warm to guide on"
+         darks.max_defect_fraction ({limit}) allows: frames that were not dark, or a camera too \
+         warm for the limit"
     )]
-    TooManyDefects { defects: usize, percent: f64 },
+    TooManyDefects {
+        defects: usize,
+        percent: f64,
+        limit: f64,
+    },
     /// Its file could not be written.
     #[error("{0}")]
     Write(String),
@@ -407,11 +410,15 @@ impl DarkLibrary {
     ///
     /// # Errors
     ///
-    /// [`StoreError::TooManyDefects`] for a map of more than
-    /// [`MAX_DEFECT_FRACTION`] of the frame's pixels, and
-    /// [`StoreError::Write`] when the file cannot be written. The library
-    /// then keeps what it held.
-    pub fn store(&self, record: Record, pixels: Array2<i32>) -> Result<Listed, StoreError> {
+    /// [`StoreError::TooManyDefects`] for a map of more than `limit` of
+    /// the frame's pixels, and [`StoreError::Write`] when the file cannot
+    /// be written. The library then keeps what it held.
+    pub fn store(
+        &self,
+        record: Record,
+        pixels: Array2<i32>,
+        limit: MaxDefectFraction,
+    ) -> Result<Listed, StoreError> {
         let dark = Dark::new(pixels, record.camera.sensor_type.sensor(), record.noise_adu);
         let fraction = dark.defect_fraction();
         let defects = dark.defects().len();
@@ -421,10 +428,11 @@ impl DarkLibrary {
             fraction,
             "master dark mapped"
         );
-        if fraction > MAX_DEFECT_FRACTION {
+        if fraction > limit.get() {
             return Err(StoreError::TooManyDefects {
                 defects,
                 percent: fraction * 100.0,
+                limit: limit.get(),
             });
         }
         let _writing = self.writing.lock();
@@ -723,6 +731,15 @@ mod tests {
         Record::from_body(body()).unwrap()
     }
 
+    /// The default `darks.max_defect_fraction`.
+    fn limit() -> MaxDefectFraction {
+        crate::config::DarksConfig::default().max_defect_fraction
+    }
+
+    fn limit_of(fraction: f64) -> MaxDefectFraction {
+        MaxDefectFraction::try_from(fraction).unwrap()
+    }
+
     /// A 32 × 24 master, the camera's at binning 2, at 500 ADU with a
     /// hot pixel at x 10, y 5.
     fn pixels() -> Array2<i32> {
@@ -828,7 +845,7 @@ mod tests {
     fn a_stored_master_is_listed_with_its_defects_and_detailed_with_each() {
         let dir = tempfile::tempdir().unwrap();
         let library = DarkLibrary::open(dir.path());
-        let listed = library.store(record(), pixels()).unwrap();
+        let listed = library.store(record(), pixels(), limit()).unwrap();
         assert_eq!(listed.defects, 1);
         assert_eq!(library.list(), [listed]);
         let detail = library.detail(Duration::from_secs(2)).unwrap();
@@ -840,10 +857,10 @@ mod tests {
     fn a_new_master_of_an_exposure_replaces_the_old_one() {
         let dir = tempfile::tempdir().unwrap();
         let library = DarkLibrary::open(dir.path());
-        library.store(record(), pixels()).unwrap();
+        library.store(record(), pixels(), limit()).unwrap();
         let mut newer = record();
         newer.made_at = humantime::parse_rfc3339("2026-12-03T00:00:00Z").unwrap();
-        library.store(newer.clone(), pixels()).unwrap();
+        library.store(newer.clone(), pixels(), limit()).unwrap();
         let listed = library.list();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].record, newer.body());
@@ -853,7 +870,7 @@ mod tests {
     fn the_library_reads_back_its_masters_with_their_pixels() {
         let dir = tempfile::tempdir().unwrap();
         DarkLibrary::open(dir.path())
-            .store(record(), pixels())
+            .store(record(), pixels(), limit())
             .unwrap();
         let library = DarkLibrary::open(dir.path());
         assert_eq!(library.list().len(), 1);
@@ -874,7 +891,7 @@ mod tests {
     fn a_master_that_does_not_match_the_camera_serves_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let library = DarkLibrary::open(dir.path());
-        library.store(record(), pixels()).unwrap();
+        library.store(record(), pixels(), limit()).unwrap();
         let mut camera = now(&record());
         camera.gain = Some(31);
         assert!(library.serving(&camera).is_none());
@@ -883,30 +900,81 @@ mod tests {
         assert!(library.serving(&camera).is_none());
     }
 
-    #[test]
-    fn a_master_with_too_many_defects_is_refused_and_the_library_keeps_what_it_held() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = DarkLibrary::open(dir.path());
-        library.store(record(), pixels()).unwrap();
+    /// `pixels()` with every 40th pixel 1000 ADU up: 21 defects of 768
+    /// pixels, 2.7 % of the frame.
+    fn warm() -> Array2<i32> {
         let mut warm = pixels();
         for value in warm.iter_mut().step_by(40) {
             *value += 1_000;
         }
+        warm
+    }
+
+    #[test]
+    fn a_master_with_more_defects_than_the_limit_is_refused_and_the_library_keeps_what_it_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = DarkLibrary::open(dir.path());
+        library.store(record(), pixels(), limit()).unwrap();
         let mut other = record();
         other.made_at = humantime::parse_rfc3339("2026-12-03T00:00:00Z").unwrap();
-        let error = library.store(other, warm).unwrap_err();
-        assert!(
-            matches!(error, StoreError::TooManyDefects { .. }),
-            "{error:?}"
-        );
+        let error = library.store(other, warm(), limit_of(0.01)).unwrap_err();
+        let StoreError::TooManyDefects {
+            defects,
+            percent,
+            limit,
+        } = error
+        else {
+            panic!("{error:?}");
+        };
+        assert_eq!(defects, 21);
+        assert!((percent - 2.734_375).abs() < 1e-9, "{percent}");
+        assert!((limit - 0.01).abs() < f64::EPSILON, "{limit}");
         assert_eq!(library.list()[0].record, record().body());
+    }
+
+    #[test]
+    fn the_refusal_names_the_setting_and_its_value() {
+        let error = DarkLibrary::open(tempfile::tempdir().unwrap().path())
+            .store(record(), warm(), limit_of(0.01))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the master's defect map holds 21 pixels, 2.73 % of the frame's, more than \
+             darks.max_defect_fraction (0.01) allows: frames that were not dark, or a camera too \
+             warm for the limit"
+        );
+    }
+
+    #[test]
+    fn the_default_limit_stores_a_master_of_2_7_percent() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = DarkLibrary::open(dir.path())
+            .store(record(), warm(), limit())
+            .unwrap();
+        assert_eq!(listed.defects, 21);
+    }
+
+    #[test]
+    fn a_map_that_holds_the_limit_exactly_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = DarkLibrary::open(dir.path());
+        let exactly = limit_of(1.0 / 768.0);
+        assert_eq!(
+            library.store(record(), pixels(), exactly).unwrap().defects,
+            1
+        );
+        let below = limit_of(0.999 / 768.0);
+        assert!(matches!(
+            library.store(record(), pixels(), below),
+            Err(StoreError::TooManyDefects { defects: 1, .. })
+        ));
     }
 
     #[test]
     fn clearing_removes_every_master_and_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let library = DarkLibrary::open(dir.path());
-        library.store(record(), pixels()).unwrap();
+        library.store(record(), pixels(), limit()).unwrap();
         library.clear().unwrap();
         assert_eq!(library.list(), Vec::<Listed>::new());
         assert_eq!(DarkLibrary::open(dir.path()).list(), Vec::<Listed>::new());
@@ -932,7 +1000,7 @@ mod tests {
     fn a_file_cut_short_is_set_aside() {
         let dir = tempfile::tempdir().unwrap();
         DarkLibrary::open(dir.path())
-            .store(record(), pixels())
+            .store(record(), pixels(), limit())
             .unwrap();
         let file = dir.path().join(DIR).join("2s.dark");
         let bytes = std::fs::read(&file).unwrap();
@@ -955,7 +1023,7 @@ mod tests {
     fn a_master_whose_file_is_gone_serves_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let library = DarkLibrary::open(dir.path());
-        library.store(record(), pixels()).unwrap();
+        library.store(record(), pixels(), limit()).unwrap();
         std::fs::remove_file(dir.path().join(DIR).join("2s.dark")).unwrap();
         assert!(library.serving(&now(&record())).is_none());
     }

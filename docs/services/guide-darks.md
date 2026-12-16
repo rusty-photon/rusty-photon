@@ -311,7 +311,7 @@ Result:
     { "exposure": "2s", "frames": 5, "noise_adu": 3.3, "defects": 212,
       "documents": ["…"] }
   ],
-  "failed": [ { "exposure": "6s", "error": "the guider refused the master: the master's defect map holds 46904 pixels, 2.23 % of the frame's, more than the 1 % a master may hold: …" } ],
+  "failed": [ { "exposure": "6s", "error": "the guider refused the master: the master's defect map holds 120412 pixels, 5.73 % of the frame's, more than darks.max_defect_fraction (0.05) allows: …" } ],
   "cover": "reopened",
   "warnings": []
 }

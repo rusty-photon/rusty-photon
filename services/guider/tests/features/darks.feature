@@ -14,8 +14,9 @@ Feature: The dark library
   frames, a `noise_adu` that is not a positive number, or pixels whose
   dimensions are not the camera's at the binning. It is refused with
   `dark_rejected` when it was taken with another camera than the guider's,
-  and when its map holds more than 1 % of the frame's pixels. The library
-  then keeps what it held. `GET /api/v1/darks` lists the masters, with
+  and when its map holds more than `darks.max_defect_fraction` of the
+  frame's pixels, 5 % unless configured. The library then keeps what it
+  held. `GET /api/v1/darks` lists the masters, with
   what a master must be taken at to serve the guider's frames and the
   master in use; `GET /api/v1/darks/{exposure}` answers one master with
   its defects, each `[x, y]`, or `no_dark`; `POST /api/v1/darks/clear`
@@ -180,9 +181,26 @@ Feature: The dark library
     Then the request answers 422 with the error "dark_rejected"
     And the dark library lists the master dark of "200ms" alone
 
-  Scenario: A master whose map holds more than 1 % of the frame's pixels is refused
+  Scenario: A master whose map holds 2 % of the frame's pixels is stored under the default limit
     Given the guider is started and has read its camera
     And a master dark of 200 ms made from 5 frames of the covered camera, every 50th pixel of it 1000 ADU up
     When a client sends the guider the master dark
+    Then the request answers 200 with the state "idle" and the master dark as stored
+    And the dark library lists the master dark of "200ms" alone
+
+  Scenario: A master whose map holds more than 5 % of the frame's pixels is refused
+    Given the guider is started and has read its camera
+    And a master dark of 200 ms made from 5 frames of the covered camera, every 12th pixel of it 1000 ADU up
+    When a client sends the guider the master dark
     Then the request answers 422 with the error "dark_rejected"
+    And the refusal's message names "darks.max_defect_fraction (0.05)"
+    And the dark library lists no master dark
+
+  Scenario: A configured darks.max_defect_fraction refuses a master whose map holds more
+    Given the guider configuration's "/darks/max_defect_fraction" is the JSON 0.01
+    And the guider is started and has read its camera
+    And a master dark of 200 ms made from 5 frames of the covered camera, every 50th pixel of it 1000 ADU up
+    When a client sends the guider the master dark
+    Then the request answers 422 with the error "dark_rejected"
+    And the refusal's message names "darks.max_defect_fraction (0.01)"
     And the dark library lists no master dark
