@@ -2122,7 +2122,7 @@ guiding train beside its imaging train
 
 **A target-less wait parks; an acquisition unparks.** A pass that the
 planner answers with no target, for any reason but `end_of_session`
-(`wait_for_twilight`, `all_below_min_altitude`,
+(`wait_for_twilight`, `all_below_min_altitude`, `moon_avoidance`,
 `no_targets_configured`), sets `session.imaging` false, and, unless the document
 has already parked the mount: stops guiding when it is on, as before an
 acquisition's slew, nulls `session.target_name` and parks. It then waits
@@ -2404,7 +2404,10 @@ The full document lives in `workflows/deep_sky.json`; the shape:
       "body": [
         { "tool": "get_next_target",
           "args": { "train_id": { "$expr": "params.train_id" },
-                    "current_target": { "$expr": "session.target_name" } } },
+                    "current_target": { "$expr": "session.target_name" },
+                    "fallback_exposure": {
+                      "filter": { "$expr": "params.filter" },
+                      "duration": { "$expr": "params.exposure_duration" } } } },
         /* end_of_session → done; target == null → session.imaging =
            false, session.awaiting_target = true and
            session.failed_acquisitions = 0, then, unless
@@ -2499,7 +2502,13 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
 - **The planner supplies the exposure plan; parameters are the
   fallback.** `get_next_target` returns a nested `exposure` object
   (`exposure.filter` / `exposure.duration_secs`) from the recommended
-  target's first *incomplete* plan entry. Every dispatch pass derives
+  target's next plan entry: its first *incomplete* one, or, under
+  `rp`'s Moon avoidance, the incomplete one the Moon allows whose
+  filter's rule is the strictest (rp.md § Moon Avoidance). Every
+  call passes the `filter` and `exposure_duration` parameters as
+  `fallback_exposure`, the exposure the run takes for a target with
+  no plan, so `rp` judges such a target by that filter's Moon rule.
+  Every dispatch pass derives
   its own filter and duration from
   that object — converting `exposure.duration_secs` to a humantime
   string with the `humantime()` builtin — and falls back to the

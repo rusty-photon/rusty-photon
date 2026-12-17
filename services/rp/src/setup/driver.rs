@@ -69,8 +69,13 @@ impl ConfigurableDriver for RpConfigDriver {
     /// credential to: the setup page names it as edited in the
     /// configuration file, as it does `server.tls`, so a page anyone who
     /// reaches rp can save cannot choose whom rp's stored passwords go to.
+    ///
+    /// `target_store.default_scheduling.avoid_moon` too: unset means
+    /// `true`, which a checkbox cannot show, and a box drawn unchecked
+    /// would save `false` and opt every target out of Moon avoidance
+    /// (rp.md § Moon Avoidance → A target that opts out).
     fn file_only_pointers() -> &'static [&'static str] {
-        &["/ca_cert"]
+        &["/ca_cert", "/target_store/default_scheduling/avoid_moon"]
     }
 
     /// rp has no in-process reload: persisted changes take effect on the

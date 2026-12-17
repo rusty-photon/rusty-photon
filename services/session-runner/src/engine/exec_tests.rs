@@ -4226,6 +4226,28 @@ async fn test_golden_deep_sky_names_the_target_it_is_imaging_to_the_planner() {
 }
 
 #[tokio::test]
+async fn test_golden_deep_sky_names_its_own_exposure_to_the_planner_as_the_fallback() {
+    // rp judges a target with no goals by the exposure the run takes for
+    // it, its `filter` and `exposure_duration` parameters (rp.md § Moon
+    // Avoidance → Which rule a goal takes), so every call names them.
+    let (tools, outcome, _) = run_plan_turn(
+        PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),
+        json!({ "filter": "Ha", "exposure_duration": "600s" }),
+    )
+    .await;
+
+    assert_eq!(outcome, RunOutcome::Completed);
+    let fallbacks: Vec<Value> = calls_to(&tools, "get_next_target")
+        .iter()
+        .map(|args| args["fallback_exposure"].clone())
+        .collect();
+    assert_eq!(fallbacks.len(), 3, "{fallbacks:?}");
+    for fallback in fallbacks {
+        assert_eq!(fallback, json!({ "filter": "Ha", "duration": "600s" }));
+    }
+}
+
+#[tokio::test]
 async fn test_golden_deep_sky_refocuses_after_a_filter_change_that_keeps_the_target() {
     let (tools, outcome, _) = run_plan_turn(
         PlanTurnScript::red_then_blue(vec![Ok(main_walk()), Ok(second_main_walk())]),

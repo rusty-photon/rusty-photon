@@ -663,10 +663,7 @@ impl RpConfigBuilder {
             // themselves are seeded post-boot via the `add_target` MCP tool
             // — rp's config has no `targets` key, and its load refuses one.
             "planner": {
-                "min_altitude_degrees": 20,
-                "dawn_buffer_minutes": 30,
-                "prefer_transiting": true,
-                "minimize_filter_changes": true
+                "min_altitude_degrees": 20
             },
             "safety": safety,
             // rp binds port 0 and announces what it got. A client that has

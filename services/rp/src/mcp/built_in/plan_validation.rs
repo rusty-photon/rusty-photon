@@ -168,22 +168,6 @@ pub fn validate_scheduling(wire: &SchedulingWire, path_prefix: &str) -> Vec<Fiel
             errors.push(err(at("min_altitude_degrees"), "must be in [-90, 90]"));
         }
     }
-    if let Some(v) = wire.min_moon_separation_degrees {
-        if !(0.0..=180.0).contains(&v) {
-            errors.push(err(
-                at("min_moon_separation_degrees"),
-                "must be in [0, 180]",
-            ));
-        }
-    }
-    if let Some(v) = wire.max_moon_illumination_fraction {
-        if !(0.0..=1.0).contains(&v) {
-            errors.push(err(
-                at("max_moon_illumination_fraction"),
-                "must be in [0, 1]",
-            ));
-        }
-    }
     if let Some(v) = wire.meridian_window_hours {
         if !(0.0..=12.0).contains(&v) {
             errors.push(err(at("meridian_window_hours"), "must be in [0, 12]"));
@@ -580,9 +564,8 @@ mod tests {
     fn scheduling_overrides_are_range_checked_per_field() {
         let bad = SchedulingWire {
             min_altitude_degrees: Some(120.0),
-            min_moon_separation_degrees: Some(-5.0),
-            max_moon_illumination_fraction: Some(1.5),
-            meridian_window_hours: Some(2.0),
+            avoid_moon: Some(false),
+            meridian_window_hours: Some(20.0),
         };
         let errors = validate_scheduling(&bad, "scheduling");
         let paths = paths(&errors);
@@ -591,16 +574,12 @@ mod tests {
             "{paths:?}"
         );
         assert!(
-            paths.contains(&"scheduling.min_moon_separation_degrees"),
+            paths.contains(&"scheduling.meridian_window_hours"),
             "{paths:?}"
         );
         assert!(
-            paths.contains(&"scheduling.max_moon_illumination_fraction"),
-            "{paths:?}"
-        );
-        assert!(
-            !paths.contains(&"scheduling.meridian_window_hours"),
-            "the in-range field must not be blamed: {paths:?}"
+            !paths.contains(&"scheduling.avoid_moon"),
+            "a boolean has no range to blame: {paths:?}"
         );
     }
 

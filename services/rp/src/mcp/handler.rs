@@ -50,6 +50,10 @@ pub struct McpHandler {
     /// `Config.planner.max_sun_altitude_degrees`, falling back to
     /// astronomical twilight's −18° when omitted.
     pub max_sun_altitude_degrees: f64,
+    /// The planner's per-filter Moon rules, `planner.moon_avoidance`
+    /// (rp.md § Moon Avoidance). `None` ⇒ no goal is held back for the
+    /// Moon.
+    pub moon_avoidance: Option<crate::config::MoonAvoidanceConfig>,
     /// Optional plate-solver HTTP client. `None` ⇒ `plate_solve`
     /// MCP tool returns "plate solver not configured". Wired by
     /// `with_plate_solver` from the `plate_solver` block in rp
@@ -172,6 +176,7 @@ impl McpHandler {
             site,
             default_min_altitude_degrees: 20.0,
             max_sun_altitude_degrees: crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
+            moon_avoidance: None,
             plate_solver: None,
             plate_solver_default_search_radius_deg: None,
             guider: None,
@@ -283,6 +288,19 @@ impl McpHandler {
     #[must_use]
     pub const fn with_planner_max_sun_altitude(mut self, max_sun_altitude_degrees: f64) -> Self {
         self.max_sun_altitude_degrees = max_sun_altitude_degrees;
+        self
+    }
+
+    /// Set the planner's per-filter Moon rules (rp.md § Moon
+    /// Avoidance). The production build path calls this with
+    /// `planner.moon_avoidance`; left unset, no goal is held back for the
+    /// Moon.
+    #[must_use]
+    pub fn with_moon_avoidance(
+        mut self,
+        moon_avoidance: Option<crate::config::MoonAvoidanceConfig>,
+    ) -> Self {
+        self.moon_avoidance = moon_avoidance;
         self
     }
 

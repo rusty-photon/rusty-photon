@@ -70,16 +70,25 @@ impl PlanProgress {
     /// same entry rather than retiring it.
     #[must_use]
     pub fn next_incomplete_entry<'a>(&self, target: &'a PlannerTarget) -> Option<&'a ExposureSpec> {
+        self.incomplete_entries(target).into_iter().next()
+    }
+
+    /// Every `exposures[]` entry whose goal the good frames on disk have
+    /// not met, in plan order — the goals Moon avoidance chooses among
+    /// (rp.md § Moon Avoidance → What the planner does with it).
+    #[must_use]
+    pub fn incomplete_entries<'a>(&self, target: &'a PlannerTarget) -> Vec<&'a ExposureSpec> {
         target
             .exposures
             .iter()
             .enumerate()
-            .find(|(index, entry)| {
+            .filter(|(index, entry)| {
                 entry
                     .count
                     .is_none_or(|goal| self.counts_at(target, *index).good < goal)
             })
             .map(|(_, entry)| entry)
+            .collect()
     }
 
     /// Whether every entry of the target's plan has met its `count`.
@@ -122,6 +131,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.0, 0.0).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures,
         }
     }

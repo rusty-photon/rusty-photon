@@ -154,12 +154,7 @@ impl ServerBuilder {
         // Target store (rp.md § Target Store): the sole source of planner
         // targets — the config holds none, and a `targets` key fails at load.
         let (target_store, target_store_config) = open_target_store(&config).await?;
-        let default_min_alt = planner_degrees(&config, "min_altitude_degrees", 20.0)?;
-        let max_sun_alt = planner_degrees(
-            &config,
-            "max_sun_altitude_degrees",
-            crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
-        )?;
+        let planner = PlannerKnobs::from_config(&config);
         let (plate_solver_client, plate_solver_default_radius) = build_plate_solver(&config)?;
         warn_about_uncounted_progress(&config, target_store.as_ref(), naming_templates.as_deref())
             .await;
@@ -204,8 +199,9 @@ impl ServerBuilder {
         .with_providers(&providers)
         .with_class_table(classes)
         .with_safety_status(safety_status.clone())
-        .with_planner_default_min_altitude(default_min_alt)
-        .with_planner_max_sun_altitude(max_sun_alt)
+        .with_planner_default_min_altitude(planner.default_min_altitude_degrees)
+        .with_planner_max_sun_altitude(planner.max_sun_altitude_degrees)
+        .with_moon_avoidance(planner.moon_avoidance)
         .with_plate_solver(plate_solver_client, plate_solver_default_radius)
         .with_guider(guider_client.clone(), guider_defaults)
         .with_trains(trains)
@@ -619,21 +615,31 @@ async fn open_target_store(
     Ok((target_store, target_store_config))
 }
 
-/// A `planner` knob in degrees, `default` when absent or null: the
-/// planner-wide floor `min_altitude_degrees` (per-target overrides
-/// apply) and the Sun limit `max_sun_altitude_degrees` (rp.md
-/// § Decision Logic). Checked at startup so a config typo (`200`, or
-/// a quoted `"-12"`) fails loud rather than silently changing planner
-/// behaviour.
-fn planner_degrees(config: &Config, knob: &str, default: f64) -> Result<f64> {
-    match config.planner.get(knob) {
-        None | Some(serde_json::Value::Null) => Ok(default),
-        Some(value) => match value.as_f64() {
-            Some(v) if (-90.0..=90.0).contains(&v) => Ok(v),
-            _ => Err(crate::error::RpError::Config(format!(
-                "planner.{knob} must be a number of degrees in [-90, 90]; got {value}"
-            ))),
-        },
+/// The planner's settings with their defaults applied: the planner-wide
+/// floor `min_altitude_degrees` (20°; per-target overrides apply), the
+/// Sun limit `max_sun_altitude_degrees` (−18°) and the per-filter Moon
+/// rules (none) (rp.md § Decision Logic, § Moon Avoidance). The config
+/// load has already checked every value (`config::planner`).
+#[derive(Debug, Clone, PartialEq)]
+struct PlannerKnobs {
+    default_min_altitude_degrees: f64,
+    max_sun_altitude_degrees: f64,
+    moon_avoidance: Option<crate::config::MoonAvoidanceConfig>,
+}
+
+impl PlannerKnobs {
+    fn from_config(config: &Config) -> Self {
+        let planner = config.planner.clone().unwrap_or_default();
+        Self {
+            default_min_altitude_degrees: planner
+                .min_altitude_degrees
+                .map_or(20.0, crate::config::planner::MinAltitudeDegrees::value),
+            max_sun_altitude_degrees: planner.max_sun_altitude_degrees.map_or(
+                crate::planner::decision::DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                crate::config::planner::MaxSunAltitudeDegrees::value,
+            ),
+            moon_avoidance: planner.moon_avoidance,
+        }
     }
 }
 
@@ -1214,51 +1220,25 @@ mod tests {
     }
 
     #[test]
-    fn a_planner_knob_absent_or_null_reads_its_default() {
-        let config = config_with_planner(serde_json::json!({ "max_sun_altitude_degrees": null }));
-        assert_eq!(
-            planner_degrees(&config, "max_sun_altitude_degrees", -18.0).unwrap(),
-            -18.0
-        );
-        assert_eq!(
-            planner_degrees(&config, "min_altitude_degrees", 20.0).unwrap(),
-            20.0
-        );
+    fn absent_planner_knobs_read_their_defaults() {
+        for planner in [serde_json::Value::Null, serde_json::json!({})] {
+            let knobs = PlannerKnobs::from_config(&config_with_planner(planner));
+            assert_eq!(knobs.default_min_altitude_degrees, 20.0);
+            assert_eq!(knobs.max_sun_altitude_degrees, -18.0);
+            assert_eq!(knobs.moon_avoidance, None);
+        }
     }
 
     #[test]
-    fn a_planner_knob_reads_its_value_up_to_the_range_edges() {
-        let config = config_with_planner(serde_json::json!({
+    fn set_planner_knobs_read_their_values() {
+        let knobs = PlannerKnobs::from_config(&config_with_planner(serde_json::json!({
             "max_sun_altitude_degrees": 90,
-            "min_altitude_degrees": -90.0
-        }));
-        assert_eq!(
-            planner_degrees(&config, "max_sun_altitude_degrees", -18.0).unwrap(),
-            90.0
-        );
-        assert_eq!(
-            planner_degrees(&config, "min_altitude_degrees", 20.0).unwrap(),
-            -90.0
-        );
-    }
-
-    #[test]
-    fn a_planner_knob_out_of_range_fails_naming_the_knob() {
-        let config = config_with_planner(serde_json::json!({ "max_sun_altitude_degrees": 90.5 }));
-        let err = planner_degrees(&config, "max_sun_altitude_degrees", -18.0).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "config error: planner.max_sun_altitude_degrees must be a number of degrees in [-90, 90]; got 90.5"
-        );
-    }
-
-    #[test]
-    fn a_planner_knob_that_is_not_a_number_fails_naming_the_knob() {
-        let config = config_with_planner(serde_json::json!({ "min_altitude_degrees": "-12" }));
-        let err = planner_degrees(&config, "min_altitude_degrees", 20.0).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "config error: planner.min_altitude_degrees must be a number of degrees in [-90, 90]; got \"-12\""
-        );
+            "min_altitude_degrees": -90.0,
+            "moon_avoidance": {"default": {"distance_degrees": 120, "width_days": 14}}
+        })));
+        assert_eq!(knobs.max_sun_altitude_degrees, 90.0);
+        assert_eq!(knobs.default_min_altitude_degrees, -90.0);
+        let moon = knobs.moon_avoidance.unwrap();
+        assert_eq!(moon.default.unwrap().distance_degrees.value(), 120.0);
     }
 }

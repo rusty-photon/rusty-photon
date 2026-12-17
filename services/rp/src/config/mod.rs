@@ -26,6 +26,7 @@ pub mod mount;
 pub mod naming_template;
 pub mod observing_conditions;
 pub mod optical_train;
+pub mod planner;
 pub mod plate_solver;
 pub mod rotator;
 pub mod safety;
@@ -49,6 +50,7 @@ pub use imaging::ImagingConfig;
 pub use mount::{MeridianFlipConfig, MountConfig, MERIDIAN_FLIP_SAFETY_ID};
 pub use observing_conditions::ObservingConditionsConfig;
 pub use optical_train::{FocalLengthMm, OpticalTrainConfig, PositionAngleDegrees, TrainPurpose};
+pub use planner::{MoonAvoidanceConfig, MoonRule, PlannerConfig};
 pub use plate_solver::PlateSolverConfig;
 pub use rotator::RotatorConfig;
 pub use safety::{GateOverrides, SafetyConfig};
@@ -92,12 +94,11 @@ pub struct Config {
     /// (`deny_unknown_fields` + the typed field).
     #[serde(default)]
     pub target_store: TargetStoreConfigWire,
-    /// Planner knobs read opaquely (`min_altitude_degrees`). Absent
-    /// and null are the same state to every reader — `#[serde(default)]`
-    /// loads an absent block as `Value::Null` and `Value::get` on it yields
-    /// `None` — so the unset block is persisted by omitting the key.
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub planner: Value,
+    /// The planner's knobs (rp.md § Decision Logic, § Moon Avoidance).
+    /// Absent and null are the same unset block, persisted by omitting
+    /// the key; the block refuses any key but its own three.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<PlannerConfig>,
     /// Safety-enforcement knobs (rp.md § Safety); the monitors
     /// themselves live under `equipment.safety_monitors`.
     #[serde(default)]
@@ -282,6 +283,8 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
         });
     }
     errors.extend(default_goal_errors(config));
+    errors.extend(retired_moon_limit_errors(config));
+    errors.extend(moon_filter_errors(config));
     for (index, cam) in config.equipment.cameras.iter().enumerate() {
         errors.extend(cam.field_errors(index));
     }
@@ -314,6 +317,74 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
         |name| has_providers || crate::mcp::gate::class_of(name).is_some(),
     ));
     errors
+}
+
+/// `target_store.default_scheduling` keys for a per-target Moon limit,
+/// which rp does not have: the Moon is judged per filter, by
+/// `planner.moon_avoidance`, and a target only opts out of it (rp.md
+/// § Moon Avoidance). Each one that holds a value is refused naming the
+/// migration; `null` reads as unset.
+fn retired_moon_limit_errors(config: &Config) -> Vec<FieldError> {
+    let scheduling = &config.target_store.default_scheduling;
+    [
+        (
+            "min_moon_separation_degrees",
+            scheduling.min_moon_separation_degrees,
+        ),
+        (
+            "max_moon_illumination_fraction",
+            scheduling.max_moon_illumination_fraction,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, value)| value.is_some())
+    .map(|(key, _)| FieldError {
+        path: format!("target_store.default_scheduling.{key}"),
+        msg: "is not a Moon limit rp has: the Moon is judged per filter by \
+              planner.moon_avoidance, and a target opts out with \
+              scheduling.avoid_moon; delete the key"
+            .to_string(),
+    })
+    .collect()
+}
+
+/// `planner.moon_avoidance.filters` keys that name no slot of a configured
+/// filter wheel (rp.md § Moon Avoidance → Configuration). A goal's filter
+/// is a slot name, since `set_filter` resolves nothing else, so a key that
+/// names no slot is a misspelling that would leave the goals it was meant
+/// for on the `default` rule.
+fn moon_filter_errors(config: &Config) -> Vec<FieldError> {
+    let Some(moon) = config
+        .planner
+        .as_ref()
+        .and_then(|p| p.moon_avoidance.as_ref())
+    else {
+        return Vec::new();
+    };
+    let slots: Vec<String> = config
+        .equipment
+        .filter_wheels
+        .iter()
+        .flat_map(FilterWheelConfig::filter_names)
+        .collect();
+    moon.filters
+        .keys()
+        .filter(|key| !slots.contains(key))
+        .map(|key| FieldError {
+            path: format!("planner.moon_avoidance.filters.{key}"),
+            msg: if slots.is_empty() {
+                format!(
+                    "`{key}` names no filter-wheel slot: no equipment.filter_wheels[] lists \
+                     any filters, so an unfiltered goal takes moon_avoidance.default"
+                )
+            } else {
+                format!(
+                    "`{key}` names no filter-wheel slot; the configured slots are {}",
+                    slots.join(", ")
+                )
+            },
+        })
+        .collect()
 }
 
 /// The startup warning to emit when progress derivation is inert, or
@@ -1071,6 +1142,141 @@ mod tests {
 
         let err = load_config(&path).unwrap_err();
         assert!(err.to_string().contains("failed to parse config file"));
+    }
+
+    /// A config with one filter wheel naming `slots` and the Moon rules
+    /// `filters` keys.
+    fn config_with_moon_filters(slots: &[&str], keys: &[&str]) -> Config {
+        let mut config: Config = serde_json::from_value(default_scaffold()).unwrap();
+        if !slots.is_empty() {
+            config.equipment.filter_wheels = vec![serde_json::from_value(serde_json::json!({
+                "id": "main-fw",
+                "alpaca_url": "http://localhost:11123",
+                "filters": slots
+            }))
+            .unwrap()];
+        }
+        let filters: serde_json::Map<String, Value> = keys
+            .iter()
+            .map(|key| {
+                (
+                    (*key).to_string(),
+                    serde_json::json!({"distance_degrees": 60, "width_days": 7}),
+                )
+            })
+            .collect();
+        config.planner = Some(
+            serde_json::from_value(serde_json::json!({
+                "moon_avoidance": {"filters": filters}
+            }))
+            .unwrap(),
+        );
+        config
+    }
+
+    fn config_with_default_scheduling(scheduling: Value) -> Config {
+        serde_json::from_value(serde_json::json!({
+            "session": {"data_directory": "/tmp/rp-test"},
+            "equipment": {},
+            "target_store": {"default_scheduling": scheduling}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_moon_limit_in_default_scheduling_is_refused_naming_the_migration() {
+        let config = config_with_default_scheduling(serde_json::json!({
+            "min_moon_separation_degrees": 30,
+            "max_moon_illumination_fraction": 1.0
+        }));
+        let errors = validate_config(&config);
+        let paths: Vec<&str> = errors.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "target_store.default_scheduling.min_moon_separation_degrees",
+                "target_store.default_scheduling.max_moon_illumination_fraction",
+            ]
+        );
+        assert!(
+            errors[0].msg.contains("planner.moon_avoidance"),
+            "{:?}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn a_null_moon_limit_in_default_scheduling_reads_as_unset() {
+        let config = config_with_default_scheduling(serde_json::json!({
+            "min_moon_separation_degrees": null,
+            "max_moon_illumination_fraction": null
+        }));
+        assert_eq!(validate_config(&config), Vec::new());
+    }
+
+    #[test]
+    fn a_moon_limit_in_default_scheduling_is_never_written_back() {
+        let config = config_with_default_scheduling(serde_json::json!({
+            "min_moon_separation_degrees": null
+        }));
+        let written = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            written["target_store"]["default_scheduling"],
+            serde_json::json!({}),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn moon_filter_keys_that_name_wheel_slots_pass() {
+        let config = config_with_moon_filters(&["L", "Ha", "OIII"], &["Ha", "OIII"]);
+        assert_eq!(validate_config(&config), Vec::new());
+    }
+
+    #[test]
+    fn a_moon_filter_key_naming_no_slot_fails_naming_the_key_and_the_slots() {
+        let config = config_with_moon_filters(&["L", "Ha"], &["HA"]);
+        let errors = validate_config(&config);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].path, "planner.moon_avoidance.filters.HA");
+        assert!(
+            errors[0].msg.contains("the configured slots are L, Ha"),
+            "{:?}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn a_moon_filter_key_on_a_rig_without_named_slots_fails() {
+        let config = config_with_moon_filters(&[], &["Ha"]);
+        let errors = validate_config(&config);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]
+                .msg
+                .contains("no equipment.filter_wheels[] lists any filters"),
+            "{:?}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn an_empty_moon_filter_key_fails() {
+        let config = config_with_moon_filters(&["L"], &[""]);
+        let errors = validate_config(&config);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].path, "planner.moon_avoidance.filters.");
+    }
+
+    #[test]
+    fn a_planner_block_that_is_null_is_unset() {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "session": {"data_directory": "/tmp/rp-test"},
+            "equipment": {},
+            "planner": null
+        }))
+        .unwrap();
+        assert_eq!(config.planner, None);
     }
 
     #[test]

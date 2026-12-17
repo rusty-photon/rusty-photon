@@ -289,21 +289,20 @@ pub fn readout_mode_filename_form(name: &str) -> Option<String> {
 ///
 /// Each `None` field falls back to the rp-config global default. Storage
 /// only: rp's planner gates selection on `min_altitude_degrees` (through
-/// `rp-ephemeris`); the other three are stored and validated, and no
-/// selection reads them.
+/// `rp-ephemeris`) and honours `avoid_moon`; `meridian_window_hours` is
+/// stored and validated, and no selection reads it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SchedulingConstraints {
     /// Minimum altitude, in degrees, the target must be above to be
     /// eligible for imaging.
     #[serde(default)]
     pub min_altitude_degrees: Option<f64>,
-    /// Minimum angular separation from the Moon, in degrees.
-    #[serde(default)]
-    pub min_moon_separation_degrees: Option<f64>,
-    /// Maximum Moon illumination fraction (`0.0`-`1.0`) the target may be
-    /// imaged under.
-    #[serde(default)]
-    pub max_moon_illumination_fraction: Option<f64>,
+    /// Whether rp's planner holds the target's goals to its per-filter
+    /// Moon rules; `Some(false)` opts the target out (rp.md § Moon
+    /// Avoidance → A target that opts out). A row written without it
+    /// reads as unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avoid_moon: Option<bool>,
     /// Maximum `|hour angle|` from the meridian, in hours, the target may
     /// be imaged at. `None` means no meridian window constraint.
     #[serde(default)]
