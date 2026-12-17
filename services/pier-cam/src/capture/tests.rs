@@ -1,0 +1,534 @@
+//! The capture loop against a scripted camera, on paused time.
+
+use std::sync::Mutex;
+
+use serde_json::json;
+use tokio::task::JoinHandle;
+
+use super::*;
+use crate::test_camera::{Call, Exposure, ScriptedCamera};
+use crate::time::test_clock::TokioClock;
+
+const NOW: &str = "2026-12-16T02:00:00Z";
+
+fn utc(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+/// The night that holds [`NOW`].
+fn tonight() -> NightWindow {
+    NightWindow {
+        night: "2026-12-15".parse().unwrap(),
+        dusk: utc("2026-12-15T18:00:00Z"),
+        dawn: utc("2026-12-16T06:00:00Z"),
+    }
+}
+
+fn capture(fields: serde_json::Value) -> CaptureConfig {
+    serde_json::from_value(fields).unwrap()
+}
+
+/// A sink that keeps every frame it is handed.
+#[derive(Debug, Clone, Default)]
+struct Collect(Arc<Mutex<Vec<Frame>>>);
+
+impl FrameSink for Collect {
+    async fn frame(&self, frame: Frame) {
+        self.0.lock().unwrap().push(frame);
+    }
+}
+
+/// The loop and the camera's poll, running.
+struct Rig {
+    camera: Arc<ScriptedCamera>,
+    board: Board,
+    frames: Collect,
+    stop: CancellationToken,
+    dir: tempfile::TempDir,
+    /// When the loop started.
+    t0: Instant,
+    recorder: JoinHandle<()>,
+    poll: JoinHandle<()>,
+}
+
+struct Start {
+    camera: ScriptedCamera,
+    window: NightWindow,
+    capture: CaptureConfig,
+    saved: Saved,
+    dir: tempfile::TempDir,
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Self {
+            camera: ScriptedCamera::new(),
+            window: tonight(),
+            capture: capture(json!({})),
+            saved: Saved::default(),
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+}
+
+fn start(start: Start) -> Rig {
+    let Start {
+        camera,
+        window,
+        capture,
+        saved,
+        dir,
+    } = start;
+    let camera = Arc::new(camera);
+    let board = Board::new();
+    board.update(|status| status.window = Some(window));
+    let (monitor, view) = CameraMonitor::new(Arc::clone(&camera), board.clone());
+    let monitor = Arc::new(monitor);
+    let (_night, night) = watch::channel(Some(window));
+    let frames = Collect::default();
+    let stop = CancellationToken::new();
+    let recorder = Recorder::new(Parts {
+        camera: Arc::clone(&camera),
+        monitor: Arc::clone(&monitor),
+        view,
+        night,
+        board: board.clone(),
+        sink: frames.clone(),
+        clock: TokioClock::at(utc(NOW)),
+        capture,
+        data_dir: dir.path().to_path_buf(),
+        saved,
+    });
+    let poll_stop = stop.clone();
+    let poll = tokio::spawn(async move {
+        monitor.run(Duration::from_secs(5), poll_stop).await;
+    });
+    let recorder = tokio::spawn(recorder.run(stop.clone()));
+    Rig {
+        camera,
+        board,
+        frames,
+        stop,
+        dir,
+        t0: Instant::now(),
+        recorder,
+        poll,
+    }
+}
+
+impl Rig {
+    /// Stop the loop and the poll, and wait for both to end.
+    async fn stop(&mut self) {
+        self.stop.cancel();
+        (&mut self.recorder).await.unwrap();
+        (&mut self.poll).await.unwrap();
+    }
+
+    /// When each exposure started, from the loop's start.
+    fn starts(&self) -> Vec<Duration> {
+        self.camera
+            .starts()
+            .into_iter()
+            .map(|(at, _)| at - self.t0)
+            .collect()
+    }
+
+    /// When each abort was sent, from the loop's start.
+    fn aborts(&self) -> Vec<Duration> {
+        self.camera
+            .sent(|call| call == Call::Abort)
+            .into_iter()
+            .map(|at| at - self.t0)
+            .collect()
+    }
+}
+
+async fn wait(seconds: u64) {
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn frames_start_every_interval_from_the_nights_first_frame() {
+    let mut rig = start(Start::default());
+    wait(185).await;
+    rig.stop().await;
+    assert_eq!(
+        rig.starts(),
+        [0, 60, 120, 180].map(Duration::from_secs),
+        "the first at once, then one every interval"
+    );
+    assert_eq!(rig.board.snapshot().frames_tonight(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overrun_is_followed_at_once_and_never_by_a_burst() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| {
+        script.exposures = [
+            Exposure::ReadyAfter(Duration::from_secs(100)),
+            Exposure::Ready,
+        ]
+        .into();
+    });
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(230).await;
+    rig.stop().await;
+    let starts = rig.starts();
+    assert_eq!(starts.len(), 4, "{starts:?}");
+    assert!(
+        starts[1] >= Duration::from_secs(100) && starts[1] < Duration::from_secs(101),
+        "the next at once after the overrun: {starts:?}"
+    );
+    assert_eq!(
+        starts[2].checked_sub(starts[1]),
+        Some(Duration::from_secs(60)),
+        "{starts:?}"
+    );
+    assert_eq!(
+        starts[3].checked_sub(starts[2]),
+        Some(Duration::from_secs(60)),
+        "{starts:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_never_ready_is_aborted_at_its_exposure_plus_120s() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.exposures = [Exposure::Never, Exposure::Ready].into());
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(125).await;
+    rig.stop().await;
+    let backstop = Duration::from_millis(1) + READOUT_BACKSTOP;
+    assert_eq!(
+        rig.aborts(),
+        [backstop],
+        "aborted at its exposure plus 120 s"
+    );
+    let starts = rig.starts();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(
+        starts[1], backstop,
+        "the next frame follows the overrun at once"
+    );
+    assert_eq!(rig.board.snapshot().frames_tonight(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_whose_camera_state_reads_error_is_aborted_at_once() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.exposures = [Exposure::Error, Exposure::Ready].into());
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(65).await;
+    rig.stop().await;
+    assert_eq!(rig.aborts(), [Duration::ZERO]);
+    assert_eq!(
+        rig.starts(),
+        [0, 60].map(Duration::from_secs),
+        "the next frame at the next interval"
+    );
+    assert_eq!(rig.board.snapshot().frames_tonight(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_whose_start_answers_an_error_is_aborted_and_costs_only_itself() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.exposures = [Exposure::StartFails, Exposure::Ready].into());
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(65).await;
+    rig.stop().await;
+    assert_eq!(rig.aborts(), [Duration::ZERO]);
+    assert_eq!(rig.starts(), [0, 60].map(Duration::from_secs));
+    assert_eq!(rig.board.snapshot().frames_tonight(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dawn_aborts_the_exposure_in_flight_and_takes_no_more() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.exposures = [Exposure::Never].into());
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:00:30Z");
+    let mut rig = start(Start {
+        camera,
+        window,
+        ..Start::default()
+    });
+    wait(200).await;
+    assert_eq!(rig.board.snapshot().state, State::NoWindow);
+    rig.stop().await;
+    assert_eq!(rig.aborts(), [Duration::from_secs(30)]);
+    assert_eq!(rig.starts(), [Duration::ZERO]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_aborts_the_exposure_in_flight() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.exposures = [Exposure::Never].into());
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(10).await;
+    rig.stop().await;
+    assert_eq!(rig.aborts(), [Duration::from_secs(10)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_exposure_is_taken_by_day() {
+    let mut window = tonight();
+    window.night = "2026-12-16".parse().unwrap();
+    window.dusk = utc("2026-12-16T02:10:00Z");
+    window.dawn = utc("2026-12-16T14:00:00Z");
+    let mut rig = start(Start {
+        window,
+        ..Start::default()
+    });
+    wait(9 * 60).await;
+    assert!(rig.starts().is_empty(), "{:?}", rig.starts());
+    assert_eq!(rig.board.snapshot().state, State::Day);
+
+    wait(2 * 60).await;
+    rig.stop().await;
+    assert_eq!(
+        rig.starts().first().copied(),
+        Some(Duration::from_mins(10)),
+        "the first frame at dusk"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_that_reads_not_connected_is_never_exposed() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.connected = Some(false));
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(30).await;
+    let status = rig.board.snapshot();
+    rig.stop().await;
+    assert_eq!(status.state, State::WaitingForCamera);
+    assert!(!status.camera_connected);
+    assert_eq!(rig.starts(), Vec::<Duration>::new());
+    assert_eq!(rig.camera.count(Call::Sensor), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_that_does_not_answer_leaves_the_loop_waiting() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.connected = None);
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(30).await;
+    assert_eq!(rig.board.snapshot().state, State::WaitingForCamera);
+    rig.stop().await;
+    assert_eq!(rig.starts(), Vec::<Duration>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_that_drops_pauses_the_loop_and_its_return_resumes_it_at_the_next_frame_at_most() {
+    let mut rig = start(Start::default());
+    wait(61).await;
+    rig.camera.with(|script| script.connected = Some(false));
+    wait(61).await;
+    assert_eq!(rig.board.snapshot().state, State::WaitingForCamera);
+    rig.camera.with(|script| script.connected = Some(true));
+    wait(4).await;
+    assert_eq!(rig.board.snapshot().state, State::Recording);
+    rig.stop().await;
+    assert_eq!(
+        rig.starts(),
+        [0, 60, 125].map(Duration::from_secs),
+        "no exposure while it reads not connected; one at once when the poll finds it"
+    );
+    assert_eq!(
+        rig.camera.count(Call::Sensor),
+        2,
+        "the static properties are read again when it comes back"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn gain_is_written_only_when_it_differs() {
+    let mut rig = start(Start::default());
+    wait(1).await;
+    assert_eq!(rig.camera.count(Call::Gain), 1);
+    assert_eq!(
+        rig.camera.count(Call::SetGain(0)),
+        0,
+        "the camera's gain is the loop's"
+    );
+
+    rig.camera.with(|script| script.gain = 99);
+    wait(120).await;
+    rig.stop().await;
+    assert_eq!(rig.camera.count(Call::SetGain(0)), 1, "written back once");
+    assert_eq!(rig.camera.count(Call::Gain), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_with_no_gain_range_is_never_sent_gain() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.sensor.gain_range = None);
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(65).await;
+    rig.stop().await;
+    assert_eq!(rig.starts().len(), 2);
+    assert_eq!(rig.camera.count(Call::Gain), 0);
+    assert_eq!(rig.board.snapshot().setting.unwrap().gain, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_frame_is_handed_on_with_its_night_time_setting_and_mean() {
+    let mut rig = start(Start::default());
+    wait(65).await;
+    rig.stop().await;
+    let frames = rig.frames.0.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    let first = &frames[0];
+    assert_eq!(first.night, tonight().night);
+    assert_eq!(first.time, utc(NOW));
+    assert_eq!(
+        first.setting,
+        Setting {
+            exposure: Duration::from_millis(1),
+            gain: Some(0)
+        }
+    );
+    assert!((first.mean - 0.5).abs() < 1e-12);
+    assert_eq!(frames[1].time, utc("2026-12-16T02:01:00Z"));
+    let last = rig.board.snapshot().last_frame.unwrap();
+    assert_eq!(last.time, utc("2026-12-16T02:01:00Z"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_frames_setting_is_kept_and_a_restart_starts_from_it() {
+    let camera = ScriptedCamera::new();
+    // A quarter of full scale: each frame asks for twice the exposure.
+    camera.with(|script| script.pixel = 250);
+    let mut rig = start(Start {
+        camera,
+        ..Start::default()
+    });
+    wait(125).await;
+    rig.stop().await;
+    let taken: Vec<Duration> = rig.camera.starts().into_iter().map(|(_, e)| e).collect();
+    assert_eq!(taken, [1, 2, 4].map(Duration::from_millis));
+    let saved = Saved::load(rig.dir.path()).await;
+    assert_eq!(
+        saved.exposure,
+        Some(Duration::from_millis(4)),
+        "the last frame's"
+    );
+    assert_eq!(saved.gain, Some(0));
+    assert_eq!(
+        rig.board.snapshot().setting.unwrap().exposure,
+        Duration::from_millis(8),
+        "the status reports the next frame's"
+    );
+
+    let dir = std::mem::replace(&mut rig.dir, tempfile::tempdir().unwrap());
+    let mut restarted = start(Start {
+        saved,
+        dir,
+        ..Start::default()
+    });
+    wait(1).await;
+    restarted.stop().await;
+    assert_eq!(
+        restarted.camera.starts().first().map(|(_, e)| *e),
+        Some(Duration::from_millis(4))
+    );
+}
+
+/// A sky whose mean is 0.05 at the longest exposure, 10 ms, and gain 0,
+/// and gains 1.5 times with each step of 30.
+fn sky(exposure: Duration, gain: i32) -> u16 {
+    let mean = 0.05 * exposure.as_secs_f64() / 0.01 * 1.5_f64.powf(f64::from(gain) / 30.0);
+    (mean * 1000.0).round() as u16
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_measured_gain_step_is_kept_with_its_gain_step_and_camera() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.sky = Some(sky));
+    let mut rig = start(Start {
+        camera,
+        capture: capture(json!({ "interval": "2s", "exposure_max": "10ms" })),
+        ..Start::default()
+    });
+    wait(20).await;
+    rig.stop().await;
+    let saved = Saved::load(rig.dir.path()).await;
+    let measured = saved.gain_factor.unwrap();
+    assert_eq!(measured.gain_step, 30);
+    assert_eq!(measured.unique_id, "cam-1");
+    assert!((measured.f - 1.5).abs() < 0.01, "{measured:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gain_step_measured_on_another_camera_is_not_used() {
+    let saved = Saved {
+        gain_factor: Some(MeasuredFactor {
+            f: 3.9,
+            gain_step: 30,
+            unique_id: "another".to_owned(),
+        }),
+        ..Saved::default()
+    };
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.sky = Some(sky));
+    let mut rig = start(Start {
+        camera,
+        saved,
+        capture: capture(json!({ "interval": "2s", "exposure_max": "10ms" })),
+        ..Start::default()
+    });
+    wait(7).await;
+    rig.stop().await;
+    // At 10 ms and gain 0 the mean is 0.05: r = 10 is three steps at the
+    // default f = 2, one at f = 3.9.
+    let gains: Vec<i32> = rig
+        .camera
+        .calls()
+        .into_iter()
+        .filter_map(|(_, call)| match call {
+            Call::SetGain(gain) => Some(gain),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gains.first(), Some(&90), "{gains:?}");
+}
+
+#[test]
+fn the_mean_is_every_raw_pixel_over_max_adu() {
+    let image = ImageArray::from(ndarray::Array3::<u16>::from_shape_fn(
+        (2, 2, 1),
+        |(x, y, _)| {
+            if x == y {
+                0
+            } else {
+                1000
+            }
+        },
+    ));
+    assert_eq!(mean(&image, 1000), Some(0.5));
+    let empty = ImageArray::from(ndarray::Array3::<u16>::zeros((0, 0, 1)));
+    assert_eq!(mean(&empty, 1000), None);
+}

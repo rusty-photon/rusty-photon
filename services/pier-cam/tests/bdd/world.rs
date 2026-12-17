@@ -31,7 +31,8 @@ pub const WAIT_BUDGET: Duration = Duration::from_secs(90);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An address nothing serves: the TLS smoke, the doctor smoke and the setup
-/// page start the service with clients it never dials before they end.
+/// page start the service with clients whose calls are refused, which none
+/// of their scenarios looks at.
 const UNUSED_MCP_URL: &str = "http://127.0.0.1:1/mcp";
 const UNUSED_CAMERA_URL: &str = "http://127.0.0.1:1";
 
@@ -149,7 +150,7 @@ impl TlsAuthSmokeWorld for PierCamWorld {
 
     fn base_test_config(&self) -> Value {
         // Neither rp nor the camera runs in the smoke scenarios: their
-        // URLs are never dialed.
+        // calls are refused.
         self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL)
     }
 
@@ -356,7 +357,7 @@ impl PierCamWorld {
 
     /// Start pier-cam naming an rp and a camera server nothing answers
     /// for, with `changes` (JSON pointer, value) laid over its config, and
-    /// `--port` when the scenario pinned one. The setup page dials neither.
+    /// `--port` when the scenario pinned one.
     pub async fn start_pier_cam_unwired(&mut self, changes: &[(&str, Value)]) {
         let mut config = self.pier_cam_config(UNUSED_MCP_URL, UNUSED_CAMERA_URL);
         for (pointer, value) in changes {

@@ -8,6 +8,8 @@ exports_files(
 
 _INTRA_WORKSPACE_DEPS = [
     "//crates/rp-auth:rp-auth",
+    "//crates/rp-mcp-client:rp-mcp-client",
+    "//crates/rusty-photon-atomic-file:rusty-photon-atomic-file",
     "//crates/rusty-photon-config:rusty-photon-config",
     "//crates/rusty-photon-doctor-checks:rusty-photon-doctor-checks",
     "//crates/rusty-photon-server-config:rusty-photon-server-config",
@@ -95,7 +97,12 @@ rust_test(
     # bdd-infra derives {PKG_UPPER_SNAKE}_BINARY from CARGO_PKG_NAME, so it must
     # be the service name (rules_rust would otherwise use the crate name "bdd").
     rustc_env = {"CARGO_PKG_NAME": "pier-cam"},
-    tags = ["bdd"],
+    # `resources:omnisim:1`: each OmniSim-spawning BDD action takes one token
+    # from the `omnisim` pool, which .bazelrc defines and explains.
+    tags = [
+        "bdd",
+        "resources:omnisim:1",
+    ],
     use_libtest_harness = False,
     deps = [
         ":pier-cam_lib",

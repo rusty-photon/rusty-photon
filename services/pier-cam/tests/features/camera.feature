@@ -1,4 +1,4 @@
-@wip
+@serial
 Feature: The camera and its connection
   The camera's connection is rp's. pier-cam reads Connected every
   camera_poll and before every exposure, and never writes it. At night a

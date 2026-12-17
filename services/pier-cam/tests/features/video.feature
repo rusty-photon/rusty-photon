@@ -1,4 +1,4 @@
-@wip
+@wip @serial
 Feature: The night's video
   After the night's dawn the loop stops, an exposure in flight is aborted,
   and every frame of the night's frames/ in time order becomes

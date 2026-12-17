@@ -3614,16 +3614,22 @@ dependencies = [
 name = "pier-cam"
 version = "0.1.0"
 dependencies = [
+ "ascom-alpaca",
  "axum",
+ "base64 0.23.1",
  "bdd-infra",
  "cargo-husky",
  "clap",
  "cucumber",
  "derive_more",
  "humantime",
+ "humantime-serde",
  "jiff",
+ "ndarray",
  "reqwest",
  "rp-auth",
+ "rp-mcp-client",
+ "rusty-photon-atomic-file",
  "rusty-photon-config",
  "rusty-photon-doctor-checks",
  "rusty-photon-server-config",
@@ -3636,6 +3642,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
 ]

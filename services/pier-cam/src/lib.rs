@@ -37,20 +37,126 @@
 //! client of `rp`, serving its page, its API, its setup page and `/health`
 //! on its own listener.
 
+pub mod camera;
+pub mod capture;
 pub mod config;
 pub mod doctor;
 pub mod error;
+pub mod exposure;
+pub mod night;
 pub mod routes;
+pub mod saved;
 pub mod setup;
+pub mod status;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod test_camera;
+pub mod time;
 
-use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
+use crate::camera::{AlpacaCamera, CameraDevice, CameraMonitor};
+use crate::capture::{Discard, FrameSink, Parts, Recorder};
 use crate::config::Config;
 use crate::error::{PierCamError, Result};
+use crate::night::{NightClock, RpTwilight, Twilight};
+use crate::saved::Saved;
+use crate::status::Board;
+use crate::time::{Clock, SystemClock};
+
+/// The night clock, the camera poll and the capture loop, wired to one
+/// another and to the status board.
+pub struct Recording<T, C, S, K> {
+    clock: NightClock<T, K>,
+    monitor: Arc<CameraMonitor<C>>,
+    camera_poll: Duration,
+    recorder: Recorder<C, S, K>,
+}
+
+impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, C, S, K> {
+    /// The night of `twilight` and the frames of `camera`, kept under
+    /// `data_dir` and reported on `board`, handed to `sink`.
+    #[must_use]
+    pub fn new(parts: RecordingParts<T, C, S, K>) -> Self {
+        let RecordingParts {
+            config,
+            data_dir,
+            twilight,
+            camera,
+            sink,
+            clock,
+            board,
+            saved,
+        } = parts;
+        let (night_clock, night) = NightClock::new(
+            twilight,
+            clock.clone(),
+            config.night,
+            data_dir.clone(),
+            board.clone(),
+        );
+        let (monitor, view) = CameraMonitor::new(Arc::clone(&camera), board.clone());
+        let monitor = Arc::new(monitor);
+        let recorder = Recorder::new(Parts {
+            camera,
+            monitor: Arc::clone(&monitor),
+            view,
+            night,
+            board,
+            sink,
+            clock,
+            capture: config.capture,
+            data_dir,
+            saved,
+        });
+        Self {
+            clock: night_clock,
+            monitor,
+            camera_poll: config.camera_poll.get(),
+            recorder,
+        }
+    }
+
+    /// Run the three until `stop`; each returns once it is cancelled, the
+    /// capture loop after it has aborted its exposure in flight.
+    pub fn spawn(self, stop: &CancellationToken) -> JoinSet<()> {
+        let Self {
+            clock,
+            monitor,
+            camera_poll,
+            recorder,
+        } = self;
+        let mut tasks = JoinSet::new();
+        tasks.spawn(clock.run(stop.clone()));
+        let poll_stop = stop.clone();
+        tasks.spawn(async move { monitor.run(camera_poll, poll_stop).await });
+        tasks.spawn(recorder.run(stop.clone()));
+        tasks
+    }
+}
+
+/// What a [`Recording`] is made of.
+pub struct RecordingParts<T, C, S, K> {
+    pub config: Config,
+    pub data_dir: std::path::PathBuf,
+    pub twilight: T,
+    pub camera: Arc<C>,
+    pub sink: S,
+    pub clock: K,
+    pub board: Board,
+    pub saved: Saved,
+}
+
+/// The service's recording: `rp`'s twilight, the camera through its Alpaca
+/// client, and frames that are measured and not kept.
+type ServiceRecording = Recording<RpTwilight, AlpacaCamera, Discard, SystemClock>;
 
 /// Builder for the pier-cam server.
 pub struct ServerBuilder {
@@ -81,17 +187,19 @@ impl ServerBuilder {
         self
     }
 
-    /// Consume the builder: create the data directory, assemble the router
-    /// and bind the configured listen address. Nothing here calls `rp` or
-    /// the camera.
+    /// Consume the builder: create the data directory, read `state.json`,
+    /// build the clients of `rp` and the camera, assemble the router and
+    /// bind the configured listen address. Nothing here calls `rp` or the
+    /// camera: the recording starts with [`BoundServer::start`].
     ///
     /// # Errors
     ///
     /// Returns [`Config`](PierCamError::Config) if no config was supplied
     /// or the platform state directory cannot be resolved,
     /// [`DataDir`](PierCamError::DataDir) if the data directory cannot be
-    /// created or written, or [`Io`](PierCamError::Io) if the listener
-    /// cannot be bound or its address read.
+    /// created or written, [`Client`](PierCamError::Client) if the
+    /// camera's client cannot be built, or [`Io`](PierCamError::Io) if the
+    /// listener cannot be bound or its address read.
     pub async fn build(self) -> Result<BoundServer> {
         let config = self.config.ok_or_else(|| {
             PierCamError::Config(
@@ -104,8 +212,27 @@ impl ServerBuilder {
         prepare_data_dir(&data_dir)?;
         debug!(path = %data_dir.display(), "data directory ready");
 
-        let server = config.server;
-        let router = routes::build_router();
+        let board = Board::new();
+        let camera = Arc::new(AlpacaCamera::new(&config.camera, config.ca_cert_path())?);
+        let twilight = RpTwilight::new(
+            config.mcp_server_url.as_str(),
+            config.service_auth.as_ref(),
+            config.ca_cert_path(),
+        );
+        let saved = Saved::load(&data_dir).await;
+        let server = config.server.clone();
+        let recording = Recording::new(RecordingParts {
+            config,
+            data_dir: data_dir.clone(),
+            twilight,
+            camera,
+            sink: Discard,
+            clock: SystemClock,
+            board: board.clone(),
+            saved,
+        });
+
+        let router = routes::build_router(routes::Routes { board, data_dir });
         let router = match self.setup {
             Some(pages) => router.merge(setup::router(pages)),
             None => router,
@@ -143,6 +270,7 @@ impl ServerBuilder {
             router,
             local_addr,
             tls: server.tls,
+            recording,
         })
     }
 }
@@ -213,6 +341,7 @@ pub struct BoundServer {
     router: axum::Router,
     local_addr: SocketAddr,
     tls: Option<rusty_photon_tls::config::TlsConfig>,
+    recording: ServiceRecording,
 }
 
 impl BoundServer {
@@ -221,29 +350,42 @@ impl BoundServer {
         self.local_addr
     }
 
-    /// Serve the bound listener until `shutdown` resolves.
+    /// Record the nights and serve the bound listener until `shutdown` is
+    /// cancelled. The recording stops with the server, and an exposure in
+    /// flight is aborted before this returns.
     ///
     /// # Errors
     ///
     /// Returns [`Server`](PierCamError::Server) if the TLS material cannot
     /// be loaded or the serve loop fails.
-    pub async fn start(self, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+    pub async fn start(self, shutdown: CancellationToken) -> Result<()> {
         info!("pier-cam service started on {}", self.local_addr);
+        let stop = shutdown.child_token();
+        let mut recording = self.recording.spawn(&stop);
 
-        match self.tls {
-            Some(ref tls) => {
-                rusty_photon_tls::server::serve_tls(self.listener, self.router, tls, shutdown)
-                    .await
-                    .map_err(|e| PierCamError::Server(e.to_string()))?;
-            }
+        let served = match self.tls {
+            Some(ref tls) => rusty_photon_tls::server::serve_tls(
+                self.listener,
+                self.router,
+                tls,
+                shutdown.cancelled_owned(),
+            )
+            .await
+            .map_err(|e| PierCamError::Server(e.to_string())),
             None => axum::serve(self.listener, self.router)
-                .with_graceful_shutdown(shutdown)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
                 .await
-                .map_err(|e| PierCamError::Server(e.to_string()))?,
-        }
+                .map_err(|e| PierCamError::Server(e.to_string())),
+        };
 
+        stop.cancel();
+        while let Some(joined) = recording.join_next().await {
+            if let Err(error) = joined {
+                debug!(%error, "a recording task ended abnormally");
+            }
+        }
         debug!("pier-cam service shut down");
-        Ok(())
+        served
     }
 }
 

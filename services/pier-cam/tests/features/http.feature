@@ -1,4 +1,4 @@
-@wip
+@wip @serial
 Feature: The HTTP API
   GET /api/status answers the state, the night, its dusk and dawn, the
   camera's connection and UniqueID, the exposure and gain, the last frame
