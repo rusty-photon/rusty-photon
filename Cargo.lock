@@ -3611,6 +3611,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pier-cam"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bdd-infra",
+ "cargo-husky",
+ "clap",
+ "cucumber",
+ "derive_more",
+ "humantime",
+ "jiff",
+ "reqwest",
+ "rp-auth",
+ "rusty-photon-config",
+ "rusty-photon-doctor-checks",
+ "rusty-photon-server-config",
+ "rusty-photon-service-lifecycle",
+ "rusty-photon-setup",
+ "rusty-photon-tls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"

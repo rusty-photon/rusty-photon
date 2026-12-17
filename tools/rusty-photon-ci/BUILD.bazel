@@ -116,6 +116,7 @@ _MEMBERS = [
     "services/guider",
     "services/pa-falcon-rotator",
     "services/pa-scops-oag",
+    "services/pier-cam",
     "services/planetarium-bridge",
     "services/plate-solver",
     "services/polar-align",

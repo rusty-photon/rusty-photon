@@ -1,0 +1,56 @@
+[package]
+name = "pier-cam"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Night time-lapse of the camera at the pier: a frame every interval with its mean held at half of full scale, and an MP4 of each night"
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+clap = { workspace = true }
+humantime = { workspace = true }
+# The night offsets are signed durations, and times are jiff's
+# (docs/decisions/031-dates-times-and-time-zones-are-jiff-s.md).
+jiff = { workspace = true }
+# The configuration's schema, which the setup page renders.
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+rp-auth = { workspace = true }
+rusty-photon-config = { workspace = true }
+rusty-photon-doctor-checks = { workspace = true }
+rusty-photon-server-config = { workspace = true }
+rusty-photon-service-lifecycle = { workspace = true }
+rusty-photon-setup = { workspace = true }
+rusty-photon-tls = { workspace = true }
+
+# Enable the Windows Service Control Manager dispatch only on Windows;
+# on Unix the `scm` feature would pull in `tracing-appender` for no
+# runtime benefit.
+[target.'cfg(windows)'.dependencies]
+rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
+
+[dev-dependencies]
+# rp-harness: OmniSim's camera and a real rp for the night's scenarios;
+# tls-auth: the shared TLS and Basic Auth smoke.
+bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pages"] }
+cucumber = { workspace = true }
+derive_more = { workspace = true }
+reqwest = { workspace = true }
+tempfile = { workspace = true }
+# `ServiceExt::oneshot`: the unit tests call the router without a listener.
+tower = { workspace = true, features = ["util"] }
+cargo-husky = { workspace = true }
+
+[[test]]
+name = "bdd"
+harness = false
