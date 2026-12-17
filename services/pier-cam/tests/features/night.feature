@@ -31,7 +31,6 @@ Feature: The night
     And OmniSim's camera starts no exposure for 10 seconds
     And GET "/api/latest.jpg" answers 404
 
-  @wip
   Scenario: At a site in the night, frames appear and the latest frame answers as a JPEG
     Given rp is running at a site whose dusk has passed
     And OmniSim's camera is connected

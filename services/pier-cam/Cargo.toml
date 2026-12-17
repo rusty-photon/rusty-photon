@@ -19,6 +19,9 @@ axum = { workspace = true }
 # The camera's Basic Auth header.
 base64 = { workspace = true }
 clap = { workspace = true }
+# The free space of the volume holding data_dir, below which no frame is
+# written (docs/services/pier-cam.md § Retention); pure Rust on every target.
+fs4 = { version = "1.1.1", default-features = false }
 humantime = { workspace = true }
 # state.json's exposure.
 humantime-serde = { workspace = true }
@@ -26,6 +29,11 @@ humantime-serde = { workspace = true }
 # (docs/decisions/031-dates-times-and-time-zones-are-jiff-s.md); serde:
 # night.json holds the night's date, dusk and dawn.
 jiff = { workspace = true, features = ["serde"] }
+# Each frame's JPEG and its preview's; pure Rust, so the service builds on
+# every target with nothing to install (docs/services/pier-cam.md § Frames).
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+# The frame pipeline's conversions between pixel counts, indices and floats.
+num-traits = { workspace = true }
 # The camera client's HTTP client.
 reqwest = { workspace = true }
 # The configuration's schema, which the setup page renders.

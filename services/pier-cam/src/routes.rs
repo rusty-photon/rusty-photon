@@ -1,5 +1,6 @@
 //! HTTP routes (docs/services/pier-cam.md § HTTP API): `GET /health`,
-//! `GET /api/status` and `GET /api/latest.jpg`.
+//! `GET /api/status` and `GET /api/latest.jpg`, which serves the latest
+//! frame the frames' writer copied to `<data_dir>/latest.jpg`.
 //!
 //! The setup page is merged in beside them by the builder, and the
 //! `server.auth` layer `lib.rs` wraps around the whole router guards every
@@ -15,10 +16,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use tracing::debug;
 
+use crate::frames::{self, LATEST_FILE};
 use crate::status::Board;
-
-/// The latest frame's file in `data_dir`.
-pub const LATEST_FILE: &str = "latest.jpg";
 
 /// What the routes answer from.
 #[derive(Debug, Clone)]
@@ -42,9 +41,15 @@ async fn health() -> &'static str {
 }
 
 /// The state, the night, the camera, the exposure and gain, the last
-/// frame and the frames tonight.
+/// frame, and the frames tonight: the frames the night the clock holds keeps
+/// in its `frames.jsonl`, so the count holds across a restart.
 async fn status(State(routes): State<Arc<Routes>>) -> Json<serde_json::Value> {
-    Json(routes.board.snapshot().to_json())
+    let status = routes.board.snapshot();
+    let tonight = match status.window {
+        Some(window) => frames::kept(&routes.data_dir, window.night).await,
+        None => 0,
+    };
+    Json(status.to_json(tonight))
 }
 
 /// `<data_dir>/latest.jpg`, never cached; `404` before the first frame.
@@ -117,6 +122,37 @@ mod tests {
         let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status["state"], "waiting_for_camera");
         assert_eq!(status["encoding"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_frames_tonight_are_the_lines_of_the_nights_frames_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let night = dir.path().join("2026-12-15");
+        std::fs::create_dir_all(&night).unwrap();
+        let line = r#"{"time":"2026-12-16T03:00:00.000Z","exposure_s":55.0,"gain":300,"mean":0.5,"file":"20261216T030000Z.jpg"}"#;
+        std::fs::write(
+            night.join(frames::FRAMES_FILE),
+            format!("{line}\n{line}\n{line}\n"),
+        )
+        .unwrap();
+        // Another night's frames are not tonight's.
+        let other = dir.path().join("2026-12-14");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(frames::FRAMES_FILE), format!("{line}\n")).unwrap();
+        let board = Board::new();
+        board.update(|status| {
+            status.window = Some(crate::night::NightWindow {
+                night: "2026-12-15".parse().unwrap(),
+                dusk: "2026-12-16T00:30:00Z".parse().unwrap(),
+                dawn: "2026-12-16T12:45:00Z".parse().unwrap(),
+            });
+        });
+        let response = get(router(dir.path(), board), "/api/status").await;
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status["frames_tonight"], 3);
     }
 
     #[tokio::test]
