@@ -15,6 +15,14 @@ use super::super::{tool_error, tool_success};
 use crate::train_lease::Reach;
 use jiff::Timestamp;
 
+/// How often `unpark` reads `AtPark` while it waits for the mount to read
+/// unparked.
+const UNPARK_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long `unpark` waits for the mount to read unparked after the
+/// driver has answered `Unpark` (rp.md § Built-in Tools).
+pub(crate) const UNPARK_DEADLINE: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SlewParams {
     /// Right ascension in decimal hours, [0, 24).
@@ -334,7 +342,7 @@ impl McpHandler {
     }
 
     #[tool(
-        description = "Unpark the mount. Returns immediately (no Slewing poll — most drivers just clear the AtPark flag). Does NOT auto-enable Tracking; call set_tracking explicitly before slewing."
+        description = "Unpark the mount: invoke ASCOM Unpark, then poll AtPark every 100 ms until it reads false, so the next slew does not meet a mount that still reads parked. Fails when the mount still reads parked 10 s after the Unpark. Does NOT auto-enable Tracking; call set_tracking explicitly before slewing."
     )]
     pub(crate) async fn unpark(
         &self,
@@ -346,9 +354,10 @@ impl McpHandler {
     }
 
     /// Body of the `unpark` MCP tool. Gated (rp.md § Safety → In-Flight
-    /// Tool Calls): the single driver call races the cancel handle, so
-    /// a handle already cancelled when the body runs never clears
-    /// `AtPark`, and a cancel landing mid-call drops the request — the
+    /// Tool Calls): the driver call and the `AtPark` wait after it race
+    /// the cancel handle, so a handle already cancelled when the body
+    /// runs never clears `AtPark`, a cancel landing mid-call drops the
+    /// request and one landing during the wait ends it — the
     /// transition's own park re-secures the mount either way. A lease
     /// that claims the mount refuses it without that lease's id.
     pub(crate) async fn unpark_inner(
@@ -365,10 +374,10 @@ impl McpHandler {
             Err(e) => return Ok(tool_error!("{}", e)),
         };
 
-        // Mount resolved — wrap the unpark in the operation triple. There
-        // is no `do_unpark_blocking` helper (the per-driver unpark is a
-        // possibly multi-step Action), so the triple is emitted here. A
-        // resolve failure above emits nothing, matching the other tools.
+        // Mount resolved — wrap the unpark and its `AtPark` wait in the
+        // operation triple, so `unpark_complete` means the mount reads
+        // unparked. A resolve failure above emits nothing, matching the
+        // other tools.
         let operation_id = uuid::Uuid::new_v4().to_string();
         let started_at = Timestamp::now();
         self.event_bus
@@ -384,6 +393,10 @@ impl McpHandler {
             biased;
             () = cancel.cancelled() => Err(cancel.error()),
             result = mount.unpark() => result.map_err(|e| format!("failed to unpark: {e}")),
+        };
+        let outcome = match outcome {
+            Ok(()) => wait_until_unparked(&*mount, cancel).await,
+            Err(e) => Err(e),
         };
         match outcome {
             Ok(()) => {
@@ -546,4 +559,62 @@ impl McpHandler {
         });
         tool_success!({ "acknowledged": true, "operation_id": operation_id })
     }
+}
+
+/// Poll `AtPark` every [`UNPARK_POLL_INTERVAL`] until it reads `false`,
+/// bounded by [`UNPARK_DEADLINE`]. A driver can answer `Unpark` while it
+/// still reads parked, and refuses a slew in that moment as illegal while
+/// parked, so `unpark` answers only once the mount reads unparked. The
+/// first read comes at once: a mount that reads unparked then answers
+/// without a pause.
+///
+/// A failed read counts as still parked and the wait goes on: a read that
+/// fails once must not fail an unpark the driver has made. The error at
+/// the deadline names the last read's failure when it failed. A read in
+/// flight at the deadline is dropped, so a hung read cannot hold the call
+/// past it. `cancel` ends the wait; the driver has unparked by then, and
+/// the transition's own park re-secures the mount.
+async fn wait_until_unparked(
+    mount: &dyn ascom_alpaca::api::Telescope,
+    cancel: &Cancel,
+) -> std::result::Result<(), String> {
+    let deadline = tokio::time::sleep(UNPARK_DEADLINE);
+    tokio::pin!(deadline);
+    let mut last_error = None;
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(cancel.error()),
+            read = mount.at_park() => match read {
+                Ok(false) => return Ok(()),
+                Ok(true) => {
+                    debug!("mount still reads parked after unpark; reading AtPark again");
+                    last_error = None;
+                }
+                Err(e) => {
+                    debug!(error = %e, "AtPark read failed while waiting for the mount to read unparked");
+                    last_error = Some(e);
+                }
+            },
+            () = &mut deadline => return Err(unpark_deadline_error(last_error)),
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(cancel.error()),
+            () = &mut deadline => return Err(unpark_deadline_error(last_error)),
+            () = tokio::time::sleep(UNPARK_POLL_INTERVAL) => {}
+        }
+    }
+}
+
+/// The error of an unpark whose mount did not read unparked by
+/// [`UNPARK_DEADLINE`]: it names the last read's failure when that read
+/// failed.
+fn unpark_deadline_error(last_error: Option<ascom_alpaca::ASCOMError>) -> String {
+    last_error.map_or_else(
+        || format!("the mount still reads parked {UNPARK_DEADLINE:?} after unpark"),
+        |e| format!(
+            "the mount did not read unparked within {UNPARK_DEADLINE:?} of unpark; its last AtPark read failed: {e}"
+        ),
+    )
 }

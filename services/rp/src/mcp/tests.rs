@@ -1180,6 +1180,10 @@ struct MockTelescope {
     /// duration for progress-notification tests. `0` (default)
     /// means "report `at_park` immediately".
     at_park_false_count: u32,
+    /// `at_park()` returns `true` for the first N calls and
+    /// `at_park_value` thereafter — a driver that answers `unpark` while
+    /// it still reads parked. `0` (default) means no such reads.
+    at_park_true_count: u32,
     at_park_calls: std::sync::atomic::AtomicU32,
     tracking_value: bool,
     can_set_tracking_value: bool,
@@ -1234,6 +1238,7 @@ impl Default for MockTelescope {
             slewing_true_count: 0,
             slewing_calls: std::sync::atomic::AtomicU32::new(0),
             at_park_false_count: 0,
+            at_park_true_count: 0,
             at_park_calls: std::sync::atomic::AtomicU32::new(0),
             tracking_value: true,
             can_set_tracking_value: true,
@@ -1270,6 +1275,9 @@ impl ascom_alpaca::api::Telescope for MockTelescope {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.at_park_false_count > 0 && n < self.at_park_false_count {
             return Ok(false);
+        }
+        if n < self.at_park_true_count {
+            return Ok(true);
         }
         Ok(self.at_park_value)
     }
@@ -7500,18 +7508,104 @@ async fn test_park_timeout_does_not_auto_abort() {
     );
 }
 
-#[tokio::test]
-async fn test_unpark_success() {
-    let mount = MockTelescope {
-        at_park_value: true,
-        ..Default::default()
-    };
-    let handler = test_handler(mount_registry(Arc::new(mount), None));
+/// A mount that reads unparked at the first `AtPark` read answers at
+/// once: one read, no pause.
+#[tokio::test(start_paused = true)]
+async fn unpark_answers_at_once_when_the_mount_reads_unparked() {
+    let mount = Arc::new(MockTelescope::default());
+    let handler = test_handler(mount_registry(mount.clone(), None));
+    let started_at = tokio::time::Instant::now();
     let result = handler
         .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
         .await
         .unwrap();
-    assert!(!result.is_error.unwrap_or(false));
+    assert!(!result.is_error.unwrap_or(false), "{result:?}");
+    assert_eq!(calls(&mount.unpark_calls), 1);
+    assert_eq!(calls(&mount.at_park_calls), 1);
+    assert_eq!(started_at.elapsed(), Duration::ZERO);
+}
+
+/// A driver that answers `Unpark` while it still reads parked: `unpark`
+/// does not answer while `AtPark` reads `true`, and answers at the first
+/// read of `false`, 100 ms after each read of `true`.
+#[tokio::test(start_paused = true)]
+async fn unpark_waits_until_the_mount_reads_unparked() {
+    let mount = Arc::new(MockTelescope {
+        at_park_true_count: 3,
+        ..Default::default()
+    });
+    let handler = test_handler(mount_registry(mount.clone(), None));
+    let started_at = tokio::time::Instant::now();
+    let result = handler
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
+        .await
+        .unwrap();
+    assert!(!result.is_error.unwrap_or(false), "{result:?}");
+    assert_eq!(
+        calls(&mount.at_park_calls),
+        4,
+        "three reads of true, then false"
+    );
+    assert_eq!(started_at.elapsed(), Duration::from_millis(300));
+}
+
+/// A mount that still reads parked at the 10 s deadline fails the call,
+/// naming the wait, and `unpark_failed` carries the same error.
+#[tokio::test(start_paused = true)]
+async fn unpark_fails_at_its_deadline_when_the_mount_still_reads_parked() {
+    let mount = Arc::new(MockTelescope {
+        at_park_value: true,
+        ..Default::default()
+    });
+    let handler = test_handler(mount_registry(mount.clone(), None));
+    let mut rx = handler.event_bus.subscribe();
+    let started_at = tokio::time::Instant::now();
+    let result = handler
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
+        .await;
+    let elapsed = started_at.elapsed();
+
+    assert_tool_error(result, "the mount still reads parked 10s after unpark");
+    assert!(
+        elapsed >= UNPARK_DEADLINE && elapsed < UNPARK_DEADLINE + Duration::from_millis(100),
+        "the wait ends at its deadline; elapsed {elapsed:?}"
+    );
+    assert_eq!(calls(&mount.unpark_calls), 1);
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(started.event, "unpark_started");
+    assert_eq!(failed.event, "unpark_failed");
+    assert_eq!(
+        failed.payload["error"].as_str(),
+        Some("the mount still reads parked 10s after unpark")
+    );
+    assert_end_mirrors_start(&started, &failed);
+}
+
+/// A failed `AtPark` read counts as still parked: the wait goes on to the
+/// deadline, whose error names the read's failure.
+#[tokio::test(start_paused = true)]
+async fn unpark_waits_out_failed_at_park_reads_and_names_the_last_one() {
+    let mount = Arc::new(MockTelescope {
+        fail_at_park: true,
+        ..Default::default()
+    });
+    let handler = test_handler(mount_registry(mount.clone(), None));
+    let started_at = tokio::time::Instant::now();
+    let result = handler
+        .unpark_inner(UnparkParams { lease_id: None }, &Cancel::never())
+        .await;
+    let elapsed = started_at.elapsed();
+
+    assert_tool_error(
+        result,
+        "the mount did not read unparked within 10s of unpark; its last AtPark read failed",
+    );
+    assert!(
+        elapsed >= UNPARK_DEADLINE,
+        "a failed read does not end the wait; elapsed {elapsed:?}"
+    );
 }
 
 #[tokio::test]
@@ -15256,6 +15350,39 @@ async fn unpark_inner_with_a_cancelled_handle_never_unparks() {
     assert_eq!(failed.event, "unpark_failed");
     assert_eq!(failed.payload["error"].as_str(), Some("cancelled: safety"));
     assert_end_mirrors_start(&started, &failed);
+}
+
+/// A cancel landing while `unpark` waits for the mount to read unparked
+/// ends the wait at once with the cancellation; the driver's unpark has
+/// been made.
+#[tokio::test(start_paused = true)]
+async fn unpark_cancelled_during_its_at_park_wait_ends_the_wait() {
+    let mount = Arc::new(MockTelescope {
+        at_park_value: true,
+        ..Default::default()
+    });
+    let handler = test_handler(mount_registry(mount.clone(), None));
+    let mut rx = handler.event_bus.subscribe();
+    let cancel = Cancel::never();
+    let started_at = tokio::time::Instant::now();
+
+    let (result, ()) = tokio::join!(
+        handler.unpark_inner(UnparkParams { lease_id: None }, &cancel),
+        async {
+            tokio::time::sleep(Duration::from_millis(1050)).await;
+            cancel.cancel(super::inflight::CancelReason::Safety);
+        }
+    );
+
+    assert_tool_error(result, "cancelled: safety");
+    assert_eq!(started_at.elapsed(), Duration::from_millis(1050));
+    assert_eq!(calls(&mount.unpark_calls), 1);
+    let started = next_event(&mut rx).await;
+    let failed = next_event(&mut rx).await;
+    assert_no_more_events(&mut rx).await;
+    assert_eq!(started.event, "unpark_started");
+    assert_eq!(failed.event, "unpark_failed");
+    assert_eq!(failed.payload["error"].as_str(), Some("cancelled: safety"));
 }
 
 /// `set_tracking` is gated: a handle already cancelled when the body runs
