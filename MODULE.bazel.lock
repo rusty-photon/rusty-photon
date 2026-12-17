@@ -551,7 +551,7 @@
           "FILE:@@//crates/svbony-rs/libsvbony-sys/Cargo.toml 1e18f2fadb23eb6530aa77256fe0ecd50fafcdc207ccf26b5b65abf08d69f8d6",
           "FILE:@@//services/ui-htmx/Cargo.toml 772ae6d13a84cc9370e20498d66b313f5f2d8ae77f1335e21687cf7b28729f07",
           "FILE:@@//services/upbv2-driver/Cargo.toml 9ac40c2901823d634ac3efa7408a028caa34a73887ef667aecd2e8443a45e249",
-          "FILE:@@//services/zwo-camera/Cargo.toml e8662f9abd71a70a9025460dec78e8cd227b15ceacf3d85ecfff97ee0548f1ca",
+          "FILE:@@//services/zwo-camera/Cargo.toml 163366d38d00898c6dee364f0e69d75739572caeedeea30089aff43759f82935",
           "FILE:@@//crates/zwo-rs/Cargo.toml b507a7d4b561f5bc06bdda19ec1ae0ad140af0bdb50154ab6eb3d93f14ff4099",
           "FILE:@@//crates/zwo-rs/libzwo-sys/Cargo.toml e11060497b258e2465b6adb229d7c252bb1c0ade9aef7f1a869e50a10e083f01",
           "FILE:@@//services/zwo-focuser/Cargo.toml 703e4943c741742252c2e046977b82fa185f963dfec24b80c66f5f54ce6fcc0a",
