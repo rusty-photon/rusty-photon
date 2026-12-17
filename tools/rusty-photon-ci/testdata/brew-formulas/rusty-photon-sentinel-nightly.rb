@@ -43,6 +43,7 @@ class RustyPhotonSentinelNightly < Formula
       </dict>
       </plist>
     EOS
+    doc.install "THIRD-PARTY-NOTICES.txt"
   end
 
   service do

@@ -77,6 +77,7 @@ priority = "optional"
 depends = "$auto, adduser"
 assets = [
     ["target/release/gemini-powerbox-adv3-driver", "usr/bin/rusty-photon-gemini-powerbox-adv3-driver", "755"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-gemini-powerbox-adv3-driver/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -94,6 +95,7 @@ license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/gemini-powerbox-adv3-driver", dest = "/usr/bin/rusty-photon-gemini-powerbox-adv3-driver", mode = "755" },
     { source = "pkg/rpm/rusty-photon-gemini-powerbox-adv3-driver.service", dest = "/usr/lib/systemd/system/rusty-photon-gemini-powerbox-adv3-driver.service", mode = "644" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-gemini-powerbox-adv3-driver/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 post_install_script = """
 getent passwd rusty-photon > /dev/null || useradd -r -d /var/lib/rusty-photon -s /sbin/nologin rusty-photon

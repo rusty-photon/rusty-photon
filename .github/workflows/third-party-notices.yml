@@ -1,0 +1,52 @@
+# Third-party notices: a dependency whose license about.toml does not accept
+# fails the pull request that brings it in, rather than the nightly that
+# packages it.
+#
+# Runs `cargo ci third-party-notices`, which installs the pinned cargo-about,
+# fetches every crate Cargo.lock pins and renders THIRD-PARTY-NOTICES.txt with
+# `--fail` (tools/rusty-photon-ci/src/third_party_notices.rs). The packaging
+# builders run the same tool before they package (docs/packaging.md
+# § Third-party notices). Triggers: PRs that change what the file is made
+# from, which are Cargo.lock (every dependency change touches it, a
+# Dependabot one included), the configuration, the template and the tool; and
+# workflow_dispatch for on-demand runs.
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - about.toml
+      - packaging/third-party-notices.hbs
+      - tools/rusty-photon-ci/src/third_party_notices.rs
+      - .github/workflows/third-party-notices.yml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+name: third-party-notices
+jobs:
+  notices:
+    name: third-party notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install stable
+        uses: dtolnay/rust-toolchain@stable
+      # cache-bin (rust-cache's default) keeps the cargo-installed cargo-about,
+      # so the tool skips its install when warm.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: third-party-notices
+      - name: Render the notices, failing on a license about.toml does not accept
+        run: cargo ci third-party-notices
+      # The file a reviewer reads to see what a dependency change adds.
+      - name: Upload the notices
+        uses: actions/upload-artifact@v7
+        with:
+          name: third-party-notices
+          path: target/release/THIRD-PARTY-NOTICES.txt
+          retention-days: 14

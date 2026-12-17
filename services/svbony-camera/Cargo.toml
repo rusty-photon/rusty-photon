@@ -100,6 +100,7 @@ assets = [
     ["target/release/svbony-camera", "usr/bin/rusty-photon-svbony-camera", "755"],
     ["pkg/90-rusty-photon-svbony.rules", "usr/lib/udev/rules.d/90-rusty-photon-svbony.rules", "644"],
     ["pkg/rusty-photon-svbony-sdk-install", "usr/sbin/rusty-photon-svbony-sdk-install", "755"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-svbony-camera/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -119,6 +120,7 @@ assets = [
     { source = "pkg/rusty-photon-svbony-camera.service", dest = "/usr/lib/systemd/system/rusty-photon-svbony-camera.service", mode = "644" },
     { source = "pkg/90-rusty-photon-svbony.rules", dest = "/usr/lib/udev/rules.d/90-rusty-photon-svbony.rules", mode = "644" },
     { source = "pkg/rusty-photon-svbony-sdk-install", dest = "/usr/sbin/rusty-photon-svbony-sdk-install", mode = "755" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-svbony-camera/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 # rpm's dependency generator would emit a requires on the SONAME-less
 # operator-installed blob (libSVBCameraSDK.so) that no package provides,

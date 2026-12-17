@@ -1,0 +1,43 @@
+# cargo-about's configuration. `cargo ci third-party-notices` renders
+# packaging/third-party-notices.hbs with it into the THIRD-PARTY-NOTICES.txt
+# every package installs (docs/packaging.md § Third-party notices).
+
+# The licenses a crate the binaries are built from may carry, in the order
+# cargo-about picks one where a crate offers a choice: a crate under
+# "MIT OR Apache-2.0" shows MIT's text. A crate whose license expression these
+# cannot satisfy fails the generation, and with it the pull request that brings
+# the crate in. Add a license here only once it is confirmed fine to ship.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MIT-0",
+    # File-level copyleft: a recipient of the binaries must be told where the
+    # source of the covered files is, which the notices' header does.
+    "MPL-2.0",
+    # tzf-dist's time zone boundary data, which rp-ephemeris embeds through
+    # tzf-rs. The header gives the attribution the license asks for.
+    "ODbL-1.0",
+    # jpeg-encoder's DCT, which pier-cam links. The header gives the statement
+    # the license asks for.
+    "IJG",
+]
+
+# The triples the packages ship: the Linux packages', the MSI's and the macOS
+# tarballs'. A crate only another target pulls in is left out.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
+
+# Neither kind is in a shipped binary.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# A workspace member with `publish = false` goes unchecked: the tools crate.
+private = { ignore = true }

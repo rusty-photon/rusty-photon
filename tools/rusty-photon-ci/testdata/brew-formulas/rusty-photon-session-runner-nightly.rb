@@ -16,6 +16,7 @@ class RustyPhotonSessionRunnerNightly < Formula
   def install
     bin.install "rusty-photon-session-runner"
     (share/"rusty-photon/session-runner").install "workflows"
+    doc.install "THIRD-PARTY-NOTICES.txt"
   end
 
   service do

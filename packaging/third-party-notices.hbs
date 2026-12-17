@@ -1,0 +1,58 @@
+{{!--
+  THIRD-PARTY-NOTICES.txt, the file every Rusty Photon package installs:
+  `cargo ci third-party-notices` renders it with cargo-about and the root's
+  about.toml (docs/packaging.md § Third-party notices).
+
+  Every value is triple-stashed: a double stash HTML-escapes it, which turns a
+  license name's quotes into `&quot;` in a plain-text file.
+
+  The IJG statement names rusty-photon-pier-cam, the one binary that links
+  jpeg-encoder. pier-cam's package ships from P4 of docs/plans/pier-cam.md;
+  every build carries the statement, so the file is right the day it does.
+  The ODbL attribution names the packages whose binaries link tzf-rs, through
+  rp-ephemeris, and quotes tzf-rs's notice for its data.
+--~}}
+THIRD-PARTY NOTICES
+
+The Rusty Photon binaries are built from the third-party Rust crates listed
+below. Their licenses follow, each with the crates it covers; many ask that
+their copyright and permission notices go with every copy of the software,
+which is what this file is for.
+
+The list covers every crate the workspace's code depends on, outside its
+development and build dependencies, so each binary links only some of them.
+A crate marked (Rusty Photon) is the project's own, listed where it carries a
+license file, as libzwo-sys carries ZWO's SDK license, or shares a license's
+text with third-party crates. Rusty Photon itself is licensed under the MIT
+license or the Apache License, Version 2.0, at your option:
+https://github.com/rusty-photon/rusty-photon
+
+The source code of each crate listed is published, at the version listed,
+on crates.io (https://crates.io), in the git repository Rusty Photon's
+Cargo.lock names for it, or, for a crate marked (Rusty Photon), in Rusty
+Photon's own repository.
+
+The Independent JPEG Group
+--------------------------
+rusty-photon-pier-cam is based in part on the work of the Independent JPEG
+Group.
+
+Time zone boundary data
+-----------------------
+rusty-photon-rp, rusty-photon-planetarium-bridge and rusty-photon-polar-align
+contain information from tzf-dist (https://github.com/ringsaturn/tzf-dist),
+which is made available here under the Open Database License (ODbL)
+(https://opendatacommons.org/licenses/odbl/1-0/). In tzf-rs's words: "The data
+is licensed under the ODbL license, same as
+evansiroky/timezone-boundary-builder"
+(https://github.com/evansiroky/timezone-boundary-builder). The license's text
+is below, under ODbL-1.0.
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+Used by:
+{{#each used_by}}  {{{crate.name}}} {{{crate.version}}}{{#unless crate.source}} (Rusty Photon){{/unless}}
+{{/each}}
+--------------------------------------------------------------------------------
+{{{text}}}
+{{/each}}

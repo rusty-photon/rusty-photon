@@ -15,6 +15,7 @@ class RustyPhotonFilemonitorNightly < Formula
 
   def install
     bin.install "rusty-photon-filemonitor"
+    doc.install "THIRD-PARTY-NOTICES.txt"
   end
 
   service do

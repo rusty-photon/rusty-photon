@@ -20,7 +20,9 @@
 //! 3. It release-builds the services with that one RUNPATH, harmless where
 //!    unused, each zwo service in a cargo run of its own
 //!    ([`packaging::cargo_runs`]), and strips them.
-//! 4. It packages each service with `cargo deb --no-build --no-strip`, and
+//! 4. It writes the third-party notices every package carries beside the
+//!    binaries ([`third_party_notices`]).
+//! 5. It packages each service with `cargo deb --no-build --no-strip`, and
 //!    with `--rpm` `cargo generate-rpm`: a rebuild would drop the SDKs'
 //!    environment and the RUNPATH.
 
@@ -29,6 +31,7 @@ use std::path::{Path, PathBuf};
 
 use crate::packaging::{self, io, qhy, Error};
 use crate::process::{Cmd, Runner};
+use crate::third_party_notices;
 
 /// Where the packages put the ZWO blobs, and the `SVBony` helper the
 /// operator's SDK, which the binaries find through their RUNPATH.
@@ -424,6 +427,7 @@ pub fn build(
         let path = root.join("target/release").join(binary);
         runner.run(&Cmd::new("strip", &[&path.to_string_lossy()]))?;
     }
+    third_party_notices::generate(runner, root, None)?;
 
     let dist = root.join("dist").join(&version);
     fs::create_dir_all(&dist).map_err(io(&dist))?;
@@ -517,7 +521,7 @@ mod tests {
     #[test]
     fn builds_and_packages_every_packaged_service() {
         let fixture = fixture(&["filemonitor", "qhy-camera", "sentinel", "zwo-camera"]);
-        let mut runner = Fake::default();
+        let mut runner = Fake::answering(&["cargo-about 0.9.3\n"]);
         let dist = build(
             &mut runner,
             fixture.root.path(),
@@ -556,6 +560,12 @@ mod tests {
                 "strip <root>/target/release/svbony-camera".to_owned(),
                 "strip <root>/target/release/zwo-camera".to_owned(),
                 "strip <root>/target/release/doctor".to_owned(),
+                "cargo about --version".to_owned(),
+                "cargo fetch --locked".to_owned(),
+                "cargo about generate --workspace --offline --locked --fail -c about.toml \
+                 packaging/third-party-notices.hbs \
+                 -o <root>/target/release/THIRD-PARTY-NOTICES.txt"
+                    .to_owned(),
                 deb("filemonitor"),
                 deb("qhy-camera"),
                 deb("sentinel"),
@@ -703,6 +713,7 @@ mod tests {
                 "sudo apt-get install -y --no-install-recommends libudev-dev clang",
                 "cargo install --locked cargo-deb",
                 "cargo install --locked cargo-generate-rpm",
+                "cargo install --locked cargo-about --version 0.9.3 --features cli",
             ]
         );
     }

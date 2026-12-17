@@ -85,6 +85,7 @@ assets = [
     ["target/release/qhy-camera", "usr/bin/rusty-photon-qhy-camera", "755"],
     ["pkg/90-rusty-photon-qhy.rules", "usr/lib/udev/rules.d/90-rusty-photon-qhy.rules", "644"],
     ["pkg/rusty-photon-qhy-firmware-install", "usr/sbin/rusty-photon-qhy-firmware-install", "755"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-qhy-camera/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -104,6 +105,7 @@ assets = [
     { source = "pkg/rusty-photon-qhy-camera.service", dest = "/usr/lib/systemd/system/rusty-photon-qhy-camera.service", mode = "644" },
     { source = "pkg/90-rusty-photon-qhy.rules", dest = "/usr/lib/udev/rules.d/90-rusty-photon-qhy.rules", mode = "644" },
     { source = "pkg/rusty-photon-qhy-firmware-install", dest = "/usr/sbin/rusty-photon-qhy-firmware-install", mode = "755" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-qhy-camera/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 post_install_script = """
 getent passwd rusty-photon > /dev/null || useradd -r -d /var/lib/rusty-photon -s /sbin/nologin rusty-photon

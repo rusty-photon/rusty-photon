@@ -27,6 +27,8 @@
 //! - session-runner's first-party workflow documents, each the checkout
 //!   holds ([`packaging::workflows`]), are in the install folder's
 //!   `workflows`;
+//! - the licenses Core installs, the project's own and the third-party
+//!   notices, are in the install folder;
 //! - removing the `ZwoCamera` feature takes zwo-camera, its exe and its DLL,
 //!   and leaves zwo-focuser running with its DLL and the ZWO license both
 //!   install.
@@ -56,6 +58,15 @@ use crate::packaging::{
     self, io, tries_device_at_start, GATED, HEALTH_PROBED, SERIAL, SESSION_RUNNER, UNCONFIGURED_503,
 };
 use crate::process::{self, Clock, Cmd, Runner};
+use crate::third_party_notices;
+
+/// The licenses Core installs beside the exes: the project's own, and the
+/// third-party notices (docs/packaging.md § Third-party notices).
+const LICENSES: [&str; 3] = [
+    "LICENSE-MIT.txt",
+    "LICENSE-APACHE.txt",
+    third_party_notices::FILE_NAME,
+];
 
 /// The MSI a run verifies, and how.
 #[derive(Clone, Debug, Default)]
@@ -660,6 +671,24 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         Ok(())
     }
 
+    /// The licenses, in the install folder.
+    fn carries_licenses(&self) -> Result<(), Error> {
+        let install = &self.places.install;
+        for name in LICENSES {
+            self.require(
+                install.join(name).is_file(),
+                "msiexec",
+                &format!("{name} not installed in {}", install.display()),
+            )?;
+        }
+        println!(
+            "== licenses in {}: {}",
+            install.display(),
+            LICENSES.join(" ")
+        );
+        Ok(())
+    }
+
     /// Stopped with exit code 0, its log saying it did not start for want of
     /// its config: a failed start's exit code would have the failure actions
     /// restart it every 5 s.
@@ -1110,6 +1139,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             services.len()
         );
         self.carries_workflows()?;
+        self.carries_licenses()?;
         for service in &gated {
             self.gated(service)?;
         }
@@ -1365,6 +1395,8 @@ mod tests {
         UninstallTakes(&'static str),
         /// The install leaves out this workflow document.
         NoWorkflow(&'static str),
+        /// The install leaves out this license.
+        NoLicense(&'static str),
     }
 
     fn write(path: &Path, text: &str) {
@@ -1428,6 +1460,11 @@ mod tests {
                 "ZWO-SDK-LICENSE.txt",
             ] {
                 write(&self.places.install.join(file), "");
+            }
+            for name in LICENSES {
+                if self.broken != Some(Broken::NoLicense(name)) {
+                    write(&self.places.install.join(name), "");
+                }
             }
             for name in WORKFLOWS {
                 if self.broken != Some(Broken::NoWorkflow(name)) {
@@ -1845,6 +1882,8 @@ mod tests {
             (Box::new(|sim| sim.broken = Some(Broken::UninstallTakes("logs"))), Script::default(), "FAIL [msiexec]: log files did not survive uninstall"),
             (Box::new(|sim| sim.broken = Some(Broken::FeatureRemoveStopsFocuser)), Script::default(), "FAIL [zwo-focuser]: not running after removing the zwo-camera feature"),
             (Box::new(|sim| sim.broken = Some(Broken::NoWorkflow("sky_flat.json"))), Script::default(), "FAIL [session-runner]: workflow document sky_flat.json not installed in "),
+            (Box::new(|sim| sim.broken = Some(Broken::NoLicense("THIRD-PARTY-NOTICES.txt"))), Script::default(), "FAIL [msiexec]: THIRD-PARTY-NOTICES.txt not installed in "),
+            (Box::new(|sim| sim.broken = Some(Broken::NoLicense("LICENSE-APACHE.txt"))), Script::default(), "FAIL [msiexec]: LICENSE-APACHE.txt not installed in "),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-sentinel", || Ok("        STATE              : 4  RUNNING\n        PID                : 0\n".to_owned())), "FAIL [sentinel]: no PID for the running service"),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-zwo-camera", || Ok("        STATE              : 4  RUNNING\n".to_owned())), "FAIL [zwo-camera]: service still installed after feature remove"),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-filemonitor", || Ok("        STATE              : 4  RUNNING\n".to_owned())), "FAIL [filemonitor]: service still installed after uninstall"),

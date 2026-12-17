@@ -15,7 +15,8 @@
 //! session-runner's workflow documents, and the caveats.
 //!
 //! Each service's formula installs its arm64 tarball's binary (no source
-//! build), gives `brew services` a launchd service that is kept alive, as
+//! build) and the third-party notices the tarball carries, in its docdir,
+//! gives `brew services` a launchd service that is kept alive, as
 //! systemd's `Restart=on-failure` keeps the Linux unit, and conflicts with
 //! its sibling on the other channel, which installs the same binary. The
 //! meta-formula, `rusty-photon[-nightly]`, depends on the whole channel, for
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build_tarballs::tarball;
 use crate::packaging::{self, io};
+use crate::third_party_notices;
 
 /// The services whose binary loads Homebrew's libusb: qhy-camera links it
 /// for the QHYCCD static library, and the ZWO camera library loads it by
@@ -274,6 +276,11 @@ fn formula(request: &Request, service: &str, description: &str, sha256: &str) ->
     if service == packaging::SESSION_RUNNER {
         text.push_str(SESSION_RUNNER_INSTALL);
     }
+    let _ = writeln!(
+        text,
+        "    doc.install \"{}\"",
+        third_party_notices::FILE_NAME
+    );
     let _ = write!(
         text,
         "  end\n\n  service do\n    run [opt_bin/\"rusty-photon-{service}\"]\n    keep_alive true\n    \

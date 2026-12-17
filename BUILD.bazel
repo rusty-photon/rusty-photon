@@ -50,15 +50,19 @@ exports_files(
 
 # The MSI's WiX sources and the shared maintainer scripts, which the tools
 # crate's packaging guard checks agree with each other and with each
-# service's pkg/ (tools/rusty-photon-ci/src/pkg_assets.rs). Neither
+# service's pkg/ (tools/rusty-photon-ci/src/pkg_assets.rs), and the
+# third-party notices' cargo-about configuration and template, which its
+# third_party_notices.rs tests find where the tool looks. Neither
 # `packaging` nor `installer` has a BUILD file.
 filegroup(
     name = "packaging_files",
     srcs = [
+        "about.toml",
         "installer/Package.wxs",
         "packaging/postinst.common",
         "packaging/postinst.udev-stanza",
         "packaging/postrm.common",
+        "packaging/third-party-notices.hbs",
     ] + glob(["installer/fragments/*.wxs"]),
     visibility = ["//tools/rusty-photon-ci:__pkg__"],
 )

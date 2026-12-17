@@ -17,7 +17,9 @@
 //!    sentinel's feature carries, CRT-static, so no VC++ redistributable is
 //!    needed, each zwo service in a cargo run of its own
 //!    ([`packaging::cargo_runs`]).
-//! 3. It runs `WiX` at [`WIX_VERSION`] over `installer/`, after installing
+//! 3. It writes the third-party notices beside the binaries
+//!    ([`third_party_notices`]), where `Package.wxs` installs them from.
+//! 4. It runs `WiX` at [`WIX_VERSION`] over `installer/`, after installing
 //!    that version as a .NET tool when the `wix` on `PATH` is another.
 //!
 //! A nightly's version, `<base>+nightly.<yyyymmddhhmm>.g<sha>`, names the MSI
@@ -32,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use crate::packaging::{self, io, qhy};
 use crate::process::{self, Cmd, Runner};
+use crate::third_party_notices;
 
 /// The `WiX` release that builds the MSI, and its extensions'. The Windows
 /// pool template installs it too
@@ -472,6 +475,7 @@ pub fn build(
             )));
         }
     }
+    third_party_notices::generate(runner, root, None)?;
 
     let wix = wix(runner, host)?;
     for extension in WIX_EXTENSIONS {
@@ -615,6 +619,17 @@ mod tests {
 
     const MSVC: &str = "rustc 1.99.0\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.0\n";
 
+    /// What `cargo about --version` prints at the pin.
+    const ABOUT: &str = "cargo-about 0.9.3\n";
+
+    /// The notices' generation, beside the binaries.
+    const NOTICES: [&str; 3] = [
+        "cargo about --version",
+        "cargo fetch --locked",
+        "cargo about generate --workspace --offline --locked --fail -c about.toml \
+         packaging/third-party-notices.hbs -o <root>/target/release/THIRD-PARTY-NOTICES.txt",
+    ];
+
     /// The cargo runs' variables, the cache shortened to `<cache>`.
     fn env() -> String {
         format!(
@@ -649,7 +664,7 @@ mod tests {
         fs::create_dir_all(&dist).unwrap();
         fs::write(dist.join("rusty-photon-0.1.0-x64.msi"), "msi").unwrap();
         fs::write(dist.join("leftover.deb"), "deb").unwrap();
-        let mut runner = Fake::answering(&[MSVC, "5.0.2+aa65968\n"]);
+        let mut runner = Fake::answering(&[MSVC, ABOUT, "5.0.2+aa65968\n"]);
         let built = build(
             &mut runner,
             fixture.root.path(),
@@ -666,6 +681,9 @@ mod tests {
                 format!("{env} cargo build --release -p filemonitor -p qhy-camera -p sentinel -p doctor"),
                 format!("{env} cargo build --release -p zwo-camera"),
                 format!("{env} cargo build --release -p zwo-focuser"),
+                NOTICES[0].to_owned(),
+                NOTICES[1].to_owned(),
+                NOTICES[2].to_owned(),
                 "wix --version".to_owned(),
                 "wix extension add -g WixToolset.Util.wixext/5.0.2".to_owned(),
                 "wix extension add -g WixToolset.Firewall.wixext/5.0.2".to_owned(),
@@ -673,7 +691,10 @@ mod tests {
                 wix_build("0.1.0", "0.1.0"),
             ]
         );
-        for cmd in runner.ran.iter().filter(|cmd| cmd.program == "cargo") {
+        let builds = runner.ran.iter().filter(|cmd| {
+            cmd.program == "cargo" && cmd.args.first().is_some_and(|arg| arg == "build")
+        });
+        for cmd in builds {
             assert_eq!(cmd.dir.as_deref(), Some(fixture.root.path()));
             assert_eq!(
                 cmd.env_remove,
@@ -698,7 +719,7 @@ mod tests {
     #[test]
     fn a_nightly_names_the_msi_by_its_stamp_and_versions_it_by_its_day() {
         let fixture = fixture(&["filemonitor"]);
-        let mut runner = Fake::answering(&[MSVC, "5.0.2\n"]);
+        let mut runner = Fake::answering(&[MSVC, ABOUT, "5.0.2\n"]);
         let request = Request {
             skip_build: true,
             version: Some("0.1.0+nightly.202610220507.gabc1234".to_owned()),
@@ -849,13 +870,14 @@ mod tests {
         };
         // Another version on PATH: installed, or updated where installed.
         let mut runner = Fake {
-            fail_at: Some(2),
-            ..Fake::answering(&[MSVC, "4.0.5\n"])
+            fail_at: Some(5),
+            ..Fake::answering(&[MSVC, ABOUT, "4.0.5\n"])
         };
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let lines = fixture.lines(&runner.lines());
+        assert_eq!(lines[1..4], NOTICES);
         assert_eq!(
-            lines[1..6],
+            lines[4..9],
             [
                 "wix --version",
                 "dotnet tool install --global wix --version 5.0.2",
@@ -873,14 +895,14 @@ mod tests {
         );
         // None on PATH.
         let mut runner = Fake {
-            fail_at: Some(1),
-            ..Fake::answering(&[MSVC])
+            fail_at: Some(4),
+            ..Fake::answering(&[MSVC, ABOUT])
         };
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let lines = runner.lines();
-        assert_eq!(lines[2], "dotnet tool install --global wix --version 5.0.2");
+        assert_eq!(lines[5], "dotnet tool install --global wix --version 5.0.2");
         assert!(
-            lines[3].starts_with("/home/ci/.dotnet/tools/wix.exe extension add"),
+            lines[6].starts_with("/home/ci/.dotnet/tools/wix.exe extension add"),
             "{lines:?}"
         );
         // An install and an update that both fail stop the build.
