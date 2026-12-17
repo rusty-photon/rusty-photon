@@ -198,6 +198,23 @@ pub enum Error {
         expected: String,
         actual: String,
     },
+    #[error(
+        "{krate} is in third_party_notices::VERBATIM but no longer in the dependency graph: \
+         take its entry out of tools/rusty-photon-ci/src/third_party_notices.rs"
+    )]
+    VerbatimGone { krate: String },
+    #[error(
+        "{krate} {version} has no {file} ({dir}): make its third_party_notices::VERBATIM entry in \
+         tools/rusty-photon-ci/src/third_party_notices.rs name the license files that version ships"
+    )]
+    VerbatimMissing {
+        krate: String,
+        version: String,
+        file: String,
+        dir: String,
+    },
+    #[error("`cargo metadata` printed no package list the tool can read: {reason}")]
+    Metadata { reason: String },
 }
 
 /// The [`Error::Io`] for `path`.

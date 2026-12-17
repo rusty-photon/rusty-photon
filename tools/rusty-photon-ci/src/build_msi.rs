@@ -623,12 +623,19 @@ mod tests {
     const ABOUT: &str = "cargo-about 0.9.3\n";
 
     /// The notices' generation, beside the binaries.
-    const NOTICES: [&str; 3] = [
+    const NOTICES: [&str; 4] = [
         "cargo about --version",
         "cargo fetch --locked",
         "cargo about generate --workspace --offline --locked --fail -c about.toml \
          packaging/third-party-notices.hbs -o <root>/target/release/THIRD-PARTY-NOTICES.txt",
+        "cargo metadata --format-version 1 --locked",
     ];
+
+    /// The `cargo metadata` output that names the fixture's
+    /// [`third_party_notices::fake::workspace`].
+    fn metadata(fixture: &Fixture) -> String {
+        third_party_notices::fake::workspace(fixture.root.path())
+    }
 
     /// The cargo runs' variables, the cache shortened to `<cache>`.
     fn env() -> String {
@@ -664,7 +671,7 @@ mod tests {
         fs::create_dir_all(&dist).unwrap();
         fs::write(dist.join("rusty-photon-0.1.0-x64.msi"), "msi").unwrap();
         fs::write(dist.join("leftover.deb"), "deb").unwrap();
-        let mut runner = Fake::answering(&[MSVC, ABOUT, "5.0.2+aa65968\n"]);
+        let mut runner = Fake::answering(&[MSVC, ABOUT, &metadata(&fixture), "5.0.2+aa65968\n"]);
         let built = build(
             &mut runner,
             fixture.root.path(),
@@ -684,6 +691,7 @@ mod tests {
                 NOTICES[0].to_owned(),
                 NOTICES[1].to_owned(),
                 NOTICES[2].to_owned(),
+                NOTICES[3].to_owned(),
                 "wix --version".to_owned(),
                 "wix extension add -g WixToolset.Util.wixext/5.0.2".to_owned(),
                 "wix extension add -g WixToolset.Firewall.wixext/5.0.2".to_owned(),
@@ -719,7 +727,7 @@ mod tests {
     #[test]
     fn a_nightly_names_the_msi_by_its_stamp_and_versions_it_by_its_day() {
         let fixture = fixture(&["filemonitor"]);
-        let mut runner = Fake::answering(&[MSVC, ABOUT, "5.0.2\n"]);
+        let mut runner = Fake::answering(&[MSVC, ABOUT, &metadata(&fixture), "5.0.2\n"]);
         let request = Request {
             skip_build: true,
             version: Some("0.1.0+nightly.202610220507.gabc1234".to_owned()),
@@ -870,14 +878,14 @@ mod tests {
         };
         // Another version on PATH: installed, or updated where installed.
         let mut runner = Fake {
-            fail_at: Some(5),
-            ..Fake::answering(&[MSVC, ABOUT, "4.0.5\n"])
+            fail_at: Some(6),
+            ..Fake::answering(&[MSVC, ABOUT, &metadata(&fixture), "4.0.5\n"])
         };
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let lines = fixture.lines(&runner.lines());
-        assert_eq!(lines[1..4], NOTICES);
+        assert_eq!(lines[1..5], NOTICES);
         assert_eq!(
-            lines[4..9],
+            lines[5..10],
             [
                 "wix --version",
                 "dotnet tool install --global wix --version 5.0.2",
@@ -895,19 +903,21 @@ mod tests {
         );
         // None on PATH.
         let mut runner = Fake {
-            fail_at: Some(4),
-            ..Fake::answering(&[MSVC, ABOUT])
+            fail_at: Some(5),
+            ..Fake::answering(&[MSVC, ABOUT, &metadata(&fixture)])
         };
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let lines = runner.lines();
-        assert_eq!(lines[5], "dotnet tool install --global wix --version 5.0.2");
+        assert_eq!(lines[6], "dotnet tool install --global wix --version 5.0.2");
         assert!(
-            lines[6].starts_with("/home/ci/.dotnet/tools/wix.exe extension add"),
+            lines[7].starts_with("/home/ci/.dotnet/tools/wix.exe extension add"),
             "{lines:?}"
         );
         // An install and an update that both fail stop the build.
+        let notices = metadata(&fixture);
         let mut runner = Script::default()
             .on("rustc -vV", || Ok(MSVC.to_owned()))
+            .on("cargo metadata", move || Ok(notices.clone()))
             .on("wix --version", || Err(()))
             .on("dotnet tool", || Err(()));
         let error = build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap_err();
@@ -1039,7 +1049,9 @@ mod tests {
         let fixture = fixture(&["filemonitor"]);
         let lib = fixture.cache_dir.path().join("zwo-win64/lib");
         fs::remove_dir_all(&lib).unwrap();
-        let (mut runner, expanded) = downloading();
+        let (runner, expanded) = downloading();
+        let notices = metadata(&fixture);
+        let mut runner = runner.on("cargo metadata", move || Ok(notices.clone()));
         let request = Request {
             skip_build: true,
             ..Request::default()

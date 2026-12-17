@@ -145,6 +145,21 @@ from (`--out` writes it elsewhere). It covers every crate the workspace
 depends on for the triples the packages ship, outside development and build
 dependencies, so each binary links only some of the crates it lists.
 
+cargo-about cannot split a license file that combines several licenses,
+and shows a generic text for each in its place, without the copyright
+notices the file holds. So the tool appends the license files of the crates
+`VERBATIM` lists (`tools/rusty-photon-ci/src/third_party_notices.rs`),
+as they ship them, under "LICENSE FILES REPRODUCED VERBATIM" at the end:
+aws-lc-sys's, whose one file holds the OpenSSL Project's, SSLeay's and
+BoringSSL's notices among others, aws-lc-rs's and ring's. It takes every
+version of each that `cargo metadata` lists, and fails when a listed crate
+has left the dependency graph, or a version lacks a listed file, naming
+the entry to change. A crate belongs on the list when its license files
+carry copyright notices the generated text lacks: compare its license
+files with its blocks in the file. A clarification in `about.toml` does
+not serve here, since it holds the file's checksum and stops applying,
+without a word, at the crate's next release.
+
 **When the check fails.** `about.toml`'s `accepted` lists the licenses a
 crate may carry; a crate whose license expression they cannot satisfy
 fails the generation. The `third-party-notices` workflow runs it on every
@@ -160,6 +175,9 @@ its log naming the crate and its expression. Then either:
 - clarify the crate in `about.toml` (cargo-about's `[<crate>.clarify]`,
   with the checksum of the file that holds the license), where its
   metadata misstates the license or cargo-about cannot find its text.
+
+When the check fails on a `VERBATIM` entry instead, take out the crate
+that has left the graph, or name the license files its new version ships.
 
 ## Nightly channel
 

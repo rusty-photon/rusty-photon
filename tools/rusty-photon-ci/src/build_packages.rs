@@ -518,10 +518,23 @@ mod tests {
 
     const ENV: &str = "RUSTFLAGS=-C link-arg=-Wl,-rpath,/usr/lib/rusty-photon";
 
+    /// A runner whose cargo-about is at the pin and whose `cargo metadata`
+    /// names the fixture's [`third_party_notices::fake::workspace`].
+    fn notices(fixture: &Fixture) -> Fake {
+        let metadata = third_party_notices::fake::workspace(fixture.root.path());
+        Fake::answering(&["cargo-about 0.9.3\n", &metadata])
+    }
+
+    /// `script`, answering `cargo metadata` as [`notices`] does.
+    fn with_metadata(script: Script, fixture: &Fixture) -> Script {
+        let metadata = third_party_notices::fake::workspace(fixture.root.path());
+        script.on("cargo metadata", move || Ok(metadata.clone()))
+    }
+
     #[test]
     fn builds_and_packages_every_packaged_service() {
         let fixture = fixture(&["filemonitor", "qhy-camera", "sentinel", "zwo-camera"]);
-        let mut runner = Fake::answering(&["cargo-about 0.9.3\n"]);
+        let mut runner = notices(&fixture);
         let dist = build(
             &mut runner,
             fixture.root.path(),
@@ -566,6 +579,7 @@ mod tests {
                  packaging/third-party-notices.hbs \
                  -o <root>/target/release/THIRD-PARTY-NOTICES.txt"
                     .to_owned(),
+                "cargo metadata --format-version 1 --locked".to_owned(),
                 deb("filemonitor"),
                 deb("qhy-camera"),
                 deb("sentinel"),
@@ -595,7 +609,7 @@ mod tests {
         fs::write(camera_lib.join("libEAFFocuser.so"), "stale").unwrap();
         fs::write(camera_lib.join("libEFWFilter.so"), "stale").unwrap();
         build(
-            &mut Fake::default(),
+            &mut notices(&fixture),
             fixture.root.path(),
             &fixture.host,
             &Request::default(),
@@ -635,7 +649,7 @@ mod tests {
             version: Some(nightly.to_owned()),
             ..Request::default()
         };
-        let mut runner = Fake::default();
+        let mut runner = notices(&fixture);
         let dist = build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         assert_eq!(dist, fixture.root.path().join("dist").join(nightly));
         let out = format!("<root>/dist/{nightly}/");
@@ -694,12 +708,13 @@ mod tests {
             rpm: true,
             ..Request::default()
         };
-        let mut runner = Script::default()
+        let script = Script::default()
             .on("dpkg -s clang", || Err(()))
             .on("dpkg -s libudev-dev", || Err(()))
             .on("id -u", || Ok("1000\n".to_owned()))
             .on("cargo deb --version", || Err(()))
             .on("cargo generate-rpm --version", || Err(()));
+        let mut runner = with_metadata(script, &fixture);
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let installs: Vec<&String> = runner
             .lines
@@ -725,9 +740,10 @@ mod tests {
             services: Some(vec!["filemonitor".to_owned()]),
             ..Request::default()
         };
-        let mut runner = Script::default()
+        let script = Script::default()
             .on("dpkg -s git", || Err(()))
             .on("id -u", || Ok("0\n".to_owned()));
+        let mut runner = with_metadata(script, &fixture);
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         assert!(runner
             .lines
@@ -742,7 +758,7 @@ mod tests {
             apt: false,
             ..fixture.host.clone()
         };
-        let mut runner = Fake::default();
+        let mut runner = notices(&fixture);
         build(&mut runner, fixture.root.path(), &host, &request).unwrap();
         assert!(
             !runner.lines().iter().any(|line| line.starts_with("dpkg")),

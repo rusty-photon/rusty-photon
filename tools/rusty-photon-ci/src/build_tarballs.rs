@@ -451,6 +451,25 @@ mod tests {
     /// What `cargo about --version` prints at the pin.
     const ABOUT: &str = "cargo-about 0.9.3\n";
 
+    /// The `cargo metadata` output that names the fixture's
+    /// [`third_party_notices::fake::workspace`], which also writes the notices
+    /// cargo-about would.
+    fn metadata(fixture: &Fixture) -> String {
+        third_party_notices::fake::workspace(fixture.root.path())
+    }
+
+    /// A runner whose cargo-about is at the pin and whose `cargo metadata`
+    /// answers [`metadata`].
+    fn notices(fixture: &Fixture) -> Fake {
+        Fake::answering(&[ABOUT, &metadata(fixture)])
+    }
+
+    /// `script`, answering `cargo metadata` as [`notices`] does.
+    fn with_metadata(script: Script, fixture: &Fixture) -> Script {
+        let metadata = metadata(fixture);
+        script.on("cargo metadata", move || Ok(metadata.clone()))
+    }
+
     #[test]
     fn builds_and_packs_every_packaged_service_but_svbony_camera() {
         let fixture = fixture(&[
@@ -460,7 +479,7 @@ mod tests {
             "zwo-camera",
             "zwo-focuser",
         ]);
-        let mut runner = Fake::answering(&[ABOUT]);
+        let mut runner = notices(&fixture);
         let dist = build(
             &mut runner,
             fixture.root.path(),
@@ -503,6 +522,7 @@ mod tests {
                  packaging/third-party-notices.hbs \
                  -o <root>/target/release/THIRD-PARTY-NOTICES.txt"
                     .to_owned(),
+                "cargo metadata --format-version 1 --locked".to_owned(),
                 tar("filemonitor", "rusty-photon-filemonitor THIRD-PARTY-NOTICES.txt"),
                 tar("qhy-camera", "rusty-photon-qhy-camera THIRD-PARTY-NOTICES.txt"),
                 tar(
@@ -538,15 +558,15 @@ mod tests {
             services: Some(vec!["filemonitor".to_owned()]),
             ..Request::default()
         };
-        let mut runner = Fake::answering(&[ABOUT]);
+        let mut runner = notices(&fixture);
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let lines = lines(&runner, &fixture);
         assert_eq!(
             lines[0],
             format!("{ENV} cargo build --release -p filemonitor")
         );
-        // The build, the strip, the notices' three steps and the tar.
-        assert_eq!(lines.len(), 6, "{lines:?}");
+        // The build, the strip, the notices' four steps and the tar.
+        assert_eq!(lines.len(), 7, "{lines:?}");
     }
 
     #[test]
@@ -558,7 +578,7 @@ mod tests {
             ..Request::default()
         };
         let dist = build(
-            &mut Fake::default(),
+            &mut notices(&fixture),
             fixture.root.path(),
             &fixture.host,
             &request,
@@ -701,7 +721,8 @@ mod tests {
         };
         let llvm = fixture.mac_dir.path().join("llvm");
         fs::create_dir_all(llvm.join("lib")).unwrap();
-        let mut runner = Fake::answering(&[&format!("{}\n", llvm.display())]);
+        let mut runner =
+            Fake::answering(&[&format!("{}\n", llvm.display()), ABOUT, &metadata(&fixture)]);
         build(&mut runner, fixture.root.path(), &host, &Request::default()).unwrap();
         let lines = lines(&runner, &fixture);
         assert_eq!(lines[0], "brew --prefix llvm");
@@ -714,7 +735,7 @@ mod tests {
     #[test]
     fn packs_each_binary_under_its_package_name() {
         let fixture = fixture(&["sentinel"]);
-        let mut runner = Fake::default();
+        let mut runner = notices(&fixture);
         build(
             &mut runner,
             fixture.root.path(),
@@ -735,25 +756,27 @@ mod tests {
     }
 
     /// Every tarball carries the notices the build wrote beside the
-    /// binaries.
+    /// binaries, with the verbatim license files appended.
     #[test]
     fn packs_the_third_party_notices_in_every_tarball() {
         let fixture = fixture(&["filemonitor", "rp"]);
-        fs::write(
-            fixture.root.path().join(third_party_notices::OUT),
-            "the licenses",
-        )
-        .unwrap();
         let packed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = std::rc::Rc::clone(&packed);
         // The stage is gone with the run, so tar's run reads it.
-        let mut runner = Script::default()
+        let script = Script::default()
             .on("cargo about --version", || Ok(ABOUT.to_owned()))
             .on_cmd("tar", move |cmd| {
                 let notices = Path::new(&cmd.args[3]).join("THIRD-PARTY-NOTICES.txt");
                 seen.borrow_mut().push(fs::read_to_string(notices).unwrap());
                 Ok(String::new())
             });
+        let mut runner = with_metadata(script, &fixture);
+        // What cargo-about wrote.
+        fs::write(
+            fixture.root.path().join(third_party_notices::OUT),
+            "the licenses",
+        )
+        .unwrap();
         build(
             &mut runner,
             fixture.root.path(),
@@ -761,12 +784,21 @@ mod tests {
             &Request::default(),
         )
         .unwrap();
-        assert_eq!(*packed.borrow(), ["the licenses", "the licenses"]);
+        let packed = packed.borrow();
+        assert_eq!(packed.len(), 2);
+        for notices in packed.iter() {
+            assert!(
+                notices.starts_with("the licenses\n")
+                    && notices.contains("LICENSE FILES REPRODUCED VERBATIM"),
+                "{notices}"
+            );
+        }
 
-        // A build that wrote none packs nothing.
+        // A build whose cargo-about wrote none packs nothing.
+        let metadata = metadata(&fixture);
         fs::remove_file(fixture.root.path().join(third_party_notices::OUT)).unwrap();
         let error = build(
-            &mut Fake::answering(&[ABOUT]),
+            &mut Fake::answering(&[ABOUT, &metadata]),
             fixture.root.path(),
             &fixture.host,
             &Request::default(),
@@ -790,7 +822,7 @@ mod tests {
         let staged = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = std::rc::Rc::clone(&staged);
         // The stage is gone with the run, so tar's run reads it.
-        let mut runner = Script::default().on_cmd("tar", move |cmd| {
+        let script = Script::default().on_cmd("tar", move |cmd| {
             let folder = Path::new(&cmd.args[3]).join("workflows");
             for entry in fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
@@ -800,6 +832,7 @@ mod tests {
             }
             Ok(String::new())
         });
+        let mut runner = with_metadata(script, &fixture);
         build(
             &mut runner,
             fixture.root.path(),
