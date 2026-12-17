@@ -772,7 +772,10 @@ rules in its own config
 two fields retire from `SchedulingConstraints` and
 `target_store.default_scheduling` when it is built. A stored row that
 still carries them reads as before, since a target decodes with its
-unknown keys ignored.
+unknown keys ignored. rp's config is stricter: `default_scheduling`
+refuses unknown keys, so a config that still sets either fails startup
+naming it once they retire, and a rig's config drops both before it
+takes that build.
 
 ## Configuration
 

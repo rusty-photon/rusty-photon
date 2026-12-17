@@ -7892,7 +7892,10 @@ by its filter's rule in `planner.moon_avoidance`
 field. Until Moon avoidance is built, `SchedulingConstraints` and
 `target_store.default_scheduling` still accept
 `min_moon_separation_degrees` and `max_moon_illumination_fraction`;
-nothing enforces them, and they retire with it.
+nothing enforces them, and they retire with it. `default_scheduling`
+refuses unknown keys, so once they retire a config that still sets
+either fails startup naming it: a rig's config drops both before it
+takes that build. A stored target that carries them reads as before.
 
 Progress everywhere — `get_target` / `list_targets`, the two progress
 tools, and the planner's own decision logic — is **derived on demand
@@ -8671,9 +8674,9 @@ unless every goal is met.
 > - **Moon avoidance** (§ [Moon Avoidance](#moon-avoidance)) —
 >   designed, not built. No goal is held back for the Moon,
 >   `MoonAvoidance` is never the answer, and a target's next exposure
->   is its first incomplete goal in plan order. `moon_avoidance` is
->   not yet a key of the `planner` block, so a config that sets it
->   fails startup as an unknown key.
+>   is its first incomplete goal in plan order. `rp` reads the
+>   `planner` block knob by knob and does not read `moon_avoidance`
+>   yet, so a config that sets it starts and holds nothing back.
 
 ### Moon Avoidance
 
@@ -8720,8 +8723,12 @@ its `exposure_duration`), either
 - the target's separation from the Moon (`compute_moon_separation`) is
   at least the separation the rule requires.
 
-Checking the exposure's end as well as its start keeps a frame that
-begins before moonrise from ending in moonlight. The Moon moves only
+Checking the exposure's end as well as its start keeps a frame taken
+straight after the call from ending in moonlight that rises during it.
+A frame that starts later than the call, after a new target's
+acquisition (slew, centring, focus, guiding), is checked only over the
+call's window, so near moonrise that one frame can still end in
+moonlight; the call after it sees the risen Moon. The Moon moves only
 about half a degree an hour against the stars, so no part of a frame
 lies much nearer the Moon than its two ends.
 
@@ -8744,11 +8751,12 @@ no separation, which exempts one filter from the `default`.
 #### What the planner does with it
 
 - **Elimination (bullet 1).** A target survives only while at least
-  one of its incomplete goals is allowed; a plan-less target, which
-  names no exposure, while its `default` rule allows it at the call's
-  time. The current target holds (bullet 2)
-  only as a survivor, so a target the Moon closes in on is left even
-  inside the tie band.
+  one of its incomplete goals is allowed; a plan-less target, while its
+  `default` rule allows it at the call's time. The planner knows no
+  exposure for a plan-less target, so it checks no end, and a
+  plan-less frame can run into a rising Moon. The current target holds
+  (bullet 2) only as a survivor, so a target the Moon closes in on is
+  left even inside the tie band.
 - **The next exposure.** Of a survivor's incomplete goals the Moon
   allows, its next exposure is the one whose rule requires the most
   separation at the call's time — the `required` value above, whether
@@ -8772,13 +8780,15 @@ no separation, which exempts one filter from the `default`.
   Degradation](../crates/rp-ephemeris.md#panic-safety-and-degradation)).
   A goal with a rule whose check reads NaN is not allowed, since the
   planner recommends no goal it cannot show the Moon allows; a goal
-  without a rule is unaffected.
+  without a rule is unaffected. The planner logs a Moon it cannot
+  place at `warn!`, once per call, because a Moon that stays unplaced
+  holds those goals back all night, and the `moon_avoidance` answers
+  alone would look like a bright-Moon night.
 
 Each goal held back is a `debug!` line naming the target, the filter,
 the rule it took (`filters.<name>` or `default`), the separation, the
-separation required and the Moon's altitude, so a misspelled filter key
-— which leaves its goals on the `default` — shows in the log as the
-rule that was applied.
+separation required and the Moon's altitude, so the log shows which
+rule held each goal back.
 
 With the starting values below, a target with goals in L, R, Ha and
 OIII, 75° from the Moon:
@@ -8806,12 +8816,18 @@ OIII, 75° from the Moon:
 ```
 
 A rule needs both keys: `distance_degrees` a finite number in
-[0, 180], `width_days` a finite number above 0. A `filters` key is a
-non-empty filter name (an unfiltered goal takes `default`). An unknown
-key, a rule missing a key or a value out of range fails startup,
-naming the key. The planner matches the table against goals, not
-against the wheels' filter names, so a key that names no goal's filter
-is harmless.
+[0, 180], `width_days` a finite number above 0. Every `filters` key
+names a slot of a configured filter wheel
+(`equipment.filter_wheels[].filters`, the names `set_filter` resolves
+and goals carry); an unfiltered goal takes `default`. An unknown key, a
+rule missing a key, a value out of range, or a `filters` key that names
+no configured slot fails startup, naming the key — the last with the
+configured names beside it — so a misspelled filter cannot leave its
+goals on the `default` unnoticed. A key that names a slot no goal uses
+is harmless. The `planner` block takes only its three keys
+(`min_altitude_degrees`, `max_sun_altitude_degrees`, `moon_avoidance`)
+and refuses any other, so a misspelled `moon_avoidance` fails startup
+rather than leaving Moon avoidance off.
 
 These are the starting values for a dark-site rig whose filters are
 named L, R, G, B, Ha, OIII and SII, from [moonlight.md § Values for
