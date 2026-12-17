@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
-use maud::{html, Markup};
+use maud::{html, Html};
 use serde_json::{json, Map, Value};
 
 use crate::pages::{layout_with_nav, NavTab};
@@ -36,7 +36,7 @@ fn is_htmx(headers: &HeaderMap) -> bool {
 }
 
 /// Wrap a `#targets-page` fragment in the full page unless htmx asked.
-fn respond(rp: &RpState, fragment: Markup, headers: &HeaderMap) -> Response {
+fn respond(rp: &RpState, fragment: Html, headers: &HeaderMap) -> Response {
     if is_htmx(headers) {
         fragment.into_response()
     } else {
@@ -259,7 +259,7 @@ fn sort_rows(rows: &mut [Row]) {
 /// The honest one-card unavailable state: rp down, unreachable, or (only
 /// when an operator gated the target tools) refusing the call for
 /// safety — the detail names which.
-fn unavailable_card(detail: &str) -> Markup {
+fn unavailable_card(detail: &str) -> Html {
     html! {
         div #targets-page.card {
             div class="banner error targets-unavailable" {
@@ -278,7 +278,7 @@ fn unavailable_card(detail: &str) -> Markup {
     }
 }
 
-fn error_card(message: &str) -> Markup {
+fn error_card(message: &str) -> Html {
     html! {
         div #targets-page.card {
             div class="banner error" { span.dot {} span { (message) } }
@@ -290,7 +290,7 @@ fn error_card(message: &str) -> Markup {
     }
 }
 
-fn targets_error_card(err: &TargetsError) -> Markup {
+fn targets_error_card(err: &TargetsError) -> Html {
     match err {
         TargetsError::Unavailable(detail) => unavailable_card(detail),
         TargetsError::Tool(msg) | TargetsError::Malformed(msg) => error_card(msg),
@@ -300,7 +300,7 @@ fn targets_error_card(err: &TargetsError) -> Markup {
 // --- the inbox state -------------------------------------------------------
 
 /// Fetch the store and the config join; render the two-section listing.
-async fn inbox_state(rp: &RpState) -> Markup {
+async fn inbox_state(rp: &RpState) -> Html {
     let targets = match rp.targets.list_targets().await {
         Ok(targets) => targets,
         Err(err) => return targets_error_card(&err),
@@ -317,7 +317,7 @@ async fn inbox_state(rp: &RpState) -> Markup {
     inbox_markup(&rows, &join)
 }
 
-fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Markup {
+fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Html {
     let pending: Vec<&Row> = rows.iter().filter(|r| !r.active).collect();
     let active: Vec<&Row> = rows.iter().filter(|r| r.active).collect();
     html! {
@@ -356,7 +356,7 @@ fn inbox_markup(rows: &[Row], join: &ConfigJoin) -> Markup {
     }
 }
 
-fn row_markup(row: &Row, join: &ConfigJoin) -> Markup {
+fn row_markup(row: &Row, join: &ConfigJoin) -> Html {
     html! {
         div.target-row data-slug=(row.slug) {
             div.row-head {
@@ -418,7 +418,7 @@ fn row_markup(row: &Row, join: &ConfigJoin) -> Markup {
     }
 }
 
-fn provenance_markup(row: &Row) -> Markup {
+fn provenance_markup(row: &Row) -> Html {
     html! {
         div.provenance {
             span {
@@ -515,7 +515,7 @@ fn review_markup(
     errors: &FormErrors,
     banner: Option<&ReviewBanner>,
     join: &ConfigJoin,
-) -> Markup {
+) -> Html {
     html! {
         div #targets-page.card {
             @if let Some(banner) = banner {
@@ -591,7 +591,7 @@ fn review_markup(
     }
 }
 
-fn text_field(label: &str, name: &str, value: &str, error: Option<&str>) -> Markup {
+fn text_field(label: &str, name: &str, value: &str, error: Option<&str>) -> Html {
     html! {
         div class={ "field" @if error.is_some() { " invalid" } } {
             label for=(name) { (label) }
@@ -618,7 +618,7 @@ fn pa_hint(join: &ConfigJoin) -> String {
     }
 }
 
-fn goal_row_markup(goal: &Goal, errors: Option<&GoalRowErrors>, join: &ConfigJoin) -> Markup {
+fn goal_row_markup(goal: &Goal, errors: Option<&GoalRowErrors>, join: &ConfigJoin) -> Html {
     html! {
         div.goal-row {
             input type="text" name="goal_filter" value=(goal.filter)
@@ -652,7 +652,7 @@ fn goal_row_markup(goal: &Goal, errors: Option<&GoalRowErrors>, join: &ConfigJoi
 /// A goal row's gain or offset input. One the BFF rejected sits in an
 /// invalid field carrying its error, the convention of the form's other
 /// fields.
-fn setting_input(name: &str, value: &str, placeholder: &str, error: Option<&str>) -> Markup {
+fn setting_input(name: &str, value: &str, placeholder: &str, error: Option<&str>) -> Html {
     let input = html! {
         input type="text" name=(name) value=(value) placeholder=(placeholder);
     };
@@ -845,7 +845,7 @@ async fn review_state(
     slug: &str,
     override_form: Option<(FormEcho, FormErrors)>,
     banner: Option<ReviewBanner>,
-) -> Markup {
+) -> Html {
     let target = match rp.targets.get_target(slug).await {
         Ok(target) => target,
         Err(TargetsError::Tool(msg)) => {

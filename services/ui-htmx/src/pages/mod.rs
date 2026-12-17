@@ -5,7 +5,7 @@
 pub mod stream;
 pub mod targets;
 
-use maud::{html, Markup, DOCTYPE};
+use maud::{html, Html, DOCTYPE};
 
 pub use rusty_photon_setup::form::canonical_json;
 pub use rusty_photon_setup::schema::humanize;
@@ -22,7 +22,7 @@ pub enum NavTab {
 /// The full HTML shell with no navigation tabs: dark theme, embedded CSS +
 /// HTMX, and the night-vision toggle. The test-only fixture pages use it.
 #[must_use]
-pub fn layout(title: &str, body: &Markup) -> Markup {
+pub fn layout(title: &str, body: &Html) -> Html {
     shell(title, None, body)
 }
 
@@ -33,11 +33,11 @@ pub fn layout(title: &str, body: &Markup) -> Markup {
 /// own setup page; and the mock's pure-CSS night-vision toggle (a page-level
 /// red filter via `body:has(#night-vision:checked)`; no JavaScript).
 #[must_use]
-pub fn layout_with_nav(title: &str, active: NavTab, rp_setup: &str, body: &Markup) -> Markup {
+pub fn layout_with_nav(title: &str, active: NavTab, rp_setup: &str, body: &Html) -> Html {
     shell(title, Some((active, rp_setup)), body)
 }
 
-fn shell(title: &str, nav: Option<(NavTab, &str)>, body: &Markup) -> Markup {
+fn shell(title: &str, nav: Option<(NavTab, &str)>, body: &Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {

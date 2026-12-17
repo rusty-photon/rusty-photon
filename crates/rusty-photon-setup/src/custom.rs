@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use maud::Markup;
+use maud::Html;
 use rusty_photon_config::driver::{DeviceSection, FieldError};
 use serde_json::Value;
 
@@ -48,13 +48,13 @@ pub struct Confirmation {
     /// has seen them.
     pub token: String,
     /// The changes, shown above the form.
-    pub markup: Markup,
+    pub markup: Html,
 }
 
 /// One part of a page the driver draws and parses itself.
 pub trait CustomSection: Send + Sync {
     /// The section's markup, inside the page's form when the page has one.
-    fn render(&self, view: SectionView<'_>) -> Markup;
+    fn render(&self, view: SectionView<'_>) -> Html;
 
     /// Whether the section submits anything. A page none of whose parts
     /// submit anything is shown without a form.

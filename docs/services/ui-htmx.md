@@ -893,7 +893,7 @@ avoids.
   mount) and the non-2xx → transport error mapping — mocked `HttpClient`.
 - `pages/mod.rs`: the shell's navigation (both tabs, rp's setup link, the UI
   settings link; none on the bare shell).
-- `pages/stream.rs`: table-driven `EventEnvelope → Markup` renderers — one case
+- `pages/stream.rs`: table-driven `EventEnvelope → Html` renderers — one case
   per event family from the rp catalog (started/terminal/failed payload
   fields, severity classes, elapsed formatting, unknown-event fallback,
   `stream_gap` divider).
@@ -929,7 +929,7 @@ avoids.
 | `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`), with the `McpCallError` → `TargetsError` mapping the pages render from. |
 | `pages/mod.rs` | The shared `layout` shell: the nav tabs, rp's setup link, the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review form (goals editor + goal-row fragment, PA field with inherit hint), the form parsing (PA tri-state, goal-row zip), its handlers, and the `get_target_context` join. |
-| `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Markup` functions). |
+| `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
 | `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js`; asset routes. |
 | `lib.rs` | `build_router`, `AppState` (the rp state, the setup pages, the SSE shutdown token), `RpState::setup_link`, the `/` redirect, public exports. |

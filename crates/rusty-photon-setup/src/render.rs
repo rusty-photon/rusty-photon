@@ -1,7 +1,7 @@
 //! The pages' markup: the shell, a field per [`FieldKind`], the device list,
 //! the banners, and the page a save answers with.
 
-use maud::{html, Markup, PreEscaped, DOCTYPE};
+use maud::{html, Html, DOCTYPE};
 use rusty_photon_config::driver::FieldError;
 use serde_json::Value;
 
@@ -39,7 +39,7 @@ impl FieldState<'_> {
 /// The whole document: the shell around `body`, titled `title`, for the
 /// service named `service`.
 #[must_use]
-pub fn document(service: &str, title: &str, generation: &str, body: &Markup) -> String {
+pub fn document(service: &str, title: &str, generation: &str, body: &Html) -> String {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -51,7 +51,7 @@ pub fn document(service: &str, title: &str, generation: &str, body: &Markup) -> 
                 // signal the suites wait for after a save.
                 meta name="setup-generation" content=(generation);
                 title { (title) " · " (service) }
-                style { (PreEscaped(STYLESHEET)) }
+                style { (Html::from_already_escaped_const(STYLESHEET)) }
             }
             body {
                 nav.topnav {
@@ -68,7 +68,7 @@ pub fn document(service: &str, title: &str, generation: &str, body: &Markup) -> 
 
 /// A banner above the form.
 #[must_use]
-pub fn banner(kind: &str, id: &str, text: &str) -> Markup {
+pub fn banner(kind: &str, id: &str, text: &str) -> Html {
     html! {
         div class=(format!("banner {kind}")) id=(id) { span.dot {} span { (text) } }
     }
@@ -81,7 +81,7 @@ pub fn banner(kind: &str, id: &str, text: &str) -> Markup {
 /// its path, so an error is never silently dropped. `placed` names the
 /// page's controls.
 #[must_use]
-pub fn rejected_banner(errors: &[FieldError], placed: &[&str]) -> Markup {
+pub fn rejected_banner(errors: &[FieldError], placed: &[&str]) -> Html {
     let unplaced: Vec<&FieldError> = errors
         .iter()
         .filter(|e| !placed.contains(&e.path.as_str()))
@@ -106,7 +106,7 @@ pub fn rejected_banner(errors: &[FieldError], placed: &[&str]) -> Markup {
 
 /// One field, filled from `config`, in `state`.
 #[must_use]
-pub fn field(spec: &FieldSpec, config: &Value, state: FieldState<'_>) -> Markup {
+pub fn field(spec: &FieldSpec, config: &Value, state: FieldState<'_>) -> Html {
     match spec.kind() {
         FieldKind::FileOnly => file_only(spec, spec.pointer(), config, state),
         FieldKind::Variants { tag, variants } => variants_field(spec, tag, variants, config, state),
@@ -128,7 +128,7 @@ fn scalar_field(
     config: &Value,
     state: FieldState<'_>,
     pinned: bool,
-) -> Markup {
+) -> Html {
     let name = spec.name();
     let disabled = pinned;
     let error = state.error_for(name);
@@ -203,7 +203,7 @@ fn scalar_field(
 
 /// The note that a field is unused, while the file holds a value at its
 /// `x-setup-unused-while-set` pointer.
-fn unused_note(spec: &FieldSpec, config: &Value) -> Markup {
+fn unused_note(spec: &FieldSpec, config: &Value) -> Html {
     let holder = spec
         .unused_while_set()
         .filter(|pointer| config.pointer(pointer).is_some_and(|v| !v.is_null()));
@@ -222,7 +222,7 @@ fn unused_note(spec: &FieldSpec, config: &Value) -> Markup {
 /// for each entry, one column for each key of the first entry, sorted, so
 /// that the columns do not hang on whether `serde_json` keeps a map's
 /// insertion order in the build.
-fn entries_table(value: Option<&Value>) -> Markup {
+fn entries_table(value: Option<&Value>) -> Html {
     let Some(entries) = value.and_then(Value::as_array) else {
         return html! {};
     };
@@ -252,7 +252,7 @@ fn entries_table(value: Option<&Value>) -> Markup {
 /// set at `pointer` (a variant's field reads under its enum's object), and
 /// with its error when a rejected save attached one: a rule on such a
 /// field is still the operator's to read.
-fn file_only(spec: &FieldSpec, pointer: &str, config: &Value, state: FieldState<'_>) -> Markup {
+fn file_only(spec: &FieldSpec, pointer: &str, config: &Value, state: FieldState<'_>) -> Html {
     let set = config.pointer(pointer).is_some_and(|v| !v.is_null());
     let error = state.error_for(spec.name());
     html! {
@@ -278,7 +278,7 @@ fn variants_field(
     variants: &[crate::schema::Variant],
     config: &Value,
     state: FieldState<'_>,
-) -> Markup {
+) -> Html {
     let name = spec.name();
     let enum_pointer = spec.pointer();
     let current = config
@@ -319,7 +319,7 @@ fn variants_field(
             @if pinned {
                 div.hint { "Pinned by a command-line override; change the service's launch flags to edit it." }
             }
-            script { (PreEscaped(VARIANT_SWITCH_SCRIPT)) }
+            script { (Html::from_already_escaped_const(VARIANT_SWITCH_SCRIPT)) }
         }
     }
 }
@@ -359,7 +359,7 @@ pub struct DeviceRow {
 
 /// The server page's device list.
 #[must_use]
-pub fn device_list(devices: &[DeviceRow]) -> Markup {
+pub fn device_list(devices: &[DeviceRow]) -> Html {
     html! {
         fieldset {
             legend { "Devices" }
@@ -415,7 +415,7 @@ pub struct Destination {
 /// How to restart `service` where it is packaged: its systemd unit, its
 /// Windows service and its Homebrew service all carry the one name.
 #[must_use]
-pub fn restart_how(service: &str) -> Markup {
+pub fn restart_how(service: &str) -> Html {
     let name = format!("rusty-photon-{service}");
     html! {
         p.restart-how {
@@ -439,7 +439,7 @@ pub struct Unbound {
 
 /// `items` in monospace, joined by "and".
 #[must_use]
-pub fn mono_list(items: &[String]) -> Markup {
+pub fn mono_list(items: &[String]) -> Html {
     html! {
         @for (i, item) in items.iter().enumerate() {
             @if i > 0 { " and " }
@@ -462,7 +462,7 @@ pub fn saved_body(
     destination: Option<&Destination>,
     back: &str,
     unbound: &[Unbound],
-) -> Markup {
+) -> Html {
     let moved_to = destination.map(|d| d.url.as_str());
     let target = moved_to.map(str::to_string);
     let target_json = serde_json::to_string(&target).unwrap_or_else(|_| "null".to_string());
@@ -527,7 +527,7 @@ pub fn saved_body(
                 }
             }
             @if matches!(saved, Saved::Reloading) && unbound.is_empty() {
-                script { (PreEscaped(reload_wait_script(&target_json))) }
+                script { (Html::from_already_escaped(reload_wait_script(&target_json))) }
             }
         }
     }

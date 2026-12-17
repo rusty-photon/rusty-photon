@@ -26,7 +26,7 @@
 
 use axum::extract::State;
 use axum::http::HeaderMap;
-use maud::{html, Markup};
+use maud::{html, Html};
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::debug;
@@ -434,7 +434,7 @@ fn supervisory_card(event: &str, p: &Value) -> Option<(String, Vec<String>)> {
 /// One feed card for an rp event envelope: severity class, human title,
 /// payload-specific detail (mono), and the `HH:MM:SS` timestamp. When
 /// `elapsed_ms` is present a humanized duration joins the detail line.
-pub(crate) fn feed_card(env: &EventEnvelope) -> Markup {
+pub(crate) fn feed_card(env: &EventEnvelope) -> Html {
     let (title, mut detail) = card_text(env);
     if let Some(ms) = env.elapsed_ms {
         detail.push(humanize_ms(ms));
@@ -451,7 +451,7 @@ pub(crate) fn feed_card(env: &EventEnvelope) -> Markup {
 /// The `stream_gap` feed divider ("events were missed"), from the raw gap JSON
 /// (`{"event":"stream_gap","requested_after":N,"oldest_available":M}` or
 /// `{"event":"stream_gap","lagged":N}` — gaps are not envelopes).
-pub(crate) fn gap_divider(gap: &Value) -> Markup {
+pub(crate) fn gap_divider(gap: &Value) -> Html {
     let requested_after = gap.get("requested_after").and_then(Value::as_u64);
     let oldest_available = gap.get("oldest_available").and_then(Value::as_u64);
     let lagged = gap.get("lagged").and_then(Value::as_u64);
@@ -473,7 +473,7 @@ pub(crate) fn gap_divider(gap: &Value) -> Markup {
 
 /// The warn card for rp's synthetic `stream_error` frame (emitted when an
 /// envelope failed to serialize; it may carry no data at all).
-pub(crate) fn stream_error_card(detail: &str) -> Markup {
+pub(crate) fn stream_error_card(detail: &str) -> Html {
     html! {
         article class="feed-card sev-warn" {
             span.evt-title { "Stream error" }
@@ -485,7 +485,7 @@ pub(crate) fn stream_error_card(detail: &str) -> Markup {
 /// The operation-slot inner fragment pushed when rp is unreachable (also the
 /// page's initial slot content when the render-time fetches failed). The
 /// browser's `EventSource` auto-reconnects, so "retrying" is literal.
-pub(crate) fn unreachable_slot() -> Markup {
+pub(crate) const fn unreachable_slot() -> Html {
     html! { "rp unreachable — retrying…" }
 }
 
@@ -496,7 +496,7 @@ pub(crate) fn unreachable_slot() -> Markup {
 /// events (`filter_switch`, `centering_iteration`, `guide_stopped`,
 /// `guide_star_lost`, `document_persistence_failed`) leave the slots alone — the proxy is
 /// stateless, so an untouched slot keeps its previous content.
-pub(crate) fn slot_updates(env: &EventEnvelope) -> Vec<(&'static str, Markup)> {
+pub(crate) fn slot_updates(env: &EventEnvelope) -> Vec<(&'static str, Html)> {
     match env.event.as_str() {
         "safety_changed" => vec![("safety", safety_chip(&env.payload))],
         // The settle events are the guide/dither success terminators: they
@@ -518,7 +518,7 @@ pub(crate) fn slot_updates(env: &EventEnvelope) -> Vec<(&'static str, Markup)> {
 }
 
 /// The operation slot's inner fragment (plain text).
-fn operation_slot(text: &str) -> Markup {
+fn operation_slot(text: &str) -> Html {
     html! { (text) }
 }
 
@@ -551,7 +551,7 @@ fn operation_started_label(env: &EventEnvelope) -> String {
 }
 
 /// The guide slot's inner fragment: `RMS 0.42 px · n=120`.
-fn guide_slot(payload: &Value) -> Markup {
+fn guide_slot(payload: &Value) -> Html {
     let parts: Vec<String> = [
         field(payload, "total_rms_px").map(|v| format!("RMS {v} px")),
         field(payload, "sample_count").map(|v| format!("n={v}")),
@@ -569,12 +569,12 @@ fn guide_slot(payload: &Value) -> Markup {
 /// The safety slot's initial content: rp keeps no session and the strip is
 /// fed by events alone, so the chip reads "unknown" until the first
 /// `safety_changed` after page load.
-fn unknown_safety_chip() -> Markup {
+const fn unknown_safety_chip() -> Html {
     html! { span.chip.muted { "safety unknown" } }
 }
 
 /// The SAFE / UNSAFE chip for `safety_changed`.
-fn safety_chip(payload: &Value) -> Markup {
+fn safety_chip(payload: &Value) -> Html {
     match payload.get("new_state").and_then(Value::as_str) {
         Some("safe") => html! { span.chip.ok { "SAFE" } },
         Some("unsafe") => html! { span.chip.bad { "UNSAFE" } },
@@ -606,7 +606,7 @@ fn humanize_ms(ms: u64) -> String {
 /// and the LED panel with a note, and the page still renders); the strip's
 /// slots start in their unknown state and the feed starts empty — both
 /// fill from the SSE replay.
-pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Markup {
+pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Html {
     let rp = state.rp();
     let equipment = match rp.api.equipment_status().await {
         Ok(equipment) => Some(equipment),
@@ -625,7 +625,7 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Markup {
 
 /// The stream page body: the SSE wrapper, the sticky fold strip (slots), the
 /// fold panel (equipment LEDs), and the (initially empty) feed.
-fn shell(equipment: Option<&EquipmentStatus>) -> Markup {
+fn shell(equipment: Option<&EquipmentStatus>) -> Html {
     let rp_reachable = equipment.is_some();
     html! {
         // Load the htmx SSE extension AFTER htmx core (which `layout` puts in
@@ -678,7 +678,7 @@ fn shell(equipment: Option<&EquipmentStatus>) -> Markup {
 /// Also the htmx poll target: the fragment carries its own
 /// `hx-get`/`hx-trigger`, so each 10s poll replaces it wholesale and a
 /// down rp self-heals.
-pub async fn equipment_fragment(State(state): State<AppState>) -> Markup {
+pub async fn equipment_fragment(State(state): State<AppState>) -> Html {
     let status = match state.rp().api.equipment_status().await {
         Ok(status) => Some(status),
         Err(e) => {
@@ -691,7 +691,7 @@ pub async fn equipment_fragment(State(state): State<AppState>) -> Markup {
 
 /// The `#equipment-leds` fragment: one LED per configured device (`None`
 /// status → a dim note; the htmx poll keeps retrying).
-fn equipment_leds(status: Option<&EquipmentStatus>) -> Markup {
+fn equipment_leds(status: Option<&EquipmentStatus>) -> Html {
     html! {
         div #equipment-leds hx-get="/stream/equipment" hx-trigger="every 10s"
             hx-swap="outerHTML" {
@@ -703,7 +703,7 @@ fn equipment_leds(status: Option<&EquipmentStatus>) -> Markup {
     }
 }
 
-fn led_list(status: &EquipmentStatus) -> Markup {
+fn led_list(status: &EquipmentStatus) -> Html {
     let mut items: Vec<(&'static str, Option<&str>, bool)> = Vec::new();
     for (kind, list) in [
         ("camera", &status.cameras),

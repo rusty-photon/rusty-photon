@@ -25,7 +25,7 @@ use ascom_alpaca::{SetupRequest, SetupResponse};
 use axum::http::{Method, StatusCode};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{civil, SignedDuration, Timestamp, ZonedDateTime};
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::FieldError;
 use rusty_photon_setup::{
     origin, render, BoxFuture, CustomSection, DriverPages, FormValues, PageScope, SectionView,
@@ -92,7 +92,7 @@ pub(super) enum Ran {
 }
 
 impl Ran {
-    fn banner(&self) -> Markup {
+    fn banner(&self) -> Html {
         let text = match self {
             Self::Stopped {
                 quit: false,
@@ -183,7 +183,7 @@ impl LastOutcome {
 /// The page's answer to a command that did not run.
 struct NotRun {
     status: StatusCode,
-    banner: Option<Markup>,
+    banner: Option<Html>,
     errors: Vec<FieldError>,
 }
 
@@ -497,7 +497,7 @@ impl MountDevice {
 
     /// The banner for the command `query`'s `ran` names, when that is the
     /// page's last command and no page has shown its result yet.
-    fn result_banner(&self, query: &[(String, String)]) -> Option<Markup> {
+    fn result_banner(&self, query: &[(String, String)]) -> Option<Html> {
         let (_, number) = query.iter().find(|(key, _)| key == RAN)?;
         let number = number.parse::<u64>().ok()?;
         let ran = self.page_results().take(number)?;
@@ -514,7 +514,7 @@ impl MountDevice {
         pages: &SetupPages<ApMountDriver>,
         source: Option<&str>,
         errors: &[FieldError],
-        banner: Option<&Markup>,
+        banner: Option<&Html>,
     ) -> SetupResponse {
         let chosen = source.unwrap_or_default();
         let watchdog = self.watchdog_state();
@@ -554,7 +554,7 @@ impl MountDevice {
 
     /// The link, the verdict, the mount, the site and the clock, PEM and
     /// the rates, as the driver last read them.
-    fn readings_view(&self) -> Markup {
+    fn readings_view(&self) -> Html {
         let transport = self.manager.transport();
         let link_state = if transport.is_reconnecting() {
             "reconnecting"
@@ -686,7 +686,7 @@ impl MountDevice {
         ]
     }
 
-    fn outcome_view(&self) -> Markup {
+    fn outcome_view(&self) -> Html {
         match self.last_outcome.get() {
             None => html! { p { "None since the service started." } },
             Some(outcome) => {
@@ -708,7 +708,7 @@ impl MountDevice {
 /// The commands' forms, the initialization's with `chosen` selected (none
 /// when it is empty, the placeholder showing), and
 /// `errors` beside their controls.
-fn commands_view(chosen: &str, errors: &[FieldError]) -> Markup {
+fn commands_view(chosen: &str, errors: &[FieldError]) -> Html {
     let error_for = |name: &str| {
         errors
             .iter()
@@ -987,7 +987,7 @@ fn watchdog_lines(v: &Value) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn dl(lines: &[(&str, String)]) -> Markup {
+fn dl(lines: &[(&str, String)]) -> Html {
     html! {
         dl {
             @for (term, value) in lines {
@@ -998,7 +998,7 @@ fn dl(lines: &[(&str, String)]) -> Markup {
     }
 }
 
-fn field(error: Option<&str>, control: &Markup) -> Markup {
+fn field(error: Option<&str>, control: &Html) -> Html {
     html! {
         div.field.invalid[error.is_some()] {
             (control)
@@ -1007,7 +1007,7 @@ fn field(error: Option<&str>, control: &Markup) -> Markup {
     }
 }
 
-fn checkbox(name: &str, label: &str, error: Option<&str>) -> Markup {
+fn checkbox(name: &str, label: &str, error: Option<&str>) -> Html {
     field(
         error,
         &html! {
@@ -1048,7 +1048,7 @@ impl DriverPages for ControllerPages {
 struct ControllerLink;
 
 impl CustomSection for ControllerLink {
-    fn render(&self, _view: SectionView<'_>) -> Markup {
+    fn render(&self, _view: SectionView<'_>) -> Html {
         html! {
             fieldset.controller {
                 legend { "Controller" }

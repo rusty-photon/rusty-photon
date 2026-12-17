@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::FieldError;
 use rusty_photon_setup::form::overlay_field;
 use rusty_photon_setup::origin::link_for;
@@ -435,7 +435,7 @@ impl RosterSection {
 }
 
 impl CustomSection for RosterSection {
-    fn render(&self, view: SectionView<'_>) -> Markup {
+    fn render(&self, view: SectionView<'_>) -> Html {
         let state = FieldState {
             pinned: &[],
             errors: view.errors,
@@ -506,7 +506,7 @@ impl CustomSection for RosterSection {
 
 impl RosterSection {
     /// One kind's rows and its Add block.
-    fn kind_block(&self, kind: Kind, view: SectionView<'_>) -> Markup {
+    fn kind_block(&self, kind: Kind, view: SectionView<'_>) -> Html {
         let entries = Self::entries(view.config, kind);
         // Drawn again after a rejected save, the rows follow the
         // submission; drawn from the file, each row is its entry there. A
@@ -559,7 +559,7 @@ impl RosterSection {
         origin: &Origin,
         from: Option<&str>,
         view: SectionView<'_>,
-    ) -> Markup {
+    ) -> Html {
         let id = if kind == MOUNT {
             "mount"
         } else {
@@ -629,7 +629,7 @@ impl RosterSection {
     }
 
     /// What the running rp knows of the entry.
-    fn facts(live: Option<&Value>, origin: &Origin) -> Markup {
+    fn facts(live: Option<&Value>, origin: &Origin) -> Html {
         let field = |key: &str| {
             live.and_then(|l| l.get(key))
                 .and_then(Value::as_str)
@@ -656,7 +656,7 @@ impl RosterSection {
 
     /// The links to the entry's driver: its server page and the device's
     /// own.
-    fn links(kind: Kind, url: &str, number: u64, view: SectionView<'_>) -> Markup {
+    fn links(kind: Kind, url: &str, number: u64, view: SectionView<'_>) -> Html {
         let base = url.trim_end_matches('/');
         if base.is_empty() {
             return html! {};
@@ -690,7 +690,7 @@ impl RosterSection {
 
     /// The Add block of `kind`: a blank entry, its fields at their
     /// defaults.
-    fn add_block(&self, kind: Kind, view: SectionView<'_>) -> Markup {
+    fn add_block(&self, kind: Kind, view: SectionView<'_>) -> Html {
         let prefix = add_prefix(kind);
         let blank = json!({});
         let state = FieldState {
@@ -815,7 +815,7 @@ fn moved_on(kind: Kind) -> FieldError {
 
 /// The entry's lamp: connected, not connected, or not in the roster rp is
 /// running.
-fn led(live: Option<&Value>) -> Markup {
+fn led(live: Option<&Value>) -> Html {
     let class = match live
         .and_then(|l| l.get("connected"))
         .and_then(Value::as_bool)
@@ -835,7 +835,7 @@ fn credential_fields(
     entry: &Value,
     from: Option<&str>,
     view: SectionView<'_>,
-) -> Markup {
+) -> Html {
     let user = format!("{prefix}.auth.username");
     let pass = format!("{prefix}.auth.password");
     let stored_user = entry.pointer("/auth/username").and_then(Value::as_str);
@@ -948,7 +948,7 @@ fn apply_credential(form: &FormValues, entry: &mut Value, moved: bool) -> Vec<Fi
 struct PluginsSection;
 
 impl CustomSection for PluginsSection {
-    fn render(&self, view: SectionView<'_>) -> Markup {
+    fn render(&self, view: SectionView<'_>) -> Html {
         let plugins = view
             .config
             .get("plugins")

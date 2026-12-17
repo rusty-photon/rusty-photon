@@ -24,10 +24,10 @@
 //! coverage, even though the `--all-features` coverage build compiles it.
 
 use axum::http::header::{HeaderName, HeaderValue};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use maud::{html, Markup};
+use maud::{html, Html};
 
 use crate::pages;
 use crate::AppState;
@@ -55,7 +55,7 @@ pub fn routes() -> Router<AppState> {
 /// `<span>` for the `hx-target` plus an out-of-band `#toast-region` div. Whether
 /// the toast lands depends on the *page's* DOM (does `#toast-region` exist?), not
 /// on these bytes — the exact divergence only a browser can observe.
-fn oob_fragment() -> Markup {
+const fn oob_fragment() -> Html {
     html! {
         span { "swapped main" }
         div id="toast-region" hx-swap-oob="true" { "swapped toast" }
@@ -64,7 +64,7 @@ fn oob_fragment() -> Markup {
 
 /// hx-swap-oob, positive: the page HAS a `#toast-region`, so htmx swaps the main
 /// fragment into `#main-region` AND the OOB element into `#toast-region`.
-async fn oob_page() -> Markup {
+async fn oob_page() -> Html {
     pages::layout(
         "OOB fixture",
         &html! {
@@ -78,13 +78,13 @@ async fn oob_page() -> Markup {
     )
 }
 
-async fn oob_swap() -> Markup {
+async fn oob_swap() -> Html {
     oob_fragment()
 }
 
 /// hx-swap-oob, negative: the page has NO `#toast-region`, so htmx has nowhere to
 /// put the OOB element and silently drops it — the main swap still lands.
-async fn oob_missing_page() -> Markup {
+async fn oob_missing_page() -> Html {
     pages::layout(
         "OOB missing-target fixture",
         &html! {
@@ -97,7 +97,7 @@ async fn oob_missing_page() -> Markup {
     )
 }
 
-async fn oob_missing_swap() -> Markup {
+async fn oob_missing_swap() -> Html {
     oob_fragment()
 }
 
@@ -109,7 +109,7 @@ async fn oob_missing_swap() -> Markup {
 /// reswap-to-`innerHTML` is why `#secondary` *survives* with new content (the
 /// page's `outerHTML` would instead replace the `#secondary` element outright, and
 /// the `#secondary`-shows assertion would then fail to find it).
-async fn retarget_page() -> Markup {
+async fn retarget_page() -> Html {
     pages::layout(
         "Retarget fixture",
         &html! {
@@ -137,14 +137,14 @@ async fn retarget_swap() -> Response {
         ],
         // A plain fragment, byte-identical to what a normal swap would carry —
         // nothing here reveals the retarget/reswap; only the headers above do.
-        Html("retargeted content"),
+        axum::response::Html("retargeted content"),
     )
         .into_response()
 }
 
 /// HX-Push-Url: the response header pushes a new URL into history (no navigation),
 /// so the browser's location changes while the swap lands in `#main-region`.
-async fn push_url_page() -> Markup {
+async fn push_url_page() -> Html {
     pages::layout(
         "Push-URL fixture",
         &html! {
@@ -163,7 +163,7 @@ async fn push_url_swap() -> Response {
             HeaderName::from_static("hx-push-url"),
             HeaderValue::from_static("/fixtures/pushed"),
         )],
-        Html("pushed main"),
+        axum::response::Html("pushed main"),
     )
         .into_response()
 }
