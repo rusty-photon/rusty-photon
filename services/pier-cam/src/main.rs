@@ -125,7 +125,7 @@ fn main() -> ServiceResult {
                 .with_setup_pages(pages)
                 .build()
                 .await?
-                .start(shutdown.cancelled())
+                .start(shutdown.token())
                 .await?;
 
             Ok(())

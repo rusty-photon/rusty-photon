@@ -1,4 +1,4 @@
-@wip
+@serial
 Feature: The night
   pier-cam records between dusk and dawn. Each is an end of the civil
   twilight that rp's get_twilight gives for the night's date with kind
@@ -31,6 +31,7 @@ Feature: The night
     And OmniSim's camera starts no exposure for 10 seconds
     And GET "/api/latest.jpg" answers 404
 
+  @wip
   Scenario: At a site in the night, frames appear and the latest frame answers as a JPEG
     Given rp is running at a site whose dusk has passed
     And OmniSim's camera is connected
@@ -50,6 +51,7 @@ Feature: The night
     And the night's dusk is its civil twilight's begin_utc moved by -30 minutes
     And the night's dawn is its civil twilight's end_utc moved by 15 minutes
 
+  @wip
   Scenario: A dawn seconds away stops the loop and makes the night's video
     Given rp is running at a site whose dusk has passed
     And OmniSim's camera is connected

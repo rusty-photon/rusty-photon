@@ -12,20 +12,35 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# pier-cam is a client of one Alpaca Camera, never a server of Alpaca
+# devices (docs/services/pier-cam.md § Architecture).
+ascom-alpaca = { workspace = true, features = ["client", "camera"] }
 axum = { workspace = true }
+# The camera's Basic Auth header.
+base64 = { workspace = true }
 clap = { workspace = true }
 humantime = { workspace = true }
+# state.json's exposure.
+humantime-serde = { workspace = true }
 # The night offsets are signed durations, and times are jiff's
-# (docs/decisions/031-dates-times-and-time-zones-are-jiff-s.md).
-jiff = { workspace = true }
+# (docs/decisions/031-dates-times-and-time-zones-are-jiff-s.md); serde:
+# night.json holds the night's date, dusk and dawn.
+jiff = { workspace = true, features = ["serde"] }
+# The camera client's HTTP client.
+reqwest = { workspace = true }
 # The configuration's schema, which the setup page renders.
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 rp-auth = { workspace = true }
+# rp's get_twilight, the night's dusk and dawn.
+rp-mcp-client = { workspace = true }
+# night.json and state.json.
+rusty-photon-atomic-file = { workspace = true }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-server-config = { workspace = true }
@@ -45,8 +60,12 @@ rusty-photon-service-lifecycle = { workspace = true, features = ["scm"] }
 bdd-infra = { workspace = true, features = ["rp-harness", "tls-auth", "setup-pages"] }
 cucumber = { workspace = true }
 derive_more = { workspace = true }
-reqwest = { workspace = true }
+# The unit tests' frames.
+ndarray = { workspace = true }
 tempfile = { workspace = true }
+# test-util: paused tokio time, so the unit tests wait out a frame's
+# backstop and the cadence without taking them.
+tokio = { workspace = true, features = ["test-util"] }
 # `ServiceExt::oneshot`: the unit tests call the router without a listener.
 tower = { workspace = true, features = ["util"] }
 cargo-husky = { workspace = true }

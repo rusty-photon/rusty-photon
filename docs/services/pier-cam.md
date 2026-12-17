@@ -81,6 +81,13 @@ own.
 is the camera's full frame at its current binning. The driver's
 `MaxADU` is the full scale the mean is held against.
 
+A camera that answers `NOT_IMPLEMENTED` for `GainMin` and `GainMax`,
+such as one whose gains are a list of names (`Gains`) or ASCOM's
+simulator, has no gain range: exposure alone holds its mean, its `Gain`
+is neither read nor written, a `capture.gain_min` or `capture.gain_max`
+set for it goes unused with a `warn!`, and `GET /api/status` reports its
+gain as null.
+
 ## Alignment with the tenets
 
 1. **Night time.** `pier-cam` takes no train, no lease and no device of
@@ -346,6 +353,12 @@ service ([ADR-002](../decisions/002-tls-for-inter-service-communication.md),
 A `{night}` that is not a kept night, and a `{file}` that is not one of
 its frames, answer `404`; neither is ever joined to a path unchecked.
 
+In `GET /api/status`, `night`, `dusk` and `dawn` are the night the clock
+holds, the one in progress or the one ahead, with `dusk` and `dawn` at
+the precision `rp` gave them; `exposure_s` and `gain` are those the loop
+takes its next frame at; `frames_tonight` counts the frames of that
+night.
+
 ### The page
 
 `GET /` is a server-rendered page in the workspace's web stack (axum,
@@ -474,11 +487,26 @@ those of its siblings: `:pier-cam_lib`, `:pier-cam`,
 ```
 services/pier-cam/src/
   main.rs            CLI entry point (clap + ServiceRunner, gated on the config file)
-  lib.rs             ServerBuilder / BoundServer; the data directory
+  lib.rs             ServerBuilder / BoundServer; the data directory; Recording, which
+                     wires the night clock, the camera poll and the capture loop
   config.rs          Config and its load-time checks (tests in config/tests.rs)
+  night.rs           The night clock: get_twilight through rp-mcp-client, the window,
+                     night.json (tests in night/tests.rs)
+  camera.rs          The camera behind the CameraDevice trait: its Alpaca client, and
+                     the poll of Connected, the UniqueID and the static properties
+                     (tests in camera/tests.rs)
+  exposure.rs        Exposure control, a pure function of the frames: the rules, the
+                     deadbands, f, the limits (tests in exposure/tests.rs, a modelled sky)
+  capture.rs         The capture loop: the cadence, each frame and its failure, the
+                     mean, state.json's upkeep, and the FrameSink the frame pipeline
+                     plugs into (tests in capture/tests.rs)
+  saved.rs           state.json
+  status.rs          The status board and the answer of GET /api/status
+  time.rs            The wall clock, behind a trait
+  test_camera.rs     The unit tests' scripted camera
   doctor.rs          `doctor` subcommand
   error.rs           PierCamError (thiserror)
-  routes.rs          Axum router: GET /health
+  routes.rs          Axum router: GET /health, GET /api/status, GET /api/latest.jpg
   setup.rs           /setup: the ConfigurableDriver and the page's routes
 ```
 
@@ -521,9 +549,9 @@ would connect a roster camera.
 | Configuration | `setup_pages.feature` | a save is persisted and waits for the restart; a number outside its bounds, a `data_dir` that cannot be created and a value the load refuses are each refused, the file untouched; a new address or CA asks before it removes the credential bound to it; a port `--port` pins is shown and never saved; a save from another site is refused |
 | Doctor | `doctor.feature` | the shared doctor smoke |
 
-OmniSim's frames do not follow the exposure, so the controller's
-convergence, the deadband, the order of exposure and gain, the
-saturation cut and the limits are pinned by unit tests against a
+OmniSim's camera has no gain range, and its frames follow no sky, so the
+controller's convergence, the deadband, the order of exposure and gain,
+the saturation cut and the limits are pinned by unit tests against a
 modelled sky.
 
 ### Unit tests
