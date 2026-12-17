@@ -7,8 +7,11 @@
 //! `frames.jsonl`. A night whose video is still to be made, one with frames
 //! and neither its `<night>.mp4` nor a `video.json` that marks it done,
 //! keeps everything whatever its age, and so does every night not yet past
-//! its dawn, which is at most a day old. A directory under `data_dir` whose
-//! name is not a night's date is never touched.
+//! its dawn, which is at most a day old. A directory under `data_dir` is a
+//! night's only when its name is a night's date and it holds the night's
+//! `night.json`, which the night clock writes before the night's first
+//! frame: any other directory is never touched, so a `data_dir` shared with
+//! something else loses nothing of it.
 //!
 //! The selection is a pure function of what the directories hold; the
 //! sweep surveys them, selects, and removes. The service sweeps at start;
@@ -24,7 +27,7 @@ use tracing::{debug, info, warn};
 
 use crate::config::RetentionConfig;
 use crate::frames::{FRAMES_DIR, FRAMES_FILE};
-use crate::night::night_dir;
+use crate::night::{night_dir, NIGHT_FILE};
 
 /// The mark in a night's directory that its video is done: made, or never
 /// to be made, with the reason.
@@ -103,7 +106,8 @@ pub fn night_of(name: &str) -> Option<Date> {
         .filter(|night| night.to_string() == name)
 }
 
-/// The nights `data_dir` holds, each a directory named by its date.
+/// The nights `data_dir` holds, each a directory named by its date that
+/// holds its `night.json`.
 ///
 /// # Errors
 ///
@@ -120,6 +124,10 @@ pub fn survey(data_dir: &Path) -> std::io::Result<Vec<NightDir>> {
             continue;
         };
         let dir = entry.path();
+        if !dir.join(NIGHT_FILE).is_file() {
+            debug!(dir = %dir.display(), "no night.json: not a night's directory");
+            continue;
+        }
         nights.push(NightDir {
             night,
             frames: dir.join(FRAMES_DIR).exists() || dir.join(FRAMES_FILE).exists(),

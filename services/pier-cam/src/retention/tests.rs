@@ -127,11 +127,20 @@ fn fixture(data_dir: &Path, name: &str, files: &[&str]) -> PathBuf {
 #[test]
 fn the_survey_finds_each_nights_frames_and_video() {
     let dir = tempfile::tempdir().unwrap();
-    fixture(dir.path(), "2026-12-01", &["frames/", "2026-12-01.mp4"]);
-    fixture(dir.path(), "2026-12-02", &["frames.jsonl", "video.json"]);
-    fixture(dir.path(), "2026-12-03", &["frames/"]);
+    fixture(
+        dir.path(),
+        "2026-12-01",
+        &["night.json", "frames/", "2026-12-01.mp4"],
+    );
+    fixture(
+        dir.path(),
+        "2026-12-02",
+        &["night.json", "frames.jsonl", "video.json"],
+    );
+    fixture(dir.path(), "2026-12-03", &["night.json", "frames/"]);
     fixture(dir.path(), "2026-12-04", &["night.json", "2026-12-03.mp4"]);
-    fixture(dir.path(), "notes", &["frames/"]);
+    fixture(dir.path(), "2026-12-06", &["frames/", "2026-12-06.mp4"]);
+    fixture(dir.path(), "notes", &["night.json", "frames/"]);
     std::fs::write(dir.path().join("2026-12-05"), b"a file").unwrap();
     std::fs::write(dir.path().join("latest.jpg"), b"jpeg").unwrap();
     assert_eq!(
@@ -142,7 +151,8 @@ fn the_survey_finds_each_nights_frames_and_video() {
             night("2026-12-03", true, false),
             night("2026-12-04", false, false),
         ],
-        "another night's video is not this night's"
+        "another night's video is not this night's, and a date's directory \
+         without its night.json is not a night's"
     );
 }
 
@@ -151,7 +161,12 @@ async fn the_sweep_removes_what_retention_selects_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     let old = fixture(data, "2026-08-01", &["night.json", "2026-08-01.mp4"]);
-    let unmade = fixture(data, "2026-08-02", &["frames/", "frames.jsonl"]);
+    let unmade = fixture(
+        data,
+        "2026-08-02",
+        &["night.json", "frames/", "frames.jsonl"],
+    );
+    let foreign = fixture(data, "2026-08-03", &["frames/", "2026-08-03.mp4"]);
     let made = fixture(
         data,
         "2026-12-01",
@@ -160,12 +175,12 @@ async fn the_sweep_removes_what_retention_selects_and_nothing_else() {
     let marked = fixture(
         data,
         "2026-12-02",
-        &["frames/", "frames.jsonl", "video.json"],
+        &["night.json", "frames/", "frames.jsonl", "video.json"],
     );
     let recent = fixture(
         data,
         "2026-12-10",
-        &["frames/", "frames.jsonl", "2026-12-10.mp4"],
+        &["night.json", "frames/", "frames.jsonl", "2026-12-10.mp4"],
     );
     let other = fixture(data, "archive", &["frames/", "frames.jsonl"]);
     std::fs::write(data.join("latest.jpg"), b"jpeg").unwrap();
@@ -191,6 +206,10 @@ async fn the_sweep_removes_what_retention_selects_and_nothing_else() {
     assert!(recent.join("frames").is_dir(), "six nights old");
     assert!(recent.join("frames.jsonl").is_file());
     assert!(other.join("frames").is_dir(), "not a night");
+    assert!(
+        foreign.join("frames").is_dir() && foreign.join("2026-08-03.mp4").is_file(),
+        "a date's directory without its night.json is not a night's"
+    );
     assert!(data.join("latest.jpg").is_file());
     assert!(data.join("state.json").is_file());
 }

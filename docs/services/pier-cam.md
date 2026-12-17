@@ -357,8 +357,12 @@ will have none, keeps its frames whatever their age.
 - A night's frames are its `frames/` and its `frames.jsonl`; its
   `night.json`, its video and its `video.json` stay until the whole
   directory goes.
-- A directory under `data_dir` whose name is not a night's date, as the
-  night clock writes it (`2026-12-15`), is never touched.
+- A directory under `data_dir` is a night's only when its name is a
+  night's date, as the night clock writes it (`2026-12-15`), and it holds
+  the night's `night.json`, which the night clock writes before the
+  night's first frame. Any other directory is never touched, so a
+  `data_dir` shared with something else loses nothing of it; a night
+  whose `night.json` could not be written keeps everything.
 - What cannot be removed is logged at `warn!` and left for the next
   sweep. A sweep that removes anything says so at `info!`.
 
