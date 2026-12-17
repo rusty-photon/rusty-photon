@@ -1,5 +1,5 @@
 //! Step definitions for `video.feature`: the night's MP4 read box by box,
-//! and the mark of a night that has no video.
+//! its samples decoded, and the mark of a night that has no video.
 
 use std::time::Instant;
 
@@ -131,14 +131,146 @@ async fn plays_at(world: &mut PierCamWorld, fps: u32) {
     );
 }
 
+/// The big-endian `u16` at `offset` of `data`.
+fn u16_at(data: &[u8], offset: usize) -> usize {
+    usize::from(u16::from_be_bytes(
+        data[offset..offset + 2].try_into().unwrap(),
+    ))
+}
+
+/// The video's parameter sets, from its `avcC` box, each after a start
+/// code: the sequence parameter sets, counted in the low five bits of the
+/// box's sixth byte, then the picture parameter sets, counted in the byte
+/// after them.
+fn parameter_sets(video: &[u8]) -> Vec<u8> {
+    let stsd = find(video, &[&STBL[..], &["stsd"]].concat());
+    // stsd: version and flags, the entry count, then the entries; avc1: its
+    // 78 bytes of visual sample entry, then its boxes.
+    let avc1 = find(&stsd[8..], &["avc1"]);
+    let avcc = find(&avc1[78..], &["avcC"]);
+    assert_eq!(avcc[4] & 0b11, 3, "four-byte NAL unit lengths");
+    let mut sets = Vec::new();
+    let mut at = 5;
+    for mask in [0x1f, 0xff] {
+        let count = avcc[at] & mask;
+        at += 1;
+        for _ in 0..count {
+            let size = u16_at(avcc, at);
+            sets.extend_from_slice(&[0, 0, 0, 1]);
+            sets.extend_from_slice(&avcc[at + 2..at + 2 + size]);
+            at += 2 + size;
+        }
+    }
+    sets
+}
+
+/// The video's samples in decode order, each as an Annex B access unit: the
+/// sample table's sizes (`stsz`), laid out in its chunks (`stco`), so many
+/// to a chunk (`stsc`), each NAL unit's four-byte length become a start
+/// code.
+fn samples(video: &[u8]) -> Vec<Vec<u8>> {
+    let stbl = find(video, &STBL);
+    let stsz = find(stbl, &["stsz"]);
+    let count = u32_at(stsz, 8) as usize;
+    let sizes: Vec<usize> = match u32_at(stsz, 4) {
+        0 => (0..count)
+            .map(|at| u32_at(stsz, 12 + 4 * at) as usize)
+            .collect(),
+        size => vec![size as usize; count],
+    };
+    let stco = find(stbl, &["stco"]);
+    let chunks: Vec<usize> = (0..u32_at(stco, 4) as usize)
+        .map(|at| u32_at(stco, 8 + 4 * at) as usize)
+        .collect();
+    let stsc = find(stbl, &["stsc"]);
+    let runs: Vec<(usize, usize)> = (0..u32_at(stsc, 4) as usize)
+        .map(|at| {
+            (
+                u32_at(stsc, 8 + 12 * at) as usize,
+                u32_at(stsc, 12 + 12 * at) as usize,
+            )
+        })
+        .collect();
+    let mut samples = Vec::new();
+    for (index, offset) in chunks.iter().enumerate() {
+        // The last run that starts at or before this chunk, numbered from 1.
+        let (_, per_chunk) = *runs
+            .iter()
+            .rev()
+            .find(|(first, _)| *first <= index + 1)
+            .expect("a run for every chunk");
+        let mut at = *offset;
+        for _ in 0..per_chunk {
+            let end = at + sizes[samples.len()];
+            let mut unit = Vec::new();
+            while at < end {
+                let size = u32_at(video, at) as usize;
+                unit.extend_from_slice(&[0, 0, 0, 1]);
+                unit.extend_from_slice(&video[at + 4..at + 4 + size]);
+                at += 4 + size;
+            }
+            samples.push(unit);
+        }
+    }
+    assert_eq!(samples.len(), count, "every sample lies in a chunk");
+    samples
+}
+
+/// The count `OmniSim`'s camera reads for `member`.
+async fn camera_count(world: &PierCamWorld, member: &str) -> u64 {
+    world
+        .omnisim_camera_read(member)
+        .await
+        .unwrap_or_else(|e| panic!("{member}: {e}"))
+        .as_u64()
+        .unwrap_or_else(|| panic!("{member} is not a count"))
+}
+
+/// `n` less one when it is odd.
+const fn even(n: u64) -> u64 {
+    n & !1
+}
+
+// The video is decoded by `rusty_h264`'s own decoder, which its crate holds
+// bit-exact against Cisco's openh264 and which is pure Rust, so the step
+// runs under Bazel on every CI host. The same crate family encodes the
+// video, so a fault the encoder and the decoder share would pass here
+// unseen: the decoder says the stream decodes, frame for frame and at its
+// size, not that another decoder agrees.
 #[then(
     "every sample of the night's video decodes to a frame of the camera's full frame, its odd last column or row dropped"
 )]
-async fn decodes_frame_for_frame(_world: &mut PierCamWorld) {
-    panic!(
-        "the suite has no H.264 decoder: the step that decodes the night's video comes with \
-         the video's implementation (video.feature)"
-    );
+async fn decodes_frame_for_frame(world: &mut PierCamWorld) {
+    let video = video(world).await;
+    // The camera's full frame at its binning, as pier-cam takes it.
+    let mut sides = Vec::new();
+    for (size, bin) in [("cameraxsize", "binx"), ("cameraysize", "biny")] {
+        let side = camera_count(world, size).await / camera_count(world, bin).await;
+        sides.push(usize::try_from(even(side)).unwrap());
+    }
+    let (width, height) = (sides[0], sides[1]);
+    let frames = bdd_infra::off_loop(move || {
+        let mut decoder = rusty_h264::Decoder::new();
+        decoder
+            .decode(&parameter_sets(&video))
+            .expect("the parameter sets decode");
+        samples(&video)
+            .iter()
+            .enumerate()
+            .map(|(at, sample)| {
+                let frame = decoder
+                    .decode(sample)
+                    .unwrap_or_else(|e| panic!("sample {at} does not decode: {e:?}"))
+                    .unwrap_or_else(|| panic!("sample {at} decodes to no frame"));
+                (frame.width, frame.height)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    assert!(frames.len() >= 2, "{} frames", frames.len());
+    for (at, size) in frames.iter().enumerate() {
+        assert_eq!(*size, (width, height), "frame {at}");
+    }
 }
 
 #[then(expr = "the night's directory holds video.json with a {string}")]

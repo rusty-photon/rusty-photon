@@ -32,6 +32,9 @@ jiff = { workspace = true, features = ["serde"] }
 # Each frame's JPEG and its preview's; pure Rust, so the service builds on
 # every target with nothing to install (docs/services/pier-cam.md § Frames).
 jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+# The night's video: muxide muxes the samples into a fast-start MP4; without
+# its default `cli`, its command-line tool (docs/services/pier-cam.md § Video).
+muxide = { version = "0.5.0", default-features = false }
 # The frame pipeline's conversions between pixel counts, indices and floats.
 num-traits = { workspace = true }
 # The camera client's HTTP client.
@@ -44,11 +47,18 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
+# Each frame read back from its JPEG for the night's video; pure Rust.
+zune-jpeg = "0.5.17"
 rp-auth = { workspace = true }
 # rp's get_twilight, the night's dusk and dawn.
 rp-mcp-client = { workspace = true }
 # night.json and state.json.
 rusty-photon-atomic-file = { workspace = true }
+# The night's video, H.264 at a constant QP: pure Rust, its SIMD portable Rust
+# with no assembler. Its default `global-alloc` is left out: it would make
+# rusty_alloc the allocator of the whole service. Its decoder reads the video
+# back in the BDD suite.
+rusty_h264 = { version = "0.17.4", default-features = false, features = ["std", "asm"] }
 rusty-photon-config = { workspace = true }
 rusty-photon-doctor-checks = { workspace = true }
 rusty-photon-server-config = { workspace = true }

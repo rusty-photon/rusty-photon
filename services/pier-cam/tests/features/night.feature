@@ -50,7 +50,6 @@ Feature: The night
     And the night's dusk is its civil twilight's begin_utc moved by -30 minutes
     And the night's dawn is its civil twilight's end_utc moved by 15 minutes
 
-  @wip
   Scenario: A dawn seconds away stops the loop and makes the night's video
     Given rp is running at a site whose dusk has passed
     And OmniSim's camera is connected
