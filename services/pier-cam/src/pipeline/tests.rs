@@ -303,11 +303,11 @@ fn a_monochrome_frame_has_no_white_balance() {
 }
 
 #[test]
-fn the_stretch_puts_black_at_the_half_percentile_and_the_median_at_a_quarter() {
+fn the_stretch_puts_black_at_the_half_percentile_and_the_median_at_its_brightness() {
     let values: Vec<f32> = (0..=1000).map(|v| v as f32).collect();
     let stretch = Stretch::of(&values);
     assert_eq!(stretch.black, 5.0);
-    assert!((stretch.apply(500.0) - 0.25).abs() < 1e-6);
+    assert!((stretch.apply(500.0) - MEDIAN_BRIGHTNESS).abs() < 1e-6);
     assert_eq!(stretch.apply(5.0), 0.0);
     assert_eq!(stretch.apply(0.0), 0.0, "below black is black");
     assert_eq!(stretch.apply(5000.0), 1.0, "white at most");
@@ -400,10 +400,64 @@ fn a_balanced_sky_is_grey() {
 }
 
 #[test]
+fn a_frame_shows_its_stretch_through_the_contrast_curve() {
+    let values: Vec<f32> = (0..=1000).map(|v| v as f32).collect();
+    let stretch = Stretch::of(&values);
+    for value in [0.0, 5.0, 100.0, 500.0, 900.0] {
+        assert_eq!(stretch.shown(value), contrast(stretch.apply(value)));
+    }
+    let raw = Plane {
+        width: 1001,
+        height: 1,
+        values: values.clone(),
+    };
+    let (display, _) = display(&raw, Rendering::Monochrome, None, 0.2);
+    let Pixels::Grey(grey) = display.pixels else {
+        panic!("a monochrome frame shows grey");
+    };
+    let shown: Vec<f32> = values.iter().map(|value| stretch.shown(*value)).collect();
+    assert_eq!(grey, shown);
+}
+
+#[test]
+fn the_contrast_curve_holds_black_white_and_the_median() {
+    assert_eq!(contrast(0.0), 0.0);
+    assert!((contrast(1.0) - 1.0).abs() < 1e-6);
+    assert!((contrast(MEDIAN_BRIGHTNESS) - MEDIAN_BRIGHTNESS).abs() < 1e-6);
+    assert_eq!(srgb8(contrast(MEDIAN_BRIGHTNESS)), 117);
+}
+
+#[test]
+fn the_contrast_curve_darkens_below_the_median_and_lightens_above_it() {
+    for dark in [0.01, 0.05, 0.1, 0.15] {
+        assert!(contrast(dark) < dark, "{dark} -> {}", contrast(dark));
+    }
+    for light in [0.25, 0.5, 0.75, 0.95] {
+        assert!(contrast(light) > light, "{light} -> {}", contrast(light));
+    }
+}
+
+#[test]
+fn the_contrast_curve_has_its_slope_at_the_median_in_encoded_brightness() {
+    let step = 1e-3_f32;
+    let pivot = encode(MEDIAN_BRIGHTNESS);
+    let slope = (encode(contrast(decode(pivot + step))) - encode(contrast(decode(pivot - step))))
+        / (2.0 * step);
+    assert!((slope - CONTRAST).abs() < 0.01, "slope {slope}");
+}
+
+#[test]
+fn the_contrast_curve_rises_with_brightness() {
+    let curve: Vec<f32> = (0..=100).map(|i| contrast(i as f32 / 100.0)).collect();
+    assert!(curve.windows(2).all(|pair| pair[0] < pair[1]), "{curve:?}");
+}
+
+#[test]
 fn the_srgb_curve_encodes_linear_light_in_eight_bits() {
     assert_eq!(srgb8(0.0), 0);
     assert_eq!(srgb8(1.0), 255);
     assert_eq!(srgb8(0.25), 137);
+    assert_eq!(srgb8(MEDIAN_BRIGHTNESS), 117, "the median's brightness");
     assert_eq!(srgb8(0.002), 7, "the curve's linear foot");
     assert_eq!(srgb8(-1.0), 0);
     assert_eq!(srgb8(2.0), 255);

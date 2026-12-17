@@ -4,8 +4,9 @@
 //! A colour frame is debayered bilinearly, balanced gray-world, red and
 //! blue against green, each above its channel's black point, and stretched:
 //! black at the frame's 0.5th luminance percentile, and the median above it
-//! at 25% of display brightness in linear light, then the sRGB curve. A
-//! monochrome frame is stretched alone. Every step is a pure function of the
+//! at 17.8% of display brightness in linear light, then a contrast curve
+//! through the median and the sRGB curve. A monochrome frame is stretched
+//! alone. Every step is a pure function of the
 //! frame, and the white balance of the averages before it too, so a change
 //! of exposure or gain, which scales the signal above the camera's fixed
 //! offset by one factor, renders the same frame.
@@ -21,9 +22,21 @@ use crate::camera::Rendering;
 /// luminance, and each channel's, above which the white balance is taken.
 pub const BLACK_PERCENTILE: f64 = 0.005;
 
-/// Where the stretch puts the median above the black point: 25% of display
-/// brightness, in linear light, before the sRGB curve.
-pub const MEDIAN_BRIGHTNESS: f32 = 0.25;
+/// Where the stretch puts the median above the black point.
+///
+/// It is 17.8% of display brightness, in linear light, before the sRGB curve,
+/// which encodes it as 117 of 255. The camera is there to watch the mount and
+/// the pier, so the frame is stretched bright enough to show them in detail
+/// against the sky, rather than to keep the sky dark.
+pub const MEDIAN_BRIGHTNESS: f32 = 0.178;
+
+/// The contrast curve's slope at the median.
+///
+/// The slope is in brightness as the sRGB curve encodes it: the darks below
+/// the median go darker and the lights above it lighter, so the mount and the
+/// pier stand out against the sky, and the median stays where the stretch put
+/// it. A steeper slope shows the sky's noise as grain.
+pub const CONTRAST: f32 = 1.5;
 
 /// The preview's width in pixels.
 pub const PREVIEW_WIDTH: usize = 640;
@@ -305,6 +318,53 @@ impl Stretch {
     pub fn apply(self, value: f32) -> f32 {
         ((value - self.black) * self.scale).clamp(0.0, 1.0)
     }
+
+    /// `value` as the frame shows it: stretched, then through the
+    /// [`contrast`] curve, in linear light, 0 to 1.
+    #[must_use]
+    pub fn shown(self, value: f32) -> f32 {
+        contrast(self.apply(value))
+    }
+}
+
+/// `linear`, a display brightness in linear light, through the contrast
+/// curve.
+///
+/// The curve is an S-curve in the brightness the sRGB curve encodes, through
+/// black, white and the median's brightness, with the slope [`CONTRAST`] at
+/// the median. It is a fixed curve of the stretched value, so a frame the
+/// stretch renders the same, it renders the same.
+#[must_use]
+pub fn contrast(linear: f32) -> f32 {
+    let pivot = encode(MEDIAN_BRIGHTNESS);
+    let value = encode(linear);
+    let curved = if value < pivot {
+        pivot * (value / pivot).powf(CONTRAST)
+    } else {
+        (1.0 - pivot).mul_add(-((1.0 - value) / (1.0 - pivot)).powf(CONTRAST), 1.0)
+    };
+    decode(curved)
+}
+
+/// `linear`, a display brightness from 0 to 1, through the sRGB curve.
+fn encode(linear: f32) -> f32 {
+    let value = linear.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055_f32.mul_add(value.powf(1.0 / 2.4), -0.055)
+    }
+}
+
+/// `encoded`, a brightness the sRGB curve encodes from 0 to 1, back to
+/// linear light.
+fn decode(encoded: f32) -> f32 {
+    let value = encoded.clamp(0.0, 1.0);
+    if value <= 0.040_45 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// A frame's pixels for display, each in linear light from 0 to 1.
@@ -346,7 +406,7 @@ pub fn display(
             let grey = raw
                 .values
                 .iter()
-                .map(|value| stretch.apply(*value))
+                .map(|value| stretch.shown(*value))
                 .collect();
             let display = Display {
                 width,
@@ -394,7 +454,7 @@ pub fn display(
             let stretched = |values: Vec<f32>| {
                 values
                     .into_iter()
-                    .map(|value| stretch.apply(value))
+                    .map(|value| stretch.shown(value))
                     .collect()
             };
             let display = Display {
@@ -490,13 +550,7 @@ pub fn preview(display: &Display) -> Display {
 /// eight bits.
 #[must_use]
 pub fn srgb8(linear: f32) -> u8 {
-    let value = linear.clamp(0.0, 1.0);
-    let encoded = if value <= 0.003_130_8 {
-        value * 12.92
-    } else {
-        1.055_f32.mul_add(value.powf(1.0 / 2.4), -0.055)
-    };
-    (encoded * 255.0).round().to_u8().unwrap_or(u8::MAX)
+    (encode(linear) * 255.0).round().to_u8().unwrap_or(u8::MAX)
 }
 
 /// `display`'s pixels in eight-bit sRGB: one byte a pixel for a grey frame,

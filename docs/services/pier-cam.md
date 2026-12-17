@@ -266,14 +266,21 @@ Each raw frame becomes an 8-bit sRGB JPEG of the camera's full frame:
    sky's floor is neutral.
 3. **Stretch**: a black point at the frame's 0.5th luminance
    percentile, and a scale that puts the median, above the black point,
-   at 25% of display brightness in linear light; then the sRGB curve,
-   which encodes 25% as 137 of 255. A change of
-   exposure or gain scales the signal above the camera's fixed offset by
-   one factor and leaves the offset where it is; the black point holds
-   the offset and the sky's floor, and the scale is taken above it, so
-   the stretched frame is the same: a frame taken on the way to the
-   target renders like the frames on either side of it, and the sky
-   stays black-backed.
+   at 17.8% of display brightness in linear light; then a contrast curve,
+   an S-curve in the brightness the sRGB curve encodes, through black,
+   white and the median, with a slope of 1.5 at the median; then the sRGB
+   curve, which encodes the median as 117 of 255. The camera is there to
+   watch the mount and the pier, so the frame is stretched bright enough
+   to show them in detail against the sky, rather than to keep the sky
+   dark, and the contrast curve takes the darks below the median darker
+   and the lights above it lighter, so they stand out; a steeper slope
+   shows the sky's noise as grain. A change of exposure or gain scales
+   the signal above the camera's fixed offset by one factor and leaves
+   the offset where it is; the black point holds the offset and the
+   sky's floor, and the scale is taken above it, so the stretched frame
+   is the same, and the contrast curve, a fixed curve of it, keeps it
+   so: a frame taken on the way to the target renders like the frames
+   on either side of it.
 4. **Smoothing**: the white-balance gains, taken above each channel's
    black point, follow an exponential moving average over the night's
    frames (`image.smoothing`, default `0.2`), so the colour does not
