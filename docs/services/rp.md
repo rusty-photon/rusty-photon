@@ -8827,7 +8827,12 @@ goals on the `default` unnoticed. A key that names a slot no goal uses
 is harmless. The `planner` block takes only its three keys
 (`min_altitude_degrees`, `max_sun_altitude_degrees`, `moon_avoidance`)
 and refuses any other, so a misspelled `moon_avoidance` fails startup
-rather than leaving Moon avoidance off.
+rather than leaving Moon avoidance off. Nothing reads any other
+`planner` key today, so a config that carries one — the shared BDD
+harness's rp config (`crates/bdd-infra`) writes `dawn_buffer_minutes`,
+`prefer_transiting` and `minimize_filter_changes` — drops it in the
+build that types the block; a rig's config does the same before it
+takes that build.
 
 These are the starting values for a dark-site rig whose filters are
 named L, R, G, B, Ha, OIII and SII, from [moonlight.md § Values for
