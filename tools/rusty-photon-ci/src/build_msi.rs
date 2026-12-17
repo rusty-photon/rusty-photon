@@ -17,9 +17,12 @@
 //!    sentinel's feature carries, CRT-static, so no VC++ redistributable is
 //!    needed, each zwo service in a cargo run of its own
 //!    ([`packaging::cargo_runs`]).
-//! 3. It writes the third-party notices beside the binaries
+//! 3. With `--test`, it runs the unit tests of the code the binaries are
+//!    built from, built as they are ([`packaging::unit_test_run`]), and stops
+//!    at a failure before the installer is built.
+//! 4. It writes the third-party notices beside the binaries
 //!    ([`third_party_notices`]), where `Package.wxs` installs them from.
-//! 4. It runs `WiX` at [`WIX_VERSION`] over `installer/`, after installing
+//! 5. It runs `WiX` at [`WIX_VERSION`] over `installer/`, after installing
 //!    that version as a .NET tool when the `wix` on `PATH` is another.
 //!
 //! A nightly's version, `<base>+nightly.<yyyymmddhhmm>.g<sha>`, names the MSI
@@ -59,7 +62,8 @@ const ZWO_FILES: &[(&str, &str)] = &[
 ];
 
 /// The switches that build a service without its SDK, which no shipped
-/// binary may be: the build takes them out of its environment.
+/// binary may be: the build takes them out of its environment, and the
+/// unit-test run sets them ([`packaging::without_sdk_link`]).
 const SKIP_NATIVE_LINK: &[&str] = &["QHYCCD_SKIP_NATIVE_LINK", "ZWO_SKIP_NATIVE_LINK"];
 
 /// What a build makes.
@@ -73,6 +77,9 @@ pub struct Request {
     /// The version to stamp: the workspace's when `None`, or a nightly stamp
     /// on it.
     pub version: Option<String>,
+    /// The unit tests of the code the binaries are built from too, built as
+    /// they are ([`packaging::unit_test_run`]).
+    pub test: bool,
 }
 
 /// What a build needs to know of the machine it runs on, so the tests can
@@ -352,12 +359,26 @@ fn stage_zwo(
     Ok(lib)
 }
 
-fn cargo_build(root: &Path, qhy: &Path, zwo: &Path, packages: &[String]) -> Cmd {
-    let mut args = vec!["build", "--release"];
+/// The cargo `command` ([`packaging::BUILD`] or [`packaging::UNIT_TESTS`])
+/// over `packages`, CRT-static, with the staged SDKs: linked for the build,
+/// and for the unit tests not.
+fn cargo_release(
+    root: &Path,
+    qhy: &Path,
+    zwo: &Path,
+    command: &[&str],
+    packages: &[String],
+) -> Cmd {
+    let mut args = command.to_vec();
     args.extend(packages.iter().map(String::as_str));
     let skip: Vec<OsString> = SKIP_NATIVE_LINK.iter().map(OsString::from).collect();
+    let cmd = Cmd::new("cargo", &args).dir(root);
+    let cmd = if command == packaging::BUILD {
+        cmd.env_remove(&skip)
+    } else {
+        packaging::without_sdk_link(cmd)
+    };
     // CRT-static, so the exes need no VC++ redistributable.
-    let cmd = Cmd::new("cargo", &args).dir(root).env_remove(&skip);
     packaging::rustflags(cmd, "-C target-feature=+crt-static")
         .env("QHYCCD_SDK_DIR", &qhy.to_string_lossy())
         .env("ZWO_SDK_LIB_DIR", &zwo.to_string_lossy())
@@ -462,8 +483,25 @@ pub fn build(
     if !request.skip_build {
         for packages in packaging::cargo_runs(&services) {
             println!("Building release binaries: {}", packages.join(" "));
-            runner.run(&cargo_build(root, &qhy, &zwo, &packages))?;
+            runner.run(&cargo_release(
+                root,
+                &qhy,
+                &zwo,
+                packaging::BUILD,
+                &packages,
+            ))?;
         }
+    }
+    if request.test {
+        let crates = packaging::unit_tests(runner, root, &services)?;
+        println!("Testing the shipped code in release: {}", crates.join(" "));
+        runner.run(&cargo_release(
+            root,
+            &qhy,
+            &zwo,
+            packaging::UNIT_TESTS,
+            &crates,
+        ))?;
     }
     let release = Path::new("target").join("release");
     for binary in packaging::binaries(&services) {
@@ -722,6 +760,47 @@ mod tests {
                 packaging::sha256(&dist.join("rusty-photon-0.1.0-x64.msi")).unwrap()
             )
         );
+    }
+
+    /// What the unit-test run sets, so it links no SDK.
+    const SKIP: &str = "QHYCCD_SKIP_NATIVE_LINK=1 SVBONY_SKIP_NATIVE_LINK=1 ZWO_SKIP_NATIVE_LINK=1";
+
+    /// With `--test`, the unit tests of the shipped code run once the
+    /// binaries are built, CRT-static like them but with no SDK linked,
+    /// before the notices and the installer.
+    #[test]
+    fn tests_the_shipped_code_in_release_after_the_builds() {
+        let fixture = fixture(&["filemonitor", "zwo-camera"]);
+        let graph = packaging::fake::graph(&[
+            ("filemonitor", &[("rusty-photon-config", None)]),
+            ("rusty-photon-config", &[]),
+            ("zwo-camera", &[("zwo-rs", None)]),
+            ("zwo-rs", &[]),
+            ("bdd-infra", &[]),
+        ]);
+        let mut runner =
+            Fake::answering(&[MSVC, &graph, ABOUT, &metadata(&fixture), "5.0.2+aa65968\n"]);
+        let request = Request {
+            test: true,
+            ..Request::default()
+        };
+        build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
+        let env = env();
+        assert_eq!(
+            fixture.lines(&runner.lines())[..6],
+            [
+                "rustc -vV".to_owned(),
+                format!("{env} cargo build --release -p filemonitor"),
+                format!("{env} cargo build --release -p zwo-camera"),
+                "cargo metadata --format-version 1 --locked".to_owned(),
+                format!(
+                    "{SKIP} {env} cargo test --release --lib --bins -p filemonitor \
+                     -p rusty-photon-config -p zwo-camera -p zwo-rs"
+                ),
+                NOTICES[0].to_owned(),
+            ]
+        );
+        assert_eq!(runner.ran[4].env_remove, ["CARGO_ENCODED_RUSTFLAGS"]);
     }
 
     #[test]

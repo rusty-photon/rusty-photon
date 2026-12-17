@@ -2,8 +2,8 @@
 //!
 //! The packaged services and what kind of service each one is, the version
 //! a build stamps on its artifacts, the native SDKs' pins and their
-//! download, the cargo runs that build the services, and the checksum
-//! manifest.
+//! download, the cargo runs that build the services and the one that tests
+//! the code they are built from, and the checksum manifest.
 //!
 //! A packaged service is one with a `services/<svc>/pkg` directory, which
 //! [`packaged`] lists for every tool. The ZWO and `SVBony`
@@ -13,6 +13,7 @@
 //! SDK CI links is the one the packages ship. The QHY SDK has no install
 //! action; its pins are [`qhy`]'s.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -638,6 +639,158 @@ pub fn binaries(services: &[String]) -> Vec<String> {
     binaries
 }
 
+/// The cargo arguments that release-build the binaries.
+pub const BUILD: &[&str] = &["build", "--release"];
+
+/// The cargo arguments that run the shipped code's unit tests, built in
+/// release as the binaries are.
+///
+/// Each crate's library and binary tests run. The tests under `tests/` are
+/// left out: they start service binaries, which the harness finds in a debug
+/// build, or need a simulator or `ConformU`.
+pub const UNIT_TESTS: &[&str] = &["test", "--release", "--lib", "--bins"];
+
+/// The `-p` arguments of the one cargo run that tests the code the binaries
+/// of `services` are built from.
+///
+/// Those are their packages ([`binaries`]) and every workspace member those
+/// reach through normal dependencies, in the `cargo metadata --format-version
+/// 1` output `metadata`, sorted. A crate only tests or tools use is not among
+/// them.
+///
+/// One run, where the builds take several ([`cargo_runs`]): it links no SDK
+/// ([`without_sdk_link`]), so the features it unifies across the zwo
+/// services link nothing either.
+///
+/// # Errors
+///
+/// When `metadata` is not cargo metadata's, or lacks the package graph.
+pub fn unit_test_run(metadata: &str, services: &[String]) -> Result<Vec<String>, Error> {
+    let metadata: serde_json::Value =
+        serde_json::from_str(metadata).map_err(|error| Error::Metadata {
+            reason: error.to_string(),
+        })?;
+    let array = |value: &'_ serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .ok_or_else(|| Error::Metadata {
+                reason: format!("no `{key}` array"),
+            })
+    };
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let members: BTreeSet<String> = array(&metadata, "workspace_members")?
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    let names: BTreeMap<String, String> = array(&metadata, "packages")?
+        .iter()
+        .filter_map(|package| Some((text(package, "id")?, text(package, "name")?)))
+        .collect();
+    let resolve = metadata.get("resolve").ok_or_else(|| Error::Metadata {
+        reason: "no `resolve` graph".to_owned(),
+    })?;
+    let mut normal_deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for node in array(resolve, "nodes")? {
+        let Some(id) = text(&node, "id") else {
+            continue;
+        };
+        let deps = node
+            .get("deps")
+            .and_then(serde_json::Value::as_array)
+            .map_or_default(|deps| {
+                deps.iter()
+                    .filter(|dep| {
+                        dep.get("dep_kinds")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|kinds| {
+                                kinds.iter().any(|kind| {
+                                    kind.get("kind").is_none_or(serde_json::Value::is_null)
+                                })
+                            })
+                    })
+                    .filter_map(|dep| text(dep, "pkg"))
+                    .collect()
+            });
+        normal_deps.insert(id, deps);
+    }
+    let roots = binaries(services);
+    let mut stack: Vec<String> = members
+        .iter()
+        .filter(|id| {
+            names
+                .get(*id)
+                .is_some_and(|name| roots.iter().any(|root| root == name))
+        })
+        .cloned()
+        .collect();
+    let mut shipped: BTreeSet<String> = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if let Some(name) = names.get(&id) {
+            if !shipped.insert(name.clone()) {
+                continue;
+            }
+        }
+        stack.extend(
+            normal_deps
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .filter(|dep| members.contains(*dep))
+                .cloned(),
+        );
+    }
+    Ok(shipped
+        .into_iter()
+        .flat_map(|name| ["-p".to_owned(), name])
+        .collect())
+}
+
+/// The switches that build the SDK crates without their native SDKs' link
+/// directives.
+pub const SKIP_NATIVE_LINK: &[&str] = &[
+    "QHYCCD_SKIP_NATIVE_LINK",
+    "SVBONY_SKIP_NATIVE_LINK",
+    "ZWO_SKIP_NATIVE_LINK",
+];
+
+/// `cmd`, the unit-test run, with no native SDK linked, as `test.yml` and
+/// the sanitizers build the tests.
+///
+/// A test build turns the SDK crates' simulations on through the camera
+/// drivers' dev-dependencies, so no test calls an SDK. Linked, the run would
+/// need SDKs the build does not stage, as `-p zwo-rs` builds that crate with
+/// its default devices, the EFW's among them, and its test binaries could
+/// need SDK libraries to start.
+#[must_use]
+pub fn without_sdk_link(cmd: Cmd) -> Cmd {
+    SKIP_NATIVE_LINK
+        .iter()
+        .fold(cmd, |cmd, name| cmd.env(name, "1"))
+}
+
+/// [`unit_test_run`] for `services`, from what `cargo metadata` says of the
+/// workspace at `root`.
+///
+/// # Errors
+///
+/// When `cargo metadata` fails or prints no package graph.
+pub fn unit_tests(
+    runner: &mut impl Runner,
+    root: &Path,
+    services: &[String],
+) -> Result<Vec<String>, Error> {
+    let metadata = runner
+        .read(&Cmd::new("cargo", &["metadata", "--format-version", "1", "--locked"]).dir(root))?;
+    unit_test_run(&metadata, services)
+}
+
 /// `bytes` in lowercase hex.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
@@ -700,10 +853,149 @@ pub fn write_sums(dir: &Path, suffixes: &[&str]) -> Result<(), Error> {
     fs::write(&path, sums).map_err(io(&path))
 }
 
+/// `cargo metadata` output the tools' tests answer with.
+#[cfg(test)]
+pub(crate) mod fake {
+    /// A crate's dependencies and how it depends on each: `None` a normal
+    /// dependency, `Some("dev")` or `Some("build")` the others.
+    pub type Deps<'a> = &'a [(&'a str, Option<&'a str>)];
+
+    /// A workspace of `crates`, each with its [`Deps`]. A dependency that is
+    /// not one of `crates` is a registry crate.
+    #[must_use]
+    pub fn graph(crates: &[(&str, Deps<'_>)]) -> String {
+        let member = |name: &str| crates.iter().any(|(krate, _)| *krate == name);
+        let id = |name: &str| {
+            if member(name) {
+                format!("path+file:///w/{name}#0.1.0")
+            } else {
+                format!("registry+https://github.com/rust-lang/crates.io-index#{name}@1.0.0")
+            }
+        };
+        let mut names: Vec<&str> = crates.iter().map(|(name, _)| *name).collect();
+        names.extend(
+            crates
+                .iter()
+                .flat_map(|(_, deps)| deps.iter().map(|(dep, _)| *dep)),
+        );
+        names.sort_unstable();
+        names.dedup();
+        let packages: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| serde_json::json!({ "id": id(name), "name": name }))
+            .collect();
+        let nodes: Vec<serde_json::Value> = crates
+            .iter()
+            .map(|(name, deps)| {
+                let deps: Vec<serde_json::Value> = deps
+                    .iter()
+                    .map(|(dep, kind)| {
+                        serde_json::json!({
+                            "pkg": id(dep),
+                            "dep_kinds": [{ "kind": kind }],
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "id": id(name), "deps": deps })
+            })
+            .collect();
+        let members: Vec<String> = crates.iter().map(|(name, _)| id(name)).collect();
+        serde_json::json!({
+            "packages": packages,
+            "workspace_members": members,
+            "resolve": { "nodes": nodes },
+        })
+        .to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::process::Fake;
+
+    /// The binaries' packages, doctor with sentinel, and the workspace crates
+    /// they link, however deep: not a crate a test, a build script or an
+    /// unpackaged service alone uses, and no registry crate.
+    #[test]
+    fn tests_the_code_the_binaries_are_built_from_in_one_run() {
+        let metadata = fake::graph(&[
+            (
+                "rp",
+                &[
+                    ("rp-auth", None),
+                    ("tokio", None),
+                    ("bdd-infra", Some("dev")),
+                ],
+            ),
+            (
+                "rp-auth",
+                &[("rusty-photon-tls", None), ("pkg-tool", Some("build"))],
+            ),
+            ("rusty-photon-tls", &[]),
+            ("sentinel", &[("rusty-photon-service-lifecycle", None)]),
+            ("rusty-photon-service-lifecycle", &[]),
+            ("doctor", &[("rusty-photon-doctor-checks", None)]),
+            ("rusty-photon-doctor-checks", &[("rusty-photon-tls", None)]),
+            ("zwo-camera", &[("zwo-rs", None), ("zwo-rs", Some("dev"))]),
+            ("zwo-rs", &[("libzwo-sys", None)]),
+            ("libzwo-sys", &[]),
+            ("bdd-infra", &[]),
+            ("pkg-tool", &[]),
+            ("pier-cam", &[("rp-auth", None), ("pier-only", None)]),
+            ("pier-only", &[]),
+            ("rusty-photon-ci", &[]),
+        ]);
+        let services = ["rp", "sentinel", "zwo-camera"].map(str::to_owned);
+        let run = unit_test_run(&metadata, &services).unwrap();
+        let crates: Vec<&str> = run.iter().skip(1).step_by(2).map(String::as_str).collect();
+        assert!(run.iter().step_by(2).all(|flag| flag == "-p"), "{run:?}");
+        assert_eq!(
+            crates,
+            [
+                "doctor",
+                "libzwo-sys",
+                "rp",
+                "rp-auth",
+                "rusty-photon-doctor-checks",
+                "rusty-photon-service-lifecycle",
+                "rusty-photon-tls",
+                "sentinel",
+                "zwo-camera",
+                "zwo-rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_metadata_without_the_package_graph() {
+        let services = ["rp".to_owned()];
+        for (metadata, missing) in [
+            ("not json", "expected"),
+            (r#"{"packages": []}"#, "`workspace_members`"),
+            (r#"{"packages": [], "workspace_members": []}"#, "`resolve`"),
+        ] {
+            let error = unit_test_run(metadata, &services).unwrap_err();
+            assert!(matches!(error, Error::Metadata { .. }), "{error}");
+            assert!(error.to_string().contains(missing), "{metadata}: {error}");
+        }
+    }
+
+    /// The run reads the workspace's graph from `cargo metadata`, in the
+    /// workspace.
+    #[test]
+    fn reads_the_graph_from_cargo_metadata_in_the_workspace() {
+        let metadata = fake::graph(&[("rp", &[])]);
+        let mut runner = Fake::answering(&[&metadata]);
+        let root = Path::new("/w");
+        let run = unit_tests(&mut runner, root, &["rp".to_owned()]).unwrap();
+        assert_eq!(run, ["-p", "rp"]);
+        assert_eq!(
+            runner.lines(),
+            ["cargo metadata --format-version 1 --locked"]
+        );
+        assert_eq!(runner.ran[0].dir.as_deref(), Some(root));
+    }
 
     /// ap-mount opens a serial port and has no config it can default.
     #[test]

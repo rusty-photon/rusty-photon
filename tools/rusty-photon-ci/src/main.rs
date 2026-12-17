@@ -44,6 +44,10 @@ enum Tool {
         /// which an rpm writes with a ^
         #[arg(long)]
         version: Option<String>,
+        /// Also run the unit tests of the code the binaries are built from,
+        /// built in release as they are, before packaging
+        #[arg(long)]
+        test: bool,
     },
     /// Build the Windows suite MSI into dist/<version>/
     BuildMsi {
@@ -57,6 +61,10 @@ enum Tool {
         /// +nightly.<yyyymmddhhmm>.g<sha> stamp on it
         #[arg(long)]
         version: Option<String>,
+        /// Also run the unit tests of the code the binaries are built from,
+        /// built in release as they are, before packaging
+        #[arg(long)]
+        test: bool,
     },
     /// Build the per-service macOS arm64 tarballs into dist/<version>/
     BuildTarballs {
@@ -69,6 +77,10 @@ enum Tool {
         /// The version to stamp: the workspace's, or a +nightly. stamp on it
         #[arg(long)]
         version: Option<String>,
+        /// Also run the unit tests of the code the binaries are built from,
+        /// built in release as they are, before packaging
+        #[arg(long)]
+        test: bool,
     },
     /// Verify the macOS tarballs through Homebrew: install, test, start,
     /// probe, stop and uninstall each service
@@ -229,6 +241,14 @@ fn build_macos(request: &build_tarballs::Request) -> Result<(), Box<dyn Error>> 
     list("Tarballs", &dist)
 }
 
+fn formulas(request: &brew_formulas::Request) -> Result<(), Box<dyn Error>> {
+    let root = packaging::repo_root(&mut System)?;
+    for path in brew_formulas::render(&root, request)? {
+        println!("rendered {}", path.display());
+    }
+    Ok(())
+}
+
 fn notices(out: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let root = packaging::repo_root(&mut System)?;
     third_party_notices::generate(&mut System, &root, out)?;
@@ -242,11 +262,13 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
             rpm,
             skip_sdk_staging,
             version,
+            test,
         } => build_linux(&build_packages::Request {
             services,
             rpm,
             skip_sdk_staging,
             version,
+            test,
         })?,
         Tool::VerifyPackages {
             services,
@@ -263,10 +285,12 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
             skip_sdk_staging,
             skip_build,
             version,
+            test,
         } => build_windows(&build_msi::Request {
             skip_sdk_staging,
             skip_build,
             version,
+            test,
         })?,
         Tool::VerifyMsi {
             msi,
@@ -284,10 +308,12 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
             services,
             skip_sdk_staging,
             version,
+            test,
         } => build_macos(&build_tarballs::Request {
             services,
             skip_sdk_staging,
             version,
+            test,
         })?,
         Tool::VerifyBrew {
             services,
@@ -307,20 +333,14 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
             url_base,
             output,
             services,
-        } => {
-            let root = packaging::repo_root(&mut System)?;
-            let request = brew_formulas::Request {
-                channel,
-                version,
-                dist,
-                url_base,
-                output,
-                services,
-            };
-            for path in brew_formulas::render(&root, &request)? {
-                println!("rendered {}", path.display());
-            }
-        }
+        } => formulas(&brew_formulas::Request {
+            channel,
+            version,
+            dist,
+            url_base,
+            output,
+            services,
+        })?,
         Tool::ThirdPartyNotices { out } => notices(out.as_deref())?,
         Tool::RepinBazelLock => {
             let report =

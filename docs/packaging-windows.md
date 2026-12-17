@@ -314,6 +314,7 @@ the .NET SDK:
 cargo ci build-msi                       # stage SDKs, build, wix build
 cargo ci build-msi --skip-sdk-staging    # offline rebuild from cache
 cargo ci build-msi --skip-build          # re-run wix only (installer loop)
+cargo ci build-msi --test                # also the shipped code's unit tests, release-built
 cargo ci build-msi --version "<base>+nightly.<datetime>.g<sha>"
                                          # nightly stamp (see Nightly channel)
 cargo ci verify-msi                      # elevated, on a disposable box
@@ -332,7 +333,11 @@ observatory credential.)
 `cargo ci build-msi` stages the pinned native SDKs (QHYCCD import lib for
 the delay-load link; the ZWO MIT DLLs that become payloads, from the
 links `install-zwo-sdk` holds), release-builds all services CRT-static
-(no VC++ redistributable needed), writes the
+(no VC++ redistributable needed), with `--test`, which the nightly
+passes, runs the shipped code's unit tests built the same way but
+with no SDK linked, as
+`build-packages --test` does ([packaging.md](packaging.md#building-packages)),
+and stops at a failure, writes the
 [third-party notices](packaging.md#third-party-notices) beside the
 binaries, and runs WiX v5 over `installer/`,
 installing the pinned `wix` as a .NET tool first when `PATH` has another.

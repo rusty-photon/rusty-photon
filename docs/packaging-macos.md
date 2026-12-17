@@ -334,6 +334,7 @@ On a Mac with Rust and Homebrew installed:
 
 ```sh
 cargo ci build-tarballs                   # per-service arm64 tarballs into dist/<version>/
+cargo ci build-tarballs --test            # also the shipped code's unit tests, release-built
 cargo ci verify-brew                      # full Homebrew lifecycle against them
 cargo ci verify-brew --services filemonitor,zwo-camera --keep
 ```
@@ -343,7 +344,10 @@ for the link, pinned in the tools crate's `packaging` module; per zwo
 service its one MIT dylib, from the commit `install-zwo-sdk` pins, which
 becomes that tarball's payload) and release-builds with the `@loader_path` rpaths — the zwo
 services each in their own cargo invocation, so feature unification cannot
-re-union their per-device SDK links. It then writes the
+re-union their per-device SDK links. With `--test`, which the nightly
+passes, it then runs the shipped code's unit tests release-built, as
+`build-packages --test` does ([packaging.md](packaging.md#building-packages)),
+and stops at a failure. It then writes the
 [third-party notices](packaging.md#third-party-notices), which every
 tarball carries. `svbony-camera` is skipped entirely
 (no confirmed `mac_arm64` SVBony SDK blob — see "Camera specifics" above).
