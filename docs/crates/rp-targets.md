@@ -40,7 +40,11 @@ Out of scope — owned elsewhere, called out so the boundary is explicit
 - **The file-naming template engine** (render + parse) — `rp` session
   layer. See [rp Integration](#rp-integration-outside-this-crate).
 - **Ephemeris evaluation** (is the target up / is the moon too close) —
-  [`rp-ephemeris`](rp-ephemeris.md), driven by `rp`'s planner.
+  [`rp-ephemeris`](rp-ephemeris.md), driven by `rp`'s planner. The
+  Moon is judged per filter, by rules in `rp`'s config
+  ([rp.md § Moon Avoidance](../services/rp.md#moon-avoidance)), so a
+  target stores no Moon limit, only whether it opts out of those rules
+  (`avoid_moon`).
 - **The grading component** that measures per-frame metrics — not part
   of `rp`, and no such component exists; this crate only stores the
   *thresholds* its verdict is computed against.
@@ -179,6 +183,9 @@ pub struct AcquisitionGoal {
 /// `min_altitude_degrees` via rp-ephemeris (§ Constraint evaluation).*
 pub struct SchedulingConstraints {
     pub min_altitude_degrees: Option<f64>,
+    /// Stored, enforced by nothing, and retired with rp's Moon
+    /// avoidance, which judges the Moon per filter (rp.md § Moon
+    /// Avoidance).
     pub min_moon_separation_degrees: Option<f64>,
     pub max_moon_illumination_fraction: Option<f64>,
     /// Max |hour angle| from the meridian, in hours, the target may be
@@ -756,10 +763,25 @@ The planner gates selection on one field of `target.scheduling`: a
 target is eligible while its `alt_az` altitude (from `rp-ephemeris`) is
 at least `min_altitude_degrees` — the target's own, falling back to
 `target_store.default_scheduling`'s and then to the planner-wide
-`planner.min_altitude_degrees`. The other three —
-`min_moon_separation_degrees`, `max_moon_illumination_fraction` and
-`meridian_window_hours` — are stored and validated, but no selection
-enforces them; enforcing one needs no schema change.
+`planner.min_altitude_degrees`. `meridian_window_hours` is stored and
+validated, but no selection enforces it; enforcing it needs no schema
+change. `min_moon_separation_degrees` and
+`max_moon_illumination_fraction` are stored and validated too, and
+nothing enforces them: `rp`'s planner judges the Moon per filter, by
+rules in its own config
+([rp.md § Moon Avoidance](../services/rp.md#moon-avoidance)), and the
+two fields retire from `SchedulingConstraints` and
+`target_store.default_scheduling` when it is built. A stored row that
+still carries them reads as before, since a target decodes with its
+unknown keys ignored. rp's config is stricter: `default_scheduling`
+refuses unknown keys, so a config that still sets either fails startup
+naming it once they retire, and a rig's config drops both before it
+takes that build. The same build adds one field in their place,
+`avoid_moon: Option<bool>`, a target's opt-out from the planner's Moon
+rules (`false` opts out), falling back to `default_scheduling`'s and
+then to `true`
+([rp.md § A target that opts out](../services/rp.md#a-target-that-opts-out)).
+A row written without it reads as unset, with no schema-version step.
 
 ## Configuration
 
@@ -781,9 +803,7 @@ are bare decimal degrees):
       { "filter": "L", "binning": "1x1", "exposure_duration": "5m", "desired_count": 20 }
     ],
     "default_scheduling": {
-      "min_altitude_degrees": 20.0,
-      "min_moon_separation_degrees": 30.0,
-      "max_moon_illumination_fraction": 1.0      // 1.0 ⇒ no moon-brightness limit
+      "min_altitude_degrees": 20.0
       // meridian_window_hours omitted ⇒ no meridian window
     },
     "default_grading": {                         // optional; omitted ⇒ nothing is ever rejected
@@ -821,9 +841,11 @@ store-backed target's `scheduling.min_altitude_degrees`, falling back
 to `target_store.default_scheduling.min_altitude_degrees`
 ([rp.md § Target Store](../services/rp.md#target-store)).
 
-**Not implemented:** moon-separation, moon-illumination, and
-meridian-window gating (the fields are stored, so gating on them needs
-no schema change); seasonal/date scheduling windows; seeding the
+**Not implemented:** meridian-window gating (the field is stored, so
+gating on it needs no schema change); `rp`'s per-filter Moon
+avoidance ([rp.md § Moon Avoidance](../services/rp.md#moon-avoidance)),
+which retires the two stored Moon fields; seasonal/date scheduling
+windows; seeding the
 catalog into the DB for indexed type/magnitude/cone-search browse;
 naming grammars beyond the validated `{token}` brace form; the
 PixInsight good-set hand-off; a grading component; multi-site /
