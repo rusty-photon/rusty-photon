@@ -57,8 +57,9 @@ after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
   `rusty-photon-service-lifecycle`) never triggers the restart. WiX warns
   WIX1149 on the native element (an MSI SDK caveat about its *other* config
   types); `cargo ci build-msi` suppresses it — the util element cannot
-  express the flag, and `cargo ci verify-msi` behaviorally proves the
-  combination works.
+  express the flag. `cargo ci verify-msi` reads the actions and the flag
+  back from every installed service, and sees sentinel restarted after
+  it is killed.
 - **Every service starts automatically**, the eight with no defaultable
   config too (sky-survey-camera, plate-solver, calibrator-flats,
   session-runner, polar-align, focus-model, guide-darks, ap-mount). They do what the Linux units'

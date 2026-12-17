@@ -36,9 +36,8 @@ Every selected service installs
 Windows service named `rusty-photon-<svc>` (LocalSystem; Automatic,
 started on install — the config-gated services too, see below)
 with restart-after-5s failure actions — the systemd
-`Restart=on-failure`/`RestartSec=5` parity the serial drivers' eager
-hardware validation depends on — plus an inbound firewall exception on
-its port:
+`Restart=on-failure`/`RestartSec=5` parity — plus an inbound firewall
+exception on its port:
 
 | Service | Port | Feature ID | Notes |
 |---------|------|------------|-------|
