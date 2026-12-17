@@ -46,6 +46,16 @@ pub fn file_name(time: Timestamp) -> String {
     format!("{}.jpg", time.strftime("%Y%m%dT%H%M%SZ"))
 }
 
+/// The start, to the second, of the frame `name` names: `None` for a name
+/// that is not a frame's as [`file_name`] writes it.
+#[must_use]
+pub fn frame_time(name: &str) -> Option<Timestamp> {
+    let time = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ.jpg", name)
+        .ok()
+        .and_then(|time| jiff::tz::Offset::UTC.to_timestamp(time).ok())?;
+    (file_name(time) == name).then_some(time)
+}
+
 /// A line of `frames.jsonl`: one frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FrameRecord {

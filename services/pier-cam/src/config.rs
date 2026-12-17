@@ -794,7 +794,7 @@ pub struct ImageConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct VideoConfig {
     pub fps: Fps,
-    #[schemars(extend("x-setup-hint" = "The H.264 quantiser, 10 to 51: lower is better quality and larger files (22 is about eight times the size of 28)."))]
+    #[schemars(extend("x-setup-hint" = "The H.264 quantiser, 10 to 51: lower is better quality and larger files (on rig2's frames, 22 is about three and a half times the size of 28, and 32 a quarter of it)."))]
     pub qp: Qp,
 }
 

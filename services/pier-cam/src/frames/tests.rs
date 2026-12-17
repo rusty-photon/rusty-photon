@@ -120,6 +120,25 @@ fn a_frames_file_is_named_by_the_utc_start_of_its_exposure() {
     );
 }
 
+#[test]
+fn a_frames_name_gives_back_its_start_to_the_second() {
+    assert_eq!(
+        frame_time("20261216T020304Z.jpg"),
+        Some("2026-12-16T02:03:04Z".parse().unwrap())
+    );
+    for name in [
+        "20261216T020304Z.jpeg",
+        "20261216T020304.jpg",
+        "20261216T250304Z.jpg",
+        "2026121T020304Z.jpg",
+        "x20261216T020304Z.jpg",
+        "20261216T020304Z.jpg.tmp",
+        "../20261216T020304Z.jpg",
+    ] {
+        assert_eq!(frame_time(name), None, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_frame_is_written_with_its_preview_its_line_and_latest_jpg() {
     let dir = tempfile::tempdir().unwrap();

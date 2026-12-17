@@ -1,4 +1,4 @@
-@wip @serial
+@serial
 Feature: The night's video
   After the night's dawn the loop stops, an exposure in flight is aborted,
   and every frame of the night's frames/ in time order becomes
@@ -20,8 +20,9 @@ Feature: The night's video
     And the night's video has its "moov" box ahead of its "mdat" box
     And the night's video plays at 30 frames a second
 
-  # The suite has no H.264 decoder yet: a pure-Rust one, or one that builds
-  # under Bazel on every CI host, comes with the video's implementation.
+  # The samples are read back by rusty_h264's own decoder, which the same
+  # crate family's encoder wrote: the step says what that does and does not
+  # show.
   Scenario: The night's video decodes frame for frame
     Given rp is running at a site whose dusk has passed
     And OmniSim's camera is connected

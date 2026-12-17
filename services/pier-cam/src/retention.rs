@@ -14,9 +14,8 @@
 //! something else loses nothing of it.
 //!
 //! The selection is a pure function of what the directories hold; the
-//! sweep surveys them, selects, and removes. The service sweeps at start;
-//! the design sweeps after each video too, for which the video's encoder
-//! calls [`Retention::sweep`].
+//! sweep surveys them, selects, and removes. The videos' maker sweeps at
+//! start and after each video ([`crate::video::Videos`]).
 
 use std::path::{Path, PathBuf};
 

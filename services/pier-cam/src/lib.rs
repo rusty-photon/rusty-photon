@@ -55,6 +55,7 @@ pub mod status;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod test_camera;
 pub mod time;
+pub mod video;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -75,17 +76,17 @@ use crate::retention::Retention;
 use crate::saved::Saved;
 use crate::status::Board;
 use crate::time::{Clock, SystemClock};
+use crate::video::h264::H264;
+use crate::video::{Videos, VideosParts};
 
-/// The night clock, the camera poll and the capture loop, wired to one
-/// another and to the status board, and retention.
+/// The night clock, the camera poll, the capture loop and the videos' maker,
+/// wired to one another and to the status board.
 pub struct Recording<T, C, S, K> {
     clock: NightClock<T, K>,
     monitor: Arc<CameraMonitor<C>>,
     camera_poll: Duration,
     recorder: Recorder<C, S, K>,
-    retention: Retention,
-    /// The wall clock retention reads the present date from.
-    wall: K,
+    videos: Videos<H264, K>,
 }
 
 impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, C, S, K> {
@@ -103,8 +104,14 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
             board,
             saved,
         } = parts;
-        let retention = Retention::new(data_dir.clone(), config.retention);
-        let wall = clock.clone();
+        let (videos, ended) = Videos::new(VideosParts {
+            encoder: H264,
+            data_dir: data_dir.clone(),
+            video: config.video,
+            retention: Retention::new(data_dir.clone(), config.retention),
+            board: board.clone(),
+            clock: clock.clone(),
+        });
         let (night_clock, night) = NightClock::new(
             twilight,
             clock.clone(),
@@ -125,33 +132,34 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
             capture: config.capture,
             data_dir,
             saved,
+            ended,
         });
         Self {
             clock: night_clock,
             monitor,
             camera_poll: config.camera_poll.get(),
             recorder,
-            retention,
-            wall,
+            videos,
         }
     }
 
-    /// Run the night clock, the camera poll and the capture loop until
-    /// `stop`; each returns once it is cancelled, the capture loop after it
-    /// has aborted its exposure in flight. Retention sweeps once beside
-    /// them, at start.
+    /// Run the night clock, the camera poll, the capture loop and the
+    /// videos' maker until `stop`; each returns once it is cancelled, the
+    /// capture loop after it has aborted its exposure in flight, and the
+    /// videos' maker once the video in the making, left for the next start,
+    /// has seen the stop. The maker sweeps retention at start, makes the
+    /// videos of the past nights still without one, then the video of each
+    /// night at its dawn.
     pub fn spawn(self, stop: &CancellationToken) -> JoinSet<()> {
         let Self {
             clock,
             monitor,
             camera_poll,
             recorder,
-            retention,
-            wall,
+            videos,
         } = self;
         let mut tasks = JoinSet::new();
-        let now = wall.now();
-        tasks.spawn(async move { retention.sweep(now).await });
+        tasks.spawn(videos.run(stop.clone()));
         tasks.spawn(clock.run(stop.clone()));
         let poll_stop = stop.clone();
         tasks.spawn(async move { monitor.run(camera_poll, poll_stop).await });

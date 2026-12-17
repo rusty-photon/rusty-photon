@@ -80,6 +80,10 @@ struct Rig {
     camera: Arc<ScriptedCamera>,
     board: Board,
     frames: Collect,
+    /// The nights the loop hands over for their video.
+    ended: mpsc::UnboundedReceiver<Date>,
+    /// Publishes the night clock's window.
+    night: watch::Sender<Option<NightWindow>>,
     stop: CancellationToken,
     dir: tempfile::TempDir,
     /// When the loop started.
@@ -121,7 +125,8 @@ fn start(start: Start) -> Rig {
     board.update(|status| status.window = Some(window));
     let (monitor, view) = CameraMonitor::new(Arc::clone(&camera), board.clone());
     let monitor = Arc::new(monitor);
-    let (_night, night) = watch::channel(Some(window));
+    let (publish, night) = watch::channel(Some(window));
+    let (handed, ended) = mpsc::unbounded_channel();
     let frames = Collect::default();
     let stop = CancellationToken::new();
     let recorder = Recorder::new(Parts {
@@ -135,6 +140,7 @@ fn start(start: Start) -> Rig {
         capture,
         data_dir: dir.path().to_path_buf(),
         saved,
+        ended: handed,
     });
     let poll_stop = stop.clone();
     let poll = tokio::spawn(async move {
@@ -145,6 +151,8 @@ fn start(start: Start) -> Rig {
         camera,
         board,
         frames,
+        ended,
+        night: publish,
         stop,
         dir,
         t0: Instant::now(),
@@ -168,6 +176,19 @@ impl Rig {
             .into_iter()
             .map(|(at, _)| at - self.t0)
             .collect()
+    }
+
+    /// The next night handed over, within a day of the loop's time.
+    async fn next_handed(&mut self) -> Date {
+        tokio::time::timeout(Duration::from_hours(24), self.ended.recv())
+            .await
+            .expect("a night is handed over within a day")
+            .expect("the loop holds its sender")
+    }
+
+    /// The nights handed over so far.
+    fn handed(&mut self) -> Vec<Date> {
+        std::iter::from_fn(|| self.ended.try_recv().ok()).collect()
     }
 
     /// When each abort was sent, from the loop's start.
@@ -306,6 +327,164 @@ async fn dawn_aborts_the_exposure_in_flight_and_takes_no_more() {
     rig.stop().await;
     assert_eq!(rig.aborts(), [Duration::from_secs(30)]);
     assert_eq!(rig.starts(), [Duration::ZERO]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dawn_hands_the_night_over_once_its_exposure_in_flight_is_aborted() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.exposures = [Exposure::Never].into());
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:00:30Z");
+    let mut rig = start(Start {
+        camera,
+        window,
+        ..Start::default()
+    });
+    wait(29).await;
+    assert_eq!(rig.handed(), [], "not before dawn");
+    let night = rig.next_handed().await;
+    assert_eq!(night, window.night);
+    assert_eq!(
+        rig.aborts(),
+        [Duration::from_secs(30)],
+        "the exposure in flight is aborted before the night is handed over"
+    );
+    wait(600).await;
+    rig.stop().await;
+    assert_eq!(rig.handed(), [], "a night is handed over once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_frame_is_kept_before_its_night_is_handed_over() {
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:02:30Z");
+    let mut rig = start(Start {
+        window,
+        ..Start::default()
+    });
+    let night = rig.next_handed().await;
+    assert_eq!(night, window.night);
+    assert_eq!(
+        rig.frames.frames().len(),
+        3,
+        "the frames at 0, 60 and 120 s"
+    );
+    rig.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dawn_that_passes_while_the_loop_waits_for_the_camera_hands_the_night_over() {
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:05:00Z");
+    let mut rig = start(Start {
+        window,
+        ..Start::default()
+    });
+    wait(61).await;
+    rig.camera.with(|script| script.connected = Some(false));
+    wait(120).await;
+    assert_eq!(rig.board.snapshot().state, State::WaitingForCamera);
+    assert_eq!(rig.handed(), [], "not before dawn");
+    wait(120).await;
+    rig.stop().await;
+    assert_eq!(rig.handed(), [window.night]);
+}
+
+/// The night after [`tonight`].
+fn tomorrow() -> NightWindow {
+    NightWindow {
+        night: "2026-12-16".parse().unwrap(),
+        dusk: utc("2026-12-16T18:00:00Z"),
+        dawn: utc("2026-12-17T06:00:00Z"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_night_is_handed_over_when_the_clock_publishes_the_next_at_its_dawn() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.connected = Some(false));
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:05:00Z");
+    let mut rig = start(Start {
+        camera,
+        window,
+        ..Start::default()
+    });
+    wait(300).await;
+    rig.night.send(Some(tomorrow())).unwrap();
+    wait(60).await;
+    assert_eq!(rig.board.snapshot().state, State::Day);
+    rig.stop().await;
+    assert_eq!(rig.handed(), [window.night]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_night_whose_dawn_passes_while_no_window_is_published_is_handed_over_once_one_is() {
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:05:00Z");
+    let mut rig = start(Start {
+        window,
+        ..Start::default()
+    });
+    wait(90).await;
+    rig.night.send(None).unwrap();
+    wait(600).await;
+    rig.night.send(Some(tomorrow())).unwrap();
+    wait(60).await;
+    rig.stop().await;
+    assert_eq!(rig.handed(), [window.night]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_night_whose_dawn_the_clock_moves_later_is_handed_over_at_the_later_dawn() {
+    let camera = ScriptedCamera::new();
+    camera.with(|script| script.connected = Some(false));
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:05:00Z");
+    let mut rig = start(Start {
+        camera,
+        window,
+        ..Start::default()
+    });
+    wait(60).await;
+    let mut later = window;
+    later.dawn = utc("2026-12-16T02:10:00Z");
+    rig.night.send(Some(later)).unwrap();
+    wait(7 * 60).await;
+    assert_eq!(rig.handed(), [], "not at the dawn the clock moved");
+    wait(3 * 60).await;
+    rig.stop().await;
+    assert_eq!(rig.handed(), [window.night]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_night_is_handed_over_at_its_dawn_though_the_clock_publishes_another_first() {
+    let mut window = tonight();
+    window.dawn = utc("2026-12-16T02:05:00Z");
+    let mut rig = start(Start {
+        window,
+        ..Start::default()
+    });
+    wait(90).await;
+    rig.night.send(Some(tomorrow())).unwrap();
+    wait(5 * 60).await;
+    rig.stop().await;
+    assert_eq!(rig.handed(), [window.night]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_night_is_handed_over_before_its_dawn() {
+    let mut window = tonight();
+    window.night = "2026-12-16".parse().unwrap();
+    window.dusk = utc("2026-12-16T02:10:00Z");
+    window.dawn = utc("2026-12-16T14:00:00Z");
+    let mut rig = start(Start {
+        window,
+        ..Start::default()
+    });
+    wait(30 * 60).await;
+    rig.stop().await;
+    assert_eq!(rig.handed(), []);
 }
 
 #[tokio::test(start_paused = true)]

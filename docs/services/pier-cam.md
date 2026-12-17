@@ -116,7 +116,9 @@ gain as null.
 | `recording` | It is night, and the camera reads connected; a frame is taken every `interval` |
 | `encoding` | The night has ended and its video is being made. It overlaps `day`: the page reports both |
 
-`GET /api/status` reports the state ([HTTP API](#http-api)).
+`GET /api/status` reports the state ([HTTP API](#http-api)): `state` is
+the loop's, one of the first four, and `encoding`, beside it, names the
+night whose video is being made.
 
 ### The night
 
@@ -332,25 +334,62 @@ order, at `video.fps` (default `30`), 4:2:0 BT.709, fast-start (the
 downloaded). A 60 s interval over a ten-hour night gives about 600
 frames, 20 s of video.
 
+- **When.** The loop hands the night over once its dawn has passed,
+  whether it was recording then, waiting for the camera, or between
+  frames, and only after its last frame is written. A start that finds
+  a past night with frames, no video and no mark that it will have none
+  makes its video, oldest first: a service down at dawn loses no video.
+  A night is past once the dawn its `night.json` holds has passed, or,
+  for a `night.json` that does not read, once its date is three days
+  behind the present UTC date.
+- **Each frame** is read back from its JPEG, since the raw frame is not
+  kept, and converted to BT.709 Y'CbCr at video range (luma 16 to 235),
+  each 2 × 2 block's chroma the mean of its four. A grey JPEG, a
+  monochrome camera's, gives its luma, with neutral chroma. The frames
+  are encoded one at a time, so no more than one decoded frame is held;
+  the encoded video is held until the MP4 is written.
+- **The video's size** is its first frame's that reads. A frame that
+  does not read, or whose size differs, is left out, and the frames left
+  out are logged at `warn!`, with their count, once the video is made.
+- The videos are made one at a time on the runtime's blocking pool,
+  beside the next night's clock: a dusk that comes while one is made
+  starts the next night's recording all the same.
+
 The video is H.264, which every browser the page is watched from
 plays, encoded by `rusty_h264` at a constant QP (`video.qp`, default
 28) behind the service's encoder trait, and muxed by `muxide`. Both are
 pure Rust, so the service builds on every supported target with nothing
-to install. At QP 28 a night of 600 frames is about 18 MB, and on one
-core of a desktop CPU it takes under 20 seconds
-([plan § The encoder](../plans/pier-cam.md#the-encoder)).
+to install. The encoder runs in the High profile with no rate control
+and no lookahead, an IDR every two seconds of video and at each scene
+cut, at the least level that admits the frame's size and rate. It
+writes no VUI, so each sequence parameter set is given one: BT.709
+primaries, transfer and matrix, at video range.
+
+A night of 600 1080p frames at QP 28 is about 85 MB, and takes 37 s on
+one core of the dev box's Ryzen Threadripper 7970X, reading the JPEGs
+back included; QP 32 makes it 21 MB, and QP 22 292 MB. The night
+measured is the spike's 240 frames of rig2's sky
+([plan § The encoder](../plans/pier-cam.md#the-encoder)) rendered by the
+frame pipeline, played forward, back and forward again. The frames'
+contrast curve shows the sky's noise as grain, and the encoder spends
+its bits on it: the spike's own encode of the same frames, stretched more
+gently (no black point and no contrast curve) and with no JPEG between,
+came to 18 MB at QP 28.
 
 - The video is written to a temporary file and renamed into place, so a
   partial video is never served.
 - A night with fewer than two frames has no video, and one whose encode
   fails is logged at `warn!`. Either is marked done in its directory
-  (`video.json`, with the reason), so no start takes it up again, and
-  retention ages it out like any other night.
-- A start that finds a past night with frames, no video and no such
-  mark makes its video, oldest first: a service down at dawn loses no
-  video.
-- Encoding runs beside the next night's clock; a dusk that comes while
-  it runs starts the next night's recording all the same.
+  (`video.json`, `{"reason": ...}`), so no start takes it up again, and
+  retention ages it out like any other night. A night the loop hands
+  over with no frames at all is marked so too.
+- A video that is not written, because its frames do not list or the
+  write or rename fails, as on a full disk, is logged at `warn!` and
+  leaves no mark: another try may not meet the failure, so the next
+  dawn's videos, or the next start, take the night up again, and
+  retention keeps its frames meanwhile.
+- A stop while a video is made leaves neither the video nor the mark:
+  the next start makes it.
 
 ### Retention
 
@@ -410,7 +449,10 @@ the service started, its `time` to the millisecond and its `file` the
 name under the night's `frames/`, or null for a frame measured and not
 written (below the free-disk floor, or a write that failed);
 `frames_tonight` counts the lines of that night's `frames.jsonl`, the
-frames it keeps, so the count holds across a restart.
+frames it keeps, so the count holds across a restart; `encoding` names
+the night whose video is being made, or is null. The `encoding` state
+overlaps the loop's, which `state` goes on reporting: after a dawn,
+`state` reads `day` while `encoding` names the night just ended.
 
 ### The page
 
@@ -495,7 +537,7 @@ page ([ADR-023](../decisions/023-services-configure-themselves-on-their-own-setu
 | `image.jpeg_quality` | int | `90` | 1 to 100 |
 | `image.smoothing` | number | `0.2` | The moving average's weight of the newest frame; above 0 and at most 1 (1 is no smoothing) |
 | `video.fps` | int | `30` | 1 to 60 |
-| `video.qp` | int | `28` | The H.264 quantiser, 10 to 51: lower is better quality and larger files (QP 22 is about eight times the size of QP 28) |
+| `video.qp` | int | `28` | The H.264 quantiser, 10 to 51: lower is better quality and larger files (on rig2's frames, QP 22 is about three and a half times the size of QP 28, and QP 32 a quarter of it, [Video](#video)) |
 | `retention.frame_nights`, `retention.video_nights` | int | `7`, `90` | Nights kept; each at least 1, and `frame_nights` at most `video_nights` |
 | `min_free_disk` | size | `"2GB"` | Below it, no frame is written. A whole number and a unit, the unit's case aside: `B`, `KB`, `MB`, `GB` and `TB` in powers of 1000, `KiB`, `MiB`, `GiB` and `TiB` in powers of 1024 |
 | `data_dir` | string or null | null | null is the platform state directory, as the guider's ([guider.md § State directory](guider.md#state-directory)): `/var/lib/rusty-photon/pier-cam/` on Linux (the packaged unit's `StateDirectory=`), `%PROGRAMDATA%\rusty-photon\pier-cam\` on Windows, `~/Library/Application Support/rusty-photon/pier-cam/` on macOS. Created at startup |
@@ -541,8 +583,8 @@ those of its siblings: `:pier-cam_lib`, `:pier-cam`,
 services/pier-cam/src/
   main.rs            CLI entry point (clap + ServiceRunner, gated on the config file)
   lib.rs             ServerBuilder / BoundServer; the data directory; Recording, which
-                     wires the night clock, the camera poll and the capture loop, and
-                     sweeps retention at start
+                     wires the night clock, the camera poll, the capture loop and the
+                     videos' maker
   config.rs          Config and its load-time checks (tests in config/tests.rs)
   night.rs           The night clock: get_twilight through rp-mcp-client, the window,
                      night.json (tests in night/tests.rs)
@@ -552,8 +594,9 @@ services/pier-cam/src/
   exposure.rs        Exposure control, a pure function of the frames: the rules, the
                      deadbands, f, the limits (tests in exposure/tests.rs, a modelled sky)
   capture.rs         The capture loop: the cadence, each frame and its failure, the
-                     mean, state.json's upkeep, and the FrameSink the frames' writer
-                     plugs into (tests in capture/tests.rs)
+                     mean, state.json's upkeep, the FrameSink the frames' writer plugs
+                     into, and each night handed over for its video once its dawn has
+                     passed (tests in capture/tests.rs)
   pipeline.rs        The frame pipeline, pure functions of the frame: the debayer, the
                      white balance and its smoothing, the stretch, the sRGB curve, the
                      preview and the JPEG (tests in pipeline/tests.rs)
@@ -562,8 +605,17 @@ services/pier-cam/src/
                      FreeSpace trait (tests in frames/tests.rs)
   retention.rs       Retention: the selection, a pure function of the nights' directories,
                      and the sweep (tests in retention/tests.rs)
+  video.rs           The night's video: the Encoder trait, each frame read back from its
+                     JPEG and converted to Y'CbCr 4:2:0, the MP4 muxed and renamed into
+                     place, video.json, and Videos, which makes the videos one at a time
+                     at start and at each dawn, sweeps retention at start and after each,
+                     and reports the night it encodes (tests in video/tests.rs)
+  video/h264.rs      The service's encoder, rusty_h264's H.264: its configuration and
+                     level, the access units, and the sequence parameter set's colour
+                     description (tests in video/h264/tests.rs)
   saved.rs           state.json
-  status.rs          The status board and the answer of GET /api/status
+  status.rs          The status board and the answer of GET /api/status, the night
+                     encoding among it
   time.rs            The wall clock, behind a trait
   test_camera.rs     The unit tests' scripted camera
   doctor.rs          `doctor` subcommand
@@ -629,5 +681,13 @@ Bayer offset; the stretch, unchanged by an exposure or gain change, and
 its smoothing; writing a frame, its preview, its line and `latest.jpg`;
 the free-disk floor; the night window from a twilight answer and
 offsets; `night.json` and `state.json` across a restart; retention
-selection, and its sweep over fixture directories; the config's
-load-time checks; the route's night and file name checks.
+selection, and its sweep over fixture directories; the night handed
+over at its dawn, recording or waiting for the camera, after its last
+frame; the conversion to Y'CbCr 4:2:0 and a frame read back from its
+JPEG, colour and grey; the MP4 (its boxes, one sample a frame, its frame
+rate, each sample decoded), a frame left out, and a failed or stopped
+encode leaving nothing; the videos made at start, oldest first, the
+night in progress left, a night marked done with its reason, retention
+after each video, and the night reported encoding; the encoder's level,
+its access units and its sequence parameter set's colour description;
+the config's load-time checks; the route's night and file name checks.

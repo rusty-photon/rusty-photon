@@ -1,9 +1,12 @@
 //! What `GET /api/status` reports (docs/services/pier-cam.md § States and
-//! § HTTP API): the board the night clock, the camera poll and the capture
-//! loop each write their part of, and the answer it makes.
+//! § HTTP API).
+//!
+//! The board the night clock, the camera poll, the capture loop and the
+//! videos' maker each write their part of, and the answer it makes.
 
 use std::sync::Arc;
 
+use jiff::civil::Date;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -54,13 +57,15 @@ pub struct Status {
     /// The exposure and gain the loop takes its next frame at, once known.
     pub setting: Option<Setting>,
     pub last_frame: Option<LastFrame>,
+    /// The night whose video is being made. The `encoding` state overlaps
+    /// the loop's: `state` stays the loop's, and this names the night.
+    pub encoding: Option<Date>,
 }
 
 impl Status {
     /// The answer of `GET /api/status`, with `frames_tonight` the frames
     /// kept of the night the clock holds. Dusk and dawn keep the precision
-    /// `rp` gave them, as `night.json` does. `encoding` is null, as no
-    /// video is made.
+    /// `rp` gave them, as `night.json` does.
     #[must_use]
     pub fn to_json(&self, frames_tonight: u64) -> Value {
         json!({
@@ -80,7 +85,7 @@ impl Status {
                 "file": frame.file,
             })),
             "frames_tonight": frames_tonight,
-            "encoding": Value::Null,
+            "encoding": self.encoding.map(|night| night.to_string()),
         })
     }
 }
@@ -192,6 +197,18 @@ mod tests {
             })
         );
         assert_eq!(answer["frames_tonight"], 7);
+    }
+
+    #[test]
+    fn the_answer_names_the_night_whose_video_is_being_made_beside_the_state() {
+        let board = Board::new();
+        board.update(|status| {
+            status.state = State::Day;
+            status.encoding = Some("2026-12-15".parse().unwrap());
+        });
+        let answer = board.snapshot().to_json(0);
+        assert_eq!(answer["state"], "day");
+        assert_eq!(answer["encoding"], "2026-12-15");
     }
 
     #[test]

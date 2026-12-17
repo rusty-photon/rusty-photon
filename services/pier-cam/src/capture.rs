@@ -7,7 +7,9 @@
 //! frame pipeline, and keeps the exposure, the gain and the white balance's
 //! averages in `state.json`. It exposes only by night with the camera
 //! reading connected, never writes `Connected`, and aborts its own exposure
-//! at dawn, at shutdown and for a frame that has failed.
+//! at dawn, at shutdown and for a frame that has failed. Once a night's dawn
+//! has passed, recording or not, the loop hands the night over for its video
+//! (docs/services/pier-cam.md § Video), after its last frame is written.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -17,7 +19,7 @@ use std::time::Duration;
 use ascom_alpaca::api::camera::{CameraState, ImageArray};
 use jiff::civil::Date;
 use jiff::Timestamp;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -121,6 +123,8 @@ pub struct Parts<C, S, K> {
     pub capture: CaptureConfig,
     pub data_dir: PathBuf,
     pub saved: Saved,
+    /// Where each night goes once its dawn has passed: its video's maker.
+    pub ended: mpsc::UnboundedSender<Date>,
 }
 
 /// The capture loop.
@@ -135,6 +139,9 @@ pub struct Recorder<C, S, K> {
     capture: CaptureConfig,
     data_dir: PathBuf,
     saved: Saved,
+    ended: mpsc::UnboundedSender<Date>,
+    /// The night the loop is in, or waits for, until its dawn hands it over.
+    held: Option<NightWindow>,
     /// The night of the latest frame, and when it started.
     last_start: Option<(Date, Instant)>,
     /// The frames that have failed in a row.
@@ -160,6 +167,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             capture,
             data_dir,
             saved,
+            ended,
         } = parts;
         if let Some(exposure) = saved.exposure {
             let gain = saved.gain;
@@ -176,6 +184,8 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             capture,
             data_dir,
             saved,
+            ended,
+            held: None,
             last_start: None,
             failures: 0,
             exposing: false,
@@ -188,6 +198,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
         loop {
             let now = self.clock.now();
             let window = *self.night.borrow_and_update();
+            self.pass(window, now);
             let Some(window) = window.filter(|window| now < window.dawn) else {
                 self.set_state(State::NoWindow);
                 tokio::select! {
@@ -225,6 +236,27 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             }
         }
         debug!("capture loop stopped");
+    }
+
+    /// Hand the night the loop holds over for its video once its dawn has
+    /// passed at `now`, and hold `window` while its dawn is ahead: at once
+    /// when it is the night held, its window moved, and once the night held
+    /// is handed over when it is another. The loop comes here between
+    /// stretches of recording, so a night is handed over after its last
+    /// frame is written.
+    fn pass(&mut self, window: Option<NightWindow>, now: Timestamp) {
+        if let Some(held) = self.held.take_if(|held| now >= held.dawn) {
+            if self.ended.send(held.night).is_err() {
+                debug!(night = %held.night, "no video is made: its maker has stopped");
+            } else {
+                debug!(night = %held.night, "the night is handed over for its video");
+            }
+        }
+        if let Some(window) = window.filter(|window| now < window.dawn) {
+            if self.held.is_none_or(|held| held.night == window.night) {
+                self.held = Some(window);
+            }
+        }
     }
 
     fn set_state(&self, state: State) {
