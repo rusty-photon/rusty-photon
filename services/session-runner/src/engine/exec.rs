@@ -258,10 +258,10 @@ where
     /// nesting gate. Each kind's future is built here on its own, so an
     /// instruction on the path holds only the frame of the kind it runs:
     /// one `async fn` matching over every kind would poll in a frame with
-    /// a slot for every kind's locals in a debug or sanitizer build, about
-    /// 10 KiB at every nesting level. Never inlined, or an optimized build
-    /// would build the kind's future in the caller's frame before moving
-    /// it to the heap.
+    /// a slot for every kind's locals in a debug build or one with the
+    /// address sanitizer, about 10 KiB at every nesting level. Never
+    /// inlined, or an optimized build would build the kind's future in the
+    /// caller's frame before moving it to the heap.
     #[inline(never)]
     fn exec_kind_boxed<'s>(
         &'s mut self,

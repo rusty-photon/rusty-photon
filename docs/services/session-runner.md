@@ -3222,11 +3222,11 @@ after each instruction are each built in a frame of their own and boxed
 (`exec_kind_boxed`, `call_boxed`, `safe_point_boxed` in
 `src/engine/exec.rs`), so no frame on the path holds an MCP request, the
 trigger actions a safe point runs, or the locals of an instruction kind
-it is not running. A debug build, and a sanitizer build, give every
-future an `async fn` awaits and every local it has a stack slot of its
-own: built inline, those futures and locals would make every level cost
-tens of kilobytes, and a trigger action at a safe point a dozen levels
-deep would overflow the stack. An optimized build shares slots but
+it is not running. A debug build gives every future an `async fn`
+awaits and every local it has a stack slot of its own, and so does an
+AddressSanitizer build: built inline, those futures and locals would
+make every level cost tens of kilobytes, and a trigger action at a safe
+point a dozen levels deep would overflow the stack. An optimized build
 inlines, and an inlined helper would build its future in the caller's
 frame before moving it to the heap, so the three helpers are never
 inlined. The deepest document validation admits — its JSON nested 128
@@ -3235,8 +3235,6 @@ whose call future is over 16 KiB, a trigger action nested as deep as it
 can be running at a safe point nested as deep. A unit test pins it, in
 a debug build with the rest of the tests and at opt-level 1 under both
 of `safety.yml`'s sanitizers ([pre-push.md](../skills/pre-push.md#safetyyml)).
-That document needs under 1 MiB in a debug build and a few hundred KiB
-in a release or sanitizer build.
 
 ## Testing Strategy
 
