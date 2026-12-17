@@ -22,7 +22,7 @@
 
 use ascom_alpaca::{ASCOMError, ASCOMErrorCode, ASCOMResult, SetupRequest, SetupResponse};
 use axum::http::{Method, StatusCode};
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::FieldError;
 use rusty_photon_setup::{
     origin, render, BoxFuture, CustomSection, DriverPages, FormValues, PageScope, SectionView,
@@ -384,7 +384,7 @@ impl MountDevice {
 
     /// The banner for the command `query`'s `ran` names, when that is the
     /// page's last command and no page has shown its result yet.
-    async fn result_banner(&self, query: &[(String, String)]) -> Option<Markup> {
+    async fn result_banner(&self, query: &[(String, String)]) -> Option<Html> {
         let (_, number) = query.iter().find(|(key, _)| key == RAN)?;
         let number = number.parse::<u64>().ok()?;
         let ran = self.page_results.lock().await.take(number)?;
@@ -399,7 +399,7 @@ impl MountDevice {
         pages: &SetupPages<StarAdvDriver>,
         chosen: ApPark,
         errors: &[FieldError],
-        banner: Option<Markup>,
+        banner: Option<Html>,
     ) -> SetupResponse {
         let motion = match self.motion_now().await {
             Ok(motion) => motion.describe().to_string(),
@@ -492,7 +492,7 @@ enum Ran {
 
 impl Ran {
     /// The banner saying what the command did.
-    fn banner(self) -> Markup {
+    fn banner(self) -> Html {
         match self {
             Self::Stopped => render::banner(
                 "ok",
@@ -551,7 +551,7 @@ impl PageResults {
 }
 
 /// A page in the shared pages' shell.
-fn answer(pages: &SetupPages<StarAdvDriver>, body: &Markup) -> SetupResponse {
+fn answer(pages: &SetupPages<StarAdvDriver>, body: &Html) -> SetupResponse {
     SetupResponse::html(render::document(
         pages.service(),
         "Recovery",
@@ -596,7 +596,7 @@ impl DriverPages for RecoveryPages {
 struct RecoveryLink;
 
 impl CustomSection for RecoveryLink {
-    fn render(&self, _view: SectionView<'_>) -> Markup {
+    fn render(&self, _view: SectionView<'_>) -> Html {
         html! {
             fieldset.recovery {
                 legend { "Recovery" }

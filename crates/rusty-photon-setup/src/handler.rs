@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use http::header::{CONTENT_TYPE, HOST};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::{ConfigurableDriver, DeviceSection, FieldError, SaveDisposition};
 use rusty_photon_config::read_file_value;
 use rusty_photon_service_lifecycle::ReloadSignal;
@@ -130,7 +130,7 @@ struct BoundCredential {
 /// keep a bound credential it would remove.
 struct Confirm {
     token: String,
-    changes: Vec<Markup>,
+    changes: Vec<Html>,
     keeps: Vec<Keep>,
 }
 
@@ -704,7 +704,7 @@ impl<D: ConfigurableDriver> SetupPages<D> {
 
     /// What a save waiting for its confirmation would change, above the
     /// form.
-    fn confirm_banner(confirm: Option<&Confirm>) -> Markup {
+    fn confirm_banner(confirm: Option<&Confirm>) -> Html {
         html! {
             @if let Some(confirm) = confirm {
                 div class="banner warn confirm" id="confirm" {
@@ -723,8 +723,8 @@ impl<D: ConfigurableDriver> SetupPages<D> {
     /// collapsed Identity disclosure.
     fn identity_disclosure(
         identity: &[&FieldSpec],
-        field_markup: impl Fn(&FieldSpec) -> Markup,
-    ) -> Markup {
+        field_markup: impl Fn(&FieldSpec) -> Html,
+    ) -> Html {
         html! {
             @if !identity.is_empty() {
                 details.identity {
@@ -737,7 +737,7 @@ impl<D: ConfigurableDriver> SetupPages<D> {
     }
 
     /// The saved fields waiting for `service`'s restart, above the form.
-    fn pending_banner(service: &str, pending: &[String]) -> Markup {
+    fn pending_banner(service: &str, pending: &[String]) -> Html {
         html! {
             @if !pending.is_empty() {
                 div class="banner warn" id="pending-restart" {
@@ -760,7 +760,7 @@ impl<D: ConfigurableDriver> SetupPages<D> {
         confirm: Option<&Confirm>,
         errors: &[FieldError],
         submitted: Option<&FormValues>,
-    ) -> Markup {
+    ) -> Html {
         html! {
             @if let Some(confirm) = confirm {
                 input type="hidden" name=(CONFIRM) value=(confirm.token);
@@ -3050,7 +3050,7 @@ mod tests {
     struct PortSection;
 
     impl CustomSection for PortSection {
-        fn render(&self, view: SectionView<'_>) -> Markup {
+        fn render(&self, view: SectionView<'_>) -> Html {
             let value = view
                 .submitted
                 .and_then(|form| form.get("own.port"))
@@ -3105,7 +3105,7 @@ mod tests {
     struct About;
 
     impl CustomSection for About {
-        fn render(&self, view: SectionView<'_>) -> Markup {
+        fn render(&self, view: SectionView<'_>) -> Html {
             html! {
                 p #about {
                     "Camera 3 on port a:1"
@@ -3465,7 +3465,7 @@ mod tests {
     struct AlwaysAsks;
 
     impl CustomSection for AlwaysAsks {
-        fn render(&self, _: SectionView<'_>) -> Markup {
+        fn render(&self, _: SectionView<'_>) -> Html {
             html! { p #asks { "asks" } }
         }
 

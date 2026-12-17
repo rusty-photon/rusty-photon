@@ -11,7 +11,7 @@
 //! The override editor is shared with the camera drivers' page of a camera
 //! served without a list (`claims`).
 
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::{DeviceSection, FieldError};
 use rusty_photon_setup::{
     BoxFuture, CustomSection, DriverPages, FormValues, PageScope, SectionView,
@@ -58,7 +58,7 @@ pub(crate) fn overrides_mut(config: &mut Value) -> Option<&mut Map<String, Value
 }
 
 /// The facts a device's page shows.
-pub(crate) fn facts(rows: &[(&str, &str)]) -> Markup {
+pub(crate) fn facts(rows: &[(&str, &str)]) -> Html {
     html! {
         dl.facts {
             @for (term, value) in rows {
@@ -76,8 +76,8 @@ pub(crate) fn override_fields(
     key: &str,
     noun: &str,
     view: SectionView<'_>,
-    note: Option<Markup>,
-) -> Markup {
+    note: Option<Html>,
+) -> Html {
     let stored = override_of(view.config, key);
     let value = |control: &str, field: &str| {
         view.submitted
@@ -231,7 +231,7 @@ struct OverridePage {
 }
 
 impl CustomSection for OverridePage {
-    fn render(&self, view: SectionView<'_>) -> Markup {
+    fn render(&self, view: SectionView<'_>) -> Html {
         let rows: Vec<(&str, &str)> = self
             .device
             .facts

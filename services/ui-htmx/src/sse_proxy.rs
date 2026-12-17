@@ -33,7 +33,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use maud::Markup;
+use maud::Html;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -169,7 +169,7 @@ fn unreachable_event() -> Event {
 /// embedded `\n` across multiple `data:` lines (rejoined by the browser), but
 /// panics on a raw `\r` — which could reach us through an rp payload string —
 /// so carriage returns are stripped.
-fn fragment_data(markup: Markup) -> String {
+fn fragment_data(markup: Html) -> String {
     markup.into_string().replace('\r', "")
 }
 

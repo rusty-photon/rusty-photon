@@ -35,7 +35,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use maud::{html, Markup};
+use maud::{html, Html};
 
 use crate::pages;
 use crate::AppState;
@@ -64,7 +64,7 @@ pub fn routes() -> Router<AppState> {
 
 /// The SSE fixture page: one `sse-connect` `EventSource` feeding two `sse-swap`
 /// regions. Both must update from the single connection (browser-only proof).
-async fn sse_page() -> Markup {
+async fn sse_page() -> Html {
     pages::layout(
         "SSE fixture",
         &html! {

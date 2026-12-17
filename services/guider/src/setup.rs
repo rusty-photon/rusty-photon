@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Form, Router};
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::{ConfigurableDriver, FieldError, SaveDisposition};
 use rusty_photon_setup::{
     BoxFuture, CustomSection, DriverPages, FormValues, PageRequest, PageResponse, PageScope,
@@ -192,7 +192,7 @@ impl DriverPages for RestartNote {
 struct RestartNoteSection;
 
 impl CustomSection for RestartNoteSection {
-    fn render(&self, _view: SectionView<'_>) -> Markup {
+    fn render(&self, _view: SectionView<'_>) -> Html {
         html! {
             p.note id="restart-ends-run" {
                 "A restart of the guider ends a guiding run, so restart it between runs."

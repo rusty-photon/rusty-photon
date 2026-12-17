@@ -2,7 +2,7 @@
 //! become the service's `server.auth` block with an Argon2id hash. The page
 //! never carries the hash.
 
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::FieldError;
 use serde_json::Value;
 
@@ -42,7 +42,7 @@ impl AuthView {
 /// The section's markup. `submitted` keeps a rejected submission's username
 /// on the re-rendered form; the password inputs are always empty.
 #[must_use]
-pub fn render(view: &AuthView, submitted: Option<&FormValues>, errors: &[FieldError]) -> Markup {
+pub fn render(view: &AuthView, submitted: Option<&FormValues>, errors: &[FieldError]) -> Html {
     let username = submitted
         .and_then(|f| f.get(USERNAME))
         .unwrap_or(&view.username);

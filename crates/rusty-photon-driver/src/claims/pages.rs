@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use maud::{html, Markup};
+use maud::{html, Html};
 use rusty_photon_config::driver::{DeviceSection, FieldError};
 use rusty_photon_setup::{
     BoxFuture, Confirmation, CustomSection, DriverPages, FormValues, PageScope, SectionView,
@@ -857,7 +857,7 @@ impl CamerasSection {
     }
 
     /// The rows of the Cameras section, one per port.
-    fn rows_table(&self, rows: &[Row]) -> Markup {
+    fn rows_table(&self, rows: &[Row]) -> Html {
         let sdk = self.sdk;
         html! {
         table.rows {
@@ -1102,7 +1102,7 @@ impl Dropped {
 }
 
 impl CustomSection for CamerasSection {
-    fn render(&self, view: SectionView<'_>) -> Markup {
+    fn render(&self, view: SectionView<'_>) -> Html {
         let (rows, mode) = match view.submitted {
             Some(form) if form.contains_key(MODE) => (
                 Self::rows_from(form),
@@ -1333,7 +1333,7 @@ impl CustomSection for CamerasSection {
 impl CamerasSection {
     /// The confirmation's items for the filter wheels a save moves, and the
     /// wheel numbers it gives another camera's wheel.
-    fn wheel_items(moves: &[Move], retaken: &[Retake]) -> Markup {
+    fn wheel_items(moves: &[Move], retaken: &[Retake]) -> Html {
         html! {
             @for (port, from, to) in moves {
                 li.wheel-move data-port=(port) data-from=(from) data-to=(to) {
@@ -1359,7 +1359,7 @@ impl CamerasSection {
     }
 
     /// The confirmation's items for the names a save drops.
-    fn dropped_items(&self, dropped: &[Dropped]) -> Markup {
+    fn dropped_items(&self, dropped: &[Dropped]) -> Html {
         let names = self.names();
         html! {
             @for d in dropped {
@@ -1413,7 +1413,7 @@ impl CamerasSection {
         none_moves: bool,
         if_moves: &[Move],
         if_retaken: &[Retake],
-    ) -> Markup {
+    ) -> Html {
         html! {
             p {
                 "The last start did not open the "
@@ -1475,7 +1475,7 @@ struct ListedPage {
 }
 
 impl CustomSection for ListedPage {
-    fn render(&self, _: SectionView<'_>) -> Markup {
+    fn render(&self, _: SectionView<'_>) -> Html {
         html! {
             (facts(&[("Model", &self.model), ("USB port", &self.port), ("UniqueID", &self.unique_id)]))
             p {
@@ -1501,7 +1501,7 @@ struct PlaceholderPage {
 }
 
 impl CustomSection for PlaceholderPage {
-    fn render(&self, _: SectionView<'_>) -> Markup {
+    fn render(&self, _: SectionView<'_>) -> Html {
         html! {
             (facts(&[("Stands in for USB port", &self.port), ("Why no camera is served", &self.reason)]))
             p {
@@ -1536,7 +1536,7 @@ struct OverridePage {
 }
 
 impl CustomSection for OverridePage {
-    fn render(&self, view: SectionView<'_>) -> Markup {
+    fn render(&self, view: SectionView<'_>) -> Html {
         let note = html! {
             "Served without a list, numbered in port order; to pin its number, list it in the server page's "
             a href=(CAMERAS_LINK) { "Cameras section" } "."
@@ -1642,7 +1642,7 @@ fn set_filter_names(object: &mut Map<String, Value>, names: Vec<String>) {
 }
 
 impl CustomSection for WheelPage {
-    fn render(&self, view: SectionView<'_>) -> Markup {
+    fn render(&self, view: SectionView<'_>) -> Html {
         let value = view
             .submitted
             .and_then(|form| form.get(WHEEL_NAMES))
