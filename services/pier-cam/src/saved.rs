@@ -1,14 +1,17 @@
 //! `<data_dir>/state.json`: what the loop carries over a restart.
 //!
-//! The last frame's exposure and gain, and the measured gain step with the
+//! The last frame's exposure and gain, the measured gain step with the
 //! `gain_step` and the camera's `UniqueID` it was measured under
-//! (docs/services/pier-cam.md § Exposure control). Every field may be missing, and a field this build does not know is
-//! kept as it was read, so a file written by a build that keeps more reads
-//! here, and is written back with what it held.
+//! (docs/services/pier-cam.md § Exposure control), and the white balance's
+//! moving averages with the night they average (§ Frames). Every field may
+//! be missing, and a field this build does not know is kept as it was read,
+//! so a file written by a build that keeps more reads here, and is written
+//! back with what it held.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tracing::warn;
@@ -27,6 +30,17 @@ pub struct MeasuredFactor {
     pub unique_id: String,
 }
 
+/// The white balance's moving averages, and the night whose frames they
+/// average: each night's first frame starts them afresh.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WhiteBalance {
+    pub night: Date,
+    /// Red's gain against green.
+    pub red: f64,
+    /// Blue's gain against green.
+    pub blue: f64,
+}
+
 /// What `state.json` holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -43,6 +57,9 @@ pub struct Saved {
     /// The measured gain step, once one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain_factor: Option<MeasuredFactor>,
+    /// The white balance's moving averages, once a colour frame is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_balance: Option<WhiteBalance>,
     /// The fields this build does not know, written back as they were read.
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -116,6 +133,11 @@ mod tests {
                 gain_step: 30,
                 unique_id: "cam-1".to_owned(),
             }),
+            white_balance: Some(WhiteBalance {
+                night: "2026-12-15".parse().unwrap(),
+                red: 1.9,
+                blue: 1.4,
+            }),
             other: Map::new(),
         }
     }
@@ -148,7 +170,7 @@ mod tests {
             Saved::path(dir.path()),
             json!({
                 "exposure": "2s",
-                "white_balance": { "red": 1.9, "blue": 1.4 },
+                "keogram": { "column": 960 },
             })
             .to_string(),
         )
@@ -161,7 +183,7 @@ mod tests {
 
         let written: Value =
             serde_json::from_slice(&std::fs::read(Saved::path(dir.path())).unwrap()).unwrap();
-        assert_eq!(written["white_balance"], json!({ "red": 1.9, "blue": 1.4 }));
+        assert_eq!(written["keogram"], json!({ "column": 960 }));
         assert_eq!(written["gain"], 60);
         assert_eq!(written["exposure"], "2s");
     }

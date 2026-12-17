@@ -43,7 +43,10 @@ pub mod config;
 pub mod doctor;
 pub mod error;
 pub mod exposure;
+pub mod frames;
 pub mod night;
+pub mod pipeline;
+pub mod retention;
 pub mod routes;
 pub mod saved;
 pub mod setup;
@@ -63,21 +66,26 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use crate::camera::{AlpacaCamera, CameraDevice, CameraMonitor};
-use crate::capture::{Discard, FrameSink, Parts, Recorder};
+use crate::capture::{FrameSink, Parts, Recorder};
 use crate::config::Config;
 use crate::error::{PierCamError, Result};
+use crate::frames::{FrameWriter, VolumeSpace};
 use crate::night::{NightClock, RpTwilight, Twilight};
+use crate::retention::Retention;
 use crate::saved::Saved;
 use crate::status::Board;
 use crate::time::{Clock, SystemClock};
 
 /// The night clock, the camera poll and the capture loop, wired to one
-/// another and to the status board.
+/// another and to the status board, and retention.
 pub struct Recording<T, C, S, K> {
     clock: NightClock<T, K>,
     monitor: Arc<CameraMonitor<C>>,
     camera_poll: Duration,
     recorder: Recorder<C, S, K>,
+    retention: Retention,
+    /// The wall clock retention reads the present date from.
+    wall: K,
 }
 
 impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, C, S, K> {
@@ -95,6 +103,8 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
             board,
             saved,
         } = parts;
+        let retention = Retention::new(data_dir.clone(), config.retention);
+        let wall = clock.clone();
         let (night_clock, night) = NightClock::new(
             twilight,
             clock.clone(),
@@ -121,19 +131,27 @@ impl<T: Twilight, C: CameraDevice, S: FrameSink, K: Clock + Clone> Recording<T, 
             monitor,
             camera_poll: config.camera_poll.get(),
             recorder,
+            retention,
+            wall,
         }
     }
 
-    /// Run the three until `stop`; each returns once it is cancelled, the
-    /// capture loop after it has aborted its exposure in flight.
+    /// Run the night clock, the camera poll and the capture loop until
+    /// `stop`; each returns once it is cancelled, the capture loop after it
+    /// has aborted its exposure in flight. Retention sweeps once beside
+    /// them, at start.
     pub fn spawn(self, stop: &CancellationToken) -> JoinSet<()> {
         let Self {
             clock,
             monitor,
             camera_poll,
             recorder,
+            retention,
+            wall,
         } = self;
         let mut tasks = JoinSet::new();
+        let now = wall.now();
+        tasks.spawn(async move { retention.sweep(now).await });
         tasks.spawn(clock.run(stop.clone()));
         let poll_stop = stop.clone();
         tasks.spawn(async move { monitor.run(camera_poll, poll_stop).await });
@@ -155,8 +173,8 @@ pub struct RecordingParts<T, C, S, K> {
 }
 
 /// The service's recording: `rp`'s twilight, the camera through its Alpaca
-/// client, and frames that are measured and not kept.
-type ServiceRecording = Recording<RpTwilight, AlpacaCamera, Discard, SystemClock>;
+/// client, and the frames written under the data directory.
+type ServiceRecording = Recording<RpTwilight, AlpacaCamera, FrameWriter<VolumeSpace>, SystemClock>;
 
 /// Builder for the pier-cam server.
 pub struct ServerBuilder {
@@ -221,12 +239,18 @@ impl ServerBuilder {
         );
         let saved = Saved::load(&data_dir).await;
         let server = config.server.clone();
+        let sink = FrameWriter::new(
+            data_dir.clone(),
+            config.image,
+            config.min_free_disk,
+            VolumeSpace,
+        );
         let recording = Recording::new(RecordingParts {
             config,
             data_dir: data_dir.clone(),
             twilight,
             camera,
-            sink: Discard,
+            sink,
             clock: SystemClock,
             board: board.clone(),
             saved,

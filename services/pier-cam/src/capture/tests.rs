@@ -6,6 +6,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::saved::WhiteBalance;
 use crate::test_camera::{Call, Exposure, ScriptedCamera};
 use crate::time::test_clock::TokioClock;
 
@@ -28,13 +29,49 @@ fn capture(fields: serde_json::Value) -> CaptureConfig {
     serde_json::from_value(fields).unwrap()
 }
 
-/// A sink that keeps every frame it is handed.
+/// A frame a sink was handed, with the averages it was handed.
+type Handed = (Frame, Option<WhiteBalance>);
+
+/// A sink that keeps every frame it is handed with the averages it was
+/// handed, and says it wrote each under its name, the averages' red the
+/// frames it has had.
 #[derive(Debug, Clone, Default)]
-struct Collect(Arc<Mutex<Vec<Frame>>>);
+struct Collect(Arc<Mutex<Vec<Handed>>>);
+
+impl Collect {
+    fn frames(&self) -> Vec<Frame> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(frame, _)| frame.clone())
+            .collect()
+    }
+
+    fn balances(&self) -> Vec<Option<WhiteBalance>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, balance)| *balance)
+            .collect()
+    }
+}
 
 impl FrameSink for Collect {
-    async fn frame(&self, frame: Frame) {
-        self.0.lock().unwrap().push(frame);
+    async fn frame(&mut self, frame: Frame, balance: Option<WhiteBalance>) -> Kept {
+        let mut frames = self.0.lock().unwrap();
+        let file = crate::frames::file_name(frame.time);
+        let night = frame.night;
+        frames.push((frame, balance));
+        Kept {
+            file: Some(file),
+            balance: Some(WhiteBalance {
+                night,
+                red: frames.len() as f64,
+                blue: 1.0,
+            }),
+        }
     }
 }
 
@@ -157,7 +194,7 @@ async fn frames_start_every_interval_from_the_nights_first_frame() {
         [0, 60, 120, 180].map(Duration::from_secs),
         "the first at once, then one every interval"
     );
-    assert_eq!(rig.board.snapshot().frames_tonight(), 4);
+    assert_eq!(rig.frames.frames().len(), 4);
 }
 
 #[tokio::test(start_paused = true)]
@@ -216,7 +253,7 @@ async fn a_frame_never_ready_is_aborted_at_its_exposure_plus_120s() {
         starts[1], backstop,
         "the next frame follows the overrun at once"
     );
-    assert_eq!(rig.board.snapshot().frames_tonight(), 1);
+    assert_eq!(rig.frames.frames().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -235,7 +272,7 @@ async fn a_frame_whose_camera_state_reads_error_is_aborted_at_once() {
         [0, 60].map(Duration::from_secs),
         "the next frame at the next interval"
     );
-    assert_eq!(rig.board.snapshot().frames_tonight(), 1);
+    assert_eq!(rig.frames.frames().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -250,7 +287,7 @@ async fn a_frame_whose_start_answers_an_error_is_aborted_and_costs_only_itself()
     rig.stop().await;
     assert_eq!(rig.aborts(), [Duration::ZERO]);
     assert_eq!(rig.starts(), [0, 60].map(Duration::from_secs));
-    assert_eq!(rig.board.snapshot().frames_tonight(), 1);
+    assert_eq!(rig.frames.frames().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -399,7 +436,7 @@ async fn each_frame_is_handed_on_with_its_night_time_setting_and_mean() {
     let mut rig = start(Start::default());
     wait(65).await;
     rig.stop().await;
-    let frames = rig.frames.0.lock().unwrap();
+    let frames = rig.frames.frames();
     assert_eq!(frames.len(), 2);
     let first = &frames[0];
     assert_eq!(first.night, tonight().night);
@@ -415,6 +452,55 @@ async fn each_frame_is_handed_on_with_its_night_time_setting_and_mean() {
     assert_eq!(frames[1].time, utc("2026-12-16T02:01:00Z"));
     let last = rig.board.snapshot().last_frame.unwrap();
     assert_eq!(last.time, utc("2026-12-16T02:01:00Z"));
+    assert_eq!(
+        last.file.as_deref(),
+        Some("20261216T020100Z.jpg"),
+        "the file the sink kept"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_white_balance_the_sink_keeps_is_handed_to_the_next_frame_and_kept() {
+    let mut rig = start(Start::default());
+    wait(65).await;
+    rig.stop().await;
+    let balances = rig.frames.balances();
+    assert_eq!(balances.len(), 2);
+    assert_eq!(balances[0], None, "no averages before the first frame");
+    assert_eq!(
+        balances[1].map(|balance| balance.red),
+        Some(1.0),
+        "the first frame's averages"
+    );
+    let saved = Saved::load(rig.dir.path()).await;
+    assert_eq!(
+        saved.white_balance,
+        Some(WhiteBalance {
+            night: tonight().night,
+            red: 2.0,
+            blue: 1.0,
+        }),
+        "state.json keeps the last frame's"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_hands_the_first_frame_the_averages_state_json_kept() {
+    let kept = WhiteBalance {
+        night: tonight().night,
+        red: 1.7,
+        blue: 1.3,
+    };
+    let mut rig = start(Start {
+        saved: Saved {
+            white_balance: Some(kept),
+            ..Saved::default()
+        },
+        ..Start::default()
+    });
+    wait(1).await;
+    rig.stop().await;
+    assert_eq!(rig.frames.balances(), [Some(kept)]);
 }
 
 #[tokio::test(start_paused = true)]

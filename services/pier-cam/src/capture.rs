@@ -3,11 +3,11 @@
 //!
 //! While it is night and the camera reads connected, the loop takes a frame
 //! every `capture.interval` from the night's first frame, measures its
-//! mean, chooses the next frame's exposure and gain, keeps them in
-//! `state.json`, and hands the frame to the frame pipeline. It exposes only
-//! by night with the camera reading connected, never writes `Connected`,
-//! and aborts its own exposure at dawn, at shutdown and for a frame that
-//! has failed.
+//! mean, chooses the next frame's exposure and gain, hands the frame to the
+//! frame pipeline, and keeps the exposure, the gain and the white balance's
+//! averages in `state.json`. It exposes only by night with the camera
+//! reading connected, never writes `Connected`, and aborts its own exposure
+//! at dawn, at shutdown and for a frame that has failed.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -25,8 +25,9 @@ use tracing::{debug, info, warn};
 use crate::camera::{CameraDevice, CameraMonitor, CameraView, Sensor};
 use crate::config::CaptureConfig;
 use crate::exposure::{Controller, Limits, Setting};
+use crate::frames;
 use crate::night::NightWindow;
-use crate::saved::{MeasuredFactor, Saved};
+use crate::saved::{MeasuredFactor, Saved, WhiteBalance};
 use crate::status::{Board, State};
 use crate::time::{until, Clock, RECHECK};
 
@@ -55,19 +56,26 @@ pub struct Frame {
     pub image: ImageArray,
 }
 
-/// Where each frame goes once it is measured.
-pub trait FrameSink: Send + Sync + 'static {
-    fn frame(&self, frame: Frame) -> impl Future<Output = ()> + Send;
+/// What a frame left behind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    /// The frame's file in its night's `frames/`, when it was written.
+    pub file: Option<String>,
+    /// The white balance's moving averages after the frame, which
+    /// `state.json` keeps.
+    pub balance: Option<WhiteBalance>,
 }
 
-/// A sink that keeps no frame.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Discard;
-
-impl FrameSink for Discard {
-    async fn frame(&self, frame: Frame) {
-        debug!(time = %frame.time, mean = frame.mean, "frame measured; no frame is kept");
-    }
+/// Where each frame goes once it is measured: the frame pipeline and the
+/// frames' writer.
+pub trait FrameSink: Send + Sync + 'static {
+    /// Keep `frame`, balanced from `balance`, the white balance's moving
+    /// averages before it: what it left behind.
+    fn frame(
+        &mut self,
+        frame: Frame,
+        balance: Option<WhiteBalance>,
+    ) -> impl Future<Output = Kept> + Send;
 }
 
 /// The arithmetic mean of every raw pixel of `image`, as a fraction of
@@ -210,13 +218,8 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             match self.record(window, sensor, view.unique_id, &stop).await {
                 Ended::Stopped => break,
                 Ended::Dawn => {
-                    let frames = self.board.snapshot().frames;
-                    let taken = if frames.night == Some(window.night) {
-                        frames.count
-                    } else {
-                        0
-                    };
-                    info!(night = %window.night, frames = taken, "dawn ends the night's recording");
+                    let kept = frames::kept(&self.data_dir, window.night).await;
+                    info!(night = %window.night, frames = kept, "dawn ends the night's recording");
                 }
                 Ended::CameraLost | Ended::NightChanged => {}
             }
@@ -315,20 +318,27 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
                 f = controller.factor().value,
                 "frame taken"
             );
+            // The frame is rendered and written before the next starts: its
+            // processing is part of its interval.
+            let kept = self
+                .sink
+                .frame(
+                    Frame {
+                        night: window.night,
+                        time,
+                        setting,
+                        mean,
+                        sensor,
+                        image,
+                    },
+                    self.saved.white_balance,
+                )
+                .await;
+            self.saved.white_balance = kept.balance;
             self.keep(setting, &controller, gain_step, unique_id.as_deref())
                 .await;
-            self.board.frame_taken(window.night, time, mean);
+            self.board.frame_taken(time, mean, kept.file);
             self.board.update(|status| status.setting = Some(next));
-            self.sink
-                .frame(Frame {
-                    night: window.night,
-                    time,
-                    setting,
-                    mean,
-                    sensor,
-                    image,
-                })
-                .await;
             setting = next;
         }
     }
@@ -513,8 +523,9 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
         }
     }
 
-    /// Keep the frame's `setting`, and the measured `f` with the gain step
-    /// and the camera it was measured under, in `state.json`.
+    /// Keep the frame's `setting`, the measured `f` with the gain step and
+    /// the camera it was measured under, and the white balance's averages,
+    /// in `state.json`.
     async fn keep(
         &mut self,
         setting: Setting,
