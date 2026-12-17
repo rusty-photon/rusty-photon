@@ -176,12 +176,10 @@ pub struct SchedulingWire {
     /// Minimum altitude, in degrees, the target must be above.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_altitude_degrees: Option<f64>,
-    /// Minimum angular separation from the Moon, in degrees.
+    /// `false` opts a target out of the planner's per-filter Moon
+    /// rules (rp.md § Moon Avoidance → A target that opts out).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_moon_separation_degrees: Option<f64>,
-    /// Maximum Moon illumination fraction (`0.0`-`1.0`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_moon_illumination_fraction: Option<f64>,
+    pub avoid_moon: Option<bool>,
     /// Maximum `|hour angle|` from the meridian, in hours.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meridian_window_hours: Option<f64>,
@@ -191,8 +189,7 @@ impl From<SchedulingWire> for rp_targets::SchedulingConstraints {
     fn from(w: SchedulingWire) -> Self {
         Self {
             min_altitude_degrees: w.min_altitude_degrees,
-            min_moon_separation_degrees: w.min_moon_separation_degrees,
-            max_moon_illumination_fraction: w.max_moon_illumination_fraction,
+            avoid_moon: w.avoid_moon,
             meridian_window_hours: w.meridian_window_hours,
         }
     }

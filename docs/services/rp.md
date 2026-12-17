@@ -1721,7 +1721,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -7891,14 +7891,9 @@ by its filter's rule in `planner.moon_avoidance`
 (§ [Moon Avoidance](#moon-avoidance)). A target carries one Moon field,
 `scheduling.avoid_moon`: `false` opts it out of those rules, for work
 the Moon does not spoil, such as calibration work on stars
-(§ [A target that opts out](#a-target-that-opts-out)). Until Moon
-avoidance is built, `SchedulingConstraints` and
-`target_store.default_scheduling` still accept
-`min_moon_separation_degrees` and `max_moon_illumination_fraction`;
-nothing enforces them, and they retire with it. `default_scheduling`
-refuses unknown keys, so once they retire a config that still sets
-either fails startup naming it: a rig's config drops both before it
-takes that build. A stored target that carries them reads as before.
+(§ [A target that opts out](#a-target-that-opts-out)). It falls back
+to `target_store.default_scheduling.avoid_moon` like the other
+scheduling fields, and to `true`.
 
 Progress everywhere — `get_target` / `list_targets`, the two progress
 tools, and the planner's own decision logic — is **derived on demand
@@ -8449,7 +8444,7 @@ store-backed target's `None` `scheduling` fields fall back to in
 Store](#target-store)). The Moon's rules are the planner's, per filter
 (§ [Moon Avoidance](#moon-avoidance)); `avoid_moon`, a target's
 opt-out from them, falls back to `default_scheduling` like the other
-fields once Moon avoidance is built.
+fields.
 
 `default_grading` is the value a target's `None` `grading` override
 fields fall back to (§ Progress derivation). Every field is optional
@@ -8483,7 +8478,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band, § Decision Logic; a slug that names no viable active target holds nothing and is no error) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance)) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -8600,8 +8595,9 @@ target-less answer is then `AllBelowMinAltitude` at any time of day,
 unless every goal is met.
 
 > **What `get_next_target` implements.** Five of the six bullets, some
-> in part: the Sun limit and the altitude half of bullet 1 (the
-> per-target floor and its fallbacks), bullet 2 (smallest-|HA|
+> in part: the Sun limit, the altitude half and the Moon half of bullet
+> 1 (the per-target floor and its fallbacks, and § [Moon
+> Avoidance](#moon-avoidance) in full), bullet 2 (smallest-|HA|
 > transit preference, and the current target's hold), bullets 3–4 (progress + filter tie-breaking,
 > below), and bullet 6 in full — when no target survives, either
 > **every** target has met its integration goal (all plans complete
@@ -8654,10 +8650,12 @@ unless every goal is met.
 > or a wheel that homed on power-up.
 > The recommendation carries the exposure plan progress-aware as a
 > nested `exposure` object: `exposure.filter` and
-> `exposure.duration_secs` are the recommended target's first
-> **incomplete** plan entry in plan order (`exposure` is null when the
-> target defines none) — 40 completed Luminance frames rotate the
-> recommendation to the plan's Red entry. `duration_secs` is the
+> `exposure.duration_secs` are the recommended target's next exposure,
+> its first **incomplete** plan entry in plan order, or under Moon
+> avoidance the incomplete entry the Moon allows whose rule is the
+> strictest (`exposure` is null when the target defines none) — 40
+> completed Luminance frames rotate the recommendation to the plan's
+> Red entry. `duration_secs` is the
 > goal's `exposure_duration` as the nearest `f64`, so a `4.56s` goal
 > reads `4.56`. `exposure.binning` is the goal's binning (`"2x2"`), and
 > `exposure.readout_mode`, `exposure.gain` and `exposure.offset` are the
@@ -8679,16 +8677,6 @@ unless every goal is met.
 >   so the smallest-|HA| pick tends to avoid imminent flips. The
 >   planner does *not* check `time_to_flip` against the next
 >   exposure's `exposure_duration` explicitly.
-> - **Moon avoidance** (§ [Moon Avoidance](#moon-avoidance)) —
->   designed, not built. No goal is held back for the Moon,
->   `MoonAvoidance` is never the answer, and a target's next exposure
->   is its first incomplete goal in plan order. `rp` reads the
->   `planner` block knob by knob and does not read `moon_avoidance`
->   yet, so a config that sets it starts and holds nothing back.
->   Neither `get_next_target`'s `fallback_exposure` nor
->   `scheduling.avoid_moon` exists yet: the tool and the target tools
->   take neither, and `default_scheduling` refuses `avoid_moon` as an
->   unknown key.
 
 ### Moon Avoidance
 
@@ -8854,8 +8842,7 @@ about the Moon for it, its separation from the Moon included, so a
 target that opts out can be recommended with the Moon beside it.
 
 `avoid_moon` is a boolean; anything else is refused, by `add_target`
-and `update_target` naming the field and by config load naming the
-key. It changes nothing without a `moon_avoidance` block, since then
+and `update_target` and by config load. It changes nothing without a `moon_avoidance` block, since then
 no goal has a rule to opt out of.
 
 #### Configuration
@@ -8886,12 +8873,7 @@ goals on the `default` unnoticed. A key that names a slot no goal uses
 is harmless. The `planner` block takes only its three keys
 (`min_altitude_degrees`, `max_sun_altitude_degrees`, `moon_avoidance`)
 and refuses any other, so a misspelled `moon_avoidance` fails startup
-rather than leaving Moon avoidance off. Nothing reads any other
-`planner` key today, so a config that carries one — the shared BDD
-harness's rp config (`crates/bdd-infra`) writes `dawn_buffer_minutes`,
-`prefer_transiting` and `minimize_filter_changes` — drops it in the
-build that types the block; a rig's config does the same before it
-takes that build.
+rather than leaving Moon avoidance off.
 
 These are the starting values for a dark-site rig whose filters are
 named L, R, G, B, Ha, OIII and SII, from [moonlight.md § Values for

@@ -53,8 +53,10 @@ Feature: Planner convenience tools
 
   The reason discriminant for `get_next_target` is a structured
   string (`best_transiting_candidate`, `no_targets_configured`,
-  `all_below_min_altitude`, `wait_for_twilight`, `end_of_session`)
-  so a planner plugin can branch without parsing free-form text.
+  `all_below_min_altitude`, `moon_avoidance`, `wait_for_twilight`,
+  `end_of_session`) so a planner plugin can branch without parsing
+  free-form text. Moon avoidance is pinned in
+  `planner_moon_avoidance.feature`.
 
   A recommendation carries the target as a `target` object whose
   coordinate nests as `coord: {ra_hours, dec_degrees}`, plus the plan
@@ -450,8 +452,8 @@ Feature: Planner convenience tools
     Then the tool call should fail
     And the tool error payload should have field "error" equal to "target_not_found"
 
-  # rp reads the planner block field by field; each knob it reads is a
-  # number of degrees in [-90, 90], and anything else fails startup.
+  # Each altitude knob of the planner block is a number of degrees in
+  # [-90, 90], and anything else fails startup.
   Scenario Outline: rp refuses a planner knob that is not a number of degrees in [-90, 90]
     Given an rp config whose planner sets "<knob>" to the JSON <value>
     When rp attempts to start

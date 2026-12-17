@@ -12,7 +12,10 @@
 //! altitude elimination (bullet 1 but its set-time half), transit
 //! preference (bullet 2: survivors within [`TRANSIT_TIE_BAND_HOURS`] of
 //! the best |HA| count as equally transiting, and the caller's current
-//! target holds while it is one of them), progress + filter
+//! target holds while it is one of them), Moon avoidance (rp.md
+//! § Moon Avoidance: bullet 1 eliminates a target the Moon holds back,
+//! and a target's next exposure is the strictest goal the Moon allows —
+//! see [`super::moon`]), progress + filter
 //! tie-breaking (bullets 3–4: when the current target does not hold,
 //! least completed-to-goal fraction wins among the tied survivors, then
 //! a next-exposure filter matching the filter in the wheel, then
@@ -21,7 +24,8 @@
 //! eliminated, all targets exhausted is `EndOfSession`, and otherwise
 //! when no target survives, the Sun limit plus the Sun's trend
 //! separates `WaitForTwilight` (dusk side), `EndOfSession` (dawn side:
-//! the night is over), and `AllBelowMinAltitude` (a dark sky). Not
+//! the night is over), and, under a dark sky, `MoonAvoidance` (the Moon
+//! alone held back a target above its floor) or `AllBelowMinAltitude`. Not
 //! implemented: the set-time half of
 //! bullet 1 and explicit bullet 5 (meridian-flip-aware exposure-fit
 //! check; the choice of smallest-|HA| target satisfies it
@@ -36,6 +40,7 @@ use rp_ephemeris::{Ephemeris, Site};
 use rp_targets::IcrsCoord;
 use serde::Serialize;
 
+use super::moon::{MoonInputs, MoonSky, TargetMoon};
 use super::progress::PlanProgress;
 use jiff::SignedDuration;
 
@@ -89,6 +94,12 @@ pub struct PlannerTarget {
     /// angle).
     #[serde(skip)]
     pub position_angle_degrees: Option<f64>,
+    /// The target's own `scheduling.avoid_moon`: `Some(false)` opts it
+    /// out of the Moon rules (rp.md § Moon Avoidance → A target that opts
+    /// out); `None` falls back to the store's default, then to `true`. A
+    /// decision input only, skipped on the wire.
+    #[serde(skip)]
+    pub avoid_moon: Option<bool>,
     /// The target's plan (store goals), in list order — a decision
     /// input only, skipped on the wire. `next_target` surfaces the
     /// first incomplete entry as the recommendation's `exposure`;
@@ -140,17 +151,24 @@ pub enum NextTargetReason {
     AllBelowMinAltitude,
     WaitForTwilight,
     EndOfSession,
+    /// Under a dark sky, the Moon alone held back a target above its
+    /// floor that has not met its integration goal (rp.md § Moon
+    /// Avoidance): wait and re-ask, as the Moon sets or moves away.
+    MoonAvoidance,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NextTargetRecommendation {
     /// `None` when `reason` is `NoTargetsConfigured`,
-    /// `AllBelowMinAltitude`, `WaitForTwilight`, or `EndOfSession`.
+    /// `AllBelowMinAltitude`, `WaitForTwilight`, `EndOfSession` or
+    /// `MoonAvoidance`.
     pub target: Option<PlannerTarget>,
     pub reason: NextTargetReason,
-    /// The recommended target's first *incomplete* `exposures[]`
-    /// entry in plan order — what the `filter` / `duration_secs`
-    /// fields of the tool result surface. `None` when there is no
+    /// The recommended target's next exposure: its first *incomplete*
+    /// `exposures[]` entry in plan order, or, under Moon avoidance, the
+    /// incomplete entry the Moon allows whose rule is the strictest —
+    /// what the `filter` / `duration_secs` fields of the tool result
+    /// surface. `None` when there is no
     /// target or its plan is empty (the orchestrator's own exposure
     /// parameters apply).
     pub exposure: Option<ExposureSpec>,
@@ -175,6 +193,9 @@ pub struct NextTargetRecommendation {
 /// of the target the caller is imaging: when it names a survivor inside
 /// the transit tie band, that target is recommended whatever its
 /// progress and filter; a slug that names no survivor holds nothing.
+/// `moon` carries the Moon rules, the store's fallback opt-out and the
+/// caller's exposure for a plan-less target (rp.md § Moon Avoidance);
+/// with no rules the Moon is never consulted.
 #[expect(
     clippy::too_many_arguments,
     reason = "the decision is a pure function of exactly these inputs; bundling them would hide the arity, not reduce it"
@@ -190,6 +211,7 @@ pub fn next_target(
     progress: &PlanProgress,
     current_filter: Option<&str>,
     current_target: Option<&str>,
+    moon: &MoonInputs<'_>,
 ) -> NextTargetRecommendation {
     if targets.is_empty() {
         return none_with(NextTargetReason::NoTargetsConfigured);
@@ -197,19 +219,33 @@ pub fn next_target(
 
     let sun_alt = eph.sun_position(site, now).alt_az.altitude_degrees;
     let sky_bright = sun_alt > max_sun_altitude_deg;
-    let survivors = eliminate(
-        eph,
-        site,
-        now,
-        targets,
-        default_min_altitude_deg,
-        sky_bright,
-        progress,
-    );
+    let (survivors, moon_held) = if sky_bright {
+        tracing::debug!(
+            "the Sun is above the planner's Sun limit; every target eliminated from next_target evaluation"
+        );
+        (Vec::new(), false)
+    } else {
+        eliminate(
+            eph,
+            site,
+            now,
+            targets,
+            default_min_altitude_deg,
+            progress,
+            moon,
+        )
+    };
     if survivors.is_empty() {
-        return none_with(no_survivors_reason(
-            eph, site, now, sun_alt, sky_bright, targets, progress,
-        ));
+        let reason = no_survivors_reason(eph, site, now, sun_alt, sky_bright, targets, progress);
+        // Under a dark sky a target above its floor that the Moon alone
+        // held back makes the wait the Moon's (rp.md § Moon Avoidance).
+        return none_with(
+            if reason == NextTargetReason::AllBelowMinAltitude && moon_held {
+                NextTargetReason::MoonAvoidance
+            } else {
+                reason
+            },
+        );
     }
 
     // Step 2: prefer transiting — smallest |HA| from the current LST
@@ -221,7 +257,7 @@ pub fn next_target(
     let abs_ha = |t: &PlannerTarget| signed_hour_angle(lst, t.coord.ra_hours()).abs();
     let Some(best_ha) = survivors
         .iter()
-        .map(|t| abs_ha(t))
+        .map(|s| abs_ha(s.target))
         .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
     else {
         // Unreachable: the empty-survivors branch returns above. If a
@@ -237,14 +273,14 @@ pub fn next_target(
     // the lead after every frame, since this function keeps no state
     // and the orchestrator asks it after each one.
     let held = current_target.and_then(|name| {
-        let Some(t) = survivors.iter().copied().find(|t| t.name == name) else {
+        let Some(t) = survivors.iter().copied().find(|s| s.target.name == name) else {
             tracing::debug!(
                 current_target = %name,
                 "the current target is not a viable active target; it holds nothing"
             );
             return None;
         };
-        let ha = abs_ha(t);
+        let ha = abs_ha(t.target);
         if ha > best_ha + TRANSIT_TIE_BAND_HOURS {
             tracing::debug!(
                 current_target = %name,
@@ -274,16 +310,26 @@ pub fn next_target(
     // angle): target value → the caller's train default → 0.0 north-up.
     let position_angle_degrees = Some(
         chosen
+            .target
             .position_angle_degrees
             .or(train_default_position_angle_deg)
             .unwrap_or(0.0),
     );
     NextTargetRecommendation {
-        target: Some(chosen.clone()),
+        target: Some(chosen.target.clone()),
         reason: NextTargetReason::BestTransitingCandidate,
-        exposure: progress.next_incomplete_entry(chosen).cloned(),
+        exposure: chosen.next.cloned(),
         position_angle_degrees,
     }
+}
+
+/// A target that survived elimination (bullet 1), with the exposure it
+/// would take next: its first incomplete goal, or under Moon avoidance
+/// the strictest goal the Moon allows; `None` for a plan-less target.
+#[derive(Debug, Clone, Copy)]
+struct Survivor<'a> {
+    target: &'a PlannerTarget,
+    next: Option<&'a ExposureSpec>,
 }
 
 /// Bullets 3–4: among the survivors whose |HA| is within
@@ -294,14 +340,15 @@ pub fn next_target(
 /// `<` is that final tie-break). `None` only when no survivor is in the
 /// band, which the best-|HA| survivor always is.
 fn break_transit_tie<'a>(
-    survivors: &[&'a PlannerTarget],
+    survivors: &[Survivor<'a>],
     abs_ha: impl Fn(&PlannerTarget) -> f64,
     best_ha: f64,
     progress: &PlanProgress,
     current_filter: Option<&str>,
-) -> Option<&'a PlannerTarget> {
-    let mut chosen: Option<(&PlannerTarget, (f64, bool, f64))> = None;
-    for &t in survivors {
+) -> Option<Survivor<'a>> {
+    let mut chosen: Option<(Survivor<'a>, (f64, bool, f64))> = None;
+    for &s in survivors {
+        let t = s.target;
         let ha = abs_ha(t);
         if ha > best_ha + TRANSIT_TIE_BAND_HOURS {
             continue;
@@ -310,7 +357,7 @@ fn break_transit_tie<'a>(
         // `null` / `""` all mean the unfiltered slot) applied without
         // its allocation, since this runs per candidate at frame
         // cadence.
-        let filter_matches_wheel = match (current_filter, progress.next_incomplete_entry(t)) {
+        let filter_matches_wheel = match (current_filter, s.next) {
             (Some(in_wheel), Some(entry)) => entry.filter.as_deref().unwrap_or("") == in_wheel,
             _ => false,
         };
@@ -329,10 +376,10 @@ fn break_transit_tie<'a>(
                 .is_lt(),
         };
         if better {
-            chosen = Some((t, key));
+            chosen = Some((s, key));
         }
     }
-    chosen.map(|(t, _)| t)
+    chosen.map(|(s, _)| s)
 }
 
 /// A target-less recommendation carrying only `reason`.
@@ -345,32 +392,30 @@ const fn none_with(reason: NextTargetReason) -> NextTargetRecommendation {
     }
 }
 
-/// Step 1: eliminate. Under a bright sky — the Sun above the Sun
-/// limit — every target is dropped, however high it stands. Otherwise
-/// a target whose computed alt is below `min_altitude_degrees`
+/// Step 1: eliminate, under a dark sky (the caller drops every target
+/// while the Sun is above the Sun limit, however high it stands): a
+/// target whose computed alt is below `min_altitude_degrees`
 /// (per-target if set, else default) is dropped, and so is an
 /// exhausted one — every `exposures[]` entry's `count` met by its
 /// derived good frames (rp.md § Decision Logic bullet 6's "met its
-/// integration goal"). Set-time elimination (the set-time half of
-/// bullet 1) is not implemented — the section's "What
-/// `get_next_target` implements" callout in `docs/services/rp.md` says
-/// so.
+/// integration goal"), and so is one the Moon holds back (rp.md § Moon
+/// Avoidance), whose survivors carry the goal the Moon allows next.
+/// The flag is whether the Moon alone held back a target above its
+/// floor. Set-time elimination (the set-time half of bullet 1) is not
+/// implemented — the section's "What `get_next_target` implements"
+/// callout in `docs/services/rp.md` says so.
 fn eliminate<'a>(
     eph: &impl Ephemeris,
     site: &Site,
     now: Timestamp,
     targets: &'a [PlannerTarget],
     default_min_altitude_deg: f64,
-    sky_bright: bool,
     progress: &PlanProgress,
-) -> Vec<&'a PlannerTarget> {
-    if sky_bright {
-        tracing::debug!(
-            "the Sun is above the planner's Sun limit; every target eliminated from next_target evaluation"
-        );
-        return Vec::new();
-    }
-    let mut survivors: Vec<&PlannerTarget> = Vec::new();
+    moon: &MoonInputs<'_>,
+) -> (Vec<Survivor<'a>>, bool) {
+    let mut sky = MoonSky::new(eph, site, now);
+    let mut moon_held = false;
+    let mut survivors: Vec<Survivor<'a>> = Vec::new();
     for t in targets {
         if progress.is_exhausted(t) {
             tracing::debug!(
@@ -400,11 +445,23 @@ fn eliminate<'a>(
             }
         };
         let floor = t.min_altitude_degrees.unwrap_or(default_min_altitude_deg);
-        if aa.altitude_degrees >= floor {
-            survivors.push(t);
+        // A NaN altitude (an ephemeris that cannot place the target)
+        // clears no floor.
+        if aa.altitude_degrees.is_nan() || aa.altitude_degrees < floor {
+            continue;
+        }
+        match sky.judge(moon, t, progress) {
+            TargetMoon::Allowed { next } => survivors.push(Survivor { target: t, next }),
+            TargetMoon::HeldBack => {
+                tracing::debug!(
+                    target = %t.name,
+                    "the Moon holds back every goal the target has left; eliminated from next_target evaluation"
+                );
+                moon_held = true;
+            }
         }
     }
-    survivors
+    (survivors, moon_held)
 }
 
 /// Why an empty survivor set ends (or pauses) the night. Every target
@@ -480,6 +537,7 @@ impl From<&rp_targets::Target> for PlannerTarget {
             coord: t.coord,
             min_altitude_degrees: t.scheduling.and_then(|s| s.min_altitude_degrees),
             position_angle_degrees: t.position_angle_degrees,
+            avoid_moon: t.scheduling.and_then(|s| s.avoid_moon),
             exposures: t
                 .goals
                 .iter()
@@ -675,6 +733,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::NoTargetsConfigured);
@@ -693,6 +752,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -706,6 +766,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
@@ -724,6 +785,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -737,6 +799,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
@@ -758,6 +821,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -771,6 +835,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
     }
@@ -790,6 +855,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -803,6 +869,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
     }
@@ -822,6 +889,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -835,6 +903,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
@@ -855,6 +924,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -868,6 +938,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
     }
@@ -889,6 +960,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -902,6 +974,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
     }
@@ -938,6 +1011,7 @@ mod tests {
             progress,
             None,
             None,
+            &MoonInputs::default(),
         )
     }
 
@@ -1036,6 +1110,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.0, 0.0).unwrap(),
             min_altitude_degrees: Some(90.0),
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }]
     }
@@ -1068,6 +1143,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::WaitForTwilight);
     }
@@ -1093,6 +1169,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
     }
@@ -1112,6 +1189,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(0.7123, 41.27).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         let rec = next_target(
@@ -1125,6 +1203,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
     }
@@ -1146,6 +1225,7 @@ mod tests {
                 coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
+                avoid_moon: None,
                 exposures: Vec::new(),
             },
             PlannerTarget {
@@ -1153,6 +1233,7 @@ mod tests {
                 coord: rp_targets::IcrsCoord::try_new(11.0, -5.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
+                avoid_moon: None,
                 exposures: Vec::new(),
             },
         ];
@@ -1167,6 +1248,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         let target = rec.target.expect("expected a target");
         assert_eq!(target.name, "M42");
@@ -1183,6 +1265,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(ra_hours, 0.0).unwrap(),
             min_altitude_degrees: None,
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures,
         }
     }
@@ -1226,6 +1309,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.position_angle_degrees, Some(121.25));
     }
@@ -1245,6 +1329,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.position_angle_degrees, Some(254.0));
         let rec = next_target(
@@ -1258,6 +1343,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.position_angle_degrees, Some(0.0));
     }
@@ -1275,6 +1361,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.position_angle_degrees, None);
     }
@@ -1300,6 +1387,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.target.expect("expected a target").name, "M42");
     }
@@ -1323,6 +1411,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::EndOfSession);
@@ -1356,6 +1445,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(rec.target.is_none());
         assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
@@ -1381,6 +1471,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(
             rec.exposure.expect("plan entry").filter.as_deref(),
@@ -1398,6 +1489,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(
             rec.exposure.expect("plan entry").filter.as_deref(),
@@ -1428,6 +1520,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.target.expect("expected a target").name, "fresh");
     }
@@ -1455,6 +1548,7 @@ mod tests {
             &p,
             Some("Red"),
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.target.expect("expected a target").name, "red next");
     }
@@ -1480,6 +1574,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.target.expect("expected a target").name, "blue next");
     }
@@ -1506,6 +1601,7 @@ mod tests {
             &p,
             Some("Red"),
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.target.expect("expected a target").name, "closer");
     }
@@ -1532,6 +1628,7 @@ mod tests {
             &p,
             None,
             None,
+            &MoonInputs::default(),
         );
         assert_eq!(rec.target.expect("expected a target").name, "transiting");
     }
@@ -1556,6 +1653,7 @@ mod tests {
             progress,
             current_filter,
             current,
+            &MoonInputs::default(),
         )
         .target
         .expect("expected a target")
@@ -1733,6 +1831,7 @@ mod tests {
             coord: rp_targets::IcrsCoord::try_new(1.0, 0.0).unwrap(),
             min_altitude_degrees: Some(20.0),
             position_angle_degrees: None,
+            avoid_moon: None,
             exposures: Vec::new(),
         }];
         // default 30 would eliminate; per-target 20 keeps it.
@@ -1747,6 +1846,7 @@ mod tests {
             &PlanProgress::default(),
             None,
             None,
+            &MoonInputs::default(),
         );
         assert!(
             rec.target.is_some(),
@@ -1885,6 +1985,7 @@ mod tests {
                 coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
                 min_altitude_degrees: Some(25.0),
                 position_angle_degrees: None,
+                avoid_moon: None,
                 exposures: vec![ExposureSpec {
                     filter: Some("Luminance".to_string()),
                     duration_secs: 300.0,
@@ -1987,6 +2088,7 @@ mod tests {
                 coord: rp_targets::IcrsCoord::try_new(0.7, 41.0).unwrap(),
                 min_altitude_degrees: None,
                 position_angle_degrees: None,
+                avoid_moon: None,
                 exposures: vec![entry.clone()],
             }),
             reason: NextTargetReason::BestTransitingCandidate,
@@ -1996,5 +2098,457 @@ mod tests {
         let v = serde_json::to_value(&rec).unwrap();
         assert!(v["exposure"]["filter"].is_null());
         assert_eq!(v["exposure"]["duration_secs"], 60.0);
+    }
+
+    /// Moon avoidance (rp.md § Moon Avoidance), against a Moon the tests
+    /// place: its altitude now and its rate of climb, its elongation from
+    /// the Sun, and each target's separation from it.
+    mod moon {
+        use super::*;
+        use crate::config::MoonAvoidanceConfig;
+        use crate::planner::moon::FallbackExposure;
+
+        /// `MockEphemeris` with a Moon the test sets.
+        struct MoonMock {
+            sky: MockEphemeris,
+            /// Topocentric altitude at `now()`.
+            moon_alt: f64,
+            /// Degrees of altitude per minute after `now()`.
+            moon_alt_rate_deg_per_min: f64,
+            /// Sun–Moon elongation: 180 full, 90 quarter.
+            elongation: f64,
+            /// (`ra_hours`, `dec_degrees`) → separation in degrees.
+            separations: Vec<((f64, f64), f64)>,
+        }
+
+        impl MoonMock {
+            /// Every dec-0 target at `ras` stands at 50° under a dark
+            /// sky, and the Moon is full, 40° up.
+            fn full_moon_up(ras: &[f64]) -> Self {
+                Self {
+                    sky: night_eph(ras),
+                    moon_alt: 40.0,
+                    moon_alt_rate_deg_per_min: 0.0,
+                    elongation: 180.0,
+                    separations: Vec::new(),
+                }
+            }
+
+            fn separated(mut self, ra: f64, degrees: f64) -> Self {
+                self.separations.push(((ra, 0.0), degrees));
+                self
+            }
+        }
+
+        impl Ephemeris for MoonMock {
+            fn sidereal_time(&self, site: &Site, t: Timestamp) -> LocalSiderealTime {
+                self.sky.sidereal_time(site, t)
+            }
+            fn alt_az(
+                &self,
+                site: &Site,
+                target: IcrsCoord,
+                t: Timestamp,
+            ) -> Result<AltAz, EphemerisError> {
+                self.sky.alt_az(site, target, t)
+            }
+            fn transit(&self, site: &Site, target: IcrsCoord, date: Date) -> Option<Timestamp> {
+                self.sky.transit(site, target, date)
+            }
+            fn rise_set(
+                &self,
+                site: &Site,
+                target: IcrsCoord,
+                date: Date,
+                min: f64,
+            ) -> Option<RiseSet> {
+                self.sky.rise_set(site, target, date, min)
+            }
+            fn meridian_flip(
+                &self,
+                site: &Site,
+                target: IcrsCoord,
+                t: Timestamp,
+                side: rp_ephemeris::SideOfPier,
+            ) -> Option<SignedDuration> {
+                self.sky.meridian_flip(site, target, t, side)
+            }
+            fn sun_position(&self, site: &Site, t: Timestamp) -> SunInfo {
+                self.sky.sun_position(site, t)
+            }
+            fn twilight(&self, site: &Site, date: Date, kind: TwilightKind) -> TwilightWindow {
+                self.sky.twilight(site, date, kind)
+            }
+            fn moon_position(&self, _site: &Site, t: Timestamp) -> MoonInfo {
+                let minutes = (t - now()).as_secs() as f64 / 60.0;
+                MoonInfo {
+                    coords: IcrsCoord {
+                        ra_hours: 0.0,
+                        dec_degrees: 0.0,
+                    },
+                    alt_az: AltAz {
+                        altitude_degrees: self.moon_alt + self.moon_alt_rate_deg_per_min * minutes,
+                        azimuth_degrees: 0.0,
+                    },
+                    phase_degrees: self.elongation,
+                    illumination_fraction: f64::NAN,
+                }
+            }
+            fn moon_separation(&self, target: IcrsCoord, _t: Timestamp) -> f64 {
+                self.separations
+                    .iter()
+                    .find_map(|((ra, dec), sep)| {
+                        ((ra - target.ra_hours).abs() < 1e-9
+                            && (dec - target.dec_degrees).abs() < 1e-9)
+                            .then_some(*sep)
+                    })
+                    .unwrap_or(f64::NAN)
+            }
+        }
+
+        /// The starting values for a dark-site rig: L, G and B take the
+        /// broadband default, Ha its own looser rule.
+        fn rules() -> MoonAvoidanceConfig {
+            serde_json::from_value(serde_json::json!({
+                "default": {"distance_degrees": 120, "width_days": 14},
+                "filters": {
+                    "OIII": {"distance_degrees": 90, "width_days": 10},
+                    "Ha": {"distance_degrees": 60, "width_days": 7},
+                    "Exempt": {"distance_degrees": 0, "width_days": 7}
+                }
+            }))
+            .unwrap()
+        }
+
+        fn field(name: &str, ra: f64, exposures: Vec<ExposureSpec>) -> PlannerTarget {
+            PlannerTarget {
+                name: name.into(),
+                coord: rp_targets::IcrsCoord::try_new(ra, 0.0).unwrap(),
+                min_altitude_degrees: None,
+                position_angle_degrees: None,
+                avoid_moon: None,
+                exposures,
+            }
+        }
+
+        fn timed(filter: &str, duration_secs: f64) -> ExposureSpec {
+            ExposureSpec {
+                duration_secs,
+                ..spec(filter, 10)
+            }
+        }
+
+        fn decide(
+            eph: &MoonMock,
+            targets: &[PlannerTarget],
+            moon: &MoonInputs<'_>,
+        ) -> NextTargetRecommendation {
+            next_target(
+                eph,
+                &site(),
+                now(),
+                targets,
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                &PlanProgress::default(),
+                None,
+                None,
+                moon,
+            )
+        }
+
+        fn with_rules(rules: &MoonAvoidanceConfig) -> MoonInputs<'_> {
+            MoonInputs {
+                rules: Some(rules),
+                ..MoonInputs::default()
+            }
+        }
+
+        fn next_filter(rec: &NextTargetRecommendation) -> Option<&str> {
+            rec.exposure.as_ref().and_then(|e| e.filter.as_deref())
+        }
+
+        #[test]
+        fn without_rules_a_target_beside_the_full_moon_takes_its_first_goal() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 2.0);
+            let targets = [field("Beside", 12.0, vec![spec("L", 10), spec("Ha", 10)])];
+            let rec = decide(&eph, &targets, &MoonInputs::default());
+            assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+            assert_eq!(next_filter(&rec), Some("L"));
+        }
+
+        #[test]
+        fn a_full_moon_75_degrees_away_holds_l_back_and_lets_ha_through() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 75.0);
+            let targets = [field("Field", 12.0, vec![spec("L", 10), spec("Ha", 10)])];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+            assert_eq!(next_filter(&rec), Some("Ha"));
+        }
+
+        #[test]
+        fn a_target_whose_every_goal_the_moon_holds_back_answers_moon_avoidance() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 50.0);
+            let targets = [field("Field", 12.0, vec![spec("L", 10), spec("Ha", 10)])];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert!(rec.target.is_none());
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+        }
+
+        #[test]
+        fn a_moon_held_target_is_left_for_one_the_moon_allows() {
+            let eph = MoonMock::full_moon_up(&[12.0, 12.2])
+                .separated(12.0, 50.0)
+                .separated(12.2, 130.0);
+            let targets = [
+                field("Near Moon", 12.0, vec![spec("L", 10)]),
+                field("Far From Moon", 12.2, vec![spec("L", 10)]),
+            ];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(rec.target.unwrap().name, "Far From Moon");
+        }
+
+        #[test]
+        fn with_the_moon_down_the_strictest_goal_goes_before_plan_order() {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 5.0);
+            eph.moon_alt = -10.0;
+            let targets = [field(
+                "Field",
+                12.0,
+                vec![spec("Ha", 10), spec("OIII", 10), spec("L", 10)],
+            )];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(next_filter(&rec), Some("L"));
+        }
+
+        #[test]
+        fn goals_that_require_the_same_keep_plan_order() {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 5.0);
+            eph.moon_alt = -10.0;
+            let targets = [field("Field", 12.0, vec![spec("R", 10), spec("G", 10)])];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(next_filter(&rec), Some("R"));
+        }
+
+        #[test]
+        fn a_quarter_moon_lets_oiii_through_where_l_is_held_back() {
+            // At quarter L requires about 94°, OIII about 58°, Ha about 28°.
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 75.0);
+            eph.elongation = 90.0;
+            let targets = [field(
+                "Field",
+                12.0,
+                vec![spec("Ha", 10), spec("L", 10), spec("OIII", 10)],
+            )];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(next_filter(&rec), Some("OIII"));
+        }
+
+        #[test]
+        fn a_goal_whose_exposure_would_end_after_moonrise_is_held_back() {
+            // The Moon is 1° below the horizon and climbs 0.2° a minute:
+            // a 600 s frame ends with it 1° up, 30° from the target, while
+            // a 60 s frame ends before it rises.
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 30.0);
+            eph.moon_alt = -1.0;
+            eph.moon_alt_rate_deg_per_min = 0.2;
+            let targets = [field(
+                "Field",
+                12.0,
+                vec![timed("L", 600.0), timed("OIII", 60.0)],
+            )];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(next_filter(&rec), Some("OIII"));
+        }
+
+        #[test]
+        fn a_target_that_opts_out_takes_its_first_goal_beside_the_full_moon() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 2.0);
+            let mut target = field(
+                "Calibration Field",
+                12.0,
+                vec![spec("L", 10), spec("Ha", 10)],
+            );
+            target.avoid_moon = Some(false);
+            let rules = rules();
+            let rec = decide(&eph, &[target], &with_rules(&rules));
+            assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+            assert_eq!(next_filter(&rec), Some("L"));
+        }
+
+        #[test]
+        fn the_stores_default_opt_out_applies_to_a_target_that_leaves_it_unset() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 2.0);
+            let targets = [field("Field", 12.0, vec![spec("L", 10)])];
+            let rules = rules();
+            let moon = MoonInputs {
+                rules: Some(&rules),
+                default_avoid_moon: Some(false),
+                fallback_exposure: None,
+            };
+            let rec = decide(&eph, &targets, &moon);
+            assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+        }
+
+        #[test]
+        fn a_target_that_sets_avoid_moon_overrides_the_stores_default() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 2.0);
+            let mut target = field("Field", 12.0, vec![spec("L", 10)]);
+            target.avoid_moon = Some(true);
+            let rules = rules();
+            let moon = MoonInputs {
+                rules: Some(&rules),
+                default_avoid_moon: Some(false),
+                fallback_exposure: None,
+            };
+            let rec = decide(&eph, &[target], &moon);
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+        }
+
+        #[test]
+        fn a_plan_less_target_is_judged_by_the_callers_fallback_filter() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 75.0);
+            let targets = [field("Bare Field", 12.0, Vec::new())];
+            let rules = rules();
+            let fallback = FallbackExposure {
+                filter: Some("Ha".into()),
+                duration_secs: Some(300.0),
+            };
+            let moon = MoonInputs {
+                rules: Some(&rules),
+                default_avoid_moon: None,
+                fallback_exposure: Some(&fallback),
+            };
+            let rec = decide(&eph, &targets, &moon);
+            assert_eq!(rec.reason, NextTargetReason::BestTransitingCandidate);
+            assert!(rec.exposure.is_none());
+        }
+
+        #[test]
+        fn a_plan_less_target_without_a_fallback_takes_the_default_and_answers_moon_avoidance() {
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 75.0);
+            let targets = [field("Bare Field", 12.0, Vec::new())];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+        }
+
+        #[test]
+        fn a_moon_the_ephemeris_cannot_place_holds_back_every_goal_with_a_rule() {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 170.0);
+            eph.moon_alt = f64::NAN;
+            let targets = [field("Field", 12.0, vec![spec("L", 10), spec("Ha", 10)])];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+        }
+
+        #[test]
+        fn a_zero_degree_rule_exempts_its_filter_even_from_an_unplaced_moon() {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 2.0);
+            eph.moon_alt = f64::NAN;
+            let targets = [field(
+                "Field",
+                12.0,
+                vec![spec("L", 10), spec("Exempt", 10)],
+            )];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(next_filter(&rec), Some("Exempt"));
+        }
+
+        #[test]
+        fn a_target_below_its_floor_and_another_held_by_the_moon_answer_moon_avoidance() {
+            let mut eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 50.0);
+            eph.sky.alt_overrides.push(((6.0, 0.0), 5.0));
+            let targets = [
+                field("Low Field", 6.0, vec![spec("L", 10)]),
+                field("Moonlit Field", 12.0, vec![spec("L", 10)]),
+            ];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(rec.reason, NextTargetReason::MoonAvoidance);
+        }
+
+        #[test]
+        fn targets_only_below_their_floors_still_answer_all_below_min_altitude() {
+            let mut eph = MoonMock::full_moon_up(&[]).separated(6.0, 50.0);
+            eph.sky.alt_overrides.push(((6.0, 0.0), 5.0));
+            let targets = [field("Low Field", 6.0, vec![spec("L", 10)])];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
+        }
+
+        #[test]
+        fn the_filter_tie_break_reads_the_goal_the_moon_allows() {
+            // Both fields stand 75° from a full Moon and tie on transit and
+            // progress, with L in the wheel. "Plan Starts With L"'s first
+            // goal matches the wheel, but the Moon holds L back, so its
+            // next exposure is Ha and neither field matches: store order
+            // keeps "Ha Field" first.
+            let eph = MoonMock::full_moon_up(&[12.0]).separated(12.0, 75.0);
+            let targets = [
+                field("Ha Field", 12.0, vec![spec("Ha", 10)]),
+                field(
+                    "Plan Starts With L",
+                    12.0,
+                    vec![spec("L", 10), spec("Ha", 10)],
+                ),
+            ];
+            let rules = rules();
+            let rec = next_target(
+                &eph,
+                &site(),
+                now(),
+                &targets,
+                20.0,
+                DEFAULT_MAX_SUN_ALTITUDE_DEG,
+                None,
+                &PlanProgress::default(),
+                Some("L"),
+                None,
+                &with_rules(&rules),
+            );
+            assert_eq!(rec.target.unwrap().name, "Ha Field");
+        }
+
+        #[test]
+        fn a_target_whose_altitude_reads_nan_is_still_eliminated() {
+            let mut eph = MoonMock::full_moon_up(&[]).separated(12.0, 170.0);
+            eph.sky.alt_overrides.push(((12.0, 0.0), f64::NAN));
+            let targets = [field("Unplaced Field", 12.0, vec![spec("L", 10)])];
+            let rules = rules();
+            let rec = decide(&eph, &targets, &with_rules(&rules));
+            assert!(rec.target.is_none());
+            assert_eq!(rec.reason, NextTargetReason::AllBelowMinAltitude);
+        }
+
+        #[test]
+        fn the_recommendation_surfaces_moon_avoidance_on_the_wire() {
+            let v = serde_json::to_value(NextTargetReason::MoonAvoidance).unwrap();
+            assert_eq!(v, "moon_avoidance");
+        }
+
+        #[test]
+        fn from_store_target_reads_avoid_moon() {
+            let t = store_target(
+                "calibration",
+                Some(rp_targets::SchedulingConstraints {
+                    avoid_moon: Some(false),
+                    ..Default::default()
+                }),
+                Vec::new(),
+            );
+            assert_eq!(PlannerTarget::from(&t).avoid_moon, Some(false));
+        }
     }
 }

@@ -110,6 +110,55 @@ pub struct GetNextTargetParams {
     /// being imaged is simply left.
     #[serde(default)]
     pub current_target: Option<String>,
+    /// The exposure the caller takes for a target with no goals (rp.md
+    /// § Moon Avoidance → Which rule a goal takes): the planner judges a
+    /// plan-less target by this filter's Moon rule, at the call's time
+    /// and at the end of this duration. Omitted, a plan-less target takes
+    /// `moon_avoidance.default`, checked at the call's time alone.
+    #[serde(default)]
+    pub fallback_exposure: Option<FallbackExposureParams>,
+}
+
+/// `get_next_target`'s `fallback_exposure`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackExposureParams {
+    /// The filter name; omitted, null or `""` for unfiltered, which
+    /// takes `moon_avoidance.default`.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// The exposure's length as a humantime string (`"300s"`, `"5m"`),
+    /// as `capture` takes it. Omitted, the Moon is checked at the call's
+    /// time alone.
+    #[serde(default)]
+    pub duration: Option<String>,
+}
+
+impl FallbackExposureParams {
+    /// The decision's form, or the message for a duration that is not a
+    /// positive humantime duration.
+    fn parse(&self) -> Result<crate::planner::moon::FallbackExposure, String> {
+        let duration_secs = match self.duration.as_deref() {
+            None => None,
+            Some(text) => match humantime::parse_duration(text) {
+                Ok(d) if !d.is_zero() => Some(d.as_secs_f64()),
+                Ok(_) => {
+                    return Err(format!(
+                        "fallback_exposure.duration {text:?} must be longer than zero"
+                    ))
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "fallback_exposure.duration {text:?} is not a duration: {e}"
+                    ))
+                }
+            },
+        };
+        Ok(crate::planner::moon::FallbackExposure {
+            filter: self.filter.clone(),
+            duration_secs,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -624,11 +673,23 @@ impl McpHandler {
                        incomplete goal per the progress derived from its \
                        frames on disk (null when it has no goals) — a store-backed \
                        target's goals always carry a finite desired_count, so \
-                       none of its entries can recommend forever. Returns \
+                       none of its entries can recommend forever. With \
+                       planner.moon_avoidance configured, a goal is held back \
+                       while the Moon is up and nearer its target than its \
+                       filter's rule allows, at the call's time or at the end \
+                       of its exposure; a target none of whose goals the Moon \
+                       allows is not recommended, and the recommended goal is \
+                       the one the Moon allows whose rule is strictest, then \
+                       plan order. A target with scheduling.avoid_moon false \
+                       is exempt. Pass fallback_exposure {filter, duration}, \
+                       the exposure you take for a target with no goals, so \
+                       such a target is judged by that filter's rule. Returns \
                        target=null and a structured reason \
                        (no_targets_configured / all_below_min_altitude / \
-                       wait_for_twilight / end_of_session) when no candidate is \
-                       viable: wait_for_twilight = the Sun is above that limit \
+                       moon_avoidance / wait_for_twilight / end_of_session) \
+                       when no candidate is viable: moon_avoidance = the Moon \
+                       alone held back a target above its floor (wait and \
+                       re-ask); wait_for_twilight = the Sun is above that limit \
                        and not rising (evening — wait and \
                        re-ask); end_of_session = above it and rising (dawn) or \
                        every target's integration goal is met — the session is \
@@ -660,6 +721,15 @@ impl McpHandler {
         let time = match crate::planner::primitives::parse_time_or_now(params.time.as_deref()) {
             Ok(t) => t,
             Err(e) => return Ok(tool_error!("{}", e)),
+        };
+        let fallback_exposure = match params
+            .fallback_exposure
+            .as_ref()
+            .map(FallbackExposureParams::parse)
+        {
+            None => None,
+            Some(Ok(fallback)) => Some(fallback),
+            Some(Err(e)) => return Ok(tool_error!("{}", e)),
         };
         // The named imaging train supplies layer two of the effective
         // position angle (rp.md § Target Store → Position angle). An
@@ -694,6 +764,13 @@ impl McpHandler {
             .default_scheduling
             .min_altitude_degrees
             .unwrap_or(self.default_min_altitude_degrees);
+        // The Moon rules, the store's fallback opt-out and the caller's
+        // exposure for a plan-less target (rp.md § Moon Avoidance).
+        let moon = crate::planner::moon::MoonInputs {
+            rules: self.moon_avoidance.as_ref(),
+            default_avoid_moon: self.target_store_defaults.default_scheduling.avoid_moon,
+            fallback_exposure: fallback_exposure.as_ref(),
+        };
         let rec = crate::planner::decision::next_target(
             &eph,
             site,
@@ -705,6 +782,7 @@ impl McpHandler {
             &progress,
             current_filter.as_deref(),
             params.current_target.as_deref(),
+            &moon,
         );
         // The recommendation's derived `Serialize` is the wire contract
         // (see `PlannerTarget`): `target` nests its `coord`, and the

@@ -1,0 +1,361 @@
+//! The `planner` block of rp's config (rp.md § Decision Logic and
+//! § Moon Avoidance).
+//!
+//! The block takes three keys and refuses any other, so a misspelled
+//! `moon_avoidance` fails the load instead of leaving Moon avoidance off.
+//! Each value is checked as it is read: an altitude knob out of
+//! [−90, 90] or not a number, a Moon rule out of range or missing a key,
+//! fails the load naming it.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The `planner` block.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannerConfig {
+    /// The planner-wide altitude floor (rp.md § Decision Logic bullet
+    /// 1); 20° when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_altitude_degrees: Option<MinAltitudeDegrees>,
+    /// The Sun limit (bullet 1); −18°, astronomical twilight, when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sun_altitude_degrees: Option<MaxSunAltitudeDegrees>,
+    /// The per-filter Moon rules (rp.md § Moon Avoidance). Unset, no
+    /// goal is held back for the Moon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moon_avoidance: Option<MoonAvoidanceConfig>,
+}
+
+/// A planner altitude knob's value: a number of degrees in [−90, 90].
+/// Read from any JSON value, so a value that is not a number fails with
+/// the same message, naming `key`, as one out of range.
+fn altitude_knob(key: &str, value: &Value) -> Result<f64, String> {
+    match value.as_f64() {
+        Some(v) if (-90.0..=90.0).contains(&v) => Ok(v),
+        _ => Err(format!(
+            "planner.{key} must be a number of degrees in [-90, 90]; got {value}"
+        )),
+    }
+}
+
+/// `planner.min_altitude_degrees`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Value")]
+pub struct MinAltitudeDegrees(f64);
+
+impl MinAltitudeDegrees {
+    /// The floor in degrees.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<Value> for MinAltitudeDegrees {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        altitude_knob("min_altitude_degrees", &value).map(Self)
+    }
+}
+
+/// `planner.max_sun_altitude_degrees`. 90 turns the Sun limit off, since
+/// no Sun altitude exceeds it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Value")]
+pub struct MaxSunAltitudeDegrees(f64);
+
+impl MaxSunAltitudeDegrees {
+    /// The limit in degrees.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<Value> for MaxSunAltitudeDegrees {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        altitude_knob("max_sun_altitude_degrees", &value).map(Self)
+    }
+}
+
+/// `planner.moon_avoidance`: per-filter Moon rules and their default.
+///
+/// A rule for the filters the table lists, and a `default` for every
+/// other filter, an unfiltered goal and a plan-less target judged without
+/// a filter (rp.md § Moon Avoidance → Which rule a goal takes).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoonAvoidanceConfig {
+    /// The rule for a filter `filters` does not list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<MoonRule>,
+    /// Rules by filter name, matched exactly against a goal's filter.
+    /// Each key names a slot of a configured filter wheel (checked by
+    /// `validate_config`, which sees the wheels).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, MoonRule>,
+}
+
+impl MoonAvoidanceConfig {
+    /// The rule a frame through `filter` takes, and whether it came from
+    /// `filters` (`true`) or from `default`. `None` or `""` is the
+    /// unfiltered slot, which takes `default`. `None` when no rule
+    /// applies.
+    #[must_use]
+    pub fn rule_for(&self, filter: Option<&str>) -> Option<(&MoonRule, bool)> {
+        filter
+            .filter(|f| !f.is_empty())
+            .and_then(|name| self.filters.get(name))
+            .map(|rule| (rule, true))
+            .or_else(|| self.default.as_ref().map(|rule| (rule, false)))
+    }
+}
+
+/// One filter's Moon rule, the Moon-avoidance Lorentzian: it requires
+/// `distance_degrees` of separation at full Moon, falling to half that at
+/// `width_days` either side of it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoonRule {
+    /// D, the separation required at full Moon. 0 requires none and is
+    /// treated as no rule.
+    pub distance_degrees: MoonDistanceDegrees,
+    /// W, the days either side of full at which the requirement is D/2.
+    pub width_days: MoonWidthDays,
+}
+
+impl MoonRule {
+    /// Whether the rule requires nothing (`distance_degrees` 0), which
+    /// the planner treats as no rule at all.
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        self.distance_degrees.0 == 0.0
+    }
+
+    /// The separation, in degrees, the rule requires `days_from_full`
+    /// days from full Moon: `D / (1 + (t / W)²)`.
+    #[must_use]
+    pub fn required_separation_degrees(&self, days_from_full: f64) -> f64 {
+        let ratio = days_from_full / self.width_days.0;
+        self.distance_degrees.0 / ratio.mul_add(ratio, 1.0)
+    }
+}
+
+/// A Moon rule's `distance_degrees`: a finite number in [0, 180].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "f64")]
+pub struct MoonDistanceDegrees(f64);
+
+impl MoonDistanceDegrees {
+    /// The separation in degrees.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for MoonDistanceDegrees {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if value.is_finite() && (0.0..=180.0).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(format!(
+                "moon_avoidance distance_degrees must be a number of degrees in [0, 180]; got {value}"
+            ))
+        }
+    }
+}
+
+/// A Moon rule's `width_days`: a finite number above 0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "f64")]
+pub struct MoonWidthDays(f64);
+
+impl MoonWidthDays {
+    /// The width in days.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for MoonWidthDays {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if value.is_finite() && value > 0.0 {
+            Ok(Self(value))
+        } else {
+            Err(format!(
+                "moon_avoidance width_days must be a number of days above 0; got {value}"
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn planner(json: &str) -> Result<PlannerConfig, String> {
+        serde_json::from_str(json).map_err(|e| e.to_string())
+    }
+
+    fn rule(distance: f64, width: f64) -> MoonRule {
+        MoonRule {
+            distance_degrees: MoonDistanceDegrees::try_from(distance).unwrap(),
+            width_days: MoonWidthDays::try_from(width).unwrap(),
+        }
+    }
+
+    #[test]
+    fn an_empty_block_sets_nothing() {
+        assert_eq!(planner("{}").unwrap(), PlannerConfig::default());
+    }
+
+    #[test]
+    fn a_null_knob_reads_as_unset() {
+        let p = planner(r#"{"max_sun_altitude_degrees": null}"#).unwrap();
+        assert_eq!(p.max_sun_altitude_degrees, None);
+    }
+
+    #[test]
+    fn altitude_knobs_take_their_range_edges() {
+        let p =
+            planner(r#"{"min_altitude_degrees": -90, "max_sun_altitude_degrees": 90}"#).unwrap();
+        assert_eq!(p.min_altitude_degrees.unwrap().value(), -90.0);
+        assert_eq!(p.max_sun_altitude_degrees.unwrap().value(), 90.0);
+    }
+
+    #[test]
+    fn an_altitude_knob_out_of_range_names_its_key() {
+        let err = planner(r#"{"max_sun_altitude_degrees": 90.5}"#).unwrap_err();
+        assert!(
+            err.contains(
+                "planner.max_sun_altitude_degrees must be a number of degrees in [-90, 90]"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_altitude_knob_that_is_not_a_number_names_its_key() {
+        let err = planner(r#"{"min_altitude_degrees": "low"}"#).unwrap_err();
+        assert!(
+            err.contains("planner.min_altitude_degrees must be a number of degrees"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_planner_key_is_refused() {
+        let err = planner(r#"{"moon_avoidence": {}}"#).unwrap_err();
+        assert!(err.contains("unknown field `moon_avoidence`"), "{err}");
+    }
+
+    #[test]
+    fn a_moon_rule_needs_both_keys() {
+        let err =
+            planner(r#"{"moon_avoidance": {"default": {"distance_degrees": 120}}}"#).unwrap_err();
+        assert!(err.contains("missing field `width_days`"), "{err}");
+    }
+
+    #[test]
+    fn a_moon_distance_above_180_is_refused() {
+        let err = planner(
+            r#"{"moon_avoidance": {"default": {"distance_degrees": 181, "width_days": 14}}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("distance_degrees must be a number of degrees in [0, 180]"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_moon_width_of_zero_is_refused() {
+        let err = planner(
+            r#"{"moon_avoidance": {"filters": {"Ha": {"distance_degrees": 60, "width_days": 0}}}}"#,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("width_days must be a number of days above 0"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_requirement_is_d_at_full_and_half_d_at_w_days() {
+        let r = rule(120.0, 14.0);
+        assert_eq!(r.required_separation_degrees(0.0), 120.0);
+        assert_eq!(r.required_separation_degrees(14.0), 60.0);
+        assert_eq!(r.required_separation_degrees(-14.0), 60.0);
+    }
+
+    #[test]
+    fn a_quarter_moon_requires_94_degrees_under_the_broadband_rule() {
+        let quarter = 29.530_589 / 4.0;
+        let required = rule(120.0, 14.0).required_separation_degrees(quarter);
+        assert!((required - 93.9).abs() < 0.1, "{required}");
+    }
+
+    #[test]
+    fn a_zero_distance_rule_is_off() {
+        assert!(rule(0.0, 7.0).is_off());
+        assert!(!rule(60.0, 7.0).is_off());
+    }
+
+    #[test]
+    fn a_listed_filter_takes_its_own_rule() {
+        let m = MoonAvoidanceConfig {
+            default: Some(rule(120.0, 14.0)),
+            filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+        };
+        let (r, listed) = m.rule_for(Some("Ha")).unwrap();
+        assert_eq!(r.distance_degrees.value(), 60.0);
+        assert!(listed);
+    }
+
+    #[test]
+    fn an_unlisted_filter_and_the_unfiltered_slot_take_the_default() {
+        let m = MoonAvoidanceConfig {
+            default: Some(rule(120.0, 14.0)),
+            filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+        };
+        for filter in [Some("L"), Some(""), None] {
+            let (r, listed) = m.rule_for(filter).unwrap();
+            assert_eq!(r.distance_degrees.value(), 120.0, "{filter:?}");
+            assert!(!listed, "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn filter_names_match_exactly() {
+        let m = MoonAvoidanceConfig {
+            default: None,
+            filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+        };
+        assert!(m.rule_for(Some("HA")).is_none());
+    }
+
+    #[test]
+    fn without_a_default_an_unlisted_filter_has_no_rule() {
+        let m = MoonAvoidanceConfig {
+            default: None,
+            filters: BTreeMap::from([("Ha".to_string(), rule(60.0, 7.0))]),
+        };
+        assert!(m.rule_for(Some("L")).is_none());
+        assert!(m.rule_for(None).is_none());
+    }
+}
