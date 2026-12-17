@@ -383,6 +383,11 @@ came to 18 MB at QP 28.
   (`video.json`, `{"reason": ...}`), so no start takes it up again, and
   retention ages it out like any other night. A night the loop hands
   over with no frames at all is marked so too.
+- A video that is not written, because its frames do not list or the
+  write or rename fails, as on a full disk, is logged at `warn!` and
+  leaves no mark: another try may not meet the failure, so the next
+  dawn's videos, or the next start, take the night up again, and
+  retention keeps its frames meanwhile.
 - A stop while a video is made leaves neither the video nor the mark:
   the next start makes it.
 

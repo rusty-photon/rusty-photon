@@ -834,3 +834,43 @@ async fn a_stop_while_a_video_is_made_leaves_the_night_for_the_next_start() {
         "no video and no mark"
     );
 }
+
+#[test]
+fn a_video_that_cannot_be_written_is_unwritten_and_leaves_nothing() {
+    let (dir, files, _) = written(&three_frames());
+    let blocker = dir.path().join("a-file");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let path = blocker.join("2026-12-14.mp4");
+    let unmade = write(
+        &Fake::default(),
+        &path,
+        &files,
+        video(30, 28),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(unmade, Unmade::Unwritten(_)), "{unmade:?}");
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_night_whose_video_is_not_written_is_left_unmarked_and_made_by_the_next_pass() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = night_with(data.path(), "2026-12-14", "2026-12-15T06:00:00Z", &greys(0));
+    // Its frames do not list: a file where its frames' directory is.
+    let frames = dir.join(FRAMES_DIR);
+    let aside = dir.join("frames-aside");
+    std::fs::rename(&frames, &aside).unwrap();
+    std::fs::write(&frames, b"not a directory").unwrap();
+    let (videos, _ended, _board) = maker(data.path(), Fake::default());
+    videos.pass(None, &CancellationToken::new()).await;
+    assert_eq!(mark(&dir), None, "not marked done");
+    assert!(!dir.join("2026-12-14.mp4").exists());
+    std::fs::remove_file(&frames).unwrap();
+    std::fs::rename(&aside, &frames).unwrap();
+    videos.pass(None, &CancellationToken::new()).await;
+    assert!(
+        dir.join("2026-12-14.mp4").is_file(),
+        "made once the frames list"
+    );
+}

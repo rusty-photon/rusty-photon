@@ -40,18 +40,29 @@ impl Encoder for H264 {
     const CODEC: VideoCodec = VideoCodec::H264;
 
     fn start(&self, width: usize, height: usize, video: VideoConfig) -> Result<H264Stream, String> {
-        let fps = video.fps.get();
-        let mut config = EncoderConfig::new(width, height);
-        config.qp = video.qp.get();
-        config.bitrate = 0;
-        config.framerate = fps.to_f32().unwrap_or(30.0);
-        config.gop_size = fps.saturating_mul(2);
-        config.mbtree = false;
-        config.level_idc = level_idc(width, height, fps, config.num_ref_frames);
-        let encoder = rusty_h264::Encoder::new(config)
+        let encoder = rusty_h264::Encoder::new(config(width, height, video))
             .map_err(|e| format!("rusty_h264 cannot encode {width} × {height}: {e}"))?;
         Ok(H264Stream { encoder })
     }
+}
+
+/// The encoder's configuration for pictures of `width` × `height` as
+/// `video` says.
+#[must_use]
+pub fn config(width: usize, height: usize, video: VideoConfig) -> EncoderConfig {
+    let fps = video.fps.get();
+    let mut config = EncoderConfig::new(width, height);
+    config.qp = video.qp.get();
+    config.bitrate = 0;
+    config.framerate = fps.to_f32().unwrap_or(30.0);
+    config.gop_size = fps.saturating_mul(2);
+    // A scene cut spends an IDR only once `min_keyint` pictures have passed
+    // since the last; below 13 fps the two-second refresh comes first, so
+    // the floor follows it, or no cut would ever be one.
+    config.min_keyint = config.min_keyint.min(config.gop_size);
+    config.mbtree = false;
+    config.level_idc = level_idc(width, height, fps, config.num_ref_frames);
+    config
 }
 
 /// One video's encoding by `rusty_h264`.

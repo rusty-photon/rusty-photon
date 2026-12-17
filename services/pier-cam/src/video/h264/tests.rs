@@ -299,3 +299,20 @@ fn a_size_the_encoder_refuses_fails_the_start() {
         "{reason}"
     );
 }
+
+#[test]
+fn an_idr_every_two_seconds_of_video_and_a_scene_cut_may_spend_one_sooner() {
+    let at_30 = config(64, 64, video(30, 28));
+    assert_eq!(at_30.gop_size, 60);
+    assert_eq!(at_30.min_keyint, EncoderConfig::new(64, 64).min_keyint);
+    for fps in [1, 5, 10, 12] {
+        let low = config(64, 64, video(fps, 28));
+        assert_eq!(low.gop_size, fps * 2, "{fps} fps");
+        assert!(
+            low.min_keyint <= low.gop_size,
+            "{fps} fps: a cut waits {} pictures, past the refresh every {}",
+            low.min_keyint,
+            low.gop_size
+        );
+    }
+}

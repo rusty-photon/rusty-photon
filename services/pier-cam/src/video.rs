@@ -28,7 +28,7 @@ use std::time::Instant;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{Span, Timestamp};
-use muxide::api::{Muxer, MuxerBuilder, VideoCodec};
+use muxide::api::{Muxer, MuxerBuilder, MuxerError, VideoCodec};
 use num_traits::ToPrimitive;
 use rusty_photon_atomic_file::AtomicWrite;
 use serde::{Deserialize, Serialize};
@@ -309,9 +309,14 @@ pub enum Unmade {
     /// The night has fewer than two frames.
     #[error("the night has {0} frame(s), and a video needs at least two")]
     TooFew(usize),
-    /// The video failed; the reason.
+    /// The video failed in a way another try meets again; the reason.
     #[error("{0}")]
     Failed(String),
+    /// Listing the night's frames, or writing its video, failed, as on a
+    /// full disk; the reason. Another try may not meet it, so the night is
+    /// left for the next pass.
+    #[error("{0}")]
+    Unwritten(String),
     /// The service stopped first; the next start makes it.
     #[error("the service stopped before the video was made")]
     Stopped,
@@ -319,7 +324,16 @@ pub enum Unmade {
 
 impl From<std::io::Error> for Unmade {
     fn from(error: std::io::Error) -> Self {
-        Self::Failed(format!("writing the video failed: {error}"))
+        Self::Unwritten(format!("writing the video failed: {error}"))
+    }
+}
+
+/// The muxer's `error` in `what`: its I/O error as the video unwritten,
+/// any other as the video failed.
+fn muxing(error: MuxerError, what: &str) -> Unmade {
+    match error {
+        MuxerError::Io(error) => Unmade::Unwritten(format!("{what}: {error}")),
+        error => Unmade::Failed(format!("{what}: {error}")),
     }
 }
 
@@ -332,8 +346,8 @@ impl From<std::io::Error> for Unmade {
 /// # Errors
 ///
 /// [`Unmade::Failed`] when the night has fewer than two frames that read,
-/// or the encode, the mux or the write fails, and [`Unmade::Stopped`] when
-/// `stop` is cancelled first.
+/// or the encode or the mux fails, [`Unmade::Unwritten`] when writing the
+/// video fails, and [`Unmade::Stopped`] when `stop` is cancelled first.
 pub fn write<E: Encoder>(
     encoder: &E,
     path: &Path,
@@ -371,7 +385,7 @@ fn put<W: Write>(
         let pts = f64::from(*written) / f64::from(fps);
         muxer
             .write_video(pts, &sample.data, sample.keyframe)
-            .map_err(|e| Unmade::Failed(format!("muxing frame {written} failed: {e}")))?;
+            .map_err(|e| muxing(e, &format!("muxing frame {written} failed")))?;
         *written = written.saturating_add(1);
     }
     Ok(())
@@ -419,7 +433,7 @@ fn mux<E: Encoder>(
         .video(E::CODEC, track_width, track_height, f64::from(fps))
         .with_fast_start(true)
         .build()
-        .map_err(|e| Unmade::Failed(format!("the muxer refused the video: {e}")))?;
+        .map_err(|e| muxing(e, "the muxer refused the video"))?;
     let mut written = 0_u32;
     let samples = stream.encode(first).map_err(Unmade::Failed)?;
     put(&mut muxer, fps, &mut written, samples)?;
@@ -455,7 +469,7 @@ fn mux<E: Encoder>(
     }
     let stats = muxer
         .finish_with_stats()
-        .map_err(|e| Unmade::Failed(format!("finishing the MP4 failed: {e}")))?;
+        .map_err(|e| muxing(e, "finishing the MP4 failed"))?;
     Ok(Made {
         frames: written,
         left_out,
@@ -618,7 +632,7 @@ impl<E: Encoder, K: Clock> Videos<E, K> {
             .map_err(|e| format!("listing the night's frames ended: {e}"))
             .and_then(|listed| listed.map_err(|e| format!("the night's frames do not read: {e}")));
         let made = match files {
-            Err(reason) => Err(Unmade::Failed(reason)),
+            Err(reason) => Err(Unmade::Unwritten(reason)),
             Ok(files) if files.len() < 2 => Err(Unmade::TooFew(files.len())),
             Ok(files) => self.encode(night, &dir, files, stop).await,
         };
@@ -649,6 +663,9 @@ impl<E: Encoder, K: Clock> Videos<E, K> {
             Err(Unmade::Failed(reason)) => {
                 warn!(%night, reason, "the night's video failed; the night is marked done without one");
                 self.mark(night, dir, reason).await;
+            }
+            Err(Unmade::Unwritten(reason)) => {
+                warn!(%night, reason, "the night's video was not written; the next dawn's videos or the next start take the night up again");
             }
         }
         self.retention.sweep(self.clock.now()).await;
