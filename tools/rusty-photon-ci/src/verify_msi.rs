@@ -8,14 +8,14 @@
 //! CI, never an imaging box. The kinds of service differ as they do on Linux
 //! ([`crate::verify_packages`]):
 //! - every service is installed automatic, to restart 5 s after a failure
-//!   with the failure-actions flag set: a serial driver's exit on its absent
-//!   device is a clean error exit, which Windows restarts only with the flag;
+//!   with the failure-actions flag set, which makes a clean error exit a
+//!   failure Windows restarts after, as it does a crash;
 //! - a [`GATED`] service with no config, started on install like the rest,
 //!   stops at once with exit code 0, which the failure actions leave alone,
 //!   and its log says why;
 //! - a serial driver that is not gated ([`tries_device_at_start`]) writes
-//!   its config and logs its handshake attempt,
-//!   and the first of them a second attempt, which only a restart makes;
+//!   its config, logs its handshake attempt and, its device absent, runs
+//!   and answers its port, serving the device not connected;
 //! - the rest run, write their config and answer their port, an
 //!   [`UNCONFIGURED_503`] service's `/health` with 503 while its config
 //!   names no device, and ui-htmx's config names rp and no drivers. qhy-camera is one of them
@@ -27,6 +27,8 @@
 //! - session-runner's first-party workflow documents, each the checkout
 //!   holds ([`packaging::workflows`]), are in the install folder's
 //!   `workflows`;
+//! - the licenses Core installs, the project's own and the third-party
+//!   notices, are in the install folder;
 //! - removing the `ZwoCamera` feature takes zwo-camera, its exe and its DLL,
 //!   and leaves zwo-focuser running with its DLL and the ZWO license both
 //!   install.
@@ -56,6 +58,15 @@ use crate::packaging::{
     self, io, tries_device_at_start, GATED, HEALTH_PROBED, SERIAL, SESSION_RUNNER, UNCONFIGURED_503,
 };
 use crate::process::{self, Clock, Cmd, Runner};
+use crate::third_party_notices;
+
+/// The licenses Core installs beside the exes: the project's own, and the
+/// third-party notices (docs/packaging.md § Third-party notices).
+const LICENSES: [&str; 3] = [
+    "LICENSE-MIT.txt",
+    "LICENSE-APACHE.txt",
+    third_party_notices::FILE_NAME,
+];
 
 /// The MSI a run verifies, and how.
 #[derive(Clone, Debug, Default)]
@@ -620,8 +631,8 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             service,
             &format!("StartType is {start}, expected Automatic"),
         )?;
-        // The flag makes a clean error exit, a serial driver's on its absent
-        // device, a failure Windows restarts after (installer/README.md).
+        // The flag makes a clean error exit a failure Windows restarts after,
+        // as it does a crash (installer/README.md).
         let actions = self.sc(&["qfailure", &name])?;
         self.require(
             actions.contains("RESTART -- Delay = 5000"),
@@ -657,6 +668,24 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
                 self.workflows.join(" ")
             );
         }
+        Ok(())
+    }
+
+    /// The licenses, in the install folder.
+    fn carries_licenses(&self) -> Result<(), Error> {
+        let install = &self.places.install;
+        for name in LICENSES {
+            self.require(
+                install.join(name).is_file(),
+                "msiexec",
+                &format!("{name} not installed in {}", install.display()),
+            )?;
+        }
+        println!(
+            "== licenses in {}: {}",
+            install.display(),
+            LICENSES.join(" ")
+        );
         Ok(())
     }
 
@@ -829,23 +858,10 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             service,
             "timed out after 30s waiting for: 'eager startup handshake' in the service log",
         )?;
-        println!("== {service}: OK (config self-created; retrying on absent serial device)");
-        Ok(())
-    }
-
-    /// The driver's exit on its absent device is a clean error exit: a
-    /// second attempt shows Windows counted it a failure and restarted it.
-    fn restarted_after_error(&mut self, service: &str) -> Result<(), Error> {
-        let again = self.wait_until(90, |run| run.handshakes(service) >= 2);
-        self.require(
-            again,
-            service,
-            "timed out after 90s waiting for: a second handshake attempt (the restart after a \
-             clean error exit)",
-        )?;
-        println!(
-            "== {service}: OK (restarted after a clean error exit: the failure-actions flag works)"
-        );
+        // Its device absent, the driver runs on and serves the device not
+        // connected, to be opened at a client's connect.
+        self.serves(service)?;
+        println!("== {service}: OK (handshake tried with its device absent; served not connected)");
         Ok(())
     }
 
@@ -1110,6 +1126,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
             services.len()
         );
         self.carries_workflows()?;
+        self.carries_licenses()?;
         for service in &gated {
             self.gated(service)?;
         }
@@ -1118,9 +1135,6 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
         }
         for service in &serial {
             self.serial(service)?;
-        }
-        if let Some(first) = serial.first() {
-            self.restarted_after_error(first)?;
         }
         if active.iter().any(|service| service == "qhy-camera") {
             self.qhy_camera()?;
@@ -1161,8 +1175,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
 /// `configured`, the serial drivers that try their device at start
 /// ([`tries_device_at_start`]), and the rest, which all run and serve. A
 /// gated serial service sorts as gated: without its config it starts
-/// nothing. The serial list keeps [`SERIAL`]'s order, because its first is
-/// the restart probe, which must exit on an absent device.
+/// nothing. The serial list keeps [`SERIAL`]'s order.
 fn kinds(services: &[String], configured: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let gated: Vec<String> = services
         .iter()
@@ -1365,6 +1378,8 @@ mod tests {
         UninstallTakes(&'static str),
         /// The install leaves out this workflow document.
         NoWorkflow(&'static str),
+        /// The install leaves out this license.
+        NoLicense(&'static str),
     }
 
     fn write(path: &Path, text: &str) {
@@ -1380,7 +1395,7 @@ mod tests {
                 stopped: false,
                 zwo_camera_removed: false,
                 sentinel_pid: 500,
-                handshakes: 2,
+                handshakes: 1,
                 qhy_log: "qhyccd.dll not found\nService started successfully\n",
                 ui_config: r#"{"rp": {"url": "http://127.0.0.1:11115"}}"#,
                 logs_cleared_at_install: None,
@@ -1428,6 +1443,11 @@ mod tests {
                 "ZWO-SDK-LICENSE.txt",
             ] {
                 write(&self.places.install.join(file), "");
+            }
+            for name in LICENSES {
+                if self.broken != Some(Broken::NoLicense(name)) {
+                    write(&self.places.install.join(name), "");
+                }
             }
             for name in WORKFLOWS {
                 if self.broken != Some(Broken::NoWorkflow(name)) {
@@ -1748,6 +1768,7 @@ mod tests {
                 curl(11120, "/health"),
                 curl(11122, "/management/apiversions"),
                 curl(11124, "/management/apiversions"),
+                curl(11112, "/management/apiversions"),
                 "taskkill /F /PID 500".to_owned(),
                 "sc.exe control rusty-photon-filemonitor paramchange".to_owned(),
                 "<install>/rusty-photon-doctor.exe --json".to_owned(),
@@ -1822,7 +1843,7 @@ mod tests {
             (Box::new(|sim| sim.ui_config = "{}"), Script::default(), "FAIL [ui-htmx]: self-created config has no rp target"),
             (Box::new(|_| ()), Script::default().on("curl --max-time 5 -o NUL -fsS http://127.0.0.1:11124", || Err(())), "FAIL [zwo-focuser]: timed out after 60s waiting for an HTTP response on http://127.0.0.1:11124/management/apiversions"),
             (Box::new(|sim| sim.handshakes = 0), Script::default(), "FAIL [ppba-driver]: timed out after 30s waiting for: 'eager startup handshake'"),
-            (Box::new(|sim| sim.handshakes = 1), Script::default(), "FAIL [ppba-driver]: timed out after 90s waiting for: a second handshake attempt"),
+            (Box::new(|_| ()), Script::default().on("curl --max-time 5 -o NUL -fsS http://127.0.0.1:11112", || Err(())), "FAIL [ppba-driver]: timed out after 60s waiting for an HTTP response on http://127.0.0.1:11112/management/apiversions"),
             (Box::new(|sim| sim.qhy_log = "panic: STATUS_DLL_NOT_FOUND\n"), Script::default(), "FAIL [qhy-camera]: timed out after 30s waiting for: 'Service started successfully' in its log"),
             (Box::new(|sim| sim.qhy_log = "Service started successfully\n"), Script::default(), "FAIL [qhy-camera]: serves without qhyccd.dll, but its log does not name the missing DLL"),
             (Box::new(|_| ()), Script::default().on("curl --max-time 5 -o NUL -fsS http://127.0.0.1:11121", || Err(())), "FAIL [qhy-camera]: timed out after 60s waiting for an HTTP response on http://127.0.0.1:11121/management/apiversions"),
@@ -1845,6 +1866,8 @@ mod tests {
             (Box::new(|sim| sim.broken = Some(Broken::UninstallTakes("logs"))), Script::default(), "FAIL [msiexec]: log files did not survive uninstall"),
             (Box::new(|sim| sim.broken = Some(Broken::FeatureRemoveStopsFocuser)), Script::default(), "FAIL [zwo-focuser]: not running after removing the zwo-camera feature"),
             (Box::new(|sim| sim.broken = Some(Broken::NoWorkflow("sky_flat.json"))), Script::default(), "FAIL [session-runner]: workflow document sky_flat.json not installed in "),
+            (Box::new(|sim| sim.broken = Some(Broken::NoLicense("THIRD-PARTY-NOTICES.txt"))), Script::default(), "FAIL [msiexec]: THIRD-PARTY-NOTICES.txt not installed in "),
+            (Box::new(|sim| sim.broken = Some(Broken::NoLicense("LICENSE-APACHE.txt"))), Script::default(), "FAIL [msiexec]: LICENSE-APACHE.txt not installed in "),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-sentinel", || Ok("        STATE              : 4  RUNNING\n        PID                : 0\n".to_owned())), "FAIL [sentinel]: no PID for the running service"),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-zwo-camera", || Ok("        STATE              : 4  RUNNING\n".to_owned())), "FAIL [zwo-camera]: service still installed after feature remove"),
             (Box::new(|_| ()), Script::default().on("sc.exe queryex rusty-photon-filemonitor", || Ok("        STATE              : 4  RUNNING\n".to_owned())), "FAIL [filemonitor]: service still installed after uninstall"),
@@ -2416,19 +2439,6 @@ mod tests {
         assert_eq!(gated, ["ap-mount"]);
         assert_eq!(serial, ["ppba-driver"]);
         assert_eq!(active, ["filemonitor"]);
-    }
-
-    /// The first serial driver is the one `restarted_after_error` probes, so
-    /// it must exit on an absent device: ppba-driver, not dsd-fp2, which
-    /// serves unpowered, though the services come in alphabetical order.
-    #[test]
-    fn the_restart_probe_is_a_driver_that_exits_on_an_absent_device() {
-        let services: Vec<String> = ["ap-mount", "dsd-fp2", "ppba-driver"]
-            .iter()
-            .map(|&s| s.to_owned())
-            .collect();
-        let (_, serial, _) = kinds(&services, &[]);
-        assert_eq!(serial.first().map(String::as_str), Some("ppba-driver"));
     }
 
     /// A gated service with its config runs and serves like the rest.

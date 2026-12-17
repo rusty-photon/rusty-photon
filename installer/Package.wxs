@@ -92,6 +92,12 @@
       <Component Id="LicenseApache" Directory="INSTALLFOLDER">
         <File Id="LicenseApacheFile" Name="LICENSE-APACHE.txt" Source="!(bindpath.repo)\LICENSE-APACHE" KeyPath="yes" />
       </Component>
+      <!-- The licenses of the third-party crates the binaries are built from,
+           which `cargo ci build-msi` writes beside them before WiX runs
+           (docs/packaging.md § Third-party notices). -->
+      <Component Id="ThirdPartyNotices" Directory="INSTALLFOLDER">
+        <File Id="ThirdPartyNoticesFile" Name="THIRD-PARTY-NOTICES.txt" Source="!(bindpath.bin)\THIRD-PARTY-NOTICES.txt" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
 
     <!-- The TLS renewal scheduled task (docs/services/doctor.md §Renewal):

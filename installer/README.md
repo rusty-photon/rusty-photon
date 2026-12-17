@@ -16,6 +16,11 @@ why). Hand-authored WiX v5 sources, no generator — the same explicitness rule 
   uninstall, rollback-guarded). No action seeds ui-htmx's config: the
   service creates its own
   ([ui-htmx.md § Configuration](../docs/services/ui-htmx.md#configuration)).
+  Core installs the licenses beside the exes: `LICENSE-MIT.txt`,
+  `LICENSE-APACHE.txt` and `THIRD-PARTY-NOTICES.txt`, the licenses of the
+  third-party crates the binaries are built from, which `cargo ci
+  build-msi` writes beside them (`bindpath.bin`) before WiX runs
+  ([docs/packaging.md § Third-party notices](../docs/packaging.md#third-party-notices)).
 - `fragments/<svc>.wxs` — one fragment per packaged service (the Linux
   package set plus session-runner). Each installs
   `rusty-photon-<svc>.exe` (renamed from the Cargo bin), a Windows service
@@ -37,7 +42,8 @@ checks the fragment contract (fragment per service, service name, exe
 rename, `--service`, failure actions + flag, firewall port, Automatic
 start type, a start on install and a stop that waits, a gated service's
 start that does not, the doctor exe + renewal-task wiring, session-runner's
-workflow documents, QHY/ZWO pin parity) on every pull request. Run it
+workflow documents, the third-party notices in Core, QHY/ZWO pin parity)
+on every pull request. Run it
 after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
 
 ## Fragment contract notes
@@ -51,8 +57,9 @@ after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
   `rusty-photon-service-lifecycle`) never triggers the restart. WiX warns
   WIX1149 on the native element (an MSI SDK caveat about its *other* config
   types); `cargo ci build-msi` suppresses it — the util element cannot
-  express the flag, and `cargo ci verify-msi` behaviorally proves the
-  combination works.
+  express the flag. `cargo ci verify-msi` reads the actions and the flag
+  back from every installed service, and sees sentinel restarted after
+  it is killed.
 - **Every service starts automatically**, the eight with no defaultable
   config too (sky-survey-camera, plate-solver, calibrator-flats,
   session-runner, polar-align, focus-model, guide-darks, ap-mount). They do what the Linux units'
@@ -77,7 +84,7 @@ after any edit here, with `cargo test -p rusty-photon-ci pkg_assets`.
 ## Building and verifying
 
 ```powershell
-cargo ci build-msi     # stage SDKs, cargo build (CRT-static), wix build
+cargo ci build-msi     # stage SDKs, cargo build (CRT-static), notices, wix build
 cargo ci verify-msi    # elevated: install -> class checks -> uninstall
 ```
 

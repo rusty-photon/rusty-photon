@@ -19,7 +19,9 @@ packages.
 
 Each service is its own formula, `rusty-photon-<svc>`, installing
 `rusty-photon-<svc>` into Homebrew's `bin` plus a `service do` block that
-`brew services` turns into a managed launchd service. A meta-formula,
+`brew services` turns into a managed launchd service, and the
+[third-party notices](packaging.md#third-party-notices) its tarball carries
+into the formula's docdir. A meta-formula,
 `rusty-photon`, depends on the whole family — the one-command install.
 Nothing runs until you `brew services start` it, so install the family and
 start only what the machine actually uses:
@@ -341,12 +343,15 @@ for the link, pinned in the tools crate's `packaging` module; per zwo
 service its one MIT dylib, from the commit `install-zwo-sdk` pins, which
 becomes that tarball's payload) and release-builds with the `@loader_path` rpaths — the zwo
 services each in their own cargo invocation, so feature unification cannot
-re-union their per-device SDK links. `svbony-camera` is skipped entirely
+re-union their per-device SDK links. It then writes the
+[third-party notices](packaging.md#third-party-notices), which every
+tarball carries. `svbony-camera` is skipped entirely
 (no confirmed `mac_arm64` SVBony SDK blob — see "Camera specifics" above).
 `cargo ci verify-brew` renders the formulas, as `cargo ci brew-formulas`
 does, with `file://` URLs into a scratch tap and, per service: install →
-`brew test` → `brew services start` → HTTP probe → config self-created →
-stop → uninstall clean — with the same class exceptions as
+`brew test` → the notices in the formula's docdir → `brew services start`
+→ HTTP probe → config self-created → stop → uninstall clean — with the
+same class exceptions as
 `cargo ci verify-packages` (gated services are never started; serial drivers
 verify config + handshake-attempted from the log; the guider's probe takes
 a `503` from `/health`, since it names no device yet; the zwo binaries prove

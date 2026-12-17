@@ -72,6 +72,7 @@ priority = "optional"
 depends = "$auto, adduser"
 assets = [
     ["target/release/star-adventurer-gti", "usr/bin/rusty-photon-star-adventurer-gti", "755"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-star-adventurer-gti/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -89,6 +90,7 @@ license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/star-adventurer-gti", dest = "/usr/bin/rusty-photon-star-adventurer-gti", mode = "755" },
     { source = "pkg/rpm/rusty-photon-star-adventurer-gti.service", dest = "/usr/lib/systemd/system/rusty-photon-star-adventurer-gti.service", mode = "644" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-star-adventurer-gti/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 post_install_script = """
 getent passwd rusty-photon > /dev/null || useradd -r -d /var/lib/rusty-photon -s /sbin/nologin rusty-photon

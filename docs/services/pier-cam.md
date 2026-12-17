@@ -291,9 +291,11 @@ Each raw frame becomes an 8-bit sRGB JPEG of the camera's full frame:
 5. **JPEG** at `image.jpeg_quality` (default `90`), and a preview 640
    pixels wide at the same quality for the page's flip-book, its height
    in the frame's proportion and each of its pixels the mean of those it
-   covers. The encoder is `jpeg-encoder`, pure Rust; its licence's IJG
-   terms ask that a package's documentation state that the software is
-   based in part on the work of the Independent JPEG Group.
+   covers. The encoder is `jpeg-encoder`, pure Rust. Its licence's IJG
+   terms ask that the documentation accompanying the binary state that
+   the software is based in part on the work of the Independent JPEG
+   Group; the packages' `THIRD-PARTY-NOTICES.txt` states it
+   ([packaging.md § Third-party notices](../packaging.md#third-party-notices)).
 
 A monochrome frame is stretched alone, and has no white balance.
 

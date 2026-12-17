@@ -928,6 +928,21 @@ Reviewing the result: `git diff --stat` badly under-reports a
 carry a several-hundred-kilobyte changed-line payload. Use
 `git diff --word-diff` or a JSON-aware differ.
 
+### A dependency's license
+
+A pull request that changes `Cargo.lock`, a Dependabot one included, also
+runs the `third-party-notices` check
+(`.github/workflows/third-party-notices.yml`), which fails on a crate whose
+license `about.toml` does not accept. Before pushing a dependency change,
+run it locally:
+
+```bash
+cargo ci third-party-notices   # writes target/release/THIRD-PARTY-NOTICES.txt
+```
+
+[docs/packaging.md § Third-party notices](../packaging.md#third-party-notices)
+says what to do when it fails.
+
 ### What `bazel test //...` runs, and coverage
 
 BDD cucumber tests build and run under Bazel and are **part of the

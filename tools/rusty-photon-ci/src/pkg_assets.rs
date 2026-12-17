@@ -36,6 +36,11 @@
 //!   the Linux binaries are built with (`build_packages::RUNPATH`) and
 //!   writes a development udev rule of its own, for the packaged rule's
 //!   vendor and with no MODE but 0660.
+//! - **Third-party notices.** Every package's deb and rpm install the
+//!   notices `cargo ci third-party-notices` writes
+//!   ([`third_party_notices::OUT`]) in the package's docdir,
+//!   `/usr/share/doc/<package>/`, and `Package.wxs`'s Core installs them
+//!   beside the exes.
 //! - **Workflow documents.** Each `*.json` in [`packaging::WORKFLOWS`] is
 //!   in session-runner's deb and rpm, installed in
 //!   [`packaging::LINUX_WORKFLOWS`], and in its fragment, installed in the
@@ -78,6 +83,7 @@ use toml::{Table, Value};
 use crate::build_packages::RUNPATH;
 use crate::packaging::{self, js_const, GATED, SERIAL, SESSION_RUNNER, SVBONY_MODULE};
 use crate::repo_root;
+use crate::third_party_notices;
 
 /// Services that reload their config on SIGHUP.
 const RELOADING: &[&str] = &[
@@ -452,6 +458,7 @@ fn problems(repo: &Repo) -> Vec<String> {
         groups(&mut check, service);
         maintainer_scripts(&mut check, service, &shared);
         own_files(&mut check, service);
+        notices(&mut check, service);
         names(&mut check, service);
     }
     plugdev(&mut check, &services, &packaged);
@@ -692,6 +699,24 @@ fn own_files(check: &mut Check, service: &Service) {
     if svc == SESSION_RUNNER {
         workflows(check, service);
     }
+}
+
+/// The deb and the rpm install the third-party notices in the package's
+/// docdir, from where the builders write them.
+fn notices(check: &mut Check, service: &Service) {
+    let (svc, package) = (&service.name, service.package());
+    let source = third_party_notices::OUT;
+    let dest = format!(
+        "/usr/share/doc/{package}/{}",
+        third_party_notices::FILE_NAME
+    );
+    let deb_dest = dest.trim_start_matches('/');
+    check.require(service.deb_ships([source, deb_dest, "644"]), || {
+        format!("{svc}: deb assets must ship {source} as {deb_dest} (mode 644)")
+    });
+    check.require(service.rpm_ships_asset(source, &dest, "644"), || {
+        format!("{svc}: rpm assets must ship {source} as {dest} (mode 644)")
+    });
 }
 
 /// session-runner's first-party workflow documents: the names of the
@@ -1153,6 +1178,20 @@ fn installer(check: &mut Check, packaged: &[&Service]) {
             || r"installer: sentinel fragment must install bindpath.bin\doctor.exe as rusty-photon-doctor.exe".to_owned(),
         );
     }
+    // Core, which every install has, carries the third-party notices from
+    // where `cargo ci build-msi` writes them, beside the exes.
+    let core = package_wxs
+        .split(r#"<ComponentGroup Id="CoreComponents">"#)
+        .nth(1)
+        .and_then(|rest| rest.split("</ComponentGroup>").next())
+        .unwrap_or_default();
+    let name = third_party_notices::FILE_NAME;
+    let notices = format!(r#"Name="{name}" Source="!(bindpath.bin)\{name}""#);
+    check.require(core.contains(&notices), || {
+        format!(
+            r"installer: Package.wxs's CoreComponents must install bindpath.bin\{name} as {name}"
+        )
+    });
     for (text, problem) in [
         (
             r#"Id="RegisterRenewTask""#,
@@ -2019,6 +2058,44 @@ fn names_each_mistake_in_the_installer() {
         (
             &[Replace(PACKAGE_WXS, "tls renew", "tls check")],
             &["installer: the renewal task must run rusty-photon-doctor tls renew"],
+        ),
+    ]);
+}
+
+#[test]
+fn names_each_mistake_in_the_third_party_notices() {
+    use Change::Replace;
+    const TOML: &str = "services/filemonitor/Cargo.toml";
+    const DEB: &str = "    [\"target/release/THIRD-PARTY-NOTICES.txt\", \"usr/share/doc/rusty-photon-filemonitor/THIRD-PARTY-NOTICES.txt\", \"644\"],\n";
+    const RPM: &str = "    { source = \"target/release/THIRD-PARTY-NOTICES.txt\", dest = \"/usr/share/doc/rusty-photon-filemonitor/THIRD-PARTY-NOTICES.txt\", mode = \"644\" },\n";
+    const DEB_PROBLEM: &str = "filemonitor: deb assets must ship target/release/THIRD-PARTY-NOTICES.txt as usr/share/doc/rusty-photon-filemonitor/THIRD-PARTY-NOTICES.txt (mode 644)";
+    const RPM_PROBLEM: &str = "filemonitor: rpm assets must ship target/release/THIRD-PARTY-NOTICES.txt as /usr/share/doc/rusty-photon-filemonitor/THIRD-PARTY-NOTICES.txt (mode 644)";
+    const CORE: &str = r"installer: Package.wxs's CoreComponents must install bindpath.bin\THIRD-PARTY-NOTICES.txt as THIRD-PARTY-NOTICES.txt";
+    assert_named(&[
+        // A new service that forgets them.
+        (&[Replace(TOML, DEB, ""), Replace(TOML, RPM, "")], &[DEB_PROBLEM, RPM_PROBLEM]),
+        (
+            &[Replace(TOML, "doc/rusty-photon-filemonitor/THIRD-PARTY-NOTICES.txt\", \"644\"]", "doc/THIRD-PARTY-NOTICES.txt\", \"644\"]")],
+            &[DEB_PROBLEM],
+        ),
+        (
+            &[Replace(TOML, "{ source = \"target/release/THIRD-PARTY-NOTICES.txt\"", "{ source = \"THIRD-PARTY-NOTICES.txt\"")],
+            &[RPM_PROBLEM],
+        ),
+        (
+            &[Replace(TOML, "THIRD-PARTY-NOTICES.txt\", mode = \"644\"", "THIRD-PARTY-NOTICES.txt\", mode = \"755\"")],
+            &[RPM_PROBLEM],
+        ),
+        (
+            &[Replace(PACKAGE_WXS, r#"Source="!(bindpath.bin)\THIRD-PARTY-NOTICES.txt""#, r#"Source="!(bindpath.repo)\THIRD-PARTY-NOTICES.txt""#)],
+            &[CORE],
+        ),
+        // Installed, but by a feature other than Core.
+        (
+            &[
+                Replace(PACKAGE_WXS, "      <Component Id=\"ThirdPartyNotices\"", "    </ComponentGroup>\n    <ComponentGroup Id=\"NoticesComponents\">\n      <Component Id=\"ThirdPartyNotices\""),
+            ],
+            &[CORE],
         ),
     ]);
 }

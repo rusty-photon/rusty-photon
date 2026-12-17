@@ -4,6 +4,11 @@ Canonical shared files for the per-service `.deb`/`.rpm` packages.
 Operator-facing docs (building, installing, configuring) live in
 [`docs/packaging.md`](../docs/packaging.md).
 
+[`third-party-notices.hbs`](third-party-notices.hbs) is the template of
+the `THIRD-PARTY-NOTICES.txt` every package installs, the MSI and the
+Homebrew formulas' included; `cargo ci third-party-notices` renders it
+([docs/packaging.md § Third-party notices](../docs/packaging.md#third-party-notices)).
+
 ## Layout
 
 Every packaged daemon owns a `services/<svc>/pkg/` directory containing:
@@ -86,7 +91,10 @@ module comment is the list of checks. Run it after touching anything under
    blocks to the service's `Cargo.toml` (names all `rusty-photon-<svc>`;
    copy the rpm scriptlets from filemonitor's block — they carry the `$1`
    guards that keep rpm upgrades from stopping the service, since the old
-   package's `%preun` runs after the new one's `%post`),
+   package's `%preun` runs after the new one's `%post`; and copy its
+   `target/release/THIRD-PARTY-NOTICES.txt` asset in both blocks, which
+   installs the [third-party notices](../docs/packaging.md#third-party-notices)
+   in `usr/share/doc/rusty-photon-<svc>/`),
 4. add the service's port to `PORTS` in
    `tools/rusty-photon-ci/src/packaging.rs`, which every verifier probes,
    and write its WiX fragment under `installer/fragments/` — the guard

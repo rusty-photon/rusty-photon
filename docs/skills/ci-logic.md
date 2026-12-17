@@ -51,12 +51,16 @@ tools/rusty-photon-ci/
   src/build_msi.rs         the Windows suite MSI, likewise
   src/verify_msi.rs        its install-to-uninstall lifecycle, likewise
   src/brew_formulas.rs     the Homebrew tap's formulas, likewise
+  src/third_party_notices.rs
+                           the THIRD-PARTY-NOTICES.txt every package installs,
+                           which the three builders write, likewise
   src/pool_routing.rs      a guard over the workflows, compiled only for tests
   src/toolchain_pins.rs    a guard over MODULE.bazel's Rust pins, likewise
   src/pkg_assets.rs        a guard over the packaging files, likewise
   src/bare_refs.rs         a guard over the comments in the code, likewise
   testdata/                files the tests include_str!: saved channel
-                           manifests, the formulas the renderer must reproduce
+                           manifests, the formulas the renderer must reproduce,
+                           a cargo metadata output
 ```
 
 - **One module per tool, one subcommand per module.** `main.rs` parses
@@ -119,7 +123,11 @@ tools/rusty-photon-ci/
   toolchain to build the services anyway, and
   `brew-formulas` in the nightly's `publish` job and `release.yml`'s tap
   job too, on hosted Ubuntu, after `dtolnay/rust-toolchain@stable`, as
-  every job that builds Rust here runs it. A tool that builds the
+  every job that builds Rust here runs it. `third-party-notices`, which
+  the three builders run too, has a per-PR job of its own,
+  `third-party-notices.yml`, on hosted Ubuntu the same way, so a
+  dependency whose license is not accepted fails its pull request. A
+  tool that builds the
   workspace runs `cargo` from inside `cargo run`, which works: Cargo holds
   no lock on the target directory once the tool is built. A step that does
   what a tool does but does not run it stays YAML, and the tool's source

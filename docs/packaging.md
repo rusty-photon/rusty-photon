@@ -20,7 +20,9 @@ tap — see [docs/packaging-macos.md](packaging-macos.md).
 
 Every package is named `rusty-photon-<svc>` and installs
 `/usr/bin/rusty-photon-<svc>` plus a hardened
-`rusty-photon-<svc>.service` unit that is enabled and started on install.
+`rusty-photon-<svc>.service` unit that is enabled and started on install,
+and the [third-party notices](#third-party-notices) in
+`/usr/share/doc/rusty-photon-<svc>/`.
 All daemons run as the shared system user `rusty-photon` (home
 `/var/lib/rusty-photon`, no login shell), created by the first package
 installed.
@@ -103,7 +105,8 @@ payload; SVBony's library, which svbony-camera links and its package
 never ships), then release-builds with the RUNPATH the zwo packages and
 svbony-camera load their SDKs through — the two zwo services each in their
 own cargo invocation, so feature unification cannot re-union their
-per-device SDK links — and runs `cargo deb` (and `cargo generate-rpm` with
+per-device SDK links — writes the [third-party notices](#third-party-notices)
+beside the binaries, and runs `cargo deb` (and `cargo generate-rpm` with
 `--rpm`) per service. Artifacts land in `dist/<version>/` with a `SHA256SUMS.txt`.
 
 The QHY SDK's version and sha256s are pinned once, in the tools crate's
@@ -114,6 +117,71 @@ checks the firmware helper against. The ZWO and SVBony blobs come from the
 commits the CI SDK actions pin (`REF` in `install-zwo-sdk/zwo-sdk.mjs` and
 `install-svbony-sdk/svbony-sdk.mjs`), which the tool reads, so shipped and
 CI-linked SDK bits cannot drift apart.
+
+## Third-party notices
+
+Every package installs `THIRD-PARTY-NOTICES.txt`: the licenses of the
+third-party crates the Rusty Photon binaries are built from, with the
+copyright and permission notices those licenses ask to go with every copy.
+Its header gives the two statements licenses ask for besides their texts:
+that rusty-photon-pier-cam is based in part on the work of the Independent
+JPEG Group (`jpeg-encoder`'s IJG terms), and that rp, planetarium-bridge and
+polar-align contain information from tzf-dist's time zone boundary data,
+available under the Open Database License (`tzf-rs`'s data).
+
+| Package | Where it installs the file |
+|---------|----------------------------|
+| `.deb`, `.rpm` | `/usr/share/doc/rusty-photon-<svc>/THIRD-PARTY-NOTICES.txt` |
+| suite MSI | `%ProgramFiles%\rusty-photon\THIRD-PARTY-NOTICES.txt`, with Core |
+| Homebrew formula | the formula's docdir, `share/doc/<formula>/` in its keg, `$(brew --prefix <formula>)` |
+
+It is one file for the whole workspace, generated at packaging time by
+`cargo ci third-party-notices` with cargo-about, at the release the tool
+pins, from the root's `about.toml` and the template
+`packaging/third-party-notices.hbs`. `cargo ci build-packages`, `build-msi`
+and `build-tarballs` run it after their release build; it writes
+`target/release/THIRD-PARTY-NOTICES.txt`, where every packager takes it
+from (`--out` writes it elsewhere). It covers every crate the workspace
+depends on for the triples the packages ship, outside development and build
+dependencies, so each binary links only some of the crates it lists.
+
+cargo-about cannot split a license file that combines several licenses,
+and shows a generic text for each in its place, without the copyright
+notices the file holds; nor does it show a license file the crate's own
+license expression leaves out. So the tool appends the license files of
+the crates `VERBATIM` lists (`tools/rusty-photon-ci/src/third_party_notices.rs`),
+as they ship them, under "LICENSE FILES REPRODUCED VERBATIM" at the end:
+aws-lc-sys's, whose one file holds the OpenSSL Project's, SSLeay's and
+BoringSSL's notices among others, aws-lc-rs's and ring's, and erfars'
+`LICENSE-ERFA.txt`, the BSD-3 notice of the ERFA C library its build
+compiles into rp, planetarium-bridge, polar-align and star-adventurer-gti,
+which its `MIT OR Apache-2.0` leaves out. It takes every
+version of each that `cargo metadata` lists, and fails when a listed crate
+has left the dependency graph, or a version lacks a listed file, naming
+the entry to change. A crate belongs on the list when its license files
+carry copyright notices the generated text lacks: compare its license
+files with its blocks in the file. A clarification in `about.toml` does
+not serve here, since it holds the file's checksum and stops applying,
+without a word, at the crate's next release.
+
+**When the check fails.** `about.toml`'s `accepted` lists the licenses a
+crate may carry; a crate whose license expression they cannot satisfy
+fails the generation. The `third-party-notices` workflow runs it on every
+pull request that changes `Cargo.lock` (a Dependabot one included),
+`about.toml`, the template or the tool, so a new dependency fails there,
+its log naming the crate and its expression. Then either:
+
+- confirm the license is fine to ship in the binaries, and add it to
+  `accepted`. The list is in priority order: where a crate offers a choice,
+  the first license listed is the one whose text the file shows. A license
+  that asks for a statement besides its text, as IJG and ODbL do, also
+  gets that statement in the template's header; or
+- clarify the crate in `about.toml` (cargo-about's `[<crate>.clarify]`,
+  with the checksum of the file that holds the license), where its
+  metadata misstates the license or cargo-about cannot find its text.
+
+When the check fails on a `VERBATIM` entry instead, take out the crate
+that has left the graph, or name the license files its new version ships.
 
 ## Nightly channel
 

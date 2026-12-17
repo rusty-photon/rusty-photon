@@ -60,6 +60,7 @@ assets = [
     # Vendor rules dir, not /etc: polkitd reads both, and /etc is the local
     # admin's override space (also keeps cargo-deb from marking it a conffile).
     ["pkg/50-rusty-photon-sentinel.rules", "usr/share/polkit-1/rules.d/50-rusty-photon-sentinel.rules", "644"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-sentinel/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -91,6 +92,7 @@ assets = [
     { source = "pkg/rusty-photon-renew.service", dest = "/usr/lib/systemd/system/rusty-photon-renew.service", mode = "644" },
     { source = "pkg/rusty-photon-renew.timer", dest = "/usr/lib/systemd/system/rusty-photon-renew.timer", mode = "644" },
     { source = "pkg/50-rusty-photon-sentinel.rules", dest = "/usr/share/polkit-1/rules.d/50-rusty-photon-sentinel.rules", mode = "644" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-sentinel/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 # The timer is enabled on its FIRST APPEARANCE, not only on first package
 # install: an upgrade from a pre-renewal rpm must arm it too (%pre runs

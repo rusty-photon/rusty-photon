@@ -90,6 +90,7 @@ assets = [
     # The license must travel with the redistributed blob (checker asserts this
     # copy matches the one vendored with the SDK headers in libzwo-sys).
     ["pkg/ZWO-SDK-LICENSE.txt", "usr/share/doc/rusty-photon-zwo-focuser/ZWO-SDK-LICENSE.txt", "644"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-zwo-focuser/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -112,6 +113,7 @@ assets = [
     { source = "pkg/90-rusty-photon-zwo-focuser.rules", dest = "/usr/lib/udev/rules.d/90-rusty-photon-zwo-focuser.rules", mode = "644" },
     { source = "pkg/lib/libEAFFocuser.so", dest = "/usr/lib/rusty-photon/libEAFFocuser.so", mode = "644" },
     { source = "pkg/ZWO-SDK-LICENSE.txt", dest = "/usr/share/doc/rusty-photon-zwo-focuser/ZWO-SDK-LICENSE.txt", mode = "644" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-zwo-focuser/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 # rpm's dependency generator would emit a requires on the SONAME-less bundled
 # blob (libEAFFocuser.so) that no package provides, making the rpm

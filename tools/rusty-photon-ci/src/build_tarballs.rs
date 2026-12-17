@@ -15,9 +15,12 @@
 //!    the binaries. Each zwo service builds in a cargo run of its own: cargo
 //!    unifies features within a run, so building them together would link
 //!    both binaries to every ZWO SDK.
-//! 3. It packs each service as `rusty-photon-<svc>`, with sentinel's doctor,
-//!    each zwo service's dylib under `lib/` with the MIT license, and
-//!    session-runner's first-party workflow documents under `workflows/`.
+//! 3. It writes the third-party notices beside the binaries
+//!    ([`third_party_notices`]).
+//! 4. It packs each service as `rusty-photon-<svc>`, with sentinel's doctor,
+//!    each zwo service's dylib under `lib/` with the MIT license,
+//!    session-runner's first-party workflow documents under `workflows/`, and
+//!    in every tarball the third-party notices.
 //!
 //! svbony-camera has no macOS SDK, so no tarball ([`packaging::NO_MACOS_SDK`]).
 
@@ -26,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use crate::packaging::{self, io, qhy, Error};
 use crate::process::{Cmd, Runner};
+use crate::third_party_notices;
 
 /// Homebrew's libusb on Apple Silicon.
 ///
@@ -246,6 +250,12 @@ fn pack(
         }
         contents.push(packaging::WORKFLOWS_FOLDER.to_owned());
     }
+    // The formula installs them in the keg's docdir.
+    copy(
+        &root.join(third_party_notices::OUT),
+        &stage.path().join(third_party_notices::FILE_NAME),
+    )?;
+    contents.push(third_party_notices::FILE_NAME.to_owned());
     let out = dist.join(tarball(service, version));
     let out = out.to_string_lossy();
     let stage_arg = stage.path().to_string_lossy();
@@ -327,6 +337,7 @@ pub fn build(
         let path = root.join("target/release").join(binary);
         runner.run(&Cmd::new("strip", &[&path.to_string_lossy()]))?;
     }
+    third_party_notices::generate(runner, root, None)?;
 
     let dist = root.join("dist").join(&version);
     fs::create_dir_all(&dist).map_err(io(&dist))?;
@@ -347,8 +358,9 @@ mod tests {
     const REF: &str = "b0802f28055b67aa6a99580d260c3bb4c27eba4b";
 
     /// A repository and a Mac: `services` packaged, svbony-camera too, each
-    /// with a release binary, the ZWO module's pin, a cached SDK of each kind,
-    /// Homebrew's libusb and the Xcode libclang.
+    /// with a release binary, the third-party notices beside them, the ZWO
+    /// module's pin, a cached SDK of each kind, Homebrew's libusb and the
+    /// Xcode libclang.
     struct Fixture {
         root: tempfile::TempDir,
         host: Host,
@@ -369,6 +381,8 @@ mod tests {
             fs::write(r.join("target/release").join(service), service).unwrap();
         }
         fs::write(r.join("target/release/doctor"), "doctor").unwrap();
+        // The fake cargo-about writes nothing.
+        fs::write(r.join(third_party_notices::OUT), "notices").unwrap();
         for service in ["zwo-camera", "zwo-focuser"] {
             if services.contains(&service) {
                 let license = r
@@ -434,6 +448,28 @@ mod tests {
 
     const ENV: &str = "RUSTFLAGS=-C link-arg=-Wl,-rpath,@loader_path/../lib -C link-arg=-Wl,-rpath,@loader_path/lib";
 
+    /// What `cargo about --version` prints at the pin.
+    const ABOUT: &str = "cargo-about 0.9.3\n";
+
+    /// The `cargo metadata` output that names the fixture's
+    /// [`third_party_notices::fake::workspace`], which also writes the notices
+    /// cargo-about would.
+    fn metadata(fixture: &Fixture) -> String {
+        third_party_notices::fake::workspace(fixture.root.path())
+    }
+
+    /// A runner whose cargo-about is at the pin and whose `cargo metadata`
+    /// answers [`metadata`].
+    fn notices(fixture: &Fixture) -> Fake {
+        Fake::answering(&[ABOUT, &metadata(fixture)])
+    }
+
+    /// `script`, answering `cargo metadata` as [`notices`] does.
+    fn with_metadata(script: Script, fixture: &Fixture) -> Script {
+        let metadata = metadata(fixture);
+        script.on("cargo metadata", move || Ok(metadata.clone()))
+    }
+
     #[test]
     fn builds_and_packs_every_packaged_service_but_svbony_camera() {
         let fixture = fixture(&[
@@ -443,7 +479,7 @@ mod tests {
             "zwo-camera",
             "zwo-focuser",
         ]);
-        let mut runner = Fake::default();
+        let mut runner = notices(&fixture);
         let dist = build(
             &mut runner,
             fixture.root.path(),
@@ -480,11 +516,27 @@ mod tests {
                 "strip <root>/target/release/zwo-camera".to_owned(),
                 "strip <root>/target/release/zwo-focuser".to_owned(),
                 "strip <root>/target/release/doctor".to_owned(),
-                tar("filemonitor", "rusty-photon-filemonitor"),
-                tar("qhy-camera", "rusty-photon-qhy-camera"),
-                tar("sentinel", "rusty-photon-sentinel rusty-photon-doctor"),
-                tar("zwo-camera", "rusty-photon-zwo-camera lib ZWO-SDK-LICENSE.txt"),
-                tar("zwo-focuser", "rusty-photon-zwo-focuser lib ZWO-SDK-LICENSE.txt"),
+                "cargo about --version".to_owned(),
+                "cargo fetch --locked".to_owned(),
+                "cargo about generate --workspace --offline --locked --fail -c about.toml \
+                 packaging/third-party-notices.hbs \
+                 -o <root>/target/release/THIRD-PARTY-NOTICES.txt"
+                    .to_owned(),
+                "cargo metadata --format-version 1 --locked".to_owned(),
+                tar("filemonitor", "rusty-photon-filemonitor THIRD-PARTY-NOTICES.txt"),
+                tar("qhy-camera", "rusty-photon-qhy-camera THIRD-PARTY-NOTICES.txt"),
+                tar(
+                    "sentinel",
+                    "rusty-photon-sentinel rusty-photon-doctor THIRD-PARTY-NOTICES.txt",
+                ),
+                tar(
+                    "zwo-camera",
+                    "rusty-photon-zwo-camera lib ZWO-SDK-LICENSE.txt THIRD-PARTY-NOTICES.txt",
+                ),
+                tar(
+                    "zwo-focuser",
+                    "rusty-photon-zwo-focuser lib ZWO-SDK-LICENSE.txt THIRD-PARTY-NOTICES.txt",
+                ),
             ]
         );
         let builds: Vec<&Cmd> = runner
@@ -506,14 +558,15 @@ mod tests {
             services: Some(vec!["filemonitor".to_owned()]),
             ..Request::default()
         };
-        let mut runner = Fake::default();
+        let mut runner = notices(&fixture);
         build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
         let lines = lines(&runner, &fixture);
         assert_eq!(
             lines[0],
             format!("{ENV} cargo build --release -p filemonitor")
         );
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        // The build, the strip, the notices' four steps and the tar.
+        assert_eq!(lines.len(), 7, "{lines:?}");
     }
 
     #[test]
@@ -525,7 +578,7 @@ mod tests {
             ..Request::default()
         };
         let dist = build(
-            &mut Fake::default(),
+            &mut notices(&fixture),
             fixture.root.path(),
             &fixture.host,
             &request,
@@ -668,7 +721,8 @@ mod tests {
         };
         let llvm = fixture.mac_dir.path().join("llvm");
         fs::create_dir_all(llvm.join("lib")).unwrap();
-        let mut runner = Fake::answering(&[&format!("{}\n", llvm.display())]);
+        let mut runner =
+            Fake::answering(&[&format!("{}\n", llvm.display()), ABOUT, &metadata(&fixture)]);
         build(&mut runner, fixture.root.path(), &host, &Request::default()).unwrap();
         let lines = lines(&runner, &fixture);
         assert_eq!(lines[0], "brew --prefix llvm");
@@ -681,7 +735,7 @@ mod tests {
     #[test]
     fn packs_each_binary_under_its_package_name() {
         let fixture = fixture(&["sentinel"]);
-        let mut runner = Fake::default();
+        let mut runner = notices(&fixture);
         build(
             &mut runner,
             fixture.root.path(),
@@ -693,7 +747,66 @@ mod tests {
         let tar = runner.ran.iter().find(|cmd| cmd.program == "tar").unwrap();
         assert_eq!(
             tar.args[4..],
-            ["rusty-photon-sentinel", "rusty-photon-doctor"]
+            [
+                "rusty-photon-sentinel",
+                "rusty-photon-doctor",
+                "THIRD-PARTY-NOTICES.txt"
+            ]
+        );
+    }
+
+    /// Every tarball carries the notices the build wrote beside the
+    /// binaries, with the verbatim license files appended.
+    #[test]
+    fn packs_the_third_party_notices_in_every_tarball() {
+        let fixture = fixture(&["filemonitor", "rp"]);
+        let packed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&packed);
+        // The stage is gone with the run, so tar's run reads it.
+        let script = Script::default()
+            .on("cargo about --version", || Ok(ABOUT.to_owned()))
+            .on_cmd("tar", move |cmd| {
+                let notices = Path::new(&cmd.args[3]).join("THIRD-PARTY-NOTICES.txt");
+                seen.borrow_mut().push(fs::read_to_string(notices).unwrap());
+                Ok(String::new())
+            });
+        let mut runner = with_metadata(script, &fixture);
+        // What cargo-about wrote.
+        fs::write(
+            fixture.root.path().join(third_party_notices::OUT),
+            "the licenses",
+        )
+        .unwrap();
+        build(
+            &mut runner,
+            fixture.root.path(),
+            &fixture.host,
+            &Request::default(),
+        )
+        .unwrap();
+        let packed = packed.borrow();
+        assert_eq!(packed.len(), 2);
+        for notices in packed.iter() {
+            assert!(
+                notices.starts_with("the licenses\n")
+                    && notices.contains("LICENSE FILES REPRODUCED VERBATIM"),
+                "{notices}"
+            );
+        }
+
+        // A build whose cargo-about wrote none packs nothing.
+        let metadata = metadata(&fixture);
+        fs::remove_file(fixture.root.path().join(third_party_notices::OUT)).unwrap();
+        let error = build(
+            &mut Fake::answering(&[ABOUT, &metadata]),
+            fixture.root.path(),
+            &fixture.host,
+            &Request::default(),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("THIRD-PARTY-NOTICES.txt"),
+            "{error}"
         );
     }
 
@@ -709,7 +822,7 @@ mod tests {
         let staged = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = std::rc::Rc::clone(&staged);
         // The stage is gone with the run, so tar's run reads it.
-        let mut runner = Script::default().on_cmd("tar", move |cmd| {
+        let script = Script::default().on_cmd("tar", move |cmd| {
             let folder = Path::new(&cmd.args[3]).join("workflows");
             for entry in fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
@@ -719,6 +832,7 @@ mod tests {
             }
             Ok(String::new())
         });
+        let mut runner = with_metadata(script, &fixture);
         build(
             &mut runner,
             fixture.root.path(),
@@ -732,7 +846,7 @@ mod tests {
             .find(|line| line.contains("tar "))
             .unwrap();
         assert!(
-            tar.ends_with(" rusty-photon-session-runner workflows"),
+            tar.ends_with(" rusty-photon-session-runner workflows THIRD-PARTY-NOTICES.txt"),
             "{tar}"
         );
         let mut staged = staged.borrow().clone();

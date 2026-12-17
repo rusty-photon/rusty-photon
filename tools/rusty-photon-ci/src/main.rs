@@ -14,6 +14,7 @@ use rusty_photon_ci::packaging;
 use rusty_photon_ci::process::{System, Wall};
 use rusty_photon_ci::repin_bazel_lock;
 use rusty_photon_ci::rust_toolchain_sha256s::{self, Release};
+use rusty_photon_ci::third_party_notices;
 use rusty_photon_ci::verify_brew;
 use rusty_photon_ci::verify_msi;
 use rusty_photon_ci::verify_packages;
@@ -138,6 +139,15 @@ enum Tool {
         #[arg(long, value_delimiter = ',')]
         services: Option<Vec<String>>,
     },
+    /// Write THIRD-PARTY-NOTICES.txt, the licenses of the third-party crates
+    /// the binaries are built from, which every package installs; fail on a
+    /// crate whose license about.toml does not accept
+    ThirdPartyNotices {
+        /// Where to write it: target/release/THIRD-PARTY-NOTICES.txt when not
+        /// given
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Refresh MODULE.bazel.lock after a change to Cargo.lock or a workspace
     /// Cargo.toml, and stage it
     RepinBazelLock,
@@ -217,6 +227,12 @@ fn build_macos(request: &build_tarballs::Request) -> Result<(), Box<dyn Error>> 
     let root = packaging::repo_root(&mut System)?;
     let dist = build_tarballs::build(&mut System, &root, &Host::this(), request)?;
     list("Tarballs", &dist)
+}
+
+fn notices(out: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let root = packaging::repo_root(&mut System)?;
+    third_party_notices::generate(&mut System, &root, out)?;
+    Ok(())
 }
 
 fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
@@ -305,6 +321,7 @@ fn run(tool: Tool) -> Result<(), Box<dyn Error>> {
                 println!("rendered {}", path.display());
             }
         }
+        Tool::ThirdPartyNotices { out } => notices(out.as_deref())?,
         Tool::RepinBazelLock => {
             let report =
                 repin_bazel_lock::repin(&mut System, std::env::vars_os().map(|(name, _)| name))?;

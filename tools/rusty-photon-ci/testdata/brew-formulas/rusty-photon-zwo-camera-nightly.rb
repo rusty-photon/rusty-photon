@@ -18,6 +18,7 @@ class RustyPhotonZwoCameraNightly < Formula
     bin.install "rusty-photon-zwo-camera"
     lib.install Dir["lib/*.dylib"]
     doc.install "ZWO-SDK-LICENSE.txt"
+    doc.install "THIRD-PARTY-NOTICES.txt"
   end
 
   service do

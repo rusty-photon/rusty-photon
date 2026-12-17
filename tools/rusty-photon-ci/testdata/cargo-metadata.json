@@ -1,0 +1,32 @@
+{
+  "packages": [
+    {
+      "name": "alpha",
+      "version": "1.2.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#alpha@1.2.0",
+      "license": "MIT AND ISC",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "manifest_path": "@REGISTRY@/alpha-1.2.0/Cargo.toml"
+    },
+    {
+      "name": "beta",
+      "version": "3.0.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#beta@3.0.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "manifest_path": "@REGISTRY@/beta-3.0.0/Cargo.toml"
+    },
+    {
+      "name": "alpha",
+      "version": "0.9.1",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#alpha@0.9.1",
+      "license": "MIT AND ISC",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "manifest_path": "@REGISTRY@/alpha-0.9.1/Cargo.toml"
+    }
+  ],
+  "workspace_members": [],
+  "resolve": null,
+  "target_directory": "@REGISTRY@/target",
+  "version": 1
+}

@@ -16,6 +16,7 @@ class RustyPhotonQhyCameraNightly < Formula
 
   def install
     bin.install "rusty-photon-qhy-camera"
+    doc.install "THIRD-PARTY-NOTICES.txt"
   end
 
   service do

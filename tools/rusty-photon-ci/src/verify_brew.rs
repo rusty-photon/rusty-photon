@@ -29,7 +29,9 @@
 //!   through `@rpath`;
 //! - session-runner's formula installs each first-party workflow document
 //!   the checkout holds ([`packaging::workflows`]), linked into the prefix's
-//!   `share`.
+//!   `share`;
+//! - every formula installs the third-party notices in its docdir, in the
+//!   keg.
 //!
 //! A run refuses to start while any formula of either channel is installed:
 //! the scratch tap's formulas share their kegs, or conflict with them.
@@ -44,6 +46,7 @@ use crate::packaging::{
     self, io, tries_device_at_start, GATED, HEALTH_PROBED, SESSION_RUNNER, UNCONFIGURED_503,
 };
 use crate::process::{self, Cmd, Runner};
+use crate::third_party_notices;
 
 /// The scratch tap the formulas are rendered into.
 const TAP: &str = "local/rp-verify";
@@ -460,6 +463,23 @@ impl<R: Runner> Run<'_, R> {
         Ok(())
     }
 
+    /// The third-party notices, in the formula's docdir: the keg's
+    /// `share/doc/<formula>`, where `doc.install` puts them.
+    fn carries_notices(&mut self, service: &str) -> Result<(), Error> {
+        let name = self.installed_name(service);
+        let dir = self.prefix.join(format!("opt/{name}/share/doc/{name}"));
+        let installed = dir.join(third_party_notices::FILE_NAME).is_file();
+        self.require(
+            installed,
+            service,
+            &format!(
+                "{} not installed in {}",
+                third_party_notices::FILE_NAME,
+                dir.display()
+            ),
+        )
+    }
+
     /// zwo-focuser under launchd, blocked on the HID privacy grant: alive,
     /// not restarting, and serving when run in the foreground. Under
     /// launchd it blocks before `main`, so the foreground run is what
@@ -514,6 +534,7 @@ impl<R: Runner> Run<'_, R> {
         let formula = self.formula(service);
         let tested = self.runner.run(&brew(&["test", &formula])).is_ok();
         self.require(tested, service, "brew test failed")?;
+        self.carries_notices(service)?;
         match service {
             "zwo-camera" => {
                 self.zwo_dylib(service, "libASICamera2", ["libEFWFilter", "libEAFFocuser"])?;
@@ -931,7 +952,8 @@ mod tests {
             self.dir.path().join(path)
         }
 
-        /// The binary `brew install` would put in the prefix.
+        /// The binary `brew install` would put in the prefix, and the
+        /// notices it would put in the nightly formula's docdir in its keg.
         fn install(&self, name: &str) {
             let bin = self.path("prefix/bin").join(name);
             fs::write(&bin, "").unwrap();
@@ -940,6 +962,11 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt as _;
                 fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
             }
+            let doc = self.path(&format!(
+                "prefix/opt/{name}-nightly/share/doc/{name}-nightly"
+            ));
+            fs::create_dir_all(&doc).unwrap();
+            fs::write(doc.join(third_party_notices::FILE_NAME), "notices").unwrap();
         }
 
         /// A Homebrew that has nothing of ours installed and reports its
@@ -1050,6 +1077,26 @@ mod tests {
                     .map_err(|_| ())
             });
         mac.verify(&mut runner, &Mac::request(None)).unwrap();
+    }
+
+    #[test]
+    fn a_formula_that_leaves_out_the_third_party_notices_fails() {
+        let mac = Mac::new(&["filemonitor"]);
+        mac.install("rusty-photon-filemonitor");
+        let doc = mac.path(
+            "prefix/opt/rusty-photon-filemonitor-nightly/share/doc/rusty-photon-filemonitor-nightly",
+        );
+        fs::remove_file(doc.join("THIRD-PARTY-NOTICES.txt")).unwrap();
+        let error = mac
+            .verify(&mut mac.brew(), &Mac::request(None))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "FAIL [filemonitor]: THIRD-PARTY-NOTICES.txt not installed in {}",
+                doc.display()
+            )
+        );
     }
 
     #[test]

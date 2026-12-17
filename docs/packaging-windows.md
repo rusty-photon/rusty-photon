@@ -21,7 +21,10 @@ the GitHub Releases page. The installer presents a feature tree:
   credential lifecycle — [docs/services/doctor.md](services/doctor.md);
   there is no separate doctor package) and registers the Scheduled Task
   `rusty-photon-renew` (daily, 03:00, LocalSystem) running
-  `rusty-photon-doctor.exe tls renew`; uninstall removes the task.
+  `rusty-photon-doctor.exe tls renew`; uninstall removes the task. Core
+  installs the licenses as well: `LICENSE-MIT.txt`, `LICENSE-APACHE.txt`
+  and the [third-party notices](packaging.md#third-party-notices),
+  `THIRD-PARTY-NOTICES.txt`.
 - **Drivers** (optional, off by default): one sub-feature per device
   driver.
 - **Automation** (optional): `rp`, `guider`, `session-runner`,
@@ -33,9 +36,8 @@ Every selected service installs
 Windows service named `rusty-photon-<svc>` (LocalSystem; Automatic,
 started on install — the config-gated services too, see below)
 with restart-after-5s failure actions — the systemd
-`Restart=on-failure`/`RestartSec=5` parity the serial drivers' eager
-hardware validation depends on — plus an inbound firewall exception on
-its port:
+`Restart=on-failure`/`RestartSec=5` parity — plus an inbound firewall
+exception on its port:
 
 | Service | Port | Feature ID | Notes |
 |---------|------|------------|-------|
@@ -330,11 +332,14 @@ observatory credential.)
 `cargo ci build-msi` stages the pinned native SDKs (QHYCCD import lib for
 the delay-load link; the ZWO MIT DLLs that become payloads, from the
 links `install-zwo-sdk` holds), release-builds all services CRT-static
-(no VC++ redistributable needed), and runs WiX v5 over `installer/`,
+(no VC++ redistributable needed), writes the
+[third-party notices](packaging.md#third-party-notices) beside the
+binaries, and runs WiX v5 over `installer/`,
 installing the pinned `wix` as a .NET tool first when `PATH` has another.
 Artifacts land in `dist/<version>/` with a `SHA256SUMS.txt` of the MSIs
 there. `cargo ci verify-msi` proves the full lifecycle — silent install,
-per-service-class checks, failure-actions proofs, feature remove,
+the licenses in the install folder, per-service-class checks,
+failure-actions proofs, feature remove,
 uninstall — and expects a box with no prior rusty-photon state (CI uses
 `windows-latest`; don't run it on your imaging box). Both run from any
 shell: `cargo ci` builds them from the checkout.

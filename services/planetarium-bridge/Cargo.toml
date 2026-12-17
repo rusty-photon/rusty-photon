@@ -29,6 +29,7 @@ priority = "optional"
 depends = "$auto, adduser"
 assets = [
     ["target/release/planetarium-bridge", "usr/bin/rusty-photon-planetarium-bridge", "755"],
+    ["target/release/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rusty-photon-planetarium-bridge/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 maintainer-scripts = "pkg/"
 
@@ -46,6 +47,7 @@ license = "MIT OR Apache-2.0"
 assets = [
     { source = "target/release/planetarium-bridge", dest = "/usr/bin/rusty-photon-planetarium-bridge", mode = "755" },
     { source = "pkg/rusty-photon-planetarium-bridge.service", dest = "/usr/lib/systemd/system/rusty-photon-planetarium-bridge.service", mode = "644" },
+    { source = "target/release/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rusty-photon-planetarium-bridge/THIRD-PARTY-NOTICES.txt", mode = "644" },
 ]
 post_install_script = """
 getent passwd rusty-photon > /dev/null || useradd -r -d /var/lib/rusty-photon -s /sbin/nologin rusty-photon

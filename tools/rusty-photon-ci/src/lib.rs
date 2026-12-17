@@ -22,6 +22,7 @@ mod pool_routing;
 pub mod process;
 pub mod repin_bazel_lock;
 pub mod rust_toolchain_sha256s;
+pub mod third_party_notices;
 #[cfg(test)]
 mod toolchain_pins;
 pub mod verify_brew;

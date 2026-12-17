@@ -5,9 +5,11 @@
 # checks -> failure-actions proofs -> feature remove -> uninstall) on
 # windows-latest. Triggers: PRs that touch the packaging inputs (the
 # iteration loop): the installer, the two tools and what they share,
-# install-zwo-sdk's module, whose links the build downloads ZWO's SDKs
-# from, and the service-lifecycle crate, whose SCM dispatch only this
-# verify runs; and workflow_dispatch for on-demand runs. release.yml runs the
+# the third-party notices' tool, configuration and template, whose file the
+# build writes and the MSI installs, install-zwo-sdk's module, whose links
+# the build downloads ZWO's SDKs from, and the service-lifecycle crate, whose
+# SCM dispatch only this verify runs; and workflow_dispatch for on-demand
+# runs. release.yml runs the
 # same two tools as the release gate, and the msi leg of
 # nightly-packages.yml runs them nightly with the nightly version stamp —
 # the schedule lives there, not here.
@@ -23,6 +25,9 @@ on:
       - tools/rusty-photon-ci/src/packaging.rs
       - tools/rusty-photon-ci/src/packaging/**
       - tools/rusty-photon-ci/src/process.rs
+      - tools/rusty-photon-ci/src/third_party_notices.rs
+      - about.toml
+      - packaging/third-party-notices.hbs
       - .github/actions/install-zwo-sdk/zwo-sdk.mjs
       - crates/rusty-photon-service-lifecycle/**
       - .github/workflows/msi.yml

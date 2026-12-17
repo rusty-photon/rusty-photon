@@ -24,11 +24,11 @@ use crate::process::{self, Cmd, Runner};
 /// Services that open a serial port. Their units carry the serial groups.
 ///
 /// One that is not also [`GATED`] creates its config at its first start and
-/// tries its device ([`tries_device_at_start`]). Most exit on an absent
-/// device, so a service manager restarts them, and a verifier checks they
-/// tried the device rather than that they serve; dsd-fp2 serves unpowered
-/// instead. One that is gated waits for its config like every gated
-/// service, and tries nothing.
+/// tries its device ([`tries_device_at_start`]). With the device absent it
+/// runs on, serves the device not connected and opens it at a client's
+/// connect, so a verifier checks that it tried the device and that it
+/// serves. One that is gated waits for its config like every gated service,
+/// and tries nothing.
 pub const SERIAL: &[&str] = &[
     "ppba-driver",
     "upbv2-driver",
@@ -198,6 +198,23 @@ pub enum Error {
         expected: String,
         actual: String,
     },
+    #[error(
+        "{krate} is in third_party_notices::VERBATIM but no longer in the dependency graph: \
+         take its entry out of tools/rusty-photon-ci/src/third_party_notices.rs"
+    )]
+    VerbatimGone { krate: String },
+    #[error(
+        "{krate} {version} has no {file} ({dir}): make its third_party_notices::VERBATIM entry in \
+         tools/rusty-photon-ci/src/third_party_notices.rs name the license files that version ships"
+    )]
+    VerbatimMissing {
+        krate: String,
+        version: String,
+        file: String,
+        dir: String,
+    },
+    #[error("`cargo metadata` printed no package list the tool can read: {reason}")]
+    Metadata { reason: String },
 }
 
 /// The [`Error::Io`] for `path`.
