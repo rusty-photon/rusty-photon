@@ -1013,19 +1013,14 @@ mod list_tests {
         }
     }
 
-    /// A product id this build's SDK accepts as a camera's: the real one in a
-    /// real build, the simulated one in a simulation build. Cameras are keyed
-    /// by their product strings either way.
+    /// A product id the SDK of a test build accepts as a camera's: the
+    /// simulated one, as in `claims.rs`'s tests, since every test build links
+    /// the `zwo-rs` simulation. `real` is the camera's id on a real bus, and
+    /// names the record. Cameras are keyed by their product strings either
+    /// way.
     fn product(real: &'static str) -> &'static str {
-        #[cfg(feature = "simulation")]
-        {
-            let _ = real;
-            claims::SIMULATED_PRODUCT
-        }
-        #[cfg(not(feature = "simulation"))]
-        {
-            real
-        }
+        let _ = real;
+        claims::SIMULATED_PRODUCT
     }
 
     /// A record as the bus shows an ASI camera: its product string is its SDK

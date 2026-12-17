@@ -172,7 +172,9 @@ libusb1 = "*"
 # `crate_universe` resolves an optional dep into `@cr` only if some member
 # enables the gating feature, so this keeps `zwo-rs/simulation`'s optional dep
 # (rand) in `@cr`, which `//crates/zwo-rs:zwo-rs_sim` pulls via
-# `all_crate_deps`. Resolver v2 keeps it out of the production `cargo build`.
+# `all_crate_deps`. It also gives every Cargo test build the simulated SDK
+# table the unit tests that place cameras are written against (zwo-camera.md
+# § Testing). Resolver v2 keeps it out of the production `cargo build`.
 zwo-rs = { workspace = true, features = ["simulation"] }
 # Client API for the BDD harness (tests/bdd/world.rs); kept out of the prod build.
 ascom-alpaca = { workspace = true, features = ["client"] }

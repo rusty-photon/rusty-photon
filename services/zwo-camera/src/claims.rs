@@ -40,7 +40,7 @@ pub const SIMULATED_MODEL: &str = "ASI2600MM-Pro-Simulated";
 
 /// [`zwo_rs::SIM_CAMERA_PRODUCT_ID`] as the inventory spells it: the product
 /// id the simulated camera is placed by and staged under.
-#[cfg(feature = "simulation")]
+#[cfg(any(test, feature = "simulation"))]
 pub(crate) const SIMULATED_PRODUCT: &str = "2600";
 
 /// How this driver recognises ASI cameras on the bus (U2).
@@ -252,20 +252,15 @@ mod tests {
         }
     }
 
-    /// A product id this build's SDK accepts as a camera's: the real one in a
-    /// real build, and the simulated one, the only one the simulated SDK
-    /// accepts, in a simulation build. Cameras are keyed by their product
+    /// A product id the SDK of a test build accepts as a camera's: the
+    /// simulated one, the only one the simulated SDK accepts. Every test build
+    /// links the `zwo-rs` simulation, whatever this crate's features, since
+    /// the `zwo-rs` dev-dependency turns it on; `real` is the camera's id on a
+    /// real bus, and names the record. Cameras are keyed by their product
     /// strings either way.
     fn product(real: &'static str) -> &'static str {
-        #[cfg(feature = "simulation")]
-        {
-            let _ = real;
-            SIMULATED_PRODUCT
-        }
-        #[cfg(not(feature = "simulation"))]
-        {
-            real
-        }
+        let _ = real;
+        SIMULATED_PRODUCT
     }
 
     fn claims_for(devices: Vec<UsbDevice>, infos: &[CameraInfo]) -> Claims<'static> {
@@ -377,8 +372,8 @@ mod tests {
     }
 
     /// The normalizer, the staged inventory and the simulated SDK's check
-    /// all name the simulated camera by one product id.
-    #[cfg(feature = "simulation")]
+    /// all name the simulated camera by one product id, and a test build's
+    /// SDK is the simulated one, which [`product`] keys every record on.
     #[test]
     fn the_simulated_product_is_the_one_the_simulated_sdk_supports() {
         assert_eq!(
