@@ -1721,7 +1721,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -7880,11 +7880,19 @@ Planner), `record_exposure`, `get_session_progress`, and
 (§ Decision Logic, bullet 1), reading
 `target.scheduling.min_altitude_degrees`, falling back to
 `target_store.default_scheduling.min_altitude_degrees`, falling back in
-turn to the planner-wide `planner.min_altitude_degrees`. The other
-`SchedulingConstraints` fields (moon separation, moon illumination,
-meridian window) are stored and settable like the floor, but no
-selection enforces them
+turn to the planner-wide `planner.min_altitude_degrees`. The meridian
+window (`meridian_window_hours`) is stored and settable like the floor,
+but no selection enforces it
 ([rp-targets.md § MVP scope](../crates/rp-targets.md#mvp-scope)).
+
+The Moon is not a target's constraint. What the Moon allows depends on
+the filter a frame is taken through, so the planner holds a goal back
+by its filter's rule in `planner.moon_avoidance`
+(§ [Moon Avoidance](#moon-avoidance)), and a target carries no Moon
+field. Until Moon avoidance is built, `SchedulingConstraints` and
+`target_store.default_scheduling` still accept
+`min_moon_separation_degrees` and `max_moon_illumination_fraction`;
+nothing enforces them, and they retire with it.
 
 Progress everywhere — `get_target` / `list_targets`, the two progress
 tools, and the planner's own decision logic — is **derived on demand
@@ -8401,8 +8409,6 @@ in [Planner Tools](#planner-tools).
   "default_goals": [],
   "default_scheduling": {
     "min_altitude_degrees": 20.0,
-    "min_moon_separation_degrees": 30.0,
-    "max_moon_illumination_fraction": 1.0,     // 1.0 ⇒ no moon-brightness limit
     "meridian_window_hours": null              // null ⇒ no meridian window
   },
   "import": {
@@ -8432,9 +8438,10 @@ camera settings](#goal-camera-settings)): two goals that overlap, or a
 goal naming a camera setting whose token `session.file_naming_pattern`
 lacks, fail the load, naming the goal. `default_scheduling` is the value a
 store-backed target's `None` `scheduling` fields fall back to in
-`get_next_target`; the planner enforces `min_altitude_degrees`, and the
-other three fields are stored and not enforced (§ [Target
-Store](#target-store)).
+`get_next_target`; the planner enforces `min_altitude_degrees`, and
+`meridian_window_hours` is stored and not enforced (§ [Target
+Store](#target-store)). The Moon is the planner's, per filter
+(§ [Moon Avoidance](#moon-avoidance)), not a scheduling field.
 
 `default_grading` is the value a target's `None` `grading` override
 fields fall back to (§ Progress derivation). Every field is optional
@@ -8514,7 +8521,9 @@ ranking.
    `target_store.default_scheduling` and then to the planner-wide
    `planner.min_altitude_degrees` — § [Target Store](#target-store)),
    or whose `compute_rise_set` set time leaves less than a dawn
-   buffer plus a single full exposure.
+   buffer plus a single full exposure. Then eliminate targets the Moon
+   holds back: a target none of whose incomplete goals the Moon allows
+   (§ [Moon Avoidance](#moon-avoidance)).
 2. Among the survivors, prefer targets that are transiting —
    smallest absolute hour-angle from `compute_transit` against the
    current `get_local_sidereal_time` (highest altitude, best
@@ -8528,14 +8537,22 @@ ranking.
    target whose next exposure uses the filter currently in the wheel.
 5. Account for meridian flip timing — avoid starting a long
    exposure if `compute_meridian_flip` returns a `time_to_flip`
-   shorter than the target's next exposure (its first incomplete
-   goal's `exposure_duration`) plus a safety margin.
+   shorter than the target's next exposure's `exposure_duration` plus
+   a safety margin.
 6. If no targets are viable, return `EndOfSession` when every target
    has met its integration goal. Otherwise, while the sky is too
    bright (bullet 1's Sun limit), return `WaitForTwilight` when the
    night has not started (the Sun not rising — wait and re-ask) or
    `EndOfSession` when the night is over (the Sun rising). Under a
-   dark sky, no target above its floor is `AllBelowMinAltitude`.
+   dark sky, return `MoonAvoidance` when the Moon alone held back a
+   target above its floor with goals left (wait and re-ask: the Moon
+   sets, or moves away), and otherwise `AllBelowMinAltitude`.
+
+A target's **next exposure** is its first incomplete goal in plan
+order — or, with Moon avoidance configured, the incomplete goal the
+Moon allows whose filter's rule is the strictest (§ [Moon
+Avoidance](#moon-avoidance)). Bullets 4 and 5 judge a target by it, and
+it is the recommendation's `exposure`.
 
 The orchestrator decides when to call `get_next_target` — typically
 after each exposure, after each target switch, or when conditions change.
@@ -8546,7 +8563,9 @@ until the sky is dark, without imaging a target that happens to be up,
 and a run still imaging at dawn is told the session is over once the
 Sun climbs past the limit, before any target sets.
 
-The planner's two knobs live in the `planner` block of rp's config:
+The planner's knobs live in the `planner` block of rp's config. Its
+third, `moon_avoidance`, is described in § [Moon
+Avoidance](#moon-avoidance); these two are bullet 1's:
 
 ```jsonc
 "planner": {
@@ -8649,6 +8668,173 @@ unless every goal is met.
 >   so the smallest-|HA| pick tends to avoid imminent flips. The
 >   planner does *not* check `time_to_flip` against the next
 >   exposure's `exposure_duration` explicitly.
+> - **Moon avoidance** (§ [Moon Avoidance](#moon-avoidance)) —
+>   designed, not built. No goal is held back for the Moon,
+>   `MoonAvoidance` is never the answer, and a target's next exposure
+>   is its first incomplete goal in plan order. `moon_avoidance` is
+>   not yet a key of the `planner` block, so a config that sets it
+>   fails startup as an unknown key.
+
+### Moon Avoidance
+
+The planner holds a goal back while the Moon is too near its target
+for the goal's filter, so that a moonlit hour goes to a filter that can
+use it and a filter the Moon hurts waits for a darker sky. Moonlight
+is sunlight scattered by the Moon and then by the air. At a dark site
+a full Moon costs a broadband frame about twenty times its dark-sky
+integration 60° from the Moon, and at least seven times anywhere,
+while a short narrowband frame, whose sky sits near the camera's read
+noise, absorbs much of it.
+[moonlight.md](../references/moonlight.md) holds the model, the
+figures, what the cost depends on and how other schedulers set it. How
+much Moon a frame can bear is a property of its filter, not of its
+target, so the rule belongs to the filter.
+
+#### The rule
+
+A filter's rule is a pair: `distance_degrees` (D), the separation it
+requires at full Moon, and `width_days` (W), how quickly that falls
+away from full. The separation a goal requires is
+
+```text
+required = D / (1 + (t / W)²)
+t        = (180° − E) / (360° / 29.530589 d)
+```
+
+where E is the Sun–Moon elongation (`get_moon_position`'s
+`phase_degrees`, 180° at full Moon) and t the days from full Moon at
+the Moon's mean synodic rate: 0 at full, about 14.8 at new. The
+requirement is D at full Moon and D/2 at W days either side of it.
+This is the Moon-avoidance Lorentzian of ACP and N.I.N.A.'s Target
+Scheduler, so a pair carries between those tools and `rp` unchanged.
+It follows the Moon's brightness, not its lit fraction: a quarter Moon
+is half lit and a tenth as bright as a full one, and a limit on the
+lit fraction would let it through as half a full Moon.
+
+A goal is **allowed** when its filter has no rule, or when, both at
+the call's time and at the end of the goal's exposure (that time plus
+its `exposure_duration`), either
+
+- the Moon is down: its topocentric altitude (`get_moon_position`'s
+  `altitude_degrees`) is below 0°; or
+- the target's separation from the Moon (`compute_moon_separation`) is
+  at least the separation the rule requires.
+
+Checking the exposure's end as well as its start keeps a frame that
+begins before moonrise from ending in moonlight. The Moon moves only
+about half a degree an hour against the stars, so no part of a frame
+lies much nearer the Moon than its two ends.
+
+A Moon that has risen counts in full however low it stands. A low
+Moon lights the sky almost as much as a high one — a full Moon at 2°
+altitude lights the sky 60° from it only about half a magnitude less
+than one at 60° — so the rule has no relaxation toward the horizon.
+
+#### Which rule a goal takes
+
+A goal's filter is looked up in `moon_avoidance.filters` by its exact
+name, the name goals and frames carry (`"Ha"`, `"L"`). A filter the
+table does not list, an unfiltered goal and a plan-less target, whose
+filter is the orchestrator's and unknown to the planner, take
+`moon_avoidance.default`; with no `default` they have no rule. With no
+`moon_avoidance` block no goal has a rule, and the planner decides as
+if the Moon were not there. A rule with `distance_degrees: 0` requires
+no separation, which exempts one filter from the `default`.
+
+#### What the planner does with it
+
+- **Elimination (bullet 1).** A target survives only while at least
+  one of its incomplete goals is allowed; a plan-less target, which
+  names no exposure, while its `default` rule allows it at the call's
+  time. The current target holds (bullet 2)
+  only as a survivor, so a target the Moon closes in on is left even
+  inside the tie band.
+- **The next exposure.** Of a survivor's incomplete goals the Moon
+  allows, its next exposure is the one whose rule requires the most
+  separation at the call's time — the `required` value above, whether
+  the Moon is up or not, 0° for a goal without a rule — and, between
+  goals that require the same, the first in plan order. With the Moon
+  down every goal is allowed, so the dark hours go to the filters the
+  Moon hurts most; with it up, the hours go to the filters that can
+  use them. Over a lunation each filter gets the sky that suits it.
+  This is the recommendation's `exposure`, and what bullets 4 and 5
+  judge a target by.
+- **No survivor (bullet 6).** Under a dark sky, when a target above
+  its floor with goals left fell to the Moon alone, the answer is
+  `moon_avoidance`; otherwise it is `all_below_min_altitude`.
+  `session-runner`'s `deep_sky.json` waits on it as on every
+  target-less answer but `end_of_session`: it parks the mount, waits
+  its `no_target_wait` and asks again
+  ([session-runner.md § `deep_sky.json`](session-runner.md#deep_skyjson-the-night-cycle-document)).
+- **A Moon the ephemeris cannot place.** `rp-ephemeris` answers a
+  computation it cannot make with NaN
+  ([rp-ephemeris.md § Panic Safety and
+  Degradation](../crates/rp-ephemeris.md#panic-safety-and-degradation)).
+  A goal with a rule whose check reads NaN is not allowed, since the
+  planner recommends no goal it cannot show the Moon allows; a goal
+  without a rule is unaffected.
+
+Each goal held back is a `debug!` line naming the target, the filter,
+the rule it took (`filters.<name>` or `default`), the separation, the
+separation required and the Moon's altitude, so a misspelled filter key
+— which leaves its goals on the `default` — shows in the log as the
+rule that was applied.
+
+With the starting values below, a target with goals in L, R, Ha and
+OIII, 75° from the Moon:
+
+| Moon | Required: L (default) | R, OIII | Ha | Allowed | Next exposure |
+|---|---|---|---|---|---|
+| Full, up | 120° | 90° | 60° | Ha | Ha |
+| Quarter (t ≈ 7.4 d), up | 94° | 58° | 28° | R, OIII, Ha | R or OIII, whichever comes first in the plan |
+| Quarter, down | 94° | 58° | 28° | all | L |
+
+#### Configuration
+
+```jsonc
+"planner": {
+  "moon_avoidance": {                                          // optional; absent ⇒ no goal is held back for the Moon
+    "default": { "distance_degrees": 120, "width_days": 14 },  // optional; unlisted filters, unfiltered goals, plan-less targets
+    "filters": {                                               // optional; by goal filter name, matched exactly
+      "R":    { "distance_degrees": 90, "width_days": 10 },
+      "OIII": { "distance_degrees": 90, "width_days": 10 },
+      "SII":  { "distance_degrees": 90, "width_days": 10 },
+      "Ha":   { "distance_degrees": 60, "width_days": 7 }
+    }
+  }
+}
+```
+
+A rule needs both keys: `distance_degrees` a finite number in
+[0, 180], `width_days` a finite number above 0. A `filters` key is a
+non-empty filter name (an unfiltered goal takes `default`). An unknown
+key, a rule missing a key or a value out of range fails startup,
+naming the key. The planner matches the table against goals, not
+against the wheels' filter names, so a key that names no goal's filter
+is harmless.
+
+These are the starting values for a dark-site rig whose filters are
+named L, R, G, B, Ha, OIII and SII, from [moonlight.md § Values for
+rusty-photon rigs](../references/moonlight.md#values-for-rusty-photon-rigs):
+L, G and B take the `default` of 120° / 14 days, R, OIII and SII 90° /
+10 days, and Ha 60° / 7 days. A rig keys the table by its own filter
+names and tunes the pairs against its frames' backgrounds; a
+light-polluted rig loosens them.
+
+#### Not in this design
+
+- **Relaxation toward the horizon**, as Target Scheduler offers: the
+  model gives a low Moon too little relief to be worth a knob.
+- **A sky-brightness model or a measured sky** in place of the rule:
+  the moonlit sky per filter from the site's dark sky, the
+  transparency and the camera's noise floor, or a sky-quality meter's
+  reading. The rule assumes clear air, and haze widens the bright
+  region around the Moon beyond it.
+- **A per-target adjustment**: a bright target bears more Moon than a
+  faint one, and a target has no Moon field to say so.
+- **A preference across targets** for the one whose strict goals the
+  dark sky allows over one with only Ha left, as Target Scheduler's
+  "smart exposure order" scores; bullet 3 compares whole plans.
 
 ### Target Definition
 
@@ -9827,8 +10013,6 @@ return a structured "site not configured" error.
     "default_goals": [],
     "default_scheduling": {
       "min_altitude_degrees": 20.0,
-      "min_moon_separation_degrees": 30.0,
-      "max_moon_illumination_fraction": 1.0,
       "meridian_window_hours": null
     }
   },
