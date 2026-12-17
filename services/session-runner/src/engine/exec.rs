@@ -60,7 +60,10 @@ type ExecResult = Result<(), Interrupt>;
 /// the frame of every instruction on the path that can reach a tool call,
 /// since a debug build gives every future an `async fn` awaits a stack
 /// slot of its own, and a trigger action that runs at a safe point deep in
-/// the document would overflow the runtime's thread stack.
+/// the document would overflow the runtime's thread stack. Never inlined,
+/// or an optimized build would build the client's future in the caller's
+/// frame before moving it to the heap.
+#[inline(never)]
 fn call_boxed<'f, T: ToolClient>(
     tools: &'f T,
     tool: &'f str,
@@ -208,21 +211,10 @@ where
     /// instruction completes).
     pub(super) async fn exec_block(&mut self, block: &'a [Instruction]) -> ExecResult {
         for ins in block {
-            self.exec_boxed(ins).await?;
+            self.exec_instruction(ins).await?;
             self.safe_point_boxed().await?;
         }
         Ok(())
-    }
-
-    /// The boxed recursion point: `exec_instruction`'s future embeds
-    /// container execution, which re-enters here — the box breaks the
-    /// otherwise-infinite future type. Depth is bounded by the document
-    /// layer's 128-container nesting gate.
-    fn exec_boxed<'s>(
-        &'s mut self,
-        ins: &'a Instruction,
-    ) -> Pin<Box<dyn Future<Output = ExecResult> + Send + 's>> {
-        Box::pin(self.exec_instruction(ins))
     }
 
     /// [`Self::safe_point`], built in this frame and returned boxed. Every
@@ -230,6 +222,9 @@ where
     /// point embeds the poll triggers' tool calls and the trigger
     /// actions: built inline, that future would sit in the stack frame of
     /// every block and every `wait` on the path, at every nesting level.
+    /// Never inlined, or an optimized build would build it in the caller's
+    /// frame before moving it to the heap.
+    #[inline(never)]
     fn safe_point_boxed<'s>(&'s mut self) -> Pin<Box<dyn Future<Output = ExecResult> + Send + 's>> {
         Box::pin(self.safe_point())
     }
@@ -243,34 +238,7 @@ where
                 return Ok(());
             }
         }
-        match &ins.kind {
-            InstructionKind::Tool(call) => self.exec_tool(ins, call).await?,
-            InstructionKind::Sequence(body) => self.exec_block(body).await?,
-            InstructionKind::Repeat(repeat) => self.exec_repeat(ins, repeat).await?,
-            InstructionKind::If {
-                condition,
-                then,
-                otherwise,
-            } => {
-                if self.condition(ins, condition, "`if` condition")? {
-                    self.exec_block(then).await?;
-                } else if let Some(otherwise) = otherwise {
-                    self.exec_block(otherwise).await?;
-                }
-            }
-            InstructionKind::Set(entries) => self.exec_set(ins, entries).await?,
-            InstructionKind::Try {
-                body,
-                catch,
-                finally,
-            } => {
-                self.exec_try(body, catch.as_deref(), finally.as_deref())
-                    .await?;
-            }
-            InstructionKind::Fail { message } => return Err(self.exec_fail(ins, message)),
-            InstructionKind::Wait(wait) => self.exec_wait(ins, wait).await?,
-            InstructionKind::Log(log) => self.exec_log(ins, log)?,
-        }
+        self.exec_kind_boxed(ins).await?;
         if let Some(key) = &ins.once {
             // Recorded only on successful completion — a failed
             // instruction re-runs on resume.
@@ -281,6 +249,61 @@ where
                 .map_err(|e| Self::error_here(ins, e.to_string()))?;
         }
         Ok(())
+    }
+
+    /// The instruction's own work, built in this frame and returned boxed:
+    /// the recursion point. A container's future re-enters
+    /// [`Self::exec_block`], and the box breaks the otherwise-infinite
+    /// future type; depth is bounded by the document layer's 128-level
+    /// nesting gate. Each kind's future is built here on its own, so an
+    /// instruction on the path holds only the frame of the kind it runs:
+    /// one `async fn` matching over every kind would poll in a frame with
+    /// a slot for every kind's locals in a debug or sanitizer build, about
+    /// 10 KiB at every nesting level. Never inlined, or an optimized build
+    /// would build the kind's future in the caller's frame before moving
+    /// it to the heap.
+    #[inline(never)]
+    fn exec_kind_boxed<'s>(
+        &'s mut self,
+        ins: &'a Instruction,
+    ) -> Pin<Box<dyn Future<Output = ExecResult> + Send + 's>> {
+        match &ins.kind {
+            InstructionKind::Tool(call) => Box::pin(self.exec_tool(ins, call)),
+            InstructionKind::Sequence(body) => Box::pin(self.exec_block(body)),
+            InstructionKind::Repeat(repeat) => Box::pin(self.exec_repeat(ins, repeat)),
+            InstructionKind::If {
+                condition,
+                then,
+                otherwise,
+            } => Box::pin(self.exec_if(ins, condition, then, otherwise.as_deref())),
+            InstructionKind::Set(entries) => Box::pin(self.exec_set(ins, entries)),
+            InstructionKind::Try {
+                body,
+                catch,
+                finally,
+            } => Box::pin(self.exec_try(body, catch.as_deref(), finally.as_deref())),
+            InstructionKind::Fail { message } => {
+                Box::pin(std::future::ready(Err(self.exec_fail(ins, message))))
+            }
+            InstructionKind::Wait(wait) => Box::pin(self.exec_wait(ins, wait)),
+            InstructionKind::Log(log) => Box::pin(std::future::ready(self.exec_log(ins, log))),
+        }
+    }
+
+    async fn exec_if(
+        &mut self,
+        ins: &'a Instruction,
+        condition: &'a Expression,
+        then: &'a [Instruction],
+        otherwise: Option<&'a [Instruction]>,
+    ) -> ExecResult {
+        if self.condition(ins, condition, "`if` condition")? {
+            self.exec_block(then).await
+        } else if let Some(otherwise) = otherwise {
+            self.exec_block(otherwise).await
+        } else {
+            Ok(())
+        }
     }
 
     /// Build a workflow error raised at this instruction.
