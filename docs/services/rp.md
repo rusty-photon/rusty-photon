@@ -8685,9 +8685,10 @@ for the goal's filter, so that a moonlit hour goes to a filter that can
 use it and a filter the Moon hurts waits for a darker sky. Moonlight
 is sunlight scattered by the Moon and then by the air. At a dark site
 a full Moon costs a broadband frame about twenty times its dark-sky
-integration 60° from the Moon, and at least seven times anywhere,
-while a short narrowband frame, whose sky sits near the camera's read
-noise, absorbs much of it.
+integration 60° from the Moon, and about seven times at the least
+while the Moon stands 10° or more above the horizon. A short
+narrowband frame, whose sky sits near the camera's read noise, absorbs
+much of it.
 [moonlight.md](../references/moonlight.md) holds the model, the
 figures, what the cost depends on and how other schedulers set it. How
 much Moon a frame can bear is a property of its filter, not of its
@@ -8732,10 +8733,14 @@ moonlight; the call after it sees the risen Moon. The Moon moves only
 about half a degree an hour against the stars, so no part of a frame
 lies much nearer the Moon than its two ends.
 
-A Moon that has risen counts in full however low it stands. A low
-Moon lights the sky almost as much as a high one — a full Moon at 2°
-altitude lights the sky 60° from it only about half a magnitude less
-than one at 60° — so the rule has no relaxation toward the horizon.
+A Moon that has risen counts in full however low it stands. A full
+Moon at 10° altitude still adds about eleven times a dark site's sky
+60° from it, and at 5° about six times; only in its last few degrees
+above the horizon does it fall to the dark sky's own level
+([moonlight.md § Whether the Moon is
+up](../references/moonlight.md#whether-the-moon-is-up)). Relaxing the
+rule toward the horizon would win a few minutes at moonrise and
+moonset, so the rule has no relaxation.
 
 #### Which rule a goal takes
 
@@ -8746,7 +8751,8 @@ filter is the orchestrator's and unknown to the planner, take
 `moon_avoidance.default`; with no `default` they have no rule. With no
 `moon_avoidance` block no goal has a rule, and the planner decides as
 if the Moon were not there. A rule with `distance_degrees: 0` requires
-no separation, which exempts one filter from the `default`.
+no separation and is treated as no rule, so it exempts one filter from
+the `default` entirely, a Moon the ephemeris cannot place included.
 
 #### What the planner does with it
 
@@ -8780,7 +8786,7 @@ no separation, which exempts one filter from the `default`.
   Degradation](../crates/rp-ephemeris.md#panic-safety-and-degradation)).
   A goal with a rule whose check reads NaN is not allowed, since the
   planner recommends no goal it cannot show the Moon allows; a goal
-  without a rule is unaffected. The planner logs a Moon it cannot
+  without a rule, or with a 0° rule, is unaffected. The planner logs a Moon it cannot
   place at `warn!`, once per call, because a Moon that stays unplaced
   holds those goals back all night, and the `moon_avoidance` answers
   alone would look like a bright-Moon night.
@@ -8844,8 +8850,9 @@ light-polluted rig loosens them.
 
 #### Not in this design
 
-- **Relaxation toward the horizon**, as Target Scheduler offers: the
-  model gives a low Moon too little relief to be worth a knob.
+- **Relaxation toward the horizon**, as Target Scheduler offers: a low
+  Moon gives relief only in its last few degrees above the horizon, a
+  few minutes a night, too little to be worth a knob.
 - **A sky-brightness model or a measured sky** in place of the rule:
   the moonlit sky per filter from the site's dark sky, the
   transparency and the camera's noise floor, or a sky-quality meter's

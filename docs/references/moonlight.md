@@ -49,7 +49,10 @@ accuracy of 8–23 %, and it is least reliable with the Moon below about
 10° altitude ([Winkler 2022](https://arxiv.org/abs/2205.07773), which
 also finds its aerosol term fits measurements worst 10–20° from the
 Moon). It describes clear air; haze and thin cloud brighten the sky
-near the Moon well beyond it.
+near the Moon well beyond it. Its airmass never exceeds 5, so near the
+horizon it dims the Moon's own light too little: at 5° altitude the
+true airmass is about 10, at 2° about 19. This page's low-Moon figures
+dim the Moon's light by the true airmass (Kasten & Young 1989) instead.
 
 The figures below come from this model, for the Moon at 35° altitude
 and the target at 45°, in clear air (k = 0.15), unless a row says
@@ -80,11 +83,17 @@ more closely.
 ### Whether the Moon is up
 
 A Moon below the horizon adds nothing. Above it, a low Moon helps
-less than it seems to: a full Moon at 2° altitude lights the sky at
-60° from it only about 0.55 mag less than a full Moon at 60° altitude
-(18.96 against 18.40 mag/arcsec²), because clear air dims the Moon's
-light by less than a magnitude even near the horizon. Hazy air dims
-it more, and brightens the sky near it more too.
+less than it seems to. A full Moon 60° from the target, as a multiple
+of a dark site's sky (21.7 mag/arcsec²):
+
+| Moon's altitude | 60° | 25° | 15° | 10° | 5° | 2° |
+|---|---|---|---|---|---|---|
+| Moonlight ÷ dark sky | 21 | 18 | 15 | 11 | 5.9 | 1.7 |
+
+Only in its last few degrees above the horizon does the Moon fall to
+the dark sky's own level, which it crosses in minutes as it rises or
+sets. Hazy air dims a low Moon more, and brightens the sky near it
+more too.
 
 ### The separation
 
@@ -122,10 +131,11 @@ integration time grows by 1 + this):
 | 4 days from new | 0.58 / 0.30 / 0.22 | 0.26 / 0.13 / 0.10 | 0.08 / 0.04 / 0.03 |
 
 At a dark site a broadband frame taken with a full Moon up costs about
-twenty times its dark-sky integration 60° from the Moon, and never less
-than about 7.6 times: that is the best the sky allows, with the Moon
-on the horizon and the target overhead, at 92° from it. A crescent a
-few days from new costs little anywhere.
+twenty times its dark-sky integration 60° from the Moon. While the
+Moon stands 10° or more above the horizon it costs at least about seven
+times: that is the best the sky allows, with the Moon at 10° and the
+target near the zenith, 88° from it. A crescent a few days from new
+costs little anywhere.
 
 ### Transparency and the target's altitude
 
@@ -255,6 +265,8 @@ filter at that site.
 - Krisciunas, K. & Schaefer, B. E. 1991, *A Model of the Brightness of
   Moonlight*, PASP 103, 1033, as implemented in
   [specsim](https://specsim.readthedocs.io/en/latest/_modules/specsim/atmosphere.html)
+- Kasten, F. & Young, A. T. 1989, *Revised optical air mass tables and
+  approximation formula*, Applied Optics 28, 4735
 - Winkler, H. 2022, *A revised simplified scattering model for the
   moonlit sky brightness profile based on photometry at SAAO*,
   [arXiv:2205.07773](https://arxiv.org/abs/2205.07773)
