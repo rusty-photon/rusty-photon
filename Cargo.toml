@@ -219,7 +219,7 @@ zwo-rs = { path = "crates/zwo-rs", default-features = false }
 axum = "0.8"
 tower = "0.5"
 http = "1"
-maud = "0.27"
+maud = "0.28"
 reqwest = { version = "0.13.4", features = ["form", "json", "query"] }
 rp-auth = { path = "crates/rp-auth" }
 rp-mcp-client = { path = "crates/rp-mcp-client" }
