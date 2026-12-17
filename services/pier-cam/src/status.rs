@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use jiff::civil::Date;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -31,22 +30,19 @@ pub enum State {
 }
 
 /// The latest frame taken.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LastFrame {
     /// When its exposure started.
     pub time: Timestamp,
     /// Its mean raw pixel, as a fraction of `MaxADU`.
     pub mean: f64,
+    /// Its file in its night's `frames/`; `None` for a frame measured and
+    /// not written, below the free-disk floor or when its write failed.
+    pub file: Option<String>,
 }
 
-/// The frames this process has taken in one night.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct FrameCount {
-    pub night: Option<Date>,
-    pub count: u64,
-}
-
-/// Everything `GET /api/status` reports.
+/// Everything `GET /api/status` reports but the frames tonight, which are
+/// counted from the night's `frames.jsonl`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     pub state: State,
@@ -58,25 +54,15 @@ pub struct Status {
     /// The exposure and gain the loop takes its next frame at, once known.
     pub setting: Option<Setting>,
     pub last_frame: Option<LastFrame>,
-    pub frames: FrameCount,
 }
 
 impl Status {
-    /// The frames taken in the night the clock holds.
+    /// The answer of `GET /api/status`, with `frames_tonight` the frames
+    /// kept of the night the clock holds. Dusk and dawn keep the precision
+    /// `rp` gave them, as `night.json` does. `encoding` is null, as no
+    /// video is made.
     #[must_use]
-    pub fn frames_tonight(&self) -> u64 {
-        match (self.window, self.frames.night) {
-            (Some(window), Some(night)) if window.night == night => self.frames.count,
-            _ => 0,
-        }
-    }
-
-    /// The answer of `GET /api/status`. Dusk and dawn keep the precision
-    /// `rp` gave them, as `night.json` does. `last_frame.file` is null, as
-    /// no frame is written to a file, and `encoding` is null, as no video
-    /// is made.
-    #[must_use]
-    pub fn to_json(&self) -> Value {
+    pub fn to_json(&self, frames_tonight: u64) -> Value {
         json!({
             "state": self.state,
             "night": self.window.map(|window| window.night.to_string()),
@@ -88,12 +74,12 @@ impl Status {
             },
             "exposure_s": self.setting.map(|setting| setting.exposure.as_secs_f64()),
             "gain": self.setting.and_then(|setting| setting.gain),
-            "last_frame": self.last_frame.map(|frame| json!({
+            "last_frame": self.last_frame.as_ref().map(|frame| json!({
                 "time": format!("{:.3}", frame.time),
                 "mean": frame.mean,
-                "file": Value::Null,
+                "file": frame.file,
             })),
-            "frames_tonight": self.frames_tonight(),
+            "frames_tonight": frames_tonight,
             "encoding": Value::Null,
         })
     }
@@ -126,19 +112,10 @@ impl Board {
         self.0.send_modify(change);
     }
 
-    /// A frame taken at `time` with `mean` in `night`: the latest frame,
-    /// counted in its night.
-    pub fn frame_taken(&self, night: Date, time: Timestamp, mean: f64) {
-        self.update(|status| {
-            if status.frames.night != Some(night) {
-                status.frames = FrameCount {
-                    night: Some(night),
-                    count: 0,
-                };
-            }
-            status.frames.count = status.frames.count.saturating_add(1);
-            status.last_frame = Some(LastFrame { time, mean });
-        });
+    /// A frame taken at `time` with `mean`, kept as `file` when it was
+    /// written: the latest frame.
+    pub fn frame_taken(&self, time: Timestamp, mean: f64, file: Option<String>) {
+        self.update(|status| status.last_frame = Some(LastFrame { time, mean, file }));
     }
 }
 
@@ -159,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_answer_keeps_every_field_of_its_shape_before_anything_is_known() {
-        let answer = Status::default().to_json();
+        let answer = Status::default().to_json(0);
         assert_eq!(
             answer,
             json!({
@@ -178,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_reports_the_night_the_camera_and_the_last_frame() {
+    fn the_answer_reports_the_night_the_camera_the_last_frame_and_the_frames_tonight() {
         let board = Board::new();
         board.update(|status| {
             status.state = State::Recording;
@@ -191,11 +168,11 @@ mod tests {
             });
         });
         board.frame_taken(
-            "2026-12-15".parse().unwrap(),
             "2026-12-16T03:00:00.25Z".parse().unwrap(),
             0.5,
+            Some("20261216T030000Z.jpg".to_owned()),
         );
-        let answer = board.snapshot().to_json();
+        let answer = board.snapshot().to_json(7);
         assert_eq!(answer["state"], "recording");
         assert_eq!(answer["night"], "2026-12-15");
         assert_eq!(answer["dusk"], "2026-12-16T00:30:00Z");
@@ -208,27 +185,22 @@ mod tests {
         assert_eq!(answer["gain"], 120);
         assert_eq!(
             answer["last_frame"],
-            json!({ "time": "2026-12-16T03:00:00.250Z", "mean": 0.5, "file": null })
+            json!({
+                "time": "2026-12-16T03:00:00.250Z",
+                "mean": 0.5,
+                "file": "20261216T030000Z.jpg",
+            })
         );
-        assert_eq!(answer["frames_tonight"], 1);
+        assert_eq!(answer["frames_tonight"], 7);
     }
 
     #[test]
-    fn the_frames_of_another_night_are_not_tonights() {
+    fn a_frame_measured_and_not_written_is_the_last_frame_with_no_file() {
         let board = Board::new();
-        board.frame_taken(
-            "2026-12-14".parse().unwrap(),
-            "2026-12-15T03:00:00Z".parse().unwrap(),
-            0.5,
+        board.frame_taken("2026-12-16T03:00:00Z".parse().unwrap(), 0.5, None);
+        assert_eq!(
+            board.snapshot().to_json(0)["last_frame"],
+            json!({ "time": "2026-12-16T03:00:00.000Z", "mean": 0.5, "file": null })
         );
-        board.update(|status| status.window = Some(window("2026-12-15")));
-        assert_eq!(board.snapshot().frames_tonight(), 0);
-
-        board.frame_taken(
-            "2026-12-15".parse().unwrap(),
-            "2026-12-16T03:00:00Z".parse().unwrap(),
-            0.5,
-        );
-        assert_eq!(board.snapshot().frames_tonight(), 1, "the count restarts");
     }
 }

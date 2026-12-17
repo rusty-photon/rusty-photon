@@ -256,25 +256,46 @@ followed by the next at once, never by a burst to catch up.
 Each raw frame becomes an 8-bit sRGB JPEG of the camera's full frame:
 
 1. **Debayer** (colour sensors): bilinear, from the `SensorType` and
-   Bayer offsets read at connect.
-2. **White balance**: gray-world gains for red and blue against green.
+   Bayer offsets read at connect. A colour a pixel does not sample is the
+   mean of the pixels of that colour around it (the 3 × 3 window); at the
+   frame's edges, of those the frame holds.
+2. **White balance**: gray-world gains for red and blue against green,
+   each taken above its channel's black point (the channel's 0.5th
+   percentile): green's mean above its black point over red's, and over
+   blue's. Each channel is balanced above its own black point, so the
+   sky's floor is neutral.
 3. **Stretch**: a black point at the frame's 0.5th luminance
    percentile, and a scale that puts the median, above the black point,
-   at 25% of display brightness; then the sRGB curve. A change of
-   exposure or gain scales the signal above the camera's fixed offset by
-   one factor and leaves the offset where it is; the black point holds
-   the offset and the sky's floor, and the scale is taken above it, so
-   the stretched frame is the same: a frame taken on the way to the
-   target renders like the frames on either side of it, and the sky
-   stays black-backed.
+   at 17.8% of display brightness in linear light; then a contrast curve,
+   an S-curve in the brightness the sRGB curve encodes, through black,
+   white and the median, with a slope of 1.5 at the median; then the sRGB
+   curve, which encodes the median as 117 of 255. The camera is there to
+   watch the mount and the pier, so the frame is stretched bright enough
+   to show them in detail against the sky, rather than to keep the sky
+   dark, and the contrast curve takes the darks below the median darker
+   and the lights above it lighter, so they stand out; a steeper slope
+   shows the sky's noise as grain. A change of exposure or gain scales
+   the signal above the camera's fixed offset by one factor and leaves
+   the offset where it is; the black point holds the offset and the
+   sky's floor, and the scale is taken above it, so the stretched frame
+   is the same, and the contrast curve, a fixed curve of it, keeps it
+   so: a frame taken on the way to the target renders like the frames
+   on either side of it.
 4. **Smoothing**: the white-balance gains, taken above each channel's
    black point, follow an exponential moving average over the night's
    frames (`image.smoothing`, default `0.2`), so the colour does not
-   flicker from frame to frame. The averages are kept in
-   `<data_dir>/state.json`, so a restart in the middle of the night
+   flicker from frame to frame. Each night's first frame starts the
+   averages afresh. The averages, with the night they average, are kept
+   in `<data_dir>/state.json`, so a restart in the middle of the night
    carries them on.
 5. **JPEG** at `image.jpeg_quality` (default `90`), and a preview 640
-   pixels wide at the same quality for the page's flip-book.
+   pixels wide at the same quality for the page's flip-book, its height
+   in the frame's proportion and each of its pixels the mean of those it
+   covers. The encoder is `jpeg-encoder`, pure Rust; its licence's IJG
+   terms ask that a package's documentation state that the software is
+   based in part on the work of the Independent JPEG Group.
+
+A monochrome frame is stretched alone, and has no white balance.
 
 The frame is written to
 `<data_dir>/<night>/frames/<YYYYMMDD>T<HHMMSS>Z.jpg` (UTC, the
@@ -282,8 +303,19 @@ exposure's start), so the names sort in time order across midnight UTC,
 and its preview under the same name to `frames/preview/`, each with the
 workspace atomic-write pattern; `<data_dir>/latest.jpg` follows it. A
 line of `frames.jsonl` beside them records the frame's start time,
-exposure, gain, measured mean and file name. The raw frame is not
-kept.
+exposure, gain, measured mean and file name, as
+`{time, exposure_s, gain, mean, file}`, the fields
+`GET /api/nights/{night}/frames` answers. The raw frame is not kept.
+
+- The line is appended once the frame and its preview are written, so a
+  frame the record lists has both, and a frame whose preview or line
+  fails is removed. A frame not written is logged at `warn!`, the first
+  of a run of them, and costs only itself.
+- A line a power cut left unfinished is passed over, and the next line
+  starts on a line of its own.
+- The pipeline and the writes run on the runtime's blocking pool, and
+  the loop waits for them before its next frame: a frame's processing is
+  part of its interval ([Cadence](#exposure-control)).
 
 A sensor whose width or height is odd has its last column or row
 dropped, since the video's 4:2:0 chroma needs even dimensions.
@@ -326,10 +358,25 @@ directories older than `retention.video_nights` (default `90`). A night
 whose video is still to be made, with no video and no mark that it
 will have none, keeps its frames whatever their age.
 
+- A night's age is the days from its date to the present UTC date, and a
+  night is older than `n` nights when its age is more than `n`. A night
+  in progress, or ahead, is at most a day old, so it is never touched.
+- A night's frames are its `frames/` and its `frames.jsonl`; its
+  `night.json`, its video and its `video.json` stay until the whole
+  directory goes.
+- A directory under `data_dir` is a night's only when its name is a
+  night's date, as the night clock writes it (`2026-12-15`), and it holds
+  the night's `night.json`, which the night clock writes before the
+  night's first frame. Any other directory is never touched, so a
+  `data_dir` shared with something else loses nothing of it; a night
+  whose `night.json` could not be written keeps everything.
+- What cannot be removed is logged at `warn!` and left for the next
+  sweep. A sweep that removes anything says so at `info!`.
+
 While the volume holding `data_dir` has less than `min_free_disk`
 (default `2 GB`) free, frames are not written: the loop goes on
 measuring, so exposure control keeps up, and logs at `warn!` once per
-night.
+night. A volume whose free space does not read is written to.
 
 ### HTTP API
 
@@ -356,8 +403,12 @@ its frames, answer `404`; neither is ever joined to a path unchecked.
 In `GET /api/status`, `night`, `dusk` and `dawn` are the night the clock
 holds, the one in progress or the one ahead, with `dusk` and `dawn` at
 the precision `rp` gave them; `exposure_s` and `gain` are those the loop
-takes its next frame at; `frames_tonight` counts the frames of that
-night.
+takes its next frame at; `last_frame` is the latest frame taken since
+the service started, its `time` to the millisecond and its `file` the
+name under the night's `frames/`, or null for a frame measured and not
+written (below the free-disk floor, or a write that failed);
+`frames_tonight` counts the lines of that night's `frames.jsonl`, the
+frames it keeps, so the count holds across a restart.
 
 ### The page
 
@@ -488,7 +539,8 @@ those of its siblings: `:pier-cam_lib`, `:pier-cam`,
 services/pier-cam/src/
   main.rs            CLI entry point (clap + ServiceRunner, gated on the config file)
   lib.rs             ServerBuilder / BoundServer; the data directory; Recording, which
-                     wires the night clock, the camera poll and the capture loop
+                     wires the night clock, the camera poll and the capture loop, and
+                     sweeps retention at start
   config.rs          Config and its load-time checks (tests in config/tests.rs)
   night.rs           The night clock: get_twilight through rp-mcp-client, the window,
                      night.json (tests in night/tests.rs)
@@ -498,8 +550,16 @@ services/pier-cam/src/
   exposure.rs        Exposure control, a pure function of the frames: the rules, the
                      deadbands, f, the limits (tests in exposure/tests.rs, a modelled sky)
   capture.rs         The capture loop: the cadence, each frame and its failure, the
-                     mean, state.json's upkeep, and the FrameSink the frame pipeline
+                     mean, state.json's upkeep, and the FrameSink the frames' writer
                      plugs into (tests in capture/tests.rs)
+  pipeline.rs        The frame pipeline, pure functions of the frame: the debayer, the
+                     white balance and its smoothing, the stretch, the sRGB curve, the
+                     preview and the JPEG (tests in pipeline/tests.rs)
+  frames.rs          Writing a frame: its file name, the frame and its preview,
+                     frames.jsonl, latest.jpg, and the free-disk floor behind the
+                     FreeSpace trait (tests in frames/tests.rs)
+  retention.rs       Retention: the selection, a pure function of the nights' directories,
+                     and the sweep (tests in retention/tests.rs)
   saved.rs           state.json
   status.rs          The status board and the answer of GET /api/status
   time.rs            The wall clock, behind a trait
@@ -564,6 +624,8 @@ against a modelled sky (dusk, night, dawn, a saturated frame, limits
 reached, and a steady sky between two gain steps, on which gain holds
 still); the gain step measured from two frames; debayering for each
 Bayer offset; the stretch, unchanged by an exposure or gain change, and
-its smoothing; the night window from a twilight answer and offsets;
-`night.json` and `state.json` across a restart; retention selection; the
-config's load-time checks; the route's night and file name checks.
+its smoothing; writing a frame, its preview, its line and `latest.jpg`;
+the free-disk floor; the night window from a twilight answer and
+offsets; `night.json` and `state.json` across a restart; retention
+selection, and its sweep over fixture directories; the config's
+load-time checks; the route's night and file name checks.
