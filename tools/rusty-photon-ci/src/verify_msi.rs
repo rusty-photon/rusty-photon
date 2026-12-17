@@ -1175,8 +1175,7 @@ impl<R: Runner, C: Clock> Run<'_, R, C> {
 /// `configured`, the serial drivers that try their device at start
 /// ([`tries_device_at_start`]), and the rest, which all run and serve. A
 /// gated serial service sorts as gated: without its config it starts
-/// nothing. The serial list keeps [`SERIAL`]'s order, because its first is
-/// the restart probe, which must exit on an absent device.
+/// nothing. The serial list keeps [`SERIAL`]'s order.
 fn kinds(services: &[String], configured: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let gated: Vec<String> = services
         .iter()
