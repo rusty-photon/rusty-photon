@@ -2149,7 +2149,12 @@ request](../crates/rusty-photon-service-lifecycle.md#restart-on-request)).
 Layered per [`testing.md`](../skills/testing.md). The `simulation` feature,
 which `--all-features` turns on, gates three groups of unit tests: `lib.rs`'s
 `simulation_tests`, the `backend::handle_tests` that drive the production
-handle against the `zwo-rs` simulation, and three of `claims.rs`'s.
+handle against the `zwo-rs` simulation, and two of `claims.rs`'s. Every test
+build links the `zwo-rs` simulation whatever this crate's features, since the
+`zwo-rs` dev-dependency turns it on (*Gating plan*, Bazel row), so the unit
+tests that place cameras give every camera record the simulated camera's
+product id, the only one the simulated SDK accepts, and pass with default
+features as with `--all-features`.
 
 - **Unit** (`src/*.rs` `#[cfg(test)]`) — config parse/newtype validation, ROI/
   binning geometry math (including the %8 / %2 alignment rules), the `Camera`
