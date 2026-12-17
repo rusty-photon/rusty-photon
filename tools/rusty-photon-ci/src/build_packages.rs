@@ -19,10 +19,13 @@
 //!    [`RUNPATH`].
 //! 3. It release-builds the services with that one RUNPATH, harmless where
 //!    unused, each zwo service in a cargo run of its own
-//!    ([`packaging::cargo_runs`]), and strips them.
-//! 4. It writes the third-party notices every package carries beside the
-//!    binaries ([`third_party_notices`]).
-//! 5. It packages each service with `cargo deb --no-build --no-strip`, and
+//!    ([`packaging::cargo_runs`]).
+//! 4. With `--test`, it runs the unit tests of the code the binaries are
+//!    built from, built as they are ([`packaging::unit_test_run`]), and stops
+//!    at a failure before anything is packaged.
+//! 5. It strips the binaries and writes the third-party notices every
+//!    package carries beside them ([`third_party_notices`]).
+//! 6. It packages each service with `cargo deb --no-build --no-strip`, and
 //!    with `--rpm` `cargo generate-rpm`: a rebuild would drop the SDKs'
 //!    environment and the RUNPATH.
 
@@ -70,6 +73,9 @@ pub struct Request {
     /// The version to stamp: the workspace's when `None`, or a nightly stamp
     /// on it.
     pub version: Option<String>,
+    /// The unit tests of the code the binaries are built from too, built as
+    /// they are ([`packaging::unit_test_run`]).
+    pub test: bool,
 }
 
 /// The two Linux architectures packages are built for.
@@ -302,8 +308,10 @@ fn stage_svbony(
     Ok(dir)
 }
 
-fn cargo_build(staged: &Staged, root: &Path, packages: &[String]) -> Cmd {
-    let mut args = vec!["build", "--release"];
+/// The cargo `command` ([`packaging::BUILD`] or [`packaging::UNIT_TESTS`])
+/// over `packages`, with the RUNPATH and the staged SDKs.
+fn cargo_release(staged: &Staged, root: &Path, command: &[&str], packages: &[String]) -> Cmd {
+    let mut args = command.to_vec();
     args.extend(packages.iter().map(String::as_str));
     let mut cmd = packaging::rustflags(
         Cmd::new("cargo", &args).dir(root),
@@ -421,7 +429,17 @@ pub fn build(
 
     for packages in packaging::cargo_runs(&services) {
         println!("Building release binaries: {}", packages.join(" "));
-        runner.run(&cargo_build(&staged, root, &packages))?;
+        runner.run(&cargo_release(&staged, root, packaging::BUILD, &packages))?;
+    }
+    if request.test {
+        let crates = packaging::unit_tests(runner, root, &services)?;
+        println!("Testing the shipped code in release: {}", crates.join(" "));
+        runner.run(&packaging::without_sdk_link(cargo_release(
+            &staged,
+            root,
+            packaging::UNIT_TESTS,
+            &crates,
+        )))?;
     }
     for binary in &packaging::binaries(&services) {
         let path = root.join("target/release").join(binary);
@@ -597,6 +615,93 @@ mod tests {
             assert_eq!(cmd.env_remove, ["CARGO_ENCODED_RUSTFLAGS"]);
         }
         assert!(dist.join("SHA256SUMS.txt").is_file());
+    }
+
+    /// The workspace graph behind `fixture(&["filemonitor", "sentinel",
+    /// "zwo-camera"])`, with svbony-camera, which every fixture packages.
+    fn graph() -> String {
+        packaging::fake::graph(&[
+            ("filemonitor", &[("rusty-photon-config", None)]),
+            ("rusty-photon-config", &[]),
+            ("sentinel", &[]),
+            ("doctor", &[("rusty-photon-config", None)]),
+            ("svbony-camera", &[("svbony-rs", None)]),
+            ("svbony-rs", &[]),
+            ("zwo-camera", &[("zwo-rs", None)]),
+            ("zwo-rs", &[]),
+            ("bdd-infra", &[]),
+        ])
+    }
+
+    /// What the unit-test run sets, so it links no SDK.
+    const SKIP: &str = "QHYCCD_SKIP_NATIVE_LINK=1 SVBONY_SKIP_NATIVE_LINK=1 ZWO_SKIP_NATIVE_LINK=1";
+
+    /// With `--test`, the unit tests of the shipped code run once the
+    /// binaries are built, with the builds' RUNPATH and no SDK linked, before
+    /// anything is stripped or packaged.
+    #[test]
+    fn tests_the_shipped_code_in_release_after_the_builds() {
+        let fixture = fixture(&["filemonitor", "sentinel", "zwo-camera"]);
+        let notices = third_party_notices::fake::workspace(fixture.root.path());
+        let mut runner = Fake::answering(&[&graph(), "cargo-about 0.9.3\n", &notices]);
+        let request = Request {
+            test: true,
+            ..Request::default()
+        };
+        build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
+        let env = format!(
+            "{ENV} ZWO_SDK_LIB_DIR=<cache>/zwo-{ZWO_REF}-x64 \
+             SVBONY_SDK_LIB_DIR=<cache>/svbony-{SVBONY_REF}-x86_64"
+        );
+        let lines = lines(&runner.lines(), &fixture);
+        let built = lines
+            .iter()
+            .position(|line| line.ends_with("cargo build --release -p zwo-camera"))
+            .unwrap();
+        assert_eq!(
+            lines[built + 1..=built + 3],
+            [
+                "cargo metadata --format-version 1 --locked".to_owned(),
+                format!(
+                    "{env} {SKIP} cargo test --release --lib --bins -p doctor -p filemonitor \
+                     -p rusty-photon-config -p sentinel -p svbony-camera -p svbony-rs \
+                     -p zwo-camera -p zwo-rs"
+                ),
+                "strip <root>/target/release/filemonitor".to_owned(),
+            ]
+        );
+        let test = &runner.ran[built + 2];
+        assert_eq!(test.env_remove, ["CARGO_ENCODED_RUSTFLAGS"]);
+        assert_eq!(test.dir.as_deref(), Some(fixture.root.path()));
+    }
+
+    /// A failed unit test fails the build: nothing is stripped or packaged.
+    #[test]
+    fn a_failed_unit_test_stops_the_build_before_packaging() {
+        let fixture = fixture(&["filemonitor", "sentinel", "zwo-camera"]);
+        let graph = graph();
+        let mut script = Script::default()
+            .on("cargo metadata", move || Ok(graph.clone()))
+            .on_cmd("cargo test", |_| Err(101));
+        let request = Request {
+            test: true,
+            ..Request::default()
+        };
+        let error = build(&mut script, fixture.root.path(), &fixture.host, &request).unwrap_err();
+        assert!(error.to_string().contains("exit status: 101"), "{error}");
+        assert!(script
+            .lines
+            .last()
+            .unwrap()
+            .starts_with("cargo test --release"));
+        assert!(
+            !script
+                .lines
+                .iter()
+                .any(|line| line.starts_with("strip") || line.starts_with("cargo deb -p")),
+            "{:?}",
+            script.lines
+        );
     }
 
     /// Each zwo package's payload is its own blob, and nothing else of

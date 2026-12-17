@@ -10,7 +10,9 @@
 #              one version computation; each packager renders its own
 #              dialect of "sorts after 0.1.0, before 0.1.1".
 #   linux    — build + FULL lifecycle verification per leg, on hosted
-#              runners. Each leg builds the .deb AND .rpm set and verifies
+#              runners. The build also runs the shipped code's unit tests
+#              release-built (--test), here and in the msi and macos legs:
+#              the one CI run that builds tests with the release profile. Each leg builds the .deb AND .rpm set and verifies
 #              both: the debs through the Debian container lifecycle, the
 #              rpms through the Fedora one (which doubles as the proof that
 #              the rpms' declared requires resolve). Building without
@@ -112,8 +114,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # The debs alone measured ~12 min cold / ~8 min warm per leg (arm64
     # slightly faster); the Fedora rpm verification adds its container build
-    # plus a dnf dependency resolution per service on top.
-    timeout-minutes: 60
+    # plus a dnf dependency resolution per service on top. The release-built
+    # unit tests (--test) measured 13 to 19 min more, with no test build
+    # cached: 37 min for the arm64 leg and 50 for amd64 in December 2026.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
@@ -137,7 +141,7 @@ jobs:
       - name: Build packages
         # --rpm rides on the same release build; the tool derives the rpm ^
         # dialect from the canonical +nightly stamp itself.
-        run: cargo ci build-packages --rpm --version '${{ needs.plan.outputs.nightly_version }}'
+        run: cargo ci build-packages --rpm --test --version '${{ needs.plan.outputs.nightly_version }}'
       - name: Verify deb packages (full install lifecycle)
         run: cargo ci verify-packages --dist 'dist/${{ needs.plan.outputs.nightly_version }}'
       - name: Verify rpm packages (full install lifecycle, Fedora)
@@ -156,7 +160,9 @@ jobs:
     if: needs.plan.outputs.skip != 'true'
     name: windows / suite msi
     runs-on: windows-latest
-    # Cold MSI builds on windows-latest run long (msi.yml precedent).
+    # Cold MSI builds on windows-latest run long (msi.yml precedent). The
+    # release-built unit tests (--test) measured 33 min more with no test
+    # build cached: 63 min for the leg in December 2026.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -175,7 +181,7 @@ jobs:
         id: prior
         uses: ./.github/actions/packages/prior-msi
       - name: Build the suite MSI (nightly stamp)
-        run: cargo ci build-msi --version '${{ needs.plan.outputs.nightly_version }}'
+        run: cargo ci build-msi --test --version '${{ needs.plan.outputs.nightly_version }}'
       # Nightly-over-nightly upgrade proof: install the prior published
       # MSI, upgrade over it, run the shipped doctor's --fix (the operator
       # migration path — deletes keys the new services retired, provisions
@@ -199,7 +205,9 @@ jobs:
     if: needs.plan.outputs.skip != 'true'
     name: macos / arm64 tarballs
     runs-on: macos-latest
-    timeout-minutes: 60
+    # The release-built unit tests (--test) measured 25 min more with no test
+    # build cached: 52 min for the leg in December 2026.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
@@ -218,7 +226,7 @@ jobs:
           path: ~/.cache/rusty-photon-pkg
           key: rusty-photon-pkg-macos-${{ hashFiles('tools/rusty-photon-ci/src/packaging/qhy.rs', '.github/actions/install-zwo-sdk/zwo-sdk.mjs') }}
       - name: Build the per-service tarballs
-        run: cargo ci build-tarballs --version '${{ needs.plan.outputs.nightly_version }}'
+        run: cargo ci build-tarballs --test --version '${{ needs.plan.outputs.nightly_version }}'
       - name: Verify via Homebrew (full install lifecycle)
         run: cargo ci verify-brew --channel nightly --dist 'dist/${{ needs.plan.outputs.nightly_version }}'
       - name: Upload tarballs

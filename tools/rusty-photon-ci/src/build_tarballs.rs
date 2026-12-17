@@ -15,9 +15,12 @@
 //!    the binaries. Each zwo service builds in a cargo run of its own: cargo
 //!    unifies features within a run, so building them together would link
 //!    both binaries to every ZWO SDK.
-//! 3. It writes the third-party notices beside the binaries
+//! 3. With `--test`, it runs the unit tests of the code the binaries are
+//!    built from, built as they are ([`packaging::unit_test_run`]), and stops
+//!    at a failure before anything is packed.
+//! 4. It writes the third-party notices beside the binaries
 //!    ([`third_party_notices`]).
-//! 4. It packs each service as `rusty-photon-<svc>`, with sentinel's doctor,
+//! 5. It packs each service as `rusty-photon-<svc>`, with sentinel's doctor,
 //!    each zwo service's dylib under `lib/` with the MIT license,
 //!    session-runner's first-party workflow documents under `workflows/`, and
 //!    in every tarball the third-party notices.
@@ -58,6 +61,9 @@ pub struct Request {
     /// The version to stamp: the workspace's when `None`, or a nightly stamp
     /// on it.
     pub version: Option<String>,
+    /// The unit tests of the code the binaries are built from too, built as
+    /// they are ([`packaging::unit_test_run`]).
+    pub test: bool,
 }
 
 /// The host's paths that a build reads, so the tests can stand in for a Mac.
@@ -174,8 +180,10 @@ fn stage_zwo(
     Ok((dir, libclang))
 }
 
-fn cargo_build(staged: &Staged, root: &Path, packages: &[String]) -> Cmd {
-    let mut args = vec!["build", "--release"];
+/// The cargo `command` ([`packaging::BUILD`] or [`packaging::UNIT_TESTS`])
+/// over `packages`, with the rpaths and the staged SDKs.
+fn cargo_release(staged: &Staged, root: &Path, command: &[&str], packages: &[String]) -> Cmd {
+    let mut args = command.to_vec();
     args.extend(packages.iter().map(String::as_str));
     let mut cmd = packaging::rustflags(Cmd::new("cargo", &args).dir(root), RUSTFLAGS);
     if let Some(dir) = &staged.qhy {
@@ -331,7 +339,17 @@ pub fn build(
 
     for packages in packaging::cargo_runs(&services) {
         println!("Building release binaries: {}", packages.join(" "));
-        runner.run(&cargo_build(&staged, root, &packages))?;
+        runner.run(&cargo_release(&staged, root, packaging::BUILD, &packages))?;
+    }
+    if request.test {
+        let crates = packaging::unit_tests(runner, root, &services)?;
+        println!("Testing the shipped code in release: {}", crates.join(" "));
+        runner.run(&packaging::without_sdk_link(cargo_release(
+            &staged,
+            root,
+            packaging::UNIT_TESTS,
+            &crates,
+        )))?;
     }
     for binary in &packaging::binaries(&services) {
         let path = root.join("target/release").join(binary);
@@ -549,6 +567,51 @@ mod tests {
             assert_eq!(cmd.env_remove, ["CARGO_ENCODED_RUSTFLAGS"]);
         }
         assert!(dist.join("SHA256SUMS.txt").is_file());
+    }
+
+    /// What the unit-test run sets, so it links no SDK.
+    const SKIP: &str = "QHYCCD_SKIP_NATIVE_LINK=1 SVBONY_SKIP_NATIVE_LINK=1 ZWO_SKIP_NATIVE_LINK=1";
+
+    /// With `--test`, the unit tests of the shipped code run once the
+    /// binaries are built, with the builds' rpaths and no SDK linked, before
+    /// anything is stripped or packed.
+    #[test]
+    fn tests_the_shipped_code_in_release_after_the_builds() {
+        let fixture = fixture(&["filemonitor", "zwo-camera"]);
+        let graph = packaging::fake::graph(&[
+            ("filemonitor", &[("rusty-photon-config", None)]),
+            ("rusty-photon-config", &[]),
+            ("zwo-camera", &[("zwo-rs", None)]),
+            ("zwo-rs", &[]),
+            ("bdd-infra", &[]),
+        ]);
+        let mut runner = Fake::answering(&[&graph, ABOUT, &metadata(&fixture)]);
+        let request = Request {
+            test: true,
+            ..Request::default()
+        };
+        build(&mut runner, fixture.root.path(), &fixture.host, &request).unwrap();
+        let zwo = format!("ZWO_SDK_LIB_DIR=<mac>/cache/zwo-{REF}-mac_arm64");
+        let lines = lines(&runner, &fixture);
+        let built = lines
+            .iter()
+            .position(|line| line.ends_with("cargo build --release -p zwo-camera"))
+            .unwrap();
+        assert_eq!(
+            lines[built + 1..=built + 3],
+            [
+                "cargo metadata --format-version 1 --locked".to_owned(),
+                format!(
+                    "{ENV} {zwo} {SKIP} cargo test --release --lib --bins -p filemonitor \
+                     -p rusty-photon-config -p zwo-camera -p zwo-rs"
+                ),
+                "strip <root>/target/release/filemonitor".to_owned(),
+            ]
+        );
+        assert_eq!(
+            runner.ran[built + 2].env_remove,
+            ["CARGO_ENCODED_RUSTFLAGS"]
+        );
     }
 
     #[test]

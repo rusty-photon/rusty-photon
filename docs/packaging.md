@@ -87,6 +87,7 @@ cargo ci build-packages                    # all services, .deb only
 cargo ci build-packages --rpm              # also .rpm
 cargo ci build-packages --services qhy-camera,filemonitor
 cargo ci build-packages --skip-sdk-staging # offline rebuild from cache
+cargo ci build-packages --test             # also the shipped code's unit tests, release-built
 cargo ci build-packages --version 0.1.0+nightly.202607120507.gba09dc9
                                            # nightly version stamp (CI / rollback builds)
 ```
@@ -108,6 +109,19 @@ own cargo invocation, so feature unification cannot re-union their
 per-device SDK links — writes the [third-party notices](#third-party-notices)
 beside the binaries, and runs `cargo deb` (and `cargo generate-rpm` with
 `--rpm`) per service. Artifacts land in `dist/<version>/` with a `SHA256SUMS.txt`.
+
+With `--test`, between the release build and the packaging, it runs the
+unit tests of the code the binaries are built from: the packaged
+services, doctor with sentinel, and every workspace crate they link,
+which it reads from `cargo metadata`, in one `cargo test --release --lib
+--bins` with the build's flags. A failure stops it before anything is
+packaged. `build-tarballs` and `build-msi` take the same flag. The run
+tests the optimized code; it does not test the real SDK calls, since a
+test build turns the SDK crates' simulations on through the camera
+drivers' dev-dependencies, so it links no SDK, as `test.yml` and the
+sanitizers build the tests (the `*_SKIP_NATIVE_LINK` switches). Nor does
+it run the tests under `tests/`, which start service binaries the
+harness finds in a debug build.
 
 The QHY SDK's version and sha256s are pinned once, in the tools crate's
 [`packaging/qhy.rs`](../tools/rusty-photon-ci/src/packaging/qhy.rs), which the
@@ -195,7 +209,11 @@ suite MSI ([docs/packaging-windows.md](packaging-windows.md#nightly-channel))
 and the macOS arm64 tarballs with their regenerated `-nightly` Homebrew
 formulas ([docs/packaging-macos.md](packaging-macos.md#nightly-channel))
 — all-or-nothing across the legs, so the release is always one coherent
-commit with a complete asset set. There is one release and one tag;
+commit with a complete asset set. Every leg builds with `--test` (see
+[Building packages](#building-packages)), so the unit tests of the
+shipped code also run in the release build on each platform, and a
+failed test, like a failed verifier, publishes nothing: no other CI run
+builds tests with the release profile. There is one release and one tag;
 assets are replaced on each publish, with no dated history. The same
 debs and rpms are additionally published as a real `apt`/`dnf`
 repository (see [Package repositories](#package-repositories-recommended)
