@@ -24,11 +24,11 @@ use crate::process::{self, Cmd, Runner};
 /// Services that open a serial port. Their units carry the serial groups.
 ///
 /// One that is not also [`GATED`] creates its config at its first start and
-/// tries its device ([`tries_device_at_start`]). Most exit on an absent
-/// device, so a service manager restarts them, and a verifier checks they
-/// tried the device rather than that they serve; dsd-fp2 serves unpowered
-/// instead. One that is gated waits for its config like every gated
-/// service, and tries nothing.
+/// tries its device ([`tries_device_at_start`]). With the device absent it
+/// runs on, serves the device not connected and opens it at a client's
+/// connect, so a verifier checks that it tried the device and that it
+/// serves. One that is gated waits for its config like every gated service,
+/// and tries nothing.
 pub const SERIAL: &[&str] = &[
     "ppba-driver",
     "upbv2-driver",

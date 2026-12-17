@@ -56,6 +56,10 @@ pub const VERBATIM: &[(&str, &[&str])] = &[
         "ring",
         &["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits"],
     ),
+    // The NumFOCUS Foundation's BSD-3 notice for ERFA, the C library its
+    // build compiles into the binary, which its own `MIT OR Apache-2.0`
+    // leaves out.
+    ("erfars", &["LICENSE-ERFA.txt"]),
 ];
 
 /// The rule between the sections of the notices, as the template draws it.

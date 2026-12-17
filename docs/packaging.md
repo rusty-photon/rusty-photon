@@ -147,11 +147,15 @@ dependencies, so each binary links only some of the crates it lists.
 
 cargo-about cannot split a license file that combines several licenses,
 and shows a generic text for each in its place, without the copyright
-notices the file holds. So the tool appends the license files of the crates
-`VERBATIM` lists (`tools/rusty-photon-ci/src/third_party_notices.rs`),
+notices the file holds; nor does it show a license file the crate's own
+license expression leaves out. So the tool appends the license files of
+the crates `VERBATIM` lists (`tools/rusty-photon-ci/src/third_party_notices.rs`),
 as they ship them, under "LICENSE FILES REPRODUCED VERBATIM" at the end:
 aws-lc-sys's, whose one file holds the OpenSSL Project's, SSLeay's and
-BoringSSL's notices among others, aws-lc-rs's and ring's. It takes every
+BoringSSL's notices among others, aws-lc-rs's and ring's, and erfars'
+`LICENSE-ERFA.txt`, the BSD-3 notice of the ERFA C library its build
+compiles into rp, planetarium-bridge, polar-align and star-adventurer-gti,
+which its `MIT OR Apache-2.0` leaves out. It takes every
 version of each that `cargo metadata` lists, and fails when a listed crate
 has left the dependency graph, or a version lacks a listed file, naming
 the entry to change. A crate belongs on the list when its license files
