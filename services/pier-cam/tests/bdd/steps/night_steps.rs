@@ -237,32 +237,50 @@ pub fn files_ending(dir: &Path, suffix: &str) -> Vec<std::path::PathBuf> {
     expr = "the night's directory holds a JPEG under {string} and a line of {string} for each frame taken"
 )]
 async fn frames_on_disk(world: &mut PierCamWorld, frames: String, jsonl: String) {
+    // `frames_tonight` is the count of the record's lines, so the record is
+    // held to the files rather than to that count: every line names a JPEG
+    // and its preview, and every JPEG is listed. A frame's files are written
+    // before its line, so the JPEGs are listed before the record is read,
+    // and the one frame being written may be there without its line yet.
     let taken = world.frames_tonight().await;
     let dir = world.night_dir().await;
-    let jpegs = files_ending(&dir.join(&frames), ".jpg");
-    assert!(
-        jpegs.len() >= usize::try_from(taken).unwrap(),
-        "{} JPEGs under {frames} for {taken} frames taken",
-        jpegs.len()
-    );
-    for jpeg in &jpegs {
-        let bytes = std::fs::read(jpeg).unwrap();
-        assert!(
-            bytes.starts_with(&[0xFF, 0xD8]),
-            "{} is not a JPEG",
-            jpeg.display()
-        );
-    }
-    let lines = std::fs::read_to_string(dir.join(&jsonl)).unwrap();
-    let lines: Vec<Value> = lines
+    let frames_dir = dir.join(&frames);
+    let jpegs: Vec<String> = files_ending(&frames_dir, ".jpg")
+        .iter()
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let record = std::fs::read_to_string(dir.join(&jsonl)).unwrap();
+    let listed: Vec<String> = record
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            line["file"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a line of {jsonl} names no file: {line}"))
+                .to_owned()
+        })
         .collect();
     assert!(
-        lines.len() >= usize::try_from(taken).unwrap(),
+        listed.len() >= usize::try_from(taken).unwrap(),
         "{} lines of {jsonl} for {taken} frames taken",
-        lines.len()
+        listed.len()
+    );
+    for file in &listed {
+        for path in [frames_dir.join(file), frames_dir.join("preview").join(file)] {
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("{jsonl} lists {}: {e}", path.display()));
+            assert!(
+                bytes.starts_with(&[0xFF, 0xD8]),
+                "{} is not a JPEG",
+                path.display()
+            );
+        }
+    }
+    let unlisted: Vec<&String> = jpegs.iter().filter(|jpeg| !listed.contains(jpeg)).collect();
+    assert!(
+        unlisted.len() <= 1,
+        "JPEGs under {frames} that {jsonl} does not list: {unlisted:?}"
     );
 }
 
