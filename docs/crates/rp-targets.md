@@ -43,7 +43,8 @@ Out of scope — owned elsewhere, called out so the boundary is explicit
   [`rp-ephemeris`](rp-ephemeris.md), driven by `rp`'s planner. The
   Moon is judged per filter, by rules in `rp`'s config
   ([rp.md § Moon Avoidance](../services/rp.md#moon-avoidance)), so a
-  target stores no Moon constraint.
+  target stores no Moon limit, only whether it opts out of those rules
+  (`avoid_moon`).
 - **The grading component** that measures per-frame metrics — not part
   of `rp`, and no such component exists; this crate only stores the
   *thresholds* its verdict is computed against.
@@ -775,7 +776,12 @@ still carries them reads as before, since a target decodes with its
 unknown keys ignored. rp's config is stricter: `default_scheduling`
 refuses unknown keys, so a config that still sets either fails startup
 naming it once they retire, and a rig's config drops both before it
-takes that build.
+takes that build. The same build adds one field in their place,
+`avoid_moon: Option<bool>`, a target's opt-out from the planner's Moon
+rules (`false` opts out), falling back to `default_scheduling`'s and
+then to `true`
+([rp.md § A target that opts out](../services/rp.md#a-target-that-opts-out)).
+A row written without it reads as unset, with no schema-version step.
 
 ## Configuration
 

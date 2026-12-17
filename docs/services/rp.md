@@ -7885,11 +7885,14 @@ window (`meridian_window_hours`) is stored and settable like the floor,
 but no selection enforces it
 ([rp-targets.md § MVP scope](../crates/rp-targets.md#mvp-scope)).
 
-The Moon is not a target's constraint. What the Moon allows depends on
+The Moon's rules are not a target's. What the Moon allows depends on
 the filter a frame is taken through, so the planner holds a goal back
 by its filter's rule in `planner.moon_avoidance`
-(§ [Moon Avoidance](#moon-avoidance)), and a target carries no Moon
-field. Until Moon avoidance is built, `SchedulingConstraints` and
+(§ [Moon Avoidance](#moon-avoidance)). A target carries one Moon field,
+`scheduling.avoid_moon`: `false` opts it out of those rules, for work
+the Moon does not spoil, such as calibration work on stars
+(§ [A target that opts out](#a-target-that-opts-out)). Until Moon
+avoidance is built, `SchedulingConstraints` and
 `target_store.default_scheduling` still accept
 `min_moon_separation_degrees` and `max_moon_illumination_fraction`;
 nothing enforces them, and they retire with it. `default_scheduling`
@@ -8443,8 +8446,10 @@ lacks, fail the load, naming the goal. `default_scheduling` is the value a
 store-backed target's `None` `scheduling` fields fall back to in
 `get_next_target`; the planner enforces `min_altitude_degrees`, and
 `meridian_window_hours` is stored and not enforced (§ [Target
-Store](#target-store)). The Moon is the planner's, per filter
-(§ [Moon Avoidance](#moon-avoidance)), not a scheduling field.
+Store](#target-store)). The Moon's rules are the planner's, per filter
+(§ [Moon Avoidance](#moon-avoidance)); `avoid_moon`, a target's
+opt-out from them, falls back to `default_scheduling` like the other
+fields once Moon avoidance is built.
 
 `default_grading` is the value a target's `None` `grading` override
 fields fall back to (§ Progress derivation). Every field is optional
@@ -8525,8 +8530,10 @@ ranking.
    `planner.min_altitude_degrees` — § [Target Store](#target-store)),
    or whose `compute_rise_set` set time leaves less than a dawn
    buffer plus a single full exposure. Then eliminate targets the Moon
-   holds back: a target none of whose incomplete goals the Moon allows
-   (§ [Moon Avoidance](#moon-avoidance)).
+   holds back: a target none of whose incomplete goals the Moon allows,
+   or, for a plan-less target, whose caller's `fallback_exposure` it
+   does not allow (§ [Moon Avoidance](#moon-avoidance)). A target that
+   opts out (`scheduling.avoid_moon: false`) is never held back.
 2. Among the survivors, prefer targets that are transiting —
    smallest absolute hour-angle from `compute_transit` against the
    current `get_local_sidereal_time` (highest altitude, best
@@ -8548,8 +8555,9 @@ ranking.
    night has not started (the Sun not rising — wait and re-ask) or
    `EndOfSession` when the night is over (the Sun rising). Under a
    dark sky, return `MoonAvoidance` when the Moon alone held back a
-   target above its floor with goals left (wait and re-ask: the Moon
-   sets, or moves away), and otherwise `AllBelowMinAltitude`.
+   target above its floor that has not met its integration goal (wait
+   and re-ask: the Moon sets, or moves away), and otherwise
+   `AllBelowMinAltitude`.
 
 A target's **next exposure** is its first incomplete goal in plan
 order — or, with Moon avoidance configured, the incomplete goal the
@@ -8677,6 +8685,10 @@ unless every goal is met.
 >   is its first incomplete goal in plan order. `rp` reads the
 >   `planner` block knob by knob and does not read `moon_avoidance`
 >   yet, so a config that sets it starts and holds nothing back.
+>   Neither `get_next_target`'s `fallback_exposure` nor
+>   `scheduling.avoid_moon` exists yet: the tool and the target tools
+>   take neither, and `default_scheduling` refuses `avoid_moon` as an
+>   unknown key.
 
 ### Moon Avoidance
 
@@ -8746,23 +8758,34 @@ moonset, so the rule has no relaxation.
 
 A goal's filter is looked up in `moon_avoidance.filters` by its exact
 name, the name goals and frames carry (`"Ha"`, `"L"`). A filter the
-table does not list, an unfiltered goal and a plan-less target, whose
-filter is the orchestrator's and unknown to the planner, take
+table does not list and an unfiltered goal take
 `moon_avoidance.default`; with no `default` they have no rule. With no
 `moon_avoidance` block no goal has a rule, and the planner decides as
 if the Moon were not there. A rule with `distance_degrees: 0` requires
 no separation and is treated as no rule, so it exempts one filter from
-the `default` entirely, a Moon the ephemeris cannot place included.
+the `default` entirely, a Moon the ephemeris cannot place included. A
+target that opts out has no rule for any goal (below).
+
+A plan-less target has no goal, and its frames are taken with the
+caller's own exposure. The caller names that exposure in
+`get_next_target`'s optional `fallback_exposure: {filter, duration}`
+(`duration` a humantime string, as `capture` takes it; `filter` the
+filter name, `""` or omitted for unfiltered), and the planner judges
+every plan-less target as it would a goal with that filter and
+duration. `deep_sky.json` passes its own `filter` and
+`exposure_duration` parameters, the exposure it takes for a plan-less
+target. With no `filter` a plan-less target takes `default`, as an
+unfiltered goal does; with no `duration`, or no `fallback_exposure` at
+all, it is checked at the call's time alone, since the planner does not
+know how long its frame lasts.
 
 #### What the planner does with it
 
 - **Elimination (bullet 1).** A target survives only while at least
-  one of its incomplete goals is allowed; a plan-less target, while its
-  `default` rule allows it at the call's time. The planner knows no
-  exposure for a plan-less target, so it checks no end, and a
-  plan-less frame can run into a rising Moon. The current target holds
-  (bullet 2) only as a survivor, so a target the Moon closes in on is
-  left even inside the tie band.
+  one of its incomplete goals is allowed; a plan-less target, while
+  the caller's `fallback_exposure` is allowed for it (above). The
+  current target holds (bullet 2) only as a survivor, so a target the
+  Moon closes in on is left even inside the tie band.
 - **The next exposure.** Of a survivor's incomplete goals the Moon
   allows, its next exposure is the one whose rule requires the most
   separation at the call's time — the `required` value above, whether
@@ -8774,8 +8797,10 @@ the `default` entirely, a Moon the ephemeris cannot place included.
   This is the recommendation's `exposure`, and what bullets 4 and 5
   judge a target by.
 - **No survivor (bullet 6).** Under a dark sky, when a target above
-  its floor with goals left fell to the Moon alone, the answer is
-  `moon_avoidance`; otherwise it is `all_below_min_altitude`.
+  its floor that has not met its integration goal fell to the Moon
+  alone, the answer is `moon_avoidance`; otherwise it is
+  `all_below_min_altitude`. A plan-less target never meets its goal,
+  so one the Moon holds back answers `moon_avoidance` too.
   `session-runner`'s `deep_sky.json` waits on it as on every
   target-less answer but `end_of_session`: it parks the mount, waits
   its `no_target_wait` and asks again
@@ -8786,10 +8811,10 @@ the `default` entirely, a Moon the ephemeris cannot place included.
   Degradation](../crates/rp-ephemeris.md#panic-safety-and-degradation)).
   A goal with a rule whose check reads NaN is not allowed, since the
   planner recommends no goal it cannot show the Moon allows; a goal
-  without a rule, or with a 0° rule, is unaffected. The planner logs a Moon it cannot
-  place at `warn!`, once per call, because a Moon that stays unplaced
-  holds those goals back all night, and the `moon_avoidance` answers
-  alone would look like a bright-Moon night.
+  without a rule, or with a 0° rule, is unaffected. The planner logs
+  a Moon it cannot place at `warn!`, once per call, because a Moon
+  that stays unplaced holds those goals back all night, and the
+  `moon_avoidance` answers alone would look like a bright-Moon night.
 
 Each goal held back is a `debug!` line naming the target, the filter,
 the rule it took (`filters.<name>` or `default`), the separation, the
@@ -8804,6 +8829,34 @@ OIII, 75° from the Moon:
 | Full, up | 120° | 90° | 60° | Ha | Ha |
 | Quarter (t ≈ 7.4 d), up | 94° | 58° | 28° | R, OIII, Ha | R or OIII, whichever comes first in the plan |
 | Quarter, down | 94° | 58° | 28° | all | L |
+
+#### A target that opts out
+
+Some work needs stars and a dark sky but not one free of the Moon: a
+target used for calibration work, whose frames measure the optics or
+the mount rather than faint sky (focus, filter offsets, a pointing
+model), or a bright target whose own light swamps the moonlit sky. A
+target opts out of Moon avoidance
+with `scheduling.avoid_moon: false`, set through `add_target` or
+`update_target` like any scheduling field. Like the others it falls
+back to `target_store.default_scheduling.avoid_moon` when the target
+leaves it unset, and to `true` when that is unset too.
+
+A target that opts out has no rule for any of its goals, or for the
+caller's `fallback_exposure` when it is plan-less: the planner judges
+it as if the `moon_avoidance` block were absent. Every one of its
+incomplete goals is allowed whatever the Moon does, its next exposure
+is its first incomplete goal in plan order, and the Moon never holds
+it back, so it never makes the answer `moon_avoidance`. Everything
+else holds for it as for any target: the Sun limit, its altitude floor,
+the transit preference and its progress. The planner checks nothing
+about the Moon for it, its separation from the Moon included, so a
+target that opts out can be recommended with the Moon beside it.
+
+`avoid_moon` is a boolean; anything else is refused, by `add_target`
+and `update_target` naming the field and by config load naming the
+key. It changes nothing without a `moon_avoidance` block, since then
+no goal has a rule to opt out of.
 
 #### Configuration
 
@@ -8858,8 +8911,9 @@ light-polluted rig loosens them.
   transparency and the camera's noise floor, or a sky-quality meter's
   reading. The rule assumes clear air, and haze widens the bright
   region around the Moon beyond it.
-- **A per-target adjustment**: a bright target bears more Moon than a
-  faint one, and a target has no Moon field to say so.
+- **A per-target adjustment short of opting out**: a bright target
+  bears more Moon than a faint one, but a target can only opt out of
+  the rules, not loosen or tighten them.
 - **A preference across targets** for the one whose strict goals the
   dark sky allows over one with only Ha left, as Target Scheduler's
   "smart exposure order" scores; bullet 3 compares whole plans.
