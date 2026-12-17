@@ -183,6 +183,20 @@ pub struct SchedulingWire {
     /// Maximum `|hour angle|` from the meridian, in hours.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meridian_window_hours: Option<f64>,
+    /// Retired keys: a target has no Moon limit of its own, since the
+    /// Moon is judged per filter (rp.md § Moon Avoidance). They are
+    /// *accepted by the parser* — never serialized, never in the schema —
+    /// so that [`crate::config::validate_config`] can refuse one that
+    /// holds a value with a message naming the migration, at load and on
+    /// a setup-page save alike, instead of serde's bare "unknown field".
+    /// `null`, which rp's setup page writes for an empty number field,
+    /// reads as unset.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub min_moon_separation_degrees: Option<f64>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub max_moon_illumination_fraction: Option<f64>,
 }
 
 impl From<SchedulingWire> for rp_targets::SchedulingConstraints {

@@ -8444,7 +8444,11 @@ store-backed target's `None` `scheduling` fields fall back to in
 Store](#target-store)). The Moon's rules are the planner's, per filter
 (§ [Moon Avoidance](#moon-avoidance)); `avoid_moon`, a target's
 opt-out from them, falls back to `default_scheduling` like the other
-fields.
+fields. A target has no Moon limit of its own, so `default_scheduling`
+refuses `min_moon_separation_degrees` and
+`max_moon_illumination_fraction` holding a value, failing the load with
+a message naming `planner.moon_avoidance`; set to `null`, as rp's setup
+page writes an empty number field, each reads as unset.
 
 `default_grading` is the value a target's `None` `grading` override
 fields fall back to (§ Progress derivation). Every field is optional
@@ -8842,7 +8846,11 @@ about the Moon for it, its separation from the Moon included, so a
 target that opts out can be recommended with the Moon beside it.
 
 `avoid_moon` is a boolean; anything else is refused, by `add_target`
-and `update_target` and by config load. It changes nothing without a `moon_avoidance` block, since then
+and `update_target` and by config load. rp's setup page names
+`target_store.default_scheduling.avoid_moon` as edited in the
+configuration file: unset reads as `true`, which a checkbox cannot show,
+and a box drawn unchecked would save `false` and opt every target out.
+It changes nothing without a `moon_avoidance` block, since then
 no goal has a rule to opt out of.
 
 #### Configuration

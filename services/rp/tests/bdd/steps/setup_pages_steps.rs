@@ -86,6 +86,13 @@ fn entry_presents_credential(world: &mut RpWorld, id: String, username: String, 
     write_config_file(&path, &config);
 }
 
+#[given(expr = "the config's target store sets its default minimum altitude to {float} degrees")]
+fn config_default_min_altitude(world: &mut RpWorld, degrees: f64) {
+    let (path, mut config) = config_file(world);
+    config["target_store"]["default_scheduling"]["min_altitude_degrees"] = json!(degrees);
+    write_config_file(&path, &config);
+}
+
 #[given("rp is started behind TLS and auth for its setup page")]
 async fn rp_started_behind_tls_and_auth(world: &mut RpWorld) {
     write_scenario_config(world, json!({}));

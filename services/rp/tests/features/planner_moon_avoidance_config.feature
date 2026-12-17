@@ -8,10 +8,12 @@ Feature: Planner Moon avoidance configuration
   a `moon_avoidance.filters` key that names no slot of a configured
   filter wheel, the names goals carry. A `default` rule needs no wheel.
 
-  The per-target Moon limits `min_moon_separation_degrees` and
-  `max_moon_illumination_fraction` are retired: the Moon is judged per
-  filter, and a target can only opt out (`scheduling.avoid_moon`). The
-  target store's `default_scheduling` refuses them as unknown keys.
+  A target has no Moon limit of its own: the Moon is judged per filter,
+  and a target can only opt out (`scheduling.avoid_moon`). A
+  `target_store.default_scheduling` that sets `min_moon_separation_degrees`
+  or `max_moon_illumination_fraction` to a value fails the load, with a
+  message naming `planner.moon_avoidance`; set to `null`, as rp's setup
+  page writes an empty number field, each reads as unset.
 
   # These configs name no filter wheel.
   Scenario Outline: rp refuses a Moon avoidance block it cannot honour
@@ -33,7 +35,7 @@ Feature: Planner Moon avoidance configuration
     When rp attempts to start
     Then rp should start successfully
 
-  Scenario Outline: rp refuses a retired Moon limit in the target store's default scheduling
+  Scenario Outline: rp refuses a per-target Moon limit in the target store's default scheduling
     Given an rp config whose target-store default scheduling sets "<key>" to the JSON <value>
     When rp attempts to start
     Then rp should fail to start
@@ -42,3 +44,13 @@ Feature: Planner Moon avoidance configuration
       | key                            | value |
       | min_moon_separation_degrees    | 30    |
       | max_moon_illumination_fraction | 1.0   |
+
+  Scenario Outline: rp starts with a per-target Moon limit set to null in the target store's default scheduling
+    Given an rp config whose target-store default scheduling sets "<key>" to the JSON null
+    When rp attempts to start
+    Then rp should start successfully
+
+    Examples:
+      | key                            |
+      | min_moon_separation_degrees    |
+      | max_moon_illumination_fraction |

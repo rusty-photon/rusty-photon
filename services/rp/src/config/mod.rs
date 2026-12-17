@@ -283,6 +283,7 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
         });
     }
     errors.extend(default_goal_errors(config));
+    errors.extend(retired_moon_limit_errors(config));
     errors.extend(moon_filter_errors(config));
     for (index, cam) in config.equipment.cameras.iter().enumerate() {
         errors.extend(cam.field_errors(index));
@@ -316,6 +317,35 @@ pub fn validate_config(config: &Config) -> Vec<FieldError> {
         |name| has_providers || crate::mcp::gate::class_of(name).is_some(),
     ));
     errors
+}
+
+/// `target_store.default_scheduling` keys for a per-target Moon limit,
+/// which rp does not have: the Moon is judged per filter, by
+/// `planner.moon_avoidance`, and a target only opts out of it (rp.md
+/// § Moon Avoidance). Each one that holds a value is refused naming the
+/// migration; `null` reads as unset.
+fn retired_moon_limit_errors(config: &Config) -> Vec<FieldError> {
+    let scheduling = &config.target_store.default_scheduling;
+    [
+        (
+            "min_moon_separation_degrees",
+            scheduling.min_moon_separation_degrees,
+        ),
+        (
+            "max_moon_illumination_fraction",
+            scheduling.max_moon_illumination_fraction,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, value)| value.is_some())
+    .map(|(key, _)| FieldError {
+        path: format!("target_store.default_scheduling.{key}"),
+        msg: "is not a Moon limit rp has: the Moon is judged per filter by \
+              planner.moon_avoidance, and a target opts out with \
+              scheduling.avoid_moon; delete the key"
+            .to_string(),
+    })
+    .collect()
 }
 
 /// `planner.moon_avoidance.filters` keys that name no slot of a configured
@@ -1142,6 +1172,59 @@ mod tests {
             .unwrap(),
         );
         config
+    }
+
+    fn config_with_default_scheduling(scheduling: Value) -> Config {
+        serde_json::from_value(serde_json::json!({
+            "session": {"data_directory": "/tmp/rp-test"},
+            "equipment": {},
+            "target_store": {"default_scheduling": scheduling}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_moon_limit_in_default_scheduling_is_refused_naming_the_migration() {
+        let config = config_with_default_scheduling(serde_json::json!({
+            "min_moon_separation_degrees": 30,
+            "max_moon_illumination_fraction": 1.0
+        }));
+        let errors = validate_config(&config);
+        let paths: Vec<&str> = errors.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "target_store.default_scheduling.min_moon_separation_degrees",
+                "target_store.default_scheduling.max_moon_illumination_fraction",
+            ]
+        );
+        assert!(
+            errors[0].msg.contains("planner.moon_avoidance"),
+            "{:?}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn a_null_moon_limit_in_default_scheduling_reads_as_unset() {
+        let config = config_with_default_scheduling(serde_json::json!({
+            "min_moon_separation_degrees": null,
+            "max_moon_illumination_fraction": null
+        }));
+        assert_eq!(validate_config(&config), Vec::new());
+    }
+
+    #[test]
+    fn a_moon_limit_in_default_scheduling_is_never_written_back() {
+        let config = config_with_default_scheduling(serde_json::json!({
+            "min_moon_separation_degrees": null
+        }));
+        let written = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            written["target_store"]["default_scheduling"],
+            serde_json::json!({}),
+            "{written}"
+        );
     }
 
     #[test]

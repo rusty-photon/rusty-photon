@@ -143,6 +143,20 @@ Feature: rp's setup page
     Then the page reports the configuration was saved and nothing changed
     And the configuration file has nothing at "/ca_cert"
 
+  # Unset reads as true, which a checkbox cannot show: a box drawn
+  # unchecked would save false and opt every target out of Moon avoidance.
+  Scenario: The target store's default Moon opt-out is edited in the file, and a save leaves it unset
+    Given a temp rp config whose roster holds:
+      | kind    | id       | alpaca_url         | device_number |
+      | cameras | main-cam | http://127.0.0.1:1 | 0             |
+    And the config's target store sets its default minimum altitude to 20 degrees
+    And rp is started with that config file
+    When I open the server setup page
+    Then the page names "target_store.default_scheduling.avoid_moon" as edited in the configuration file
+    When I submit the server setup page setting "target_store.default_scheduling.min_altitude_degrees" to "15"
+    Then the configuration file holds 15.0 at "/target_store/default_scheduling/min_altitude_degrees"
+    And the configuration file has nothing at "/target_store/default_scheduling/avoid_moon"
+
   Scenario: Clearing the username and the password removes the credential
     Given a temp rp config whose roster holds:
       | kind    | id       | alpaca_url         | device_number |
