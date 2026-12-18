@@ -118,7 +118,7 @@ pub struct TrainFlatsArgs {
     /// the wheel reports. Must be absent on a filterless train.
     #[serde(default)]
     pub filters: Option<Vec<String>>,
-    /// The brightness ladder's starting level. Default: the device
+    /// Every filter's starting level for the brightness ladder. Default: the device
     /// maximum.
     #[serde(default)]
     pub brightness: Option<u32>,
