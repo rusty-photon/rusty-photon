@@ -553,6 +553,14 @@ fn child_coverage_profile_var(package_name: &str) -> Option<(&'static str, std::
 /// binary leave 20 files with `%p-%m` and 8 with `%8m`. The
 /// `<pkg>-` prefix keeps each service's pool distinct from the others and from
 /// the test binary's own profraw.
+///
+/// An exiting process rewrites its pool file in place under a file lock, so
+/// a process killed partway through that rewrite leaves the file corrupt: no
+/// later process can merge into it, and Bazel's merge of the directory then
+/// fails the whole target's coverage. A forced kill therefore never follows
+/// a graceful signal at once: [`ServiceHandle::stop`] gives the child 5
+/// seconds to exit first, and [`ServiceHandle`]'s `Drop` sends no graceful
+/// signal at all.
 fn child_coverage_profile_path(
     coverage_dir: &std::ffi::OsStr,
     package_name: &str,
@@ -568,11 +576,11 @@ fn child_coverage_profile_path(
 /// capture, port parsing, graceful shutdown signaling, stdout draining, and
 /// labeled stderr forwarding.
 ///
-/// On [`Drop`], sends a best-effort graceful-shutdown signal (SIGTERM on Unix,
-/// `CTRL_BREAK_EVENT` on Windows) before the child handle is dropped. Callers
-/// should use [`stop`](ServiceHandle::stop) when they need an explicit
-/// graceful shutdown path, because dropping the handle may still force the
-/// process to terminate if it has not already exited.
+/// On [`Drop`], kills a still-running child outright (SIGKILL on Unix,
+/// `TerminateProcess` on Windows), with no graceful signal first: no
+/// shutdown path runs, and no coverage profile is written. Every teardown
+/// should therefore [`stop`](ServiceHandle::stop) the service, which waits
+/// for it to exit.
 ///
 /// Its async methods run inside cucumber steps, which all share one poll
 /// loop (see [`run_once_async`]), so nothing they do may block it: the
@@ -887,21 +895,32 @@ impl ServiceHandle {
 
 impl Drop for ServiceHandle {
     fn drop(&mut self) {
-        // Request graceful shutdown, but deliberately do NOT abort the stdout
-        // drain / stderr forwarder tasks. Aborting closes the read end of the
-        // child's pipe while the child is still alive, so the child's
-        // shutdown-path log writes hit a broken pipe and tracing-subscriber
-        // prints "[tracing-subscriber] Unable to write an event ... Broken
-        // pipe" to stderr, polluting test logs (see [`ServiceHandle::stop`]
-        // for the full chain). Dropping the `stdout_drain`/`stderr_forward`
-        // JoinHandles along with the rest of the struct *detaches* those tasks
-        // rather than cancelling them, so their read ends stay open until the
-        // child exits; `kill_on_drop` on the child handle guarantees that —
-        // and thus their EOF — arrives.
+        // Kill a running child outright, and send no graceful signal first.
+        // Drop cannot wait, so a graceful signal would be followed at once by
+        // the kill: the signal starts the child's exit, and the kill can land
+        // while that exit rewrites its coverage profile in the shared pool
+        // file (see [`child_coverage_profile_path`]). A child that has not
+        // begun to exit is writing no profile, so the kill alone cannot cut
+        // one short.
+        //
+        // Deliberately do NOT abort the stdout drain / stderr forwarder
+        // tasks. Aborting closes the read end of the child's pipe while the
+        // child is still alive, so a write it makes before the kill lands
+        // hits a broken pipe and tracing-subscriber prints
+        // "[tracing-subscriber] Unable to write an event ... Broken pipe" to
+        // stderr, polluting test logs (see [`ServiceHandle::stop`] for the
+        // full chain). Dropping the `stdout_drain`/`stderr_forward`
+        // JoinHandles along with the rest of the struct *detaches* those
+        // tasks rather than cancelling them, so their read ends stay open
+        // until the child exits, which the kill guarantees, and with it
+        // their EOF.
         if let Some(ref mut child) = self.child {
-            if let Some(pid) = child.id() {
-                send_sigterm(pid);
-            } else {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                debug!(
+                    "{} dropped while running: forcing it down with {FORCED_STOP}, which \
+                     forfeits its coverage; stop() it instead",
+                    self.name
+                );
                 let _ = child.start_kill();
             }
         }

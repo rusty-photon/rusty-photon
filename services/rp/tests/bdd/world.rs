@@ -400,8 +400,9 @@ pub struct RpWorld {
     // --- Closed-loop centering: sky-survey-camera follow mode ---
     /// Running `sky-survey-camera` process when the centering scenario
     /// uses it as `main-cam`. Held on the world so its child stays
-    /// alive for the scenario duration; dropped (which sends SIGTERM
-    /// in `ServiceHandle::drop`) at scenario teardown. **Must be
+    /// alive for the scenario duration; the `after` hook stops it at
+    /// scenario teardown, and `ServiceHandle::drop` kills it if it is
+    /// still running when the world drops. **Must be
     /// declared above `sky_survey_camera_cache`** — Rust drops struct
     /// fields top-down, so the camera process must die *before* its
     /// cache directory is removed (otherwise an in-flight write would

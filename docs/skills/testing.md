@@ -502,7 +502,12 @@ binary discovery, spawning, port parsing, and graceful shutdown logic.
   what has arrived so far, styling stripped, for a step that waits on
   something the service logged (poll for it: a line arrives through a pipe
   and a task). On
-  `Drop`, sends a best-effort SIGTERM. Its async starts spawn on the blocking
+  `Drop`, it kills a still-running service outright (SIGKILL), so no
+  shutdown path runs and no `.profraw` is written: a suite's teardown
+  awaits `stop()` instead (§5.2). Drop sends no graceful signal first,
+  because a kill that lands while the service is exiting can cut its
+  rewrite of the shared coverage pool file short, and one corrupt pool file
+  fails the whole target's coverage merge. Its async starts spawn on the blocking
   pool, so a step that starts a service never blocks the poll loop
   ([§5.7](#57-never-block-in-a-step--the-whole-suite-shares-one-poll-loop)).
 - `BoundPort` — the port a service announced last, from

@@ -10760,13 +10760,12 @@ captured from the child process, two conditions must be met:
    shutdown.
 
 2. **Explicit `stop()` before `Drop`.** The `ServiceHandle` (from the
-   shared `bdd-infra` crate) is created with `kill_on_drop(true)` as a
-   safety net against leaked processes. However, when `Drop` fires, it
-   sends `SIGTERM` immediately followed by `SIGKILL` from `kill_on_drop`
-   — too fast for the process to flush. The cucumber `after` hook in
-   `bdd.rs` calls `handle.stop()` explicitly, which sends `SIGTERM` and
-   waits for the process to actually exit (up to 5 seconds) before the
-   `ServiceHandle` is dropped.
+   shared `bdd-infra` crate) kills a still-running child with `SIGKILL`
+   when it is dropped, as a safety net against leaked processes, and
+   sends no `SIGTERM` first, so the process writes no profile. The
+   cucumber `after` hook in `bdd.rs` calls `handle.stop()` explicitly,
+   which sends `SIGTERM` and waits for the process to actually exit (up
+   to 5 seconds) before the `ServiceHandle` is dropped.
 
 Coverage is collected by `bazel coverage` (the sole coverage source). The BDD
 target instruments both the test binary and the spawned `rp` binary; `bdd-infra`
