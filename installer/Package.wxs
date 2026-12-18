@@ -228,6 +228,9 @@
       <Feature Id="GuideDarks" Title="guide-darks (guide-camera darks)" Description="Dark library tool provider aggregated by rp; builds the guider's master darks behind the guiding train's closed cover; needs a hand-written config (port 11174)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="GuideDarksComponents" />
       </Feature>
+      <Feature Id="PierCam" Title="pier-cam (pier camera time-lapse)" Description="Records the night from the camera at the pier, between rp's dusk and dawn, and makes an MP4 of each night, played on its own page; needs a hand-written config (port 11134)." Level="2" AllowAdvertise="no">
+        <ComponentGroupRef Id="PierCamComponents" />
+      </Feature>
       <Feature Id="PolarAlign" Title="polar-align (polar alignment)" Description="Plate-solving polar alignment orchestrator; needs a hand-written config (port 11172)." Level="2" AllowAdvertise="no">
         <ComponentGroupRef Id="PolarAlignComponents" />
       </Feature>

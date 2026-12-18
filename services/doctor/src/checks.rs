@@ -2000,8 +2000,9 @@ fn client_target_joins(ctx: &Context) -> Vec<Check> {
 /// The client-target registry: every URL/CA/auth pointer site the join
 /// family judges, in one table — ui-htmx's `rp` target, rp's
 /// plate-solver/guider clients plus the generic equipment roster and
-/// dialed plugin registrations, the guider's camera and mount, sentinel's
-/// watchdog `rp_url` and Alpaca monitors, and the MCP clients' URLs of rp
+/// dialed plugin registrations, the guider's camera and mount,
+/// guide-darks' guider, pier-cam's camera, sentinel's watchdog `rp_url`
+/// and Alpaca monitors, and the MCP clients' URLs of rp
 /// (docs/services/doctor.md §Client-target joins).
 fn client_targets(ctx: &Context) -> Vec<ClientTarget> {
     let mut targets = Vec::new();
@@ -2009,6 +2010,7 @@ fn client_targets(ctx: &Context) -> Vec<ClientTarget> {
     targets.extend(rp_targets(ctx));
     targets.extend(guider_targets(ctx));
     targets.extend(guide_darks_targets(ctx));
+    targets.extend(pier_cam_targets(ctx));
     targets.extend(sentinel_targets(ctx));
     targets.extend(mcp_client_targets(ctx));
     targets
@@ -2351,6 +2353,43 @@ fn guide_darks_targets(ctx: &Context) -> Vec<ClientTarget> {
     }]
 }
 
+/// pier-cam's client of its camera, `camera.alpaca_url` with its own
+/// `camera.auth` (docs/services/pier-cam.md § Configuration), trusting the
+/// service's single top-level `ca_cert`, which its client of rp trusts
+/// too. Both checks are fully fix-eligible, with the same "absent gets
+/// it, present is operator intent" contract as the guider's camera. Its
+/// `mcp_server_url` is an MCP client's URL of rp, joined with the others
+/// ([`mcp_client_targets`]).
+fn pier_cam_targets(ctx: &Context) -> Vec<ClientTarget> {
+    let Some(view) = ctx
+        .scan("pier-cam")
+        .and_then(|s| scan::view::<scan::PierCamView>(s)?.ok())
+    else {
+        return Vec::new();
+    };
+    let ca_cert_present = view.ca_cert.as_deref().is_some_and(|p| !p.is_empty());
+    let Some(camera) = view.camera else {
+        return Vec::new();
+    };
+    let Some(url) = camera.alpaca_url else {
+        return Vec::new();
+    };
+    vec![ClientTarget {
+        client: "pier-cam",
+        transport_field: "camera.alpaca_url".to_string(),
+        locator: TargetLocator::Url {
+            url,
+            pointer: "/camera/alpaca_url".to_string(),
+        },
+        ca_cert: ("/ca_cert".to_string(), ca_cert_present),
+        auth: Some(AuthTarget {
+            field: "camera.alpaca_url".to_string(),
+            pointer: "/camera/auth".to_string(),
+            current: camera.auth,
+        }),
+    }]
+}
+
 /// sentinel's other client targets: the operation watchdog's `rp_url`
 /// (scheme, host and CA trust only — its credential is the shared
 /// `service_auth` pair, already covered by `auth.mismatch`) and each
@@ -2411,8 +2450,8 @@ fn sentinel_targets(ctx: &Context) -> Vec<ClientTarget> {
 
 /// The MCP clients' URLs of rp — planetarium-bridge's `rp.mcp_server_url`,
 /// the `mcp_server_url` of session-runner, calibrator-flats, focus-model,
-/// guide-darks and polar-align, and session-runner's `events_url` when
-/// set — read at
+/// guide-darks, pier-cam and polar-align, and session-runner's
+/// `events_url` when set — read at
 /// the pointers [`crate::provision::rp_url_fields`] derives from
 /// `CLIENT_WIRING`, so the `ca_cert` this join fixes is the one the
 /// provisioning pass writes. Each carries no per-target credential: the
@@ -4801,6 +4840,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_pier_cam_camera_auth_absent_is_flagged_and_fixed_at_its_block() {
+        let dir = tempfile::tempdir().unwrap();
+        stage_pki(dir.path(), "s3cret-pw");
+        let hash = rp_auth::credentials::hash_password("s3cret-pw").unwrap();
+        write_json(
+            dir.path(),
+            "zwo-camera.json",
+            serde_json::json!({ "server": { "port": 11122,
+                "auth": { "username": "observatory", "password_hash": hash } } }),
+        );
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+                "camera": { "alpaca_url": "http://localhost:11122" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let auth = checks
+            .iter()
+            .find(|c| c.name == "joins.client-auth" && c.service.as_deref() == Some("pier-cam"))
+            .expect("a missing credential must be reported");
+        assert_eq!(auth.status, Status::Warn);
+        assert!(auth.detail.contains("camera.alpaca_url"), "{}", auth.detail);
+        match &auth.fixes[..] {
+            [crate::report::FixOp::SetObject {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "pier-cam");
+                assert_eq!(pointer, "/camera/auth");
+                assert_eq!(value["password"], "s3cret-pw");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_pier_cam_camera_url_follows_the_camera_service_s_tls() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "zwo-camera.json",
+            serde_json::json!({ "server": { "port": 11122,
+                "tls": { "cert": "/pki/zwo-camera.pem", "key": "/pki/zwo-camera-key.pem" } } }),
+        );
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+                "ca_cert": "/pki/ca.pem",
+                "camera": { "alpaca_url": "http://localhost:11122" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        let checks = client_target_joins(&ctx);
+        let transport = checks
+            .iter()
+            .find(|c| {
+                c.name == "joins.client-transport"
+                    && c.service.as_deref() == Some("pier-cam")
+                    && c.detail.contains("camera.alpaca_url")
+            })
+            .expect("an http URL of a TLS camera service must be reported");
+        match &transport.fixes[..] {
+            [crate::report::FixOp::SetString {
+                service,
+                pointer,
+                value,
+            }] => {
+                assert_eq!(service, "pier-cam");
+                assert_eq!(pointer, "/camera/alpaca_url");
+                assert_eq!(value, "https://localhost:11122");
+            }
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// The camera's credential is one `doctor auth rotate` rewrites: its
+    /// address names a local service, whose `server.auth` the rotation
+    /// re-hashes.
+    #[test]
+    fn test_pier_cam_camera_auth_is_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(
+            dir.path(),
+            "zwo-camera.json",
+            serde_json::json!({ "server": { "port": 11122 } }),
+        );
+        write_json(
+            dir.path(),
+            "pier-cam.json",
+            serde_json::json!({ "mcp_server_url": "http://localhost:11115/mcp",
+                "camera": { "alpaca_url": "http://localhost:11122" } }),
+        );
+        let ctx = config_only_ctx(dir.path());
+        assert!(
+            rotation_credential_pointers(&ctx)
+                .contains(&("pier-cam".to_string(), "/camera/auth".to_string())),
+            "{:?}",
+            rotation_credential_pointers(&ctx)
+        );
+    }
+
     /// ap-mount joins as every catalog driver does, by its port: rp's
     /// mount entry and the guider's mount URL each get the scheme fix once
     /// it serves TLS. The cert is named as the ACME wildcard pair so only
@@ -5965,6 +6109,12 @@ mod tests {
             ),
             (
                 "guide-darks",
+                serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
+                                    "ca_cert": "/pki/ca.pem" }),
+                "/mcp_server_url",
+            ),
+            (
+                "pier-cam",
                 serde_json::json!({ "mcp_server_url": "http://127.0.0.1:11115/mcp",
                                     "ca_cert": "/pki/ca.pem" }),
                 "/mcp_server_url",

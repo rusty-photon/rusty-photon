@@ -876,3 +876,23 @@ impl CliOverrides {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod doctor_toml_parity {
+    use rusty_photon_server_config::doctor_toml::{parse, ServerClass};
+
+    use super::{default_server, DEFAULT_PORT};
+
+    /// `pkg/doctor.toml` is this service's catalog entry for
+    /// `rusty-photon-doctor` and must match the config defaults
+    /// (docs/services/doctor.md §The derived catalog).
+    #[test]
+    fn pkg_doctor_toml_matches_config_defaults() {
+        let meta = parse(include_str!("../pkg/doctor.toml")).unwrap();
+        assert_eq!(meta.port, DEFAULT_PORT);
+        assert_eq!(meta.port, default_server().port);
+        assert_eq!(meta.class, ServerClass::Core);
+        assert!(meta.config_gated, "pier-cam has no sensible default config");
+    }
+}

@@ -29,7 +29,7 @@ the GitHub Releases page. The installer presents a feature tree:
   driver.
 - **Automation** (optional): `rp`, `guider`, `session-runner`,
   `plate-solver`, `calibrator-flats`, `polar-align`, `focus-model`,
-  `guide-darks`.
+  `guide-darks`, `pier-cam`.
 
 Every selected service installs
 `%ProgramFiles%\rusty-photon\rusty-photon-<svc>.exe` and registers a
@@ -60,6 +60,7 @@ exception on its port:
 | guider | 11129 | `Guider` | guider: Alpaca client of a camera and a mount; `/health` answers 503 while they are not named |
 | gemini-powerbox-adv3-driver | 11132 | `GeminiPowerboxAdv3Driver` | serial (COM port; Windows needs the vendor's CH341SER driver for the CH340 bridge) |
 | ap-mount | 11133 | `ApMount` | config-gated; the controller over TCP or a COM port |
+| pier-cam | 11134 | `PierCam` | config-gated; keeps its nights' frames and videos in `%ProgramData%\rusty-photon\pier-cam\` |
 | plate-solver | 11131 | `PlateSolver` | config-gated; needs ASTAP (below) |
 | calibrator-flats | 11170 | `CalibratorFlats` | config-gated |
 | session-runner | 11171 | `SessionRunner` | config-gated |
@@ -102,7 +103,7 @@ list). Azure Trusted Signing is the noted post-1.0 path.
 
 **Config-gated services** (`sky-survey-camera`, `plate-solver`,
 `calibrator-flats`, `session-runner`, `polar-align`, `focus-model`,
-`guide-darks`, `ap-mount`) have no sensible default config. Each checks for its own when it starts, as
+`guide-darks`, `ap-mount`, `pier-cam`) have no sensible default config. Each checks for its own when it starts, as
 the Linux units' `ConditionPathExists=` does: without
 `%ProgramData%\rusty-photon\<svc>.json` it stops at once with exit code 0,
 which the failure actions leave alone, and its log says the config does
