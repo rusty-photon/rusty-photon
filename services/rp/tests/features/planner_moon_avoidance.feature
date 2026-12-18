@@ -25,7 +25,8 @@ Feature: Planner Moon avoidance
   ranked by the separation their next exposure's rule requires, ahead of
   their progress and the filter in the wheel, a transiting target before
   one that is not when they require the same, and the caller's current
-  target holds against them only while none requires more than it does.
+  target holds while it is one of them and none requires more than it
+  does.
   With the Moon up they are ranked as without Moon avoidance.
 
   Every scenario uses the rules below and asks at a pinned time at the
@@ -194,6 +195,25 @@ Feature: Planner Moon avoidance
     Then the tool call should succeed
     And the recommended target should be "narrowband-field"
     And the result filter should be "Ha"
+
+  # "High Field" has one of its two Luminance frames and "Band Field" none,
+  # so a caller that named no current target would be sent to Band Field.
+  Scenario: With the Moon down a current target near the zenith holds against a transiting target that requires the same
+    Given rp is configured with frame naming
+    And rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Band Field" at ra_hours 9.88 dec_degrees 0.0 with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 2m                | 2             |
+    And the MCP client has added the always-visible target "High Field" at ra_hours 7.88 dec_degrees 50.0 with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 2m                | 2             |
+    And the data directory contains these frames:
+      | path                                                                                 | sidecar |
+      | high-field/2026-03-20/Light/high-field_Luminance_1x1_0001_2m_fpos_0_-10C_aaaaaaa1.fits | absent  |
+    When the MCP client calls "get_next_target" with current target "high-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "high-field"
 
   Scenario: A target that opts out of Moon avoidance takes its first goal beside the full Moon
     Given rp is running with a mount on the simulator

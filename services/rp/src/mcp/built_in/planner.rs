@@ -105,9 +105,10 @@ pub struct GetNextTargetParams {
     /// Slug of the target the caller is imaging (rp.md § Decision
     /// Logic): it holds while it stays in the transit tie band, so two
     /// equally transiting targets do not trade places after every
-    /// frame; with the Moon below the horizon, only while no target in
-    /// the band or near the zenith has a next exposure whose Moon rule
-    /// requires more separation. Omitted, or a slug that names no viable active target,
+    /// frame. With the Moon below the horizon it holds in the band or
+    /// near the zenith, while no target there has a next exposure whose
+    /// Moon rule requires more separation. Omitted, or a slug that names
+    /// no viable active target,
     /// holds nothing — never an error, so a target paused while it is
     /// being imaged is simply left.
     #[serde(default)]
@@ -724,8 +725,9 @@ impl McpHandler {
                        its |HA| stays within 0.5 h of the best candidate's, \
                        whatever its progress, so equally transiting targets \
                        do not alternate frame by frame (with the Moon below \
-                       the horizon, only while no competing target's goal \
-                       requires more separation); omitted, or naming \
+                       the horizon, while it competes, within 0.5 h or near \
+                       the zenith, and no competing target's goal requires \
+                       more separation); omitted, or naming \
                        no viable active target, it holds nothing. Requires \
                        `site`.")]
     pub(crate) async fn get_next_target(

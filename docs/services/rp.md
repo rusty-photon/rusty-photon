@@ -1721,7 +1721,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band (with the Moon below the horizon, while no target in the band or near the zenith needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky, § [Moon Avoidance](#moon-avoidance)), so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -8482,7 +8482,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while no target in the band or near the zenith needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band (with the Moon below the horizon, while it stays in the band or near the zenith and no target there needs a darker sky) and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -8554,10 +8554,10 @@ ranking.
    whose next exposure needs the darkest sky — whose rule requires the
    most separation from the Moon (§ [Moon Avoidance](#moon-avoidance))
    — wins, and between two that need the same, a target in the band
-   wins over one outside it. The current target then holds only while
-   no competing target needs a darker sky than it does, so a moonless
-   hour goes to work a risen Moon would hold back rather than to work
-   it would allow.
+   wins over one outside it. The current target then holds while it
+   competes, in the band or near the zenith, and no competing target
+   needs a darker sky than it does, so a moonless hour goes to work a
+   risen Moon would hold back rather than to work it would allow.
 3. Prefer targets with the least progress toward their integration
    goal (from the derived, on-disk progress — § Progress derivation).
 4. Minimize filter changes: among the remaining ties, prefer the
@@ -8676,10 +8676,11 @@ unless every goal is met.
 > hour of hour angle is negligible. The current target holds while it
 > is one of them: when the caller's `current_target` names a survivor
 > of bullet 1 inside the band, it is the recommendation, whatever its
-> progress and the filter in the wheel — except that with the Moon
-> below the horizon it holds only while no target in the band has a
-> next exposure whose rule requires more separation than its own
-> (§ [Moon Avoidance](#moon-avoidance)). By the band's own reasoning,
+> progress and the filter in the wheel. With the Moon below the
+> horizon it holds while it competes — in the band, or within the
+> zenith reach of bullet 2 — and no competing target, in the band or
+> near the zenith, has a next exposure whose rule requires more
+> separation than its own (§ [Moon Avoidance](#moon-avoidance)). By the band's own reasoning,
 > staying on it costs nothing, while leaving it costs a full
 > acquisition (slew, centring, focus, guiding). `get_next_target`
 > keeps no state between calls, and an orchestrator asks it after
@@ -8688,16 +8689,17 @@ unless every goal is met.
 > each frame. A target outside the band still loses on |HA|, so a
 > current target that sinks far past the meridian is left.
 > The tie is broken when the current target does not hold: it left
-> the band, sank below its floor (or would before its next frame
-> ends) or met its goal, a target in the band needs a darker sky
-> while the Moon is down, the caller named none (a run's first
-> pass), or the slug names no active target. A slug that names none is no error and holds
+> the band (with the Moon down, the band and the zenith reach), sank
+> below its floor (or would before its next frame ends) or met its
+> goal, a competing target needs a darker sky while the Moon is down,
+> the caller named none (a run's first pass), or the slug names no
+> active target. A slug that names none is no error and holds
 > nothing, so a target paused or deleted while it is being imaged is
 > simply left. With the Moon below the horizon the targets standing
 > near the zenith compete with the tied targets, and the one whose next
 > exposure's rule requires the most separation wins, a tied target
-> before one outside the band (bullet 2). Then, among the tied
-> targets, the smallest good-to-desired
+> before one outside the band (bullet 2). Then, among the competing
+> targets left, the smallest good-to-desired
 > fraction (bullet 3; a target without goals counts as 0),
 > then the target whose next exposure matches the filter in the wheel
 > (bullet 4), then target-store list order. For bullet 4
@@ -8854,8 +8856,10 @@ know how long its frame lasts.
   requires the most wins, and between two that require the same, a
   target in the band wins over one outside it, so a target outside the
   band wins only when it requires more than every target in the band.
-  The current target holds only while no competing target requires
-  more than it does. A goal without a rule, and every goal of a target
+  The current target holds while it competes and no competing target
+  requires more than it does, so a target that won the hour from near
+  the zenith keeps it against another that requires the same, in the
+  band or not, as a target in the band does. A goal without a rule, and every goal of a target
   that opts out, requires 0°, and a plan-less target what the rule for
   its caller's `fallback_exposure` requires (above). So in a moonless
   hour a target with broadband work left wins over one with only

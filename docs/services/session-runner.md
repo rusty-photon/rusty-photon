@@ -2492,7 +2492,8 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   the first acquisition, after a target-less wait parked the mount and
   after a resume, each of which acquires again.
   `rp` keeps that target while it stays in the transit tie band
-  (rp.md § Decision Logic), and breaks the tie only when it has to
+  (rp.md § Decision Logic; with the Moon below the horizon, the band
+  or the sky near the zenith), and breaks the tie only when it has to
   choose a new one: the current target left the band, sank below its
   floor or met its goal, or, with the Moon below the horizon, a target
   in the band or near the zenith has work that needs a darker sky. Two
