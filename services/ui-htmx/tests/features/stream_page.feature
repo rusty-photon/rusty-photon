@@ -33,6 +33,23 @@ Feature: Activity stream
     When I open the stream page reached as "rig.local"
     Then the navigation links rp's setup page at "rig.local" on rp's port
 
+  # pier-cam serves its own page, and the BFF never requests it: the browser
+  # follows the link and answers pier-cam's own login there. Its address is a
+  # loopback one here, so the link carries the host the browser reached the
+  # BFF by, with pier-cam's port; its path ends in a slash, since the page's
+  # own links are relative to it.
+  Scenario: The navigation links pier-cam's page when the configuration names it
+    Given a running rp orchestrator with an empty roster
+    And a BFF pointed at rp naming pier-cam's page at "http://127.0.0.1:11134"
+    When I open the stream page reached as "rig.local"
+    Then the navigation links pier-cam's page at "http://rig.local:11134/"
+
+  Scenario: The navigation has no link to pier-cam's page when the configuration names none
+    Given a running rp orchestrator with an empty roster
+    And a BFF pointed at rp
+    When I open the stream page
+    Then the navigation has no link to pier-cam's page
+
   # rp keeps no session, so the events a harness can provoke on an empty
   # roster are safety transitions: a stub safety monitor flipped unsafe and
   # back emits one safety_changed each.

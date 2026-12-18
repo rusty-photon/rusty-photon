@@ -618,7 +618,7 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Html {
     layout_with_nav(
         TITLE,
         NavTab::Activity,
-        &rp.setup_link(&headers),
+        &state.nav_links(&headers),
         &shell(equipment.as_ref()),
     )
 }

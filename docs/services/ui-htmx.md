@@ -34,6 +34,12 @@ nav's **Setup** link leads to rp's — the equipment roster and rp's settings,
 from which each driver's own pages are linked — and the BFF's own
 configuration is edited on its own `/setup` ([Setup page](#setup-page)).
 
+Nor is `pier-cam`'s night time-lapse: `pier-cam` serves its own page
+([pier-cam.md § The page](pier-cam.md#the-page)), and the nav carries a
+**Pier cam** link to it when the configuration names its address
+([`pier_cam`](#configuration)). The browser follows the link; the BFF never
+requests that page.
+
 The [`rp` target](#configuration) is **required** — every surface is
 rp-backed, so an rp-less BFF has no purpose and a config without the block
 fails loudly at load.
@@ -132,12 +138,22 @@ stub of rp's stream.
 
 Every page but the setup page shares the [`layout`] shell, whose top nav
 carries the two surface tabs — **Activity** (`/stream`), **Targets**
-(`/targets`) — with the active tab highlighted; **Setup**, the link to rp's
-setup page; **UI settings**, the BFF's own `/setup`; and the mock's pure-CSS
-**night-vision toggle** (a page-level red filter preserving dark adaptation; no
-JavaScript).
+(`/targets`) — with the active tab highlighted; **Pier cam**, the link to
+`pier-cam`'s page, when the configuration names it; **Setup**, the link to
+rp's setup page; **UI settings**, the BFF's own `/setup`; and the mock's
+pure-CSS **night-vision toggle** (a page-level red filter preserving dark
+adaptation; no JavaScript).
 
 [`layout`]: ../../services/ui-htmx/src/pages/mod.rs
+
+**Pier cam.** The link is `pier_cam.url` with its path ending in `/`, since
+the page's own links are relative to it, and it follows the host rule of the
+link to rp's setup page ([Setup page](#setup-page)): a loopback host
+(`http://127.0.0.1:11134`) is replaced by the host the browser reached the BFF
+by. It is a plain link: the browser opens `pier-cam`'s page, and answers
+`pier-cam`'s own login there. The BFF never requests the page, so whether
+`pier-cam` runs makes no difference to the BFF. A configuration that names no
+address draws no link.
 
 ## Setup page
 
@@ -153,22 +169,28 @@ doctor-issued certificate the substituted
 hostname is a SAN; an IP address is one only when doctor was given
 `--extra-san`.
 
-**The BFF's own page.** The BFF's configuration — the listening server and
-where rp is — is edited on its own `/setup`, the shared
+**The BFF's own page.** The BFF's configuration — the listening server, where
+rp is, and where `pier-cam`'s page is — is edited on its own `/setup`, the shared
 [`rusty-photon-setup`](../crates/rusty-photon-setup.md) crate's server page
 over the BFF's `Config` (`setup.rs`), so the rule "a service's configuration is
 edited on that service's `/setup`" holds for the BFF too. It is a plain form
 with the crate's Security section, origin check and password rules:
 
-- **Fields.** `server.port`, `server.bind_address`, and `rp.base_url` render
-  as inputs; `server.tls` and `rp.auth` are optional blocks the page names as
-  edited in the configuration file, the latter's password never reaching the
-  page; `server.auth` is edited in the Security section. A `--port` flag pins
-  `server.port`: the page shows it pinned and never saves it.
+- **Fields.** `server.port`, `server.bind_address`, `rp.base_url` and
+  `pier_cam.url` render as inputs; `server.tls` and `rp.auth` are optional
+  blocks the page names as edited in the configuration file, the latter's
+  password never reaching the page; `server.auth` is edited in the Security
+  section. A `--port` flag pins `server.port`: the page shows it pinned and
+  never saves it. `pier_cam.url` shows empty while the file names no
+  address; a save that names one starts the `pier_cam` block, and one that
+  empties it removes the block.
 - **Validation.** On top of the config's own parse, `rp.base_url` must be an
   `http` or `https` URL carrying no credentials (`user:pass@…` — they would
   reach error messages and logs; the credential belongs in `rp.auth`), the rule
-  the BFF's start holds it to.
+  the BFF's start holds it to. `pier_cam.url` is held to the same two rules as
+  the configuration is read ([Configuration](#configuration)), before the
+  form knows which field a refusal is for, so the page names the refusal
+  above the form, in a message that names `pier_cam.url`.
 - **rp's credential is bound to rp's address and CA.** The BFF presents
   the credential to whatever server the file names, at the address it names
   and verified by the CA it names, and a page anyone who reaches the BFF can
@@ -492,8 +514,9 @@ terminates the browser's `EventSource` and holds its own connection to rp's
 ## Configuration
 
 The BFF has its own small config (it is not an ASCOM device), edited on its
-[setup page](#setup-page) or in the file: the listening server and where rp is
-(`http://127.0.0.1:11115` — the single-box default). The `rp` target is
+[setup page](#setup-page) or in the file: the listening server, where rp is
+(`http://127.0.0.1:11115` — the single-box default), and, optionally, where
+`pier-cam`'s page is. The `rp` target is
 **required**: an rp-less BFF has no purpose, so a config without the block (or
 with `"rp": null`) fails loudly at load. The default config, rp on this
 machine, is correct for every install, so the service creates it on first
@@ -527,9 +550,22 @@ instead of being silently ignored.
     "base_url": "http://127.0.0.1:11115",    // rp's base URL
     "auth": null,                            // optional Basic credentials for rp
     "ca_cert_path": null                     // optional PEM CA for a TLS-enabled rp
+  },
+  // OPTIONAL: absent, the nav carries no Pier cam link.
+  "pier_cam": {
+    "url": "http://127.0.0.1:11134"          // pier-cam's page, which the nav links
   }
 }
 ```
+
+The `pier_cam` block names `pier-cam`'s page, which the nav links as **Pier
+cam** ([Routes](#routes)); the BFF never requests it. A file without the
+block, or with a block without `url`, draws no link, and the BFF writes no
+block while `url` is unset. `url` is checked as the file is read: it must be
+an `http` or `https` URL, and carry no credentials, since the link is drawn
+on every page and the browser answers `pier-cam`'s login itself. A refusal
+names `pier_cam.url` and does not echo the address. The file keeps the
+address as written, trimmed; the link ends its path in `/`.
 
 The `server` block is the shared `ServerConfig` from
 `crates/rusty-photon-server-config`: `port`, `bind_address`
@@ -574,6 +610,9 @@ combined with the subcommand (the mixed form would silently ignore them).
   `0.0.0.0:11120`, so on a shared network either enable `tls` + `auth` or set
   `bind_address` to `127.0.0.1` and reach it via an SSH tunnel. Enabling `auth`
   without `tls` logs a warning: credentials would travel in cleartext.
+- **The link to `pier-cam`'s page carries no credential.** The browser answers
+  `pier-cam`'s own Basic auth on `pier-cam`'s page, and a `pier_cam.url` that
+  carries `user:pass@…` fails at load, since every page draws the link.
 - **The setup page refuses a cross-site save.** Its `POST` is accepted only
   from the page itself (the shared crate's origin check), so a page on another
   site cannot write the BFF's config through a browser holding its credential.
@@ -593,6 +632,8 @@ combined with the subcommand (the mixed form would silently ignore them).
   [Targets inbox](#targets-inbox-targets)).
 - **The navigation's link to rp's setup page** with the loopback host rule,
   and **the BFF's own setup page** (see [Setup page](#setup-page)).
+- **The navigation's link to `pier-cam`'s page** when the configuration names
+  it, by the same host rule (see [Routes](#routes)).
 - **BFF-side TLS + HTTP Basic auth** via the shared `server` block
   (`rusty-photon-tls`/`rp-auth`, wrapping the whole router — see
   [Configuration](#configuration) and [Security](#security)).
@@ -807,7 +848,11 @@ Basic credentials answer 200 while wrong or missing ones answer 401 with the
 file, its `rp` block pointing at an address nothing answers on (the page reads no
 rp), and drive the page through the shared `bdd_infra::setup_pages_steps!`: the
 page shows rp's address; a changed address is saved and waits for the restart;
-an address carrying credentials is refused with the file untouched; the `rp.auth`
+an address carrying credentials is refused with the file untouched; the address
+of `pier-cam`'s page shows empty, is saved into a new `pier_cam` block that
+waits for the restart, and one that is not an `http`/`https` URL or carries
+credentials is refused above the form, naming `pier_cam.url`, with no block
+written; the `rp.auth`
 block is named as edited in the file with its password off the page; moving rp
 elsewhere or trusting another CA for it asks first, then removes `rp.auth` and the
 saved page names it and the field that changed; behind the BFF's own login, rp's
@@ -819,7 +864,10 @@ and a save posted from another site is refused.
 
 **Activity stream scenarios** (`stream_page.feature`) cover the page's SSE and
 fold-panel wiring, the front page answering with the stream, the navigation's
-link to rp's setup page carrying the host the browser used, and the proxy:
+link to rp's setup page carrying the host the browser used, its link to
+`pier-cam`'s page — at the host the browser used, its path ending in `/`, for
+a configuration that names a loopback address, and absent for one that names
+none, with nothing answering at that address — and the proxy:
 
 - `stream_page.feature`: drives `/stream/events` directly over HTTP (SSE is
   server bytes — no browser needed for P1): a safety monitor flipping
@@ -881,18 +929,27 @@ avoids.
 
 - `config.rs`: defaults, the required `rp` target (missing/null rejected),
   the retired `drivers` key's rejection, the retired `sentinel` block ignored
-  and never written back or shown on the page, and JSON load.
+  and never written back or shown on the page, and JSON load; the optional
+  `pier_cam` block — absent by default and never written while unset, the
+  page's path ending in `/`, the address trimmed and written back as written,
+  a non-`http`/`https` address or one carrying credentials refused naming
+  `pier_cam.url` without echoing it, an unknown key refused, and the setup
+  page drawing `pier_cam.url` as a text input it can clear.
 - `setup.rs`: the `UiHtmxDriver` rules — rp's address must be an `http`/`https`
   URL without credentials, it is trimmed, and `--port` pins `server.port`.
 - `lib.rs`: `AppState::from_config` (rejects URL-embedded credentials, trims
-  rp's address); the link to rp's setup page following the browser's host for a
-  loopback rp and written as is otherwise; `/` answering `303` to `/stream`;
-  `/setup` served once the pages are attached.
+  rp's address, links the `pier-cam` page the configuration names and none
+  when it names none); the links to rp's setup page and to `pier-cam`'s page
+  following the browser's host for a loopback address and written as is
+  otherwise; a rendered page's navigation with and without the **Pier cam**
+  link; `/` answering `303` to `/stream`; `/setup` served once the pages are
+  attached.
 - `io.rs`: `ReqwestHttpClient` connection-refused error path (mirrors sentinel).
 - `rp_client.rs`: `GET /api/equipment` parsing (every kind, the singular
   mount) and the non-2xx → transport error mapping — mocked `HttpClient`.
 - `pages/mod.rs`: the shell's navigation (both tabs, rp's setup link, the UI
-  settings link; none on the bare shell).
+  settings link, the **Pier cam** link only when the links carry it; none on
+  the bare shell).
 - `pages/stream.rs`: table-driven `EventEnvelope → Html` renderers — one case
   per event family from the rp catalog (started/terminal/failed payload
   fields, severity classes, elapsed formatting, unknown-event fallback,
@@ -922,17 +979,17 @@ avoids.
 
 | Module | Description |
 |--------|-------------|
-| `config.rs` | `Config`, the shared `ServerConfig` (re-exported from `rusty-photon-server-config`), the required `RpTarget`, `CliOverrides`, defaults + JSON load. |
+| `config.rs` | `Config`, the shared `ServerConfig` (re-exported from `rusty-photon-server-config`), the required `RpTarget`, the optional `PierCamLink` and its `PierCamUrl` (checked as the file is read), `CliOverrides`, defaults + JSON load. |
 | `setup.rs` | The BFF's own setup page: `UiHtmxDriver` (the `ConfigurableDriver` the shared crate's page runs on — validation, secrets, the `--port` pin, the `Restart` disposition) and the `/setup` routes. |
 | `io.rs` | `HttpClient` trait (`#[cfg_attr(test, mockall::automock)]`) + `ReqwestHttpClient` (rusty-photon-tls CA trust + optional Basic auth). |
 | `rp_client.rs` | rp's REST surface the BFF reads: the `RpApi` trait (`equipment_status`) + its reqwest impl — the seam the stream page's LED panel renders from. |
 | `targets_client.rs` | `TargetsClient` trait (mockable seam) + `McpTargetsClient`: per-request `rp-mcp-client` sessions driving rp's target tools (`list_targets` / `get_target` / `update_target` / `set_goals` / `delete_target` / `get_target_context`), with the `McpCallError` → `TargetsError` mapping the pages render from. |
-| `pages/mod.rs` | The shared `layout` shell: the nav tabs, rp's setup link, the UI settings link and the night-vision toggle. |
+| `pages/mod.rs` | The shared `layout` shell: the nav tabs, the **Pier cam** link, rp's setup link (both from `NavLinks`), the UI settings link and the night-vision toggle. |
 | `pages/targets.rs` | The targets inbox: pending/active listing (provenance, stale-goal flags, goal summaries), the review form (goals editor + goal-row fragment, PA field with inherit hint), the form parsing (PA tri-state, goal-row zip), its handlers, and the `get_target_context` join. |
 | `pages/stream.rs` | The activity stream page shell + per-event feed-card and strip-slot fragment renderers (pure `EventEnvelope → Html` functions). |
 | `sse_proxy.rs` | `/stream/events`: rp SSE client (incremental frame parser), envelope→fragment translation, cursor passthrough, shutdown token. |
 | `assets.rs` | `include_str!` of `assets/app.css` + `assets/htmx.min.js` + `assets/htmx-ext-sse.js`; asset routes. |
-| `lib.rs` | `build_router`, `AppState` (the rp state, the setup pages, the SSE shutdown token), `RpState::setup_link`, the `/` redirect, public exports. |
+| `lib.rs` | `build_router`, `AppState` (the rp state, `pier-cam`'s page, the setup pages, the SSE shutdown token), `AppState::nav_links`, `RpState::setup_link`, the `/` redirect, public exports. |
 | `main.rs` | CLI (clap) + tracing init; lifecycle owned by `ServiceRunner` (axum — or `rusty_photon_tls::server::serve_tls` when `server.tls` is set — with the optional `rp_auth` layer, graceful shutdown, SSE shutdown token). |
 
 ## References

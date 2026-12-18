@@ -36,11 +36,12 @@ fn is_htmx(headers: &HeaderMap) -> bool {
 }
 
 /// Wrap a `#targets-page` fragment in the full page unless htmx asked.
-fn respond(rp: &RpState, fragment: Html, headers: &HeaderMap) -> Response {
+fn respond(state: &AppState, fragment: Html, headers: &HeaderMap) -> Response {
     if is_htmx(headers) {
         fragment.into_response()
     } else {
-        layout_with_nav(TITLE, NavTab::Targets, &rp.setup_link(headers), &fragment).into_response()
+        layout_with_nav(TITLE, NavTab::Targets, &state.nav_links(headers), &fragment)
+            .into_response()
     }
 }
 
@@ -824,7 +825,7 @@ fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> 
 /// `GET /targets` — the inbox.
 pub(crate) async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let rp = state.rp();
-    respond(rp, inbox_state(rp).await, &headers)
+    respond(&state, inbox_state(rp).await, &headers)
 }
 
 /// `GET /targets/{slug}` — the review form.
@@ -834,7 +835,7 @@ pub(crate) async fn review(
     headers: HeaderMap,
 ) -> Response {
     let rp = state.rp();
-    respond(rp, review_state(rp, &slug, None, None).await, &headers)
+    respond(&state, review_state(rp, &slug, None, None).await, &headers)
 }
 
 /// Fetch one row + the config join and render the form. `override_form`
@@ -891,7 +892,7 @@ pub(crate) async fn save(
         Err(rejected) => {
             errors.goals = rejected.rows;
             return respond(
-                rp,
+                &state,
                 review_state(
                     rp,
                     &slug,
@@ -906,7 +907,7 @@ pub(crate) async fn save(
 
     if errors.any() {
         return respond(
-            rp,
+            &state,
             review_state(rp, &slug, Some((echo, errors)), None).await,
             &headers,
         );
@@ -938,7 +939,7 @@ pub(crate) async fn save(
             }
             other => targets_error_card(&other),
         };
-        return respond(rp, markup, &headers);
+        return respond(&state, markup, &headers);
     }
 
     if let Err(err) = rp.targets.set_goals(&slug, goals).await {
@@ -954,11 +955,11 @@ pub(crate) async fn save(
             }
             other => targets_error_card(&other),
         };
-        return respond(rp, markup, &headers);
+        return respond(&state, markup, &headers);
     }
 
     respond(
-        rp,
+        &state,
         review_state(rp, &slug, None, Some(ReviewBanner::Saved)).await,
         &headers,
     )
@@ -1031,7 +1032,7 @@ pub(crate) async fn set_active(
         Ok(()) => inbox_state(rp).await,
         Err(err) => targets_error_card(&err),
     };
-    with_push_url(respond(rp, markup, &headers))
+    with_push_url(respond(&state, markup, &headers))
 }
 
 /// `POST /targets/{slug}/delete` — discard. Answers with the refreshed
@@ -1046,7 +1047,7 @@ pub(crate) async fn delete(
         Ok(()) => inbox_state(rp).await,
         Err(err) => targets_error_card(&err),
     };
-    with_push_url(respond(rp, markup, &headers))
+    with_push_url(respond(&state, markup, &headers))
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

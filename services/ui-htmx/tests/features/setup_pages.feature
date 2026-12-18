@@ -1,7 +1,8 @@
 Feature: ui-htmx's setup page
   The BFF's own configuration is edited on its own /setup, the shared setup
-  crate's server page over the BFF's config: the listening server and where
-  rp is (docs/services/ui-htmx.md, "Setup page"). The BFF has no in-process
+  crate's server page over the BFF's config: the listening server, where rp
+  is, and where pier-cam's page is, which the navigation links
+  (docs/services/ui-htmx.md, "Setup page"). The BFF has no in-process
   reload, so a save takes effect at the next start, and the page says how to
   restart. The page reads no rp: these scenarios point the BFF's rp block at
   an address nothing answers on.
@@ -23,6 +24,32 @@ Feature: ui-htmx's setup page
     When I submit the server setup page setting "rp.base_url" to "http://obs:secret@127.0.0.1:11115"
     Then the page answers 422 with the error "must not carry credentials" on "rp.base_url"
     And the configuration file holds "http://127.0.0.1:1" at "/rp/base_url"
+
+  # The navigation's link to pier-cam's page is optional: a file that names
+  # no page holds no pier_cam block, and the page shows the field empty. A
+  # save that names one starts the block, which the saved page names.
+  Scenario: The address of pier-cam's page is saved and waits for the restart
+    Given ui-htmx is started on a temp config file for its setup page
+    When I open the server setup page
+    Then the page shows an input named "pier_cam.url" with value ""
+    When I submit the server setup page setting "pier_cam.url" to "https://rig.local:11134/"
+    Then the page reports the configuration was saved and "pier_cam" waits for the restart
+    And the configuration file holds "https://rig.local:11134/" at "/pier_cam/url"
+
+  # The address is checked as the configuration is read, before the form
+  # knows which field it was, so the refusal is named above the form, in a
+  # message that names the field. A credential in it would reach every page
+  # the navigation is drawn on.
+  Scenario Outline: An address for pier-cam's page the configuration refuses is named above the form, the file untouched
+    Given ui-htmx is started on a temp config file for its setup page
+    When I submit the server setup page setting "pier_cam.url" to "<address>"
+    Then the page reports the submitted values were rejected naming "<message>"
+    And the configuration file has nothing at "/pier_cam"
+
+    Examples:
+      | address                           | message                                         |
+      | ftp://rig.local:11134             | pier_cam.url must be an http:// or https:// URL |
+      | http://obs:secret@rig.local:11134 | pier_cam.url must not carry credentials         |
 
   # The credential the BFF presents to rp is an optional block the page does
   # not render: it is edited in the file, as the drivers' own rp credential

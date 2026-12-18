@@ -6,7 +6,8 @@
 //! rendered server-side and pushed over SSE, and the targets inbox over rp's
 //! MCP-only target tools, with axum + Maud + HTMX. Configuration is edited on
 //! each service's own setup page: the navigation links rp's, and the BFF's
-//! own is [`setup`]. See
+//! own is [`setup`]. The navigation also links pier-cam's page when the
+//! configuration names it. See
 //! [`docs/services/ui-htmx.md`](../../../docs/services/ui-htmx.md).
 
 // Curated test-scope allow list — documented in the root Cargo.toml [workspace.lints] block.
@@ -114,11 +115,17 @@ impl RpState {
     }
 }
 
-/// Shared handler state: the rp-backed surface state, the BFF's own setup
-/// page when `main` attached one, and the token that ends open SSE streams.
+/// Shared handler state.
+///
+/// The rp-backed surface state, the address of pier-cam's page when the
+/// configuration names one, the BFF's own setup page when `main` attached
+/// one, and the token that ends open SSE streams.
 #[derive(Clone)]
 pub struct AppState {
     rp: Arc<RpState>,
+    /// pier-cam's page ([`config::PierCamUrl::page`]), which the navigation
+    /// links as **Pier cam**.
+    pier_cam: Option<Arc<str>>,
     setup: Option<setup::Pages>,
     /// Ends open SSE proxy streams on service shutdown: axum's graceful
     /// shutdown does not close an open SSE response on its own
@@ -136,6 +143,29 @@ impl AppState {
     /// The token that ends open SSE streams on shutdown.
     pub(crate) const fn sse_shutdown(&self) -> &tokio_util::sync::CancellationToken {
         &self.sse_shutdown
+    }
+
+    /// The navigation's links to other servers' pages for a browser that
+    /// sent `headers`: rp's setup page ([`RpState::setup_link`]), and
+    /// pier-cam's page when the configuration names it, by the same host
+    /// rule — a loopback host is replaced by the one the browser reached the
+    /// BFF by.
+    pub(crate) fn nav_links(&self, headers: &HeaderMap) -> pages::NavLinks {
+        let host = browser_host(headers);
+        pages::NavLinks {
+            rp_setup: self.rp.setup_link(headers),
+            pier_cam: self
+                .pier_cam
+                .as_deref()
+                .map(|page| link_for(page, host.as_deref())),
+        }
+    }
+
+    /// Link pier-cam's page from the navigation when `pier_cam` names it.
+    #[must_use]
+    pub fn with_pier_cam(mut self, pier_cam: &config::PierCamLink) -> Self {
+        self.pier_cam = pier_cam.url.as_ref().map(|url| Arc::from(url.page()));
+        self
     }
 
     /// Link the SSE shutdown token to the service lifecycle (called by `main`;
@@ -224,9 +254,11 @@ impl AppState {
         };
         Ok(Self {
             rp: Arc::new(rp_state),
+            pier_cam: None,
             setup: None,
             sse_shutdown: tokio_util::sync::CancellationToken::new(),
-        })
+        }
+        .with_pier_cam(&config.pier_cam))
     }
 
     /// Build state over an explicit rp REST surface (tests inject a stub for
@@ -242,6 +274,7 @@ impl AppState {
                 stream_client: reqwest::Client::new(),
                 stream_auth: None,
             }),
+            pier_cam: None,
             setup: None,
             sse_shutdown: tokio_util::sync::CancellationToken::new(),
         }
@@ -401,5 +434,85 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(served.status(), StatusCode::OK);
+    }
+
+    fn pier_cam_at(url: &str) -> config::PierCamLink {
+        serde_json::from_value(serde_json::json!({ "url": url })).unwrap()
+    }
+
+    #[test]
+    fn from_config_links_the_pier_cam_page_the_configuration_names() {
+        let json = r#"{ "rp": {}, "pier_cam": { "url": "https://pier.example:11134" } }"#;
+        let config: Config = serde_json::from_str(json).unwrap();
+        let state = AppState::from_config(&config).unwrap();
+        assert_eq!(
+            state.nav_links(&reached_as("laptop.local:11120")).pier_cam,
+            Some("https://pier.example:11134/".to_string())
+        );
+    }
+
+    #[test]
+    fn from_config_naming_no_pier_cam_links_none() {
+        let state = AppState::from_config(&Config::default()).unwrap();
+        assert_eq!(
+            state.nav_links(&reached_as("rig.local:11120")).pier_cam,
+            None
+        );
+    }
+
+    #[test]
+    fn pier_cams_page_on_loopback_follows_the_host_the_browser_used() {
+        let state =
+            rp_at("http://127.0.0.1:11115").with_pier_cam(&pier_cam_at("http://127.0.0.1:11134"));
+        let links = state.nav_links(&reached_as("rig.local:11120"));
+        assert_eq!(links.pier_cam.as_deref(), Some("http://rig.local:11134/"));
+        assert_eq!(links.rp_setup, "http://rig.local:11115/setup");
+    }
+
+    #[test]
+    fn pier_cams_page_elsewhere_is_used_as_written() {
+        let state = rp_at("http://127.0.0.1:11115")
+            .with_pier_cam(&pier_cam_at("https://rig.example/pier-cam"));
+        assert_eq!(
+            state
+                .nav_links(&reached_as("laptop.local:11120"))
+                .pier_cam
+                .as_deref(),
+            Some("https://rig.example/pier-cam/")
+        );
+    }
+
+    async fn targets_page(state: AppState) -> String {
+        let response = build_router(state)
+            .oneshot(
+                Request::get("/targets")
+                    .header(header::HOST, "rig.local:11120")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_page_links_pier_cam_from_its_navigation_when_the_configuration_names_it() {
+        let state =
+            rp_at("http://127.0.0.1:11115").with_pier_cam(&pier_cam_at("http://127.0.0.1:11134"));
+        let page = targets_page(state).await;
+        assert!(
+            page.contains(r#"<a class="pier-cam" href="http://rig.local:11134/""#),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_has_no_pier_cam_link_when_the_configuration_names_none() {
+        let page = targets_page(rp_at("http://127.0.0.1:11115")).await;
+        assert!(page.contains(r#"class="rp-setup""#), "{page}");
+        assert!(!page.contains("pier-cam"), "{page}");
     }
 }
