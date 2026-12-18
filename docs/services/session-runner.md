@@ -2501,8 +2501,13 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   acquisition: `rp` recommends no target that would sink below its
   floor before its next frame ends, and adds its
   `planner.acquisition_margin` to that window for every target but the
-  current one, so the document keeps no check of its own that a target
-  stays up.
+  current one, and for the current one when its next frame changes the
+  filter, which the document follows with a focus. The pass that does
+  more before its frame than `rp` can see is still judged by the frame
+  alone: one that acquires its current target again
+  (`session.reacquire`), refocuses on `refocus_every`'s count or
+  re-centres after a drift. A frame after such a pass can end below the
+  target's floor.
 
 - **The planner supplies the exposure plan; parameters are the
   fallback.** `get_next_target` returns a nested `exposure` object

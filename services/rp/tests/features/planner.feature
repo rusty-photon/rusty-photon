@@ -475,9 +475,9 @@ Feature: Planner convenience tools
     When rp attempts to start
     Then rp should start successfully
 
-  # `planner.acquisition_margin` is a humantime duration, and anything
-  # else fails startup.
-  Scenario Outline: rp refuses an acquisition margin that is not a duration
+  # `planner.acquisition_margin` is a humantime duration of at most an
+  # hour, and anything else fails startup.
+  Scenario Outline: rp refuses an acquisition margin that is not a duration of at most an hour
     Given an rp config whose planner sets "acquisition_margin" to the JSON <value>
     When rp attempts to start
     Then rp should fail to start
@@ -487,6 +487,7 @@ Feature: Planner convenience tools
       | "soon" |
       | "-5m"  |
       | 300    |
+      | "5h"   |
 
   # "0s" leaves a new target's acquisition out of its window.
   Scenario: rp starts with an acquisition margin of 0s

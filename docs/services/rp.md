@@ -1721,7 +1721,7 @@ hours, `dec` is degrees. See
 
 | Action | Parameters | Returns | Description |
 |--------|-----------|---------|-------------|
-| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin`, which every other target's window carries. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
+| `get_next_target` | time (optional), train_id (optional), current_target (optional), fallback_exposure (optional `{filter, duration}`) | target, reason, exposure | Evaluate candidates and recommend next target. `current_target` is the slug of the target the caller is imaging; it holds while it stays in the transit tie band, so two equally transiting targets do not trade places after every frame, and its next frame is judged without `planner.acquisition_margin` unless it changes the filter in the wheel; every other target's window carries the margin. `target` nests its coordinate as `coord: {ra_hours, dec_degrees}`; `exposure` is a nested `{filter, duration_secs, binning}` object, with the goal's `readout_mode`, `gain` and `offset` where it names them, from the recommended target's first **incomplete** goal (the derived on-disk progress rotates the plan), or null when the target defines none; with [Moon avoidance](#moon-avoidance) configured, from the incomplete goal the Moon allows whose filter's rule is the strictest. `fallback_exposure` is the exposure the caller takes for a target with no goals (`duration` a humantime string; a duration that is not one, or is zero, is a tool error), by which the planner judges such a target against the Moon and its altitude floor. Reads the imaging train's filter wheel (`train_id`) — or the rig's only wheel — for the filter-batching tie-break — see §"Dynamic Planner" |
 | `get_target_status` | target_name *or* (ra + dec); time (optional) | target_name, altitude_degrees, azimuth_degrees, hour_angle_hours, time_to_set_seconds, progress | Sky position + progress for a catalog target or raw ICRS coords. `progress` is the per-goal `{filter, binning, exposure_duration, desired_count, good, total}` list when `target_name` (as given or catalog-resolved) matches an active target-store row, null otherwise (including the ra/dec form) — see [Target Store § Progress derivation](#progress-derivation) |
 | `get_meridian_status` | time (optional) | time_to_flip_seconds, side_of_pier, mount_ra_hours, mount_dec_degrees, flip_state, ack_by, last_flip | Time-to-flip (as `compute_meridian_flip`, for the side the mount reports) + side-of-pier from the mount's current pointing, plus the [Meridian Flip Watch](#meridian-flip-watch)'s state: `flip_state` is `idle`, `due`, `flipping`, `overdue` or `failed` (`null` with the watch off), `ack_by` the acknowledgement deadline while the flip is due (`null` otherwise), `last_flip` the last acknowledged flip since `rp` started as `{operation_id, outcome}`, `outcome` `complete` or `failed` (`null` before the first) |
 | `record_exposure` | target, filter (optional) | target, filter, progress | Read the target's derived progress back after a frame. It increments nothing — `capture` already wrote the frame, or is writing it after answering at download — and records nothing: the filter-batching tie-break reads the wheel. `target` must name an active target-store row (its slug); `filter` is echoed back (omit it, or pass null / `""`, for an unfiltered frame) — see [Target Store § Progress derivation](#progress-derivation) |
@@ -8482,7 +8482,7 @@ decide what to do next — `rp` does not make workflow decisions.
 
 | Tool | Parameters | Returns | Description |
 |------|-----------|---------|-------------|
-| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band and judged without the acquisition margin, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
+| `get_next_target` | train_id (optional — the imaging train, for the position-angle fallback and the filter-wheel read; unknown ids are an error), current_target (optional — the slug of the target the caller is imaging, held while it stays in the transit tie band and judged without the acquisition margin unless its next frame changes the filter, § Decision Logic; a slug that names no viable active target holds nothing and is no error), fallback_exposure (optional — `{filter, duration}`, the exposure the caller takes for a target with no goals, by which the planner judges such a target against the Moon, § [Moon Avoidance](#moon-avoidance), and its altitude floor, § Decision Logic bullet 1) | target (nested `coord`), reason, exposure (nested `{filter, duration_secs, binning}` plus the goal's `readout_mode` / `gain` / `offset` where it names them, null when none), position_angle_degrees (the effective framing angle — target value → the named train's `default_position_angle_degrees` → `0.0`; null when target is null. See [Target Store → Position angle](#position-angle)) | Evaluate all active [Target Store](#target-store) rows and recommend the best target/filter. The filter-batching tie-break (§ Decision Logic bullet 4) reads the named train's sole filter wheel, or the rig's only wheel when no train is named |
 | `get_target_status` | target_name | altitude, hour_angle, time_to_set, progress | Sky position and progress for a specific target |
 | `get_meridian_status` | — | time_to_flip, side_of_pier | Time until meridian flip is needed |
 | `record_exposure` | target, filter | target, filter, progress | Read back the target's derived progress after a frame. It does **not** increment anything — `capture` already wrote the frame the scan finds, or is writing it, which the scan counts too ([Target Store § Progress derivation](#progress-derivation)) — and records nothing (the filter-batching tie-break reads the wheel, § Decision Logic bullet 4). `progress` is the per-goal list below; an unknown target slug is still an error, so a mis-wired orchestrator fails loudly rather than silently losing frames |
@@ -8538,8 +8538,9 @@ ranking.
    and lasts the target's next exposure's `exposure_duration` (for a
    plan-less target, the caller's `fallback_exposure.duration`, or
    nothing without one), plus `planner.acquisition_margin` when the
-   caller is to acquire the target: when it is not the
-   `current_target` the caller names, or the caller names none.
+   caller is to acquire the target (it is not the `current_target` the
+   caller names, or the caller names none) or to change its filter (its
+   next frame is through a filter other than the one in the wheel).
 2. Among the survivors, prefer targets that are transiting —
    smallest absolute hour-angle from `compute_transit` against the
    current `get_local_sidereal_time` (highest altitude, best
@@ -8576,8 +8577,15 @@ done. The current target's next frame costs its exposure alone. A new
 target first costs its acquisition (the slew, centring, focus and the
 start of guiding), which `planner.acquisition_margin` stands for, so a
 target minutes from its floor is not handed to a caller that would
-spend those minutes acquiring it and then expose it below the floor.
-The altitude at the window's end decides, because over a window of
+spend those minutes acquiring it and then expose it below the floor. A
+current target whose next frame changes the filter costs the margin too,
+since a caller that focuses refocuses after a filter change; the filter
+in the wheel is the one bullet 4 reads, and an unfiltered frame, a rig
+without a wheel or a wheel that cannot be read changes nothing. Work
+the caller does before a frame on its own account — a refocus on its
+frame-count cadence, a re-centre, acquiring the current target again —
+is not in the window: the planner cannot see it, and a frame after it
+can end below the floor. The altitude at the window's end decides, because over a window of
 minutes a target's altitude moves one way, except at its lower
 culmination, where it barely moves. The current target holds (bullet
 2) only as a survivor, so a current target whose next frame would end
@@ -8606,16 +8614,19 @@ Avoidance](#moon-avoidance); these three are bullet 1's:
 }
 ```
 
-`acquisition_margin` is a humantime duration (`"5m"`, `"300s"`);
-anything else fails startup naming the key. Five minutes covers a
-slew, a few centring solves, an autofocus run and the guider's
-settle; a rig whose acquisition takes longer sets it longer. `"0s"`
-leaves the acquisition out of the window, so a new target is judged
-by its exposure alone.
+`acquisition_margin` is a humantime duration (`"5m"`, `"300s"`) of at
+most an hour; anything else fails startup naming the key, so a slip
+such as `"5h"` cannot judge every new target hours ahead and leave the
+night without one. Five minutes covers a slew, a few centring solves,
+an autofocus run and the guider's settle; a rig whose acquisition takes
+longer sets it longer. `"0s"` leaves the acquisition out of the window,
+so a new target is judged by its exposure alone.
 
 The two altitudes are each a number of degrees in [−90, 90]; anything
 else, a number out of range or a value that is not a number, fails
-startup naming the key.
+startup naming the key. The Sun is judged at the call's time, so a
+night's last frame can start under the limit and end with the Sun a
+degree or so above it.
 A brighter limit suits a rig that can image in twilight: −12 starts a
 narrowband rig at the end of nautical twilight. A rig far from the
 equator needs one in summer. Poleward of about 48.5° latitude, the Sun

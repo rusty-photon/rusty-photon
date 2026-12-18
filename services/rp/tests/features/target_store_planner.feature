@@ -35,8 +35,10 @@ Feature: Planner altitude gating against the target store
   # A target is also eliminated when it would sink below its floor
   # before its next frame ends. Its window starts at the call's time and
   # lasts its next exposure, plus `planner.acquisition_margin` (5 minutes
-  # unless configured) when the caller is to acquire it: when it is not
-  # the `current_target` the caller names, or the caller names none.
+  # unless configured) when the caller is to acquire it (it is not the
+  # `current_target` the caller names, or the caller names none) or to
+  # change its filter (its next frame is through a filter other than the
+  # one in the wheel).
   #
   # "Setting Field", at RA 6.15 h, Dec 0, takes the planner-wide floor of
   # 20 degrees. At 2026-03-20T22:00:00Z it stands 20.85 degrees up in the
@@ -97,3 +99,17 @@ Feature: Planner altitude gating against the target store
     When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "setting-field"
+
+  Scenario: A current target whose next frame changes the filter in the wheel takes the acquisition margin
+    Given a running Alpaca simulator
+    And rp is configured with site latitude 51.0786 longitude -0.2944
+    And rp is running with a camera and filter wheel on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added a target named "Setting Field" at ra_hours 6.15 dec_degrees 0.0 with goals:
+      | filter | binning | exposure_duration | desired_count |
+      | Red    | 1x1     | 3m                | 10            |
+    And the MCP client has added the always-visible target "Far Field" at ra_hours 0.0 dec_degrees 0.0
+    When the MCP client calls "set_filter" with filter wheel "main-fw" and filter "Blue"
+    And the MCP client calls "get_next_target" with current target "setting-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "far-field"

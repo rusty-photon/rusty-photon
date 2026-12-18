@@ -762,7 +762,9 @@ The planner gates selection on two fields of `target.scheduling`. A
 target is eligible while its `alt_az` altitude (from `rp-ephemeris`) is
 at least `min_altitude_degrees` — the target's own, falling back to
 `target_store.default_scheduling`'s and then to the planner-wide
-`planner.min_altitude_degrees`. `meridian_window_hours` is stored and
+`planner.min_altitude_degrees` — both at the call's time and at the end
+of its next frame
+([rp.md § Decision Logic](../services/rp.md#decision-logic-inside-get_next_target)). `meridian_window_hours` is stored and
 validated, but no selection enforces it; enforcing it needs no schema
 change. The other is `avoid_moon`. The Moon is judged per filter, by
 rules in `rp`'s own config

@@ -52,8 +52,8 @@ pub struct McpHandler {
     pub max_sun_altitude_degrees: f64,
     /// How long a new target's acquisition takes ahead of its first
     /// frame: `get_next_target` adds it to the window of every target
-    /// but the caller's `current_target` (rp.md § Decision Logic bullet
-    /// 1). Read from `Config.planner.acquisition_margin`, falling back to
+    /// but the caller's `current_target`, and to that one's when its next
+    /// frame changes the filter (rp.md § Decision Logic bullet 1). Read from `Config.planner.acquisition_margin`, falling back to
     /// 5 minutes when omitted.
     pub acquisition_margin: std::time::Duration,
     /// The planner's per-filter Moon rules, `planner.moon_avoidance`

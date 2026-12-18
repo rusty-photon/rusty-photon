@@ -5,8 +5,8 @@
 //! `moon_avoidance` fails the load instead of leaving Moon avoidance off.
 //! Each value is checked as it is read: an altitude knob out of
 //! [−90, 90] or not a number, an acquisition margin that is not a
-//! humantime duration, a Moon rule out of range or missing a key, fails
-//! the load naming it.
+//! humantime duration of at most an hour, a Moon rule out of range or
+//! missing a key, fails the load naming it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -97,7 +97,8 @@ impl TryFrom<Value> for MaxSunAltitudeDegrees {
 ///
 /// Read from any JSON value, so a value that is not a string fails with
 /// the same message, naming the key, as a string that is not a duration.
-/// `"0s"` leaves the acquisition out of a new target's window.
+/// It is at most [`MAX_ACQUISITION_MARGIN`]. `"0s"` leaves the
+/// acquisition out of a new target's window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Value", into = "String")]
 pub struct AcquisitionMargin(Duration);
@@ -110,6 +111,13 @@ impl AcquisitionMargin {
     }
 }
 
+/// The longest `planner.acquisition_margin`.
+///
+/// No acquisition takes an hour, so a longer value is a slip (`"5h"` for
+/// `"5m"`) that would judge every new target hours ahead and leave the
+/// night target-less: it fails the load instead.
+pub const MAX_ACQUISITION_MARGIN: Duration = Duration::from_secs(3600);
+
 impl TryFrom<Value> for AcquisitionMargin {
     type Error = String;
 
@@ -117,9 +125,12 @@ impl TryFrom<Value> for AcquisitionMargin {
         value
             .as_str()
             .and_then(|text| humantime::parse_duration(text).ok())
+            .filter(|margin| *margin <= MAX_ACQUISITION_MARGIN)
             .map(Self)
             .ok_or_else(|| {
-                format!("planner.acquisition_margin must be a duration such as \"5m\"; got {value}")
+                format!(
+                    "planner.acquisition_margin must be a duration of at most 1h, such as \"5m\"; got {value}"
+                )
             })
     }
 }
@@ -312,17 +323,28 @@ mod tests {
     }
 
     #[test]
+    fn an_acquisition_margin_of_an_hour_is_taken() {
+        let p = planner(r#"{"acquisition_margin": "1h"}"#).unwrap();
+        assert_eq!(
+            p.acquisition_margin.unwrap().value(),
+            MAX_ACQUISITION_MARGIN
+        );
+    }
+
+    #[test]
     fn an_acquisition_margin_of_zero_is_taken() {
         let p = planner(r#"{"acquisition_margin": "0s"}"#).unwrap();
         assert_eq!(p.acquisition_margin.unwrap().value(), Duration::ZERO);
     }
 
     #[test]
-    fn an_acquisition_margin_that_is_not_a_duration_names_its_key() {
-        for bad in [r#""soon""#, r#""-5m""#, "300"] {
+    fn an_acquisition_margin_that_is_not_a_duration_of_at_most_an_hour_names_its_key() {
+        for bad in [r#""soon""#, r#""-5m""#, "300", r#""1h 1s""#, r#""5h""#] {
             let err = planner(&format!(r#"{{"acquisition_margin": {bad}}}"#)).unwrap_err();
             assert!(
-                err.contains("planner.acquisition_margin must be a duration such as \"5m\""),
+                err.contains(
+                    "planner.acquisition_margin must be a duration of at most 1h, such as \"5m\""
+                ),
                 "{bad}: {err}"
             );
         }

@@ -11,7 +11,8 @@
 //! § Decision Logic (inside `get_next_target`): the Sun limit and
 //! altitude elimination (bullet 1: a target below its floor now, or at
 //! the end of its window — the call's time plus its next exposure, plus
-//! the acquisition margin for any target but the caller's current one),
+//! the acquisition margin for any target but the caller's current one
+//! and for a current target whose next frame changes the filter),
 //! transit preference (bullet 2: survivors within [`TRANSIT_TIE_BAND_HOURS`] of
 //! the best |HA| count as equally transiting, and the caller's current
 //! target holds while it is one of them), Moon avoidance (rp.md
@@ -207,9 +208,10 @@ pub struct NextTargetRecommendation {
 /// `moon` carries the Moon rules, the store's fallback opt-out and the
 /// caller's exposure for a plan-less target (rp.md § Moon Avoidance);
 /// with no rules the Moon is never consulted. `acquisition_margin` is
-/// added to the window of every target but `current_target`: a target
-/// whose altitude at the end of its window is below its floor is
-/// eliminated (rp.md § Decision Logic bullet 1).
+/// added to the window of every target but `current_target`, and to
+/// `current_target`'s when its next frame's filter is not
+/// `current_filter`: a target whose altitude at the end of its window is
+/// below its floor is eliminated (rp.md § Decision Logic bullet 1).
 #[expect(
     clippy::too_many_arguments,
     reason = "the decision is a pure function of exactly these inputs; bundling them would hide the arity, not reduce it"
@@ -248,6 +250,7 @@ pub fn next_target(
             &FloorCheck {
                 default_min_altitude_deg,
                 current_target,
+                current_filter,
                 acquisition_margin,
             },
             progress,
@@ -419,8 +422,11 @@ struct FloorCheck<'a> {
     /// The floor of a target without its own `min_altitude_degrees`.
     default_min_altitude_deg: f64,
     /// The target the caller is imaging: its window carries no
-    /// acquisition.
+    /// acquisition while its next frame keeps the filter in the wheel.
     current_target: Option<&'a str>,
+    /// The filter in the wheel; `None` when the rig has none or it could
+    /// not be read, which counts as a frame keeping it.
+    current_filter: Option<&'a str>,
     /// A new target's acquisition, added to its window.
     acquisition_margin: Duration,
 }
@@ -433,10 +439,18 @@ impl FloorCheck<'_> {
     }
 
     /// Seconds from the call to the end of `t`'s next frame, which lasts
-    /// `exposure_secs`: the exposure alone for the current target, and
-    /// the acquisition margin before it for any other.
-    fn window_secs(&self, t: &PlannerTarget, exposure_secs: f64) -> f64 {
-        if self.current_target == Some(t.name.as_str()) {
+    /// `exposure_secs` through `filter` (`None` or `""` unfiltered): the
+    /// exposure alone for the current target keeping the filter in the
+    /// wheel, and the acquisition margin before it for any other target,
+    /// or for a current target whose frame changes the filter, since the
+    /// caller refocuses after a filter change. An unfiltered frame keeps
+    /// whatever the wheel holds.
+    fn window_secs(&self, t: &PlannerTarget, exposure_secs: f64, filter: Option<&str>) -> f64 {
+        let keeps_filter = match (filter.filter(|f| !f.is_empty()), self.current_filter) {
+            (Some(frame), Some(in_wheel)) => frame == in_wheel,
+            _ => true,
+        };
+        if keeps_filter && self.current_target == Some(t.name.as_str()) {
             exposure_secs
         } else {
             exposure_secs + self.acquisition_margin.as_secs_f64()
@@ -471,8 +485,8 @@ fn altitude_after(
 /// Avoidance), whose survivors carry the goal the Moon allows next.
 /// Last, a target whose altitude at the end of its window — its next
 /// exposure, or a plan-less target's `fallback_exposure` duration, plus
-/// the acquisition margin unless it is the current target — is below its
-/// floor is dropped. The flag is whether the Moon alone held back a
+/// the acquisition margin unless it is the current target keeping the
+/// filter in the wheel — is below its floor is dropped. The flag is whether the Moon alone held back a
 /// target above its floor.
 fn eliminate<'a>(
     eph: &impl Ephemeris,
@@ -525,15 +539,17 @@ fn eliminate<'a>(
                 // The window lasts the next exposure, the goal the Moon
                 // chose; a plan-less target's is the caller's fallback
                 // exposure, or nothing when the caller names no duration.
-                let exposure_secs = next.map_or_else(
+                let (exposure_secs, filter) = next.map_or_else(
                     || {
-                        moon.fallback_exposure
-                            .and_then(|f| f.duration_secs)
-                            .unwrap_or(0.0)
+                        let fallback = moon.fallback_exposure;
+                        (
+                            fallback.and_then(|f| f.duration_secs).unwrap_or(0.0),
+                            fallback.and_then(|f| f.filter.as_deref()),
+                        )
                     },
-                    |e| e.duration_secs,
+                    |e| (e.duration_secs, e.filter.as_deref()),
                 );
-                let window_secs = floor_check.window_secs(t, exposure_secs);
+                let window_secs = floor_check.window_secs(t, exposure_secs, filter);
                 let altitude_at_end = altitude_after(eph, site, now, coords, window_secs);
                 if altitude_at_end.is_nan() || altitude_at_end < floor {
                     tracing::debug!(
@@ -2280,6 +2296,17 @@ mod tests {
             moon: &MoonInputs<'_>,
             margin: Duration,
         ) -> NextTargetRecommendation {
+            decide_with_wheel(eph, targets, current, None, moon, margin)
+        }
+
+        fn decide_with_wheel(
+            eph: &MockEphemeris,
+            targets: &[PlannerTarget],
+            current: Option<&str>,
+            in_wheel: Option<&str>,
+            moon: &MoonInputs<'_>,
+            margin: Duration,
+        ) -> NextTargetRecommendation {
             next_target(
                 eph,
                 &site(),
@@ -2289,7 +2316,7 @@ mod tests {
                 DEFAULT_MAX_SUN_ALTITUDE_DEG,
                 None,
                 &PlanProgress::default(),
-                None,
+                in_wheel,
                 current,
                 moon,
                 margin,
@@ -2364,6 +2391,77 @@ mod tests {
                 DEFAULT_ACQUISITION_MARGIN,
             );
             assert_eq!(recommended(&rec), Some("Setting"));
+        }
+
+        #[test]
+        fn a_current_target_whose_next_frame_changes_the_filter_takes_the_margin() {
+            // The wheel holds Ha and the 2-minute frame is through L: the
+            // caller changes the filter and refocuses first, and five
+            // minutes and the frame end at 19.6°.
+            let rec = decide_with_wheel(
+                &sky(),
+                &[setting(120.0), steady()],
+                Some("Setting"),
+                Some("Ha"),
+                &MoonInputs::default(),
+                DEFAULT_ACQUISITION_MARGIN,
+            );
+            assert_eq!(recommended(&rec), Some("Steady"));
+        }
+
+        #[test]
+        fn a_current_target_whose_next_frame_keeps_the_filter_in_the_wheel_takes_no_margin() {
+            let rec = decide_with_wheel(
+                &sky(),
+                &[setting(120.0), steady()],
+                Some("Setting"),
+                Some("L"),
+                &MoonInputs::default(),
+                DEFAULT_ACQUISITION_MARGIN,
+            );
+            assert_eq!(recommended(&rec), Some("Setting"));
+        }
+
+        #[test]
+        fn an_unfiltered_frame_keeps_whatever_the_wheel_holds() {
+            let unfiltered = ExposureSpec {
+                filter: None,
+                ..exposure(120.0)
+            };
+            let rec = decide_with_wheel(
+                &sky(),
+                &[
+                    target_with_plan("Setting", 12.0, vec![unfiltered]),
+                    steady(),
+                ],
+                Some("Setting"),
+                Some("Ha"),
+                &MoonInputs::default(),
+                DEFAULT_ACQUISITION_MARGIN,
+            );
+            assert_eq!(recommended(&rec), Some("Setting"));
+        }
+
+        #[test]
+        fn a_plan_less_current_target_is_judged_by_the_fallback_exposures_filter() {
+            let fallback = FallbackExposure {
+                filter: Some("L".to_string()),
+                duration_secs: Some(120.0),
+            };
+            let moon = MoonInputs {
+                fallback_exposure: Some(&fallback),
+                ..MoonInputs::default()
+            };
+            let plan_less = target_with_plan("Setting", 12.0, Vec::new());
+            let rec = decide_with_wheel(
+                &sky(),
+                &[plan_less, steady()],
+                Some("Setting"),
+                Some("Ha"),
+                &moon,
+                DEFAULT_ACQUISITION_MARGIN,
+            );
+            assert_eq!(recommended(&rec), Some("Steady"));
         }
 
         #[test]
