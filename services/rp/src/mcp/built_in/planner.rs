@@ -105,7 +105,9 @@ pub struct GetNextTargetParams {
     /// Slug of the target the caller is imaging (rp.md § Decision
     /// Logic): it holds while it stays in the transit tie band, so two
     /// equally transiting targets do not trade places after every
-    /// frame. Omitted, or a slug that names no viable active target,
+    /// frame; with the Moon below the horizon, only while no target in
+    /// the band or near the zenith has a next exposure whose Moon rule
+    /// requires more separation. Omitted, or a slug that names no viable active target,
     /// holds nothing — never an error, so a target paused while it is
     /// being imaged is simply left.
     #[serde(default)]
@@ -690,7 +692,13 @@ impl McpHandler {
                        of its exposure; a target none of whose goals the Moon \
                        allows is not recommended, and the recommended goal is \
                        the one the Moon allows whose rule is strictest, then \
-                       plan order. A target with scheduling.avoid_moon false \
+                       plan order. With the Moon below the horizon, the \
+                       targets within 0.5 h of the best |HA| and those within \
+                       moon_avoidance.dark_sky_zenith_distance_degrees \
+                       (default 30) of the zenith compete, and the one whose \
+                       recommended goal's rule requires the most separation \
+                       wins, one within 0.5 h first when they require the \
+                       same. A target with scheduling.avoid_moon false \
                        is exempt. Pass fallback_exposure {filter, duration}, \
                        the exposure you take for a target with no goals, so \
                        such a target is judged by that filter's rule. Returns \
@@ -715,7 +723,9 @@ impl McpHandler {
                        target being imaged: it is recommended again while \
                        its |HA| stays within 0.5 h of the best candidate's, \
                        whatever its progress, so equally transiting targets \
-                       do not alternate frame by frame; omitted, or naming \
+                       do not alternate frame by frame (with the Moon below \
+                       the horizon, only while no competing target's goal \
+                       requires more separation); omitted, or naming \
                        no viable active target, it holds nothing. Requires \
                        `site`.")]
     pub(crate) async fn get_next_target(

@@ -2495,9 +2495,9 @@ planner (`rp.md` § Dynamic Planner) and keeps no copy of them:
   (rp.md § Decision Logic), and breaks the tie only when it has to
   choose a new one: the current target left the band, sank below its
   floor or met its goal, or, with the Moon below the horizon, a target
-  in the band has work that needs a darker sky. Two equally
-  transiting targets with little progress therefore do not trade
-  places after every frame, each trade a full acquisition (stop
+  in the band or near the zenith has work that needs a darker sky. Two
+  equally transiting targets with little progress therefore do not
+  trade places after every frame, each trade a full acquisition (stop
   guiding, slew, centre, focus, start guiding). Naming it also tells
   `rp` which target needs no
   acquisition: `rp` recommends no target that would sink below its

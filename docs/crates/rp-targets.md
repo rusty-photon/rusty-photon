@@ -323,9 +323,10 @@ supplies both at the call boundary, exactly as it does for the
 `Target` fields on `upsert_target`.
 
 `list_targets` returns every row; the planner filters (`active`, the
-altitude floor) and orders (nearest transit, then, with the Moon below
-the horizon, the next exposure that needs the darkest sky, then least
-progress, then the filter in the wheel — rp.md § Decision Logic) in
+altitude floor) and orders (nearest transit; with the Moon below the
+horizon, the next exposure that needs the darkest sky among the
+targets transiting together and those near the zenith; then least
+progress; then the filter in the wheel — rp.md § Decision Logic) in
 Rust — the row
 count is tens, so a scan-and-sort is cheaper and simpler than
 maintaining an index.

@@ -14,11 +14,12 @@
 //! the acquisition margin for any target but the caller's current one
 //! and for a current target whose next frame changes the filter),
 //! transit preference (bullet 2: survivors within [`TRANSIT_TIE_BAND_HOURS`] of
-//! the best |HA| count as equally transiting, with the Moon below the
-//! horizon the one whose next exposure's rule requires the most
-//! separation wins among them, and the caller's current target holds
-//! while it is one of them and, with the Moon down, none of them requires
-//! more than it does), Moon avoidance (rp.md
+//! the best |HA| count as equally transiting; with the Moon below the
+//! horizon the targets near the zenith compete with them and the one
+//! whose next exposure's rule requires the most separation wins; and the
+//! caller's current target holds while it is one of them and, with the
+//! Moon down, no competing target requires more than it does), Moon
+//! avoidance (rp.md
 //! § Moon Avoidance: bullet 1 eliminates a target the Moon holds back,
 //! and a target's next exposure is the strictest goal the Moon allows —
 //! see [`super::moon`]), progress + filter
@@ -47,6 +48,7 @@ use serde::Serialize;
 
 use super::moon::{MoonInputs, MoonSky, TargetMoon};
 use super::progress::PlanProgress;
+use crate::config::DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG;
 use jiff::SignedDuration;
 use std::time::Duration;
 
@@ -76,10 +78,11 @@ const SUN_TREND_SAMPLE_SECS: i64 = 60;
 
 /// Survivors whose |HA| is within this band of the best candidate's
 /// count as equally transiting: the caller's current target holds while
-/// it is one of them, and otherwise, with the Moon down, the separation
-/// their next exposures' rules require and then the progress and filter
-/// tie-breakers (rp.md §"Dynamic Planner" bullets 2–4) choose among
-/// them. Half an hour of hour angle costs a negligible fraction of a
+/// it is one of them, and otherwise the progress and filter tie-breakers
+/// (rp.md §"Dynamic Planner" bullets 3–4) choose among them. With the
+/// Moon down the targets near the zenith compete with them, and the
+/// separation their next exposures' rules require comes first (bullet
+/// 2). Half an hour of hour angle costs a negligible fraction of a
 /// degree of altitude near culmination, so trading it for one
 /// acquisition fewer, a moonless hour for broadband work, balanced
 /// integration or fewer filter changes is free.
@@ -209,8 +212,9 @@ pub struct NextTargetRecommendation {
 /// of the target the caller is imaging: when it names a survivor inside
 /// the transit tie band, that target is recommended whatever its
 /// progress and filter, unless the Moon is below the horizon and a
-/// target in the band has a next exposure whose rule requires more
-/// separation; a slug that names no survivor holds nothing.
+/// competing target — in the band, or near the zenith — has a next
+/// exposure whose rule requires more separation; a slug that names no
+/// survivor holds nothing.
 /// `moon` carries the Moon rules, the store's fallback opt-out and the
 /// caller's exposure for a plan-less target (rp.md § Moon Avoidance);
 /// with no rules the Moon is never consulted. `acquisition_margin` is
@@ -283,9 +287,9 @@ pub fn next_target(
     // Step 2: prefer transiting — smallest |HA| from the current LST
     // (bullet 2), with survivors inside `TRANSIT_TIE_BAND_HOURS` of
     // that best |HA| treated as ties: the current target holds among
-    // them (with the Moon down, while none needs a darker sky), and
-    // otherwise the Moon-down ranking and the progress and filter
-    // tie-breakers (bullets 2–4) order them.
+    // them (with the Moon down, while no competing target needs a darker
+    // sky), and otherwise the Moon-down ranking and the progress and
+    // filter tie-breakers (bullets 2–4) order them.
     let lst = eph.sidereal_time(site, now).lst_hours;
     let abs_ha = |t: &PlannerTarget| signed_hour_angle(lst, t.coord.ra_hours()).abs();
     let Some(best_ha) = survivors
@@ -299,32 +303,42 @@ pub fn next_target(
         // panicking.
         return none_with(NextTargetReason::AllBelowMinAltitude);
     };
-    // With the Moon below the horizon, the targets in the band rank by
-    // the separation their next exposure's rule requires (bullet 2;
-    // rp.md § Moon Avoidance), so a moonless hour goes to work a risen
-    // Moon would hold back.
-    let dark_need = |s: &Survivor<'_>| {
-        if moon_down {
-            s.required_degrees
-        } else {
-            0.0
-        }
-    };
-    let held = current_target
-        .and_then(|name| current_target_holding(&survivors, name, abs_ha, best_ha, dark_need));
+    // With the Moon below the horizon, the targets in the band and those
+    // near the zenith compete for the moonless hour, ranked by the
+    // separation their next exposure's rule requires (bullet 2; rp.md
+    // § Moon Avoidance), so it goes to work a risen Moon would hold
+    // back. With the Moon up only the band competes, on |HA| alone.
+    let high_altitude = 90.0
+        - moon
+            .rules
+            .map_or(DEFAULT_DARK_SKY_ZENITH_DISTANCE_DEG, |r| {
+                r.dark_sky_zenith_distance_degrees()
+            });
+    let standings: Vec<Standing<'_>> = survivors
+        .iter()
+        .map(|&survivor| {
+            let abs_ha = abs_ha(survivor.target);
+            let in_band = abs_ha <= best_ha + TRANSIT_TIE_BAND_HOURS;
+            Standing {
+                survivor,
+                abs_ha,
+                in_band,
+                competes: in_band || (moon_down && survivor.altitude_degrees >= high_altitude),
+                dark_need: if moon_down {
+                    survivor.required_degrees
+                } else {
+                    0.0
+                },
+            }
+        })
+        .collect();
+    let held = current_target.and_then(|name| current_target_holding(&standings, name, best_ha));
     let chosen = match held {
         Some(t) => t,
-        None => match break_transit_tie(
-            &survivors,
-            abs_ha,
-            best_ha,
-            dark_need,
-            progress,
-            current_filter,
-        ) {
+        None => match break_transit_tie(&standings, progress, current_filter) {
             Some(t) => t,
-            // Unreachable for the same reason as above: at least the
-            // best-|HA| survivor is inside its own band.
+            // Unreachable for the same reason as above: the best-|HA|
+            // survivor is inside its own band, so it competes.
             None => return none_with(NextTargetReason::AllBelowMinAltitude),
         },
     };
@@ -350,18 +364,33 @@ pub fn next_target(
 /// would take next: its first incomplete goal, or under Moon avoidance
 /// the strictest goal the Moon allows; `None` for a plan-less target.
 /// `required_degrees` is the separation that exposure's rule requires at
-/// the call's time, 0 without a rule.
+/// the call's time, 0 without a rule, and `altitude_degrees` the target's
+/// altitude at the call's time.
 #[derive(Debug, Clone, Copy)]
 struct Survivor<'a> {
     target: &'a PlannerTarget,
     next: Option<&'a ExposureSpec>,
     required_degrees: f64,
+    altitude_degrees: f64,
 }
 
-/// Bullet 2's hold: the survivor `name` names, while its |HA| is within
-/// [`TRANSIT_TIE_BAND_HOURS`] of `best_ha` and no survivor in that band
-/// has a greater `dark_need` (the separation its next exposure's rule
-/// requires while the Moon is down, else 0). `None` when `name` names no
+/// A survivor's standing in bullet 2: its |HA|, whether it is in the
+/// transit tie band, whether it competes — it is in the band, or the Moon
+/// is down and it stands within the configured distance of the zenith —
+/// and how dark a sky its next exposure needs: the separation its rule
+/// requires while the Moon is down, else 0.
+#[derive(Debug, Clone, Copy)]
+struct Standing<'a> {
+    survivor: Survivor<'a>,
+    abs_ha: f64,
+    in_band: bool,
+    competes: bool,
+    dark_need: f64,
+}
+
+/// Bullet 2's hold: the survivor `name` names, while it is in the
+/// transit tie band and no competing survivor's next exposure needs a
+/// darker sky (with the Moon up, none does). `None` when `name` names no
 /// survivor or the survivor does not hold.
 ///
 /// Near culmination staying on the current target costs nothing, and
@@ -370,40 +399,36 @@ struct Survivor<'a> {
 /// trade the lead after every frame, since `next_target` keeps no state
 /// and the orchestrator asks it after each one.
 fn current_target_holding<'a>(
-    survivors: &[Survivor<'a>],
+    standings: &[Standing<'a>],
     name: &str,
-    abs_ha: impl Fn(&PlannerTarget) -> f64,
     best_ha: f64,
-    dark_need: impl Fn(&Survivor<'a>) -> f64,
 ) -> Option<Survivor<'a>> {
-    let Some(t) = survivors.iter().copied().find(|s| s.target.name == name) else {
+    let Some(t) = standings.iter().find(|s| s.survivor.target.name == name) else {
         tracing::debug!(
             current_target = %name,
             "the current target is not a viable active target; it holds nothing"
         );
         return None;
     };
-    let ha = abs_ha(t.target);
-    if ha > best_ha + TRANSIT_TIE_BAND_HOURS {
+    if !t.in_band {
         tracing::debug!(
             current_target = %name,
-            abs_hour_angle = ha,
+            abs_hour_angle = t.abs_ha,
             best_abs_hour_angle = best_ha,
             "the current target left the transit tie band"
         );
         return None;
     }
-    let need = dark_need(&t);
-    if let Some(darker) = survivors
+    if let Some(darker) = standings
         .iter()
-        .find(|s| abs_ha(s.target) <= best_ha + TRANSIT_TIE_BAND_HOURS && dark_need(s) > need)
+        .find(|s| s.competes && s.dark_need > t.dark_need)
     {
         tracing::debug!(
             current_target = %name,
-            required_degrees = need,
-            darker_target = %darker.target.name,
-            darker_required_degrees = dark_need(darker),
-            "with the Moon down, a target in the transit tie band needs a darker sky; the current target does not hold"
+            required_degrees = t.dark_need,
+            darker_target = %darker.survivor.target.name,
+            darker_required_degrees = darker.dark_need,
+            "with the Moon down, a competing target needs a darker sky; the current target does not hold"
         );
         return None;
     }
@@ -411,53 +436,52 @@ fn current_target_holding<'a>(
         current_target = %name,
         "the current target holds inside the transit tie band"
     );
-    Some(t)
+    Some(t.survivor)
 }
 
-/// Bullets 2–4: among the survivors whose |HA| is within
-/// [`TRANSIT_TIE_BAND_HOURS`] of `best_ha`, the greatest `dark_need` (the
-/// separation a survivor's next exposure's rule requires while the Moon
-/// is down, else 0) wins, then the least completed-to-goal fraction, then
-/// a next exposure whose filter matches `current_filter`, then the closer
-/// transit, then target-store list order (survivors keep the store's list
-/// order, so the scan's strict `<` is that final tie-break). `None` only
-/// when no survivor is in the band, which the best-|HA| survivor always
-/// is.
+/// [`break_transit_tie`]'s sort key: the negated `dark_need`, whether the
+/// survivor is outside the tie band, its progress fraction, whether its
+/// next exposure's filter differs from the wheel's, and its |HA|.
+type TieKey = (f64, bool, f64, bool, f64);
+
+/// Bullets 2–4: among the competing survivors, the greatest `dark_need`
+/// wins, then one in the transit tie band over one outside it, then the
+/// least completed-to-goal fraction, then a next exposure whose filter
+/// matches `current_filter`, then the closer transit, then target-store
+/// list order (survivors keep the store's list order, so the scan's
+/// strict `<` is that final tie-break). With the Moon up every
+/// `dark_need` is 0 and only the band competes. `None` only when no
+/// survivor competes, which the best-|HA| survivor always does.
 fn break_transit_tie<'a>(
-    survivors: &[Survivor<'a>],
-    abs_ha: impl Fn(&PlannerTarget) -> f64,
-    best_ha: f64,
-    dark_need: impl Fn(&Survivor<'a>) -> f64,
+    standings: &[Standing<'a>],
     progress: &PlanProgress,
     current_filter: Option<&str>,
 ) -> Option<Survivor<'a>> {
-    let mut chosen: Option<(Survivor<'a>, (f64, f64, bool, f64))> = None;
-    for &s in survivors {
-        let t = s.target;
-        let ha = abs_ha(t);
-        if ha > best_ha + TRANSIT_TIE_BAND_HOURS {
-            continue;
-        }
+    let mut chosen: Option<(Survivor<'a>, TieKey)> = None;
+    for s in standings.iter().filter(|s| s.competes) {
+        let survivor = s.survivor;
         // Compared as `&str` — `filter_key`'s normalisation (absent /
         // `null` / `""` all mean the unfiltered slot) applied without
         // its allocation, since this runs per candidate at frame
         // cadence.
-        let filter_matches_wheel = match (current_filter, s.next) {
+        let filter_matches_wheel = match (current_filter, survivor.next) {
             (Some(in_wheel), Some(entry)) => entry.filter.as_deref().unwrap_or("") == in_wheel,
             _ => false,
         };
-        // Sort key inside the band, in bullet order: the darkest sky
-        // needed (bullet 2 — negated so the most sorts first), then least
+        // Sort key, in bullet order: the darkest sky needed (bullet 2 —
+        // negated so the most sorts first), then a target in the band
+        // (negated so `false` = in the band sorts first), then least
         // fraction (bullet 3), then a matching filter (bullet 4 — negated
-        // so `false` = match sorts first), then the in-band |HA| itself
-        // so two otherwise-equal candidates still prefer the closer
-        // transit. Target-store list order wins remaining exact ties
-        // via the strict `<`.
+        // so `false` = match sorts first), then the |HA| itself so two
+        // otherwise-equal candidates still prefer the closer transit.
+        // Target-store list order wins remaining exact ties via the
+        // strict `<`.
         let key = (
-            -dark_need(&s),
-            progress.fraction(t),
+            -s.dark_need,
+            !s.in_band,
+            progress.fraction(survivor.target),
             !filter_matches_wheel,
-            ha,
+            s.abs_ha,
         );
         let better = match &chosen {
             None => true,
@@ -467,7 +491,7 @@ fn break_transit_tie<'a>(
                 .is_lt(),
         };
         if better {
-            chosen = Some((s, key));
+            chosen = Some((survivor, key));
         }
     }
     chosen.map(|(s, _)| s)
@@ -651,6 +675,7 @@ fn eliminate<'a>(
                     target: t,
                     next,
                     required_degrees,
+                    altitude_degrees: aa.altitude_degrees,
                 });
             }
             TargetMoon::HeldBack => {
@@ -3207,7 +3232,8 @@ mod tests {
 
         #[test]
         fn with_the_moon_down_broadband_work_outside_the_tie_band_loses_on_hour_angle() {
-            // "Broadband" stands 1 h from the meridian, "Narrowband" on it.
+            // "Broadband" stands 1 h from the meridian and 50° up, below
+            // the zenith reach; "Narrowband" on the meridian.
             let (targets, progress) = narrowband_and_broadband(13.0);
             let rules = rules();
             let chosen = choose(
@@ -3218,6 +3244,164 @@ mod tests {
                 None,
             );
             assert_eq!(chosen, "Narrowband");
+        }
+
+        /// `moon_down` with every dec-0 target at `ras` 50° up and the one
+        /// at `high_ra` at `altitude`.
+        fn moon_down_with(ras: &[f64], high_ra: f64, altitude: f64) -> MoonMock {
+            let mut eph = moon_down(ras);
+            eph.sky.alt_overrides.push(((high_ra, 0.0), altitude));
+            eph
+        }
+
+        /// `rules()` reaching `degrees` from the zenith.
+        fn rules_reaching(degrees: f64) -> MoonAvoidanceConfig {
+            let mut rules = rules();
+            rules.dark_sky_zenith_distance_degrees = Some(degrees.try_into().unwrap());
+            rules
+        }
+
+        #[test]
+        fn with_the_moon_down_broadband_work_outside_the_band_near_the_zenith_wins() {
+            // "Broadband" stands 2 h from the meridian, 65° up.
+            let (targets, progress) = narrowband_and_broadband(14.0);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down_with(&[12.0], 14.0, 65.0),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                None,
+            );
+            assert_eq!(chosen, "Broadband");
+        }
+
+        #[test]
+        fn with_the_moon_down_a_target_exactly_at_the_zenith_reach_competes() {
+            let (targets, progress) = narrowband_and_broadband(14.0);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down_with(&[12.0], 14.0, 60.0),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                None,
+            );
+            assert_eq!(chosen, "Broadband");
+        }
+
+        #[test]
+        fn with_the_moon_down_a_target_just_below_the_zenith_reach_does_not_compete() {
+            let (targets, progress) = narrowband_and_broadband(14.0);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down_with(&[12.0], 14.0, 59.9),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                None,
+            );
+            assert_eq!(chosen, "Narrowband");
+        }
+
+        #[test]
+        fn a_configured_zenith_reach_moves_the_altitude_a_target_competes_from() {
+            let (targets, progress) = narrowband_and_broadband(14.0);
+            let eph = moon_down_with(&[12.0], 14.0, 55.0);
+            let wide = rules_reaching(40.0);
+            let none = rules_reaching(0.0);
+            assert_eq!(
+                choose(&eph, &targets, &with_rules(&wide), &progress, None),
+                "Broadband"
+            );
+            let eph = moon_down_with(&[12.0], 14.0, 89.0);
+            assert_eq!(
+                choose(&eph, &targets, &with_rules(&none), &progress, None),
+                "Narrowband"
+            );
+        }
+
+        #[test]
+        fn with_the_moon_down_a_target_near_the_zenith_requiring_the_same_loses_to_the_band() {
+            // Both have L left; "High L" has less progress but stands
+            // outside the band, so the transiting "Band L" wins.
+            let targets = [
+                field("Band L", 12.0, vec![spec("L", 10)]),
+                field("High L", 14.0, vec![spec("L", 10)]),
+            ];
+            let progress = met(&[("Band L", &[5])]);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down_with(&[12.0], 14.0, 65.0),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                None,
+            );
+            assert_eq!(chosen, "Band L");
+        }
+
+        #[test]
+        fn with_the_moon_up_a_target_near_the_zenith_outside_the_band_does_not_compete() {
+            let (targets, progress) = narrowband_and_broadband(14.0);
+            let mut eph = MoonMock::full_moon_up(&[12.0])
+                .separated(12.0, 170.0)
+                .separated(14.0, 170.0);
+            eph.sky.alt_overrides.push(((14.0, 0.0), 65.0));
+            let rules = rules();
+            let chosen = choose(&eph, &targets, &with_rules(&rules), &progress, None);
+            assert_eq!(chosen, "Narrowband");
+        }
+
+        #[test]
+        fn with_the_moon_down_a_current_target_yields_to_broadband_work_near_the_zenith() {
+            let (targets, progress) = narrowband_and_broadband(14.0);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down_with(&[12.0], 14.0, 65.0),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                Some("Narrowband"),
+            );
+            assert_eq!(chosen, "Broadband");
+        }
+
+        #[test]
+        fn with_the_moon_down_broadband_work_that_does_not_compete_leaves_the_hold() {
+            // "Broadband" stands 1 h out and 50° up, so it does not
+            // compete. "Other Ha", tied, has less progress than the
+            // current target, and would win if the hold broke.
+            let targets = [
+                field("Narrowband", 12.0, vec![spec("Ha", 10)]),
+                field("Other Ha", 12.2, vec![spec("Ha", 10)]),
+                field("Broadband", 13.0, vec![spec("L", 10)]),
+            ];
+            let progress = met(&[("Narrowband", &[5])]);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down(&[12.0, 12.2, 13.0]),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                Some("Narrowband"),
+            );
+            assert_eq!(chosen, "Narrowband");
+        }
+
+        #[test]
+        fn with_the_moon_down_broadband_work_at_the_edge_of_the_band_breaks_the_hold() {
+            // "Broadband" stands exactly 0.5 h from the meridian, 50° up.
+            let (targets, progress) = narrowband_and_broadband(12.5);
+            let rules = rules();
+            let chosen = choose(
+                &moon_down(&[12.0, 12.5]),
+                &targets,
+                &with_rules(&rules),
+                &progress,
+                Some("Narrowband"),
+            );
+            assert_eq!(chosen, "Broadband");
         }
 
         #[test]

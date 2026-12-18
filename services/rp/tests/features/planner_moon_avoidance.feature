@@ -19,11 +19,14 @@ Feature: Planner Moon avoidance
   block nothing is held back.
 
   While the Moon is below the horizon, the targets that transit as well
-  as the best of them (within half an hour of hour angle) are ranked by
-  the separation their next exposure's rule requires, ahead of their
-  progress and the filter in the wheel, and the caller's current target
-  holds against them only while none requires more than it does. With
-  the Moon up they are ranked as without Moon avoidance.
+  as the best of them (within half an hour of hour angle) and every
+  target within `moon_avoidance.dark_sky_zenith_distance_degrees` of the
+  zenith (30 degrees unless configured) compete for the hour. They are
+  ranked by the separation their next exposure's rule requires, ahead of
+  their progress and the filter in the wheel, a transiting target before
+  one that is not when they require the same, and the caller's current
+  target holds against them only while none requires more than it does.
+  With the Moon up they are ranked as without Moon avoidance.
 
   Every scenario uses the rules below and asks at a pinned time at the
   configured site (latitude 51.0786, longitude -0.2944):
@@ -35,7 +38,10 @@ Feature: Planner Moon avoidance
     50 degrees; at RA 18.483 h, Dec 0, 152 degrees.
   - 2026-03-20T22:00:00Z, a crescent Moon 11.6 degrees below the horizon
     at RA 1.417 h, Dec +12.99; a target at RA 1.417 h, Dec 0 stands 13
-    degrees from it.
+    degrees from it. The local sidereal time is about 9.88 h: a target at
+    RA 9.88 h, Dec 0 transits 39 degrees up, and one at RA 7.88 h stands
+    2 h west of the meridian, 71 degrees up at Dec +50 and 24 degrees up
+    at Dec -10.
 
   At any phase the default rule requires more separation than the Ha
   rule.
@@ -104,8 +110,8 @@ Feature: Planner Moon avoidance
 
   # "Narrowband Field" and "Broadband Field" share a position, so they
   # tie on transit. Broadband Field has one of its two Luminance frames
-  # and Narrowband Field none of its Ha frames, so progress, and the
-  # store order too, would recommend Narrowband Field.
+  # and Narrowband Field none of its Ha frames, so progress would
+  # recommend Narrowband Field.
   Scenario: With the Moon down a tied target with broadband work wins over a narrowband-only one with less progress
     Given rp is configured with frame naming
     And rp is running with a mount on the simulator
@@ -142,7 +148,7 @@ Feature: Planner Moon avoidance
     And the recommended target should be "broadband-field"
 
   # The same two targets, 152 degrees from the full Moon, where it allows
-  # both goals. Store order would recommend Broadband Field.
+  # both goals. Store order, by slug, would recommend Broadband Field.
   Scenario: With the Moon up a tied target with less progress wins, whatever its filter
     Given rp is configured with frame naming
     And rp is running with a mount on the simulator
@@ -157,6 +163,34 @@ Feature: Planner Moon avoidance
       | path                                                                                             | sidecar |
       | broadband-field/2026-01-02/Light/broadband-field_Luminance_1x1_0001_2m_fpos_0_-10C_aaaaaaa1.fits | absent  |
     When the MCP client calls "get_next_target" at time "2026-01-03T00:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "narrowband-field"
+    And the result filter should be "Ha"
+
+  Scenario: With the Moon down a target with broadband work 71 degrees up wins over a transiting narrowband-only one
+    Given rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Narrowband Field" at ra_hours 9.88 dec_degrees 0.0 with goals:
+      | filter | binning | exposure_duration | desired_count |
+      | Ha     | 1x1     | 2m                | 2             |
+    And the MCP client has added the always-visible target "High Field" at ra_hours 7.88 dec_degrees 50.0 with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 2m                | 2             |
+    When the MCP client calls "get_next_target" with current target "narrowband-field" at time "2026-03-20T22:00:00Z"
+    Then the tool call should succeed
+    And the recommended target should be "high-field"
+    And the result filter should be "Luminance"
+
+  Scenario: With the Moon down a target with broadband work 24 degrees up loses to a transiting narrowband-only one
+    Given rp is running with a mount on the simulator
+    And an MCP client connected to rp
+    And the MCP client has added the always-visible target "Narrowband Field" at ra_hours 9.88 dec_degrees 0.0 with goals:
+      | filter | binning | exposure_duration | desired_count |
+      | Ha     | 1x1     | 2m                | 2             |
+    And the MCP client has added the always-visible target "Low Field" at ra_hours 7.88 dec_degrees -10.0 with goals:
+      | filter    | binning | exposure_duration | desired_count |
+      | Luminance | 1x1     | 2m                | 2             |
+    When the MCP client calls "get_next_target" at time "2026-03-20T22:00:00Z"
     Then the tool call should succeed
     And the recommended target should be "narrowband-field"
     And the result filter should be "Ha"

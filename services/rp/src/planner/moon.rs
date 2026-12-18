@@ -7,7 +7,8 @@
 //! target. Of the allowed goals the one whose rule requires the most
 //! separation now goes first, so the dark hours go to the filters the
 //! Moon hurts most, and with the Moon below the horizon that separation
-//! ranks the targets in the transit tie band too. A target that opts out
+//! ranks the targets in the transit tie band and those near the zenith
+//! too. A target that opts out
 //! (`scheduling.avoid_moon: false`) has no rule for any goal.
 
 use jiff::{SignedDuration, Timestamp};
