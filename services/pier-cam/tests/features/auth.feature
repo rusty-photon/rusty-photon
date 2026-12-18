@@ -22,7 +22,6 @@ Feature: TLS and HTTP Basic Auth
     Then GET "/setup" without credentials answers 401
     And GET "/setup" with valid credentials answers 200
 
-  @wip
   Scenario Outline: The page and the API require the service's Basic Auth
     Given generated TLS certificates for the service
     And the service is configured with TLS and auth enabled

@@ -369,7 +369,7 @@ impl<C: CameraDevice, S: FrameSink, K: Clock> Recorder<C, S, K> {
             self.saved.white_balance = kept.balance;
             self.keep(setting, &controller, gain_step, unique_id.as_deref())
                 .await;
-            self.board.frame_taken(time, mean, kept.file);
+            self.board.frame_taken(time, setting, mean, kept.file);
             self.board.update(|status| status.setting = Some(next));
             setting = next;
         }
