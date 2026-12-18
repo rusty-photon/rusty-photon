@@ -6,12 +6,13 @@ Feature: Planner convenience tools
   `ephemeris_primitives.feature`, the embedded catalog, and the
   per-goal progress derived from the frames on disk
   (`target_store_progress.feature`). `get_next_target` implements
-  bullets 1 (the Sun limit and the altitude half), 2, 3, 4, and 6 of
-  rp.md § Decision Logic (eliminate every target under a bright sky,
-  eliminate below-floor and goal-met targets, prefer transiting, hold
-  the current target in the transit tie band, break near-transit ties
-  by least progress then filter batching, twilight / end-of-session
-  fallback).
+  bullets 1, 2, 3, 4, and 6 of rp.md § Decision Logic (eliminate every
+  target under a bright sky, eliminate below-floor, setting and
+  goal-met targets, prefer transiting, hold the current target in the
+  transit tie band, break near-transit ties by least progress then
+  filter batching, twilight / end-of-session fallback). A target that
+  would sink below its floor before its next frame ends is pinned in
+  `target_store_planner.feature`.
 
   The sky is too bright while the Sun is above
   `planner.max_sun_altitude_degrees`, -18 degrees (astronomical
@@ -471,5 +472,25 @@ Feature: Planner convenience tools
   # rp starts with it.
   Scenario: rp starts with a planner Sun limit of 90
     Given an rp config whose planner sets "max_sun_altitude_degrees" to the JSON 90
+    When rp attempts to start
+    Then rp should start successfully
+
+  # `planner.acquisition_margin` is a humantime duration of at most an
+  # hour, and anything else fails startup.
+  Scenario Outline: rp refuses an acquisition margin that is not a duration of at most an hour
+    Given an rp config whose planner sets "acquisition_margin" to the JSON <value>
+    When rp attempts to start
+    Then rp should fail to start
+
+    Examples:
+      | value  |
+      | "soon" |
+      | "-5m"  |
+      | 300    |
+      | "5h"   |
+
+  # "0s" leaves a new target's acquisition out of its window.
+  Scenario: rp starts with an acquisition margin of 0s
+    Given an rp config whose planner sets "acquisition_margin" to the JSON "0s"
     When rp attempts to start
     Then rp should start successfully

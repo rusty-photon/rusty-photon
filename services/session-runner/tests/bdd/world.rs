@@ -71,6 +71,9 @@ pub struct SessionRunnerWorld {
     /// Observer site `(latitude, longitude)` — computed per scenario by
     /// `ComputedSky` so the planner sees the sky the scenario needs at test time.
     pub site: Option<(f64, f64)>,
+    /// rp's `planner.acquisition_margin` (a humantime string), spliced
+    /// into the built config. `None` ⇒ rp's 5-minute default.
+    pub planner_acquisition_margin: Option<String>,
     /// `add_target` argument objects (computed coordinates, optional
     /// altitude floor, optional goals) seeded into rp's redb store
     /// post-boot by `start_rp_service`: planner targets are added via the
@@ -257,7 +260,11 @@ impl SessionRunnerWorld {
         for plugin in &self.plugin_configs {
             builder.add_plugin(plugin.clone());
         }
-        builder.build()
+        let mut config = builder.build();
+        if let Some(margin) = &self.planner_acquisition_margin {
+            config["planner"]["acquisition_margin"] = Value::String(margin.clone());
+        }
+        config
     }
 
     pub fn session_runner_url(&self) -> String {

@@ -113,8 +113,11 @@ pub struct GetNextTargetParams {
     /// The exposure the caller takes for a target with no goals (rp.md
     /// § Moon Avoidance → Which rule a goal takes): the planner judges a
     /// plan-less target by this filter's Moon rule, at the call's time
-    /// and at the end of this duration. Omitted, a plan-less target takes
-    /// `moon_avoidance.default`, checked at the call's time alone.
+    /// and at the end of this duration, and by its altitude floor at the
+    /// end of its window, which holds this exposure (§ Decision Logic
+    /// bullet 1). Omitted, a plan-less target takes
+    /// `moon_avoidance.default`, checked at the call's time alone, and its
+    /// window holds no exposure.
     #[serde(default)]
     pub fallback_exposure: Option<FallbackExposureParams>,
 }
@@ -129,7 +132,7 @@ pub struct FallbackExposureParams {
     pub filter: Option<String>,
     /// The exposure's length as a humantime string (`"300s"`, `"5m"`),
     /// as `capture` takes it. Omitted, the Moon is checked at the call's
-    /// time alone.
+    /// time alone, and the target's window holds no exposure.
     #[serde(default)]
     pub duration: Option<String>,
 }
@@ -668,7 +671,14 @@ impl McpHandler {
                        stands. A store-backed target's altitude \
                        floor is target.scheduling.min_altitude_degrees, \
                        falling back to target_store.default_scheduling.\
-                       min_altitude_degrees from config. filter and \
+                       min_altitude_degrees from config; a target is not \
+                       recommended when it is below its floor now or would \
+                       be when its next frame ends: the call's time plus \
+                       that frame's exposure, plus planner.acquisition_margin \
+                       (default 5m: slew, centring, focus, guiding) for any \
+                       target but current_target, and for current_target \
+                       when its next frame changes the filter in the wheel. \
+                       filter and \
                        duration_secs are the recommended target's first \
                        incomplete goal per the progress derived from its \
                        frames on disk (null when it has no goals) — a store-backed \
@@ -783,6 +793,7 @@ impl McpHandler {
             current_filter.as_deref(),
             params.current_target.as_deref(),
             &moon,
+            self.acquisition_margin,
         );
         // The recommendation's derived `Serialize` is the wire contract
         // (see `PlannerTarget`): `target` nests its `coord`, and the

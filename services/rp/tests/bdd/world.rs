@@ -284,6 +284,10 @@ pub struct RpWorld {
     /// `target_store_config` is. `None` ⇒ field omitted (rp's -18°
     /// default).
     pub planner_max_sun_altitude_degrees: Option<f64>,
+    /// `planner.acquisition_margin` override (a humantime string, rp.md
+    /// § Decision Logic bullet 1), spliced in the same way. `None` ⇒
+    /// field omitted (rp's 5-minute default).
+    pub planner_acquisition_margin: Option<String>,
     /// `planner.moon_avoidance` (rp.md § Moon Avoidance), spliced into
     /// [`RpConfigBuilder::build`]'s `planner` block the same way.
     /// `None` ⇒ no Moon rules.
@@ -600,6 +604,9 @@ impl RpWorld {
         }
         if let Some(degrees) = self.planner_max_sun_altitude_degrees {
             config["planner"]["max_sun_altitude_degrees"] = Value::from(degrees);
+        }
+        if let Some(margin) = &self.planner_acquisition_margin {
+            config["planner"]["acquisition_margin"] = Value::String(margin.clone());
         }
         if let Some(moon) = &self.planner_moon_avoidance {
             config["planner"]["moon_avoidance"] = moon.clone();

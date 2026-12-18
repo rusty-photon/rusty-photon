@@ -29,6 +29,11 @@ const fn planner_sun_limit(world: &mut RpWorld, degrees: f64) {
     world.planner_max_sun_altitude_degrees = Some(degrees);
 }
 
+#[given(expr = "rp's planner allows {string} for a new target's acquisition")]
+fn planner_acquisition_margin(world: &mut RpWorld, margin: String) {
+    world.planner_acquisition_margin = Some(margin);
+}
+
 /// A minimal rp config whose `planner` block sets `knob` to the JSON
 /// `value`, for the config-load scenarios' `rp attempts to start`. The
 /// value is the rest of the line parsed as JSON, so a row can carry a
@@ -162,6 +167,31 @@ async fn added_target_with_altitude_floor(
             "ra_hours": ra_hours,
             "dec_degrees": dec_degrees,
             "scheduling": { "min_altitude_degrees": min_altitude_degrees }
+        }),
+    )
+    .await;
+}
+
+/// A target at `ra_hours` / `dec_degrees` with no altitude override, so
+/// it takes the planner-wide floor, and the goals of the step's table.
+#[given(
+    expr = "the MCP client has added a target named {string} at ra_hours {float} dec_degrees {float} with goals:"
+)]
+async fn added_target_with_goals(
+    world: &mut RpWorld,
+    display_name: String,
+    ra_hours: f64,
+    dec_degrees: f64,
+    step: &Step,
+) {
+    let goals = goals_from_table(step);
+    add_target_fixture(
+        world,
+        serde_json::json!({
+            "display_name": display_name,
+            "ra_hours": ra_hours,
+            "dec_degrees": dec_degrees,
+            "goals": goals
         }),
     )
     .await;
